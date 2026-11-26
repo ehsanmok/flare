@@ -154,7 +154,7 @@ def parkStep (st : ParkSt) (b : UInt8) : ParkSt :=
   let h := parkHandle st.handles arg
   match op with
   | 0 | 1 =>
-    let r := admit st.l ((arg % 3 : Nat) : Int)
+    let r := admitReq st.l ((arg % 3 : Nat) : Int)
     if r.2 < 0 then { st with l := r.1, out := st.out ++ "R", ok := st.ok && parkOk r.1 }
     else { l := r.1, handles := st.handles ++ [(r.2, (nth r.1.slots r.2.toNat).gen)],
            out := st.out ++ s!"A{r.2}", ok := st.ok && parkOk r.1 }

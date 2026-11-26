@@ -167,7 +167,9 @@ the final response:
   drops the placeholder: the request is answered with the wrapper's
   response (or 500) and the `Pending` is released with `REJECTED`.
 
-`Response.is_deferred()` lets a wrapper skip its post-processing.
+`Response.is_deferred()` lets a wrapper skip its post-processing. The
+shipped wrappers are checked in
+[`tests/http/test_deferred_middleware.mojo`](../tests/http/test_deferred_middleware.mojo).
 
 ## Cost when nothing defers
 

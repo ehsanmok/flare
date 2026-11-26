@@ -179,7 +179,7 @@ def place (l : Ledger) (rest : List Nat) (i : Nat) (conn : Int) : Ledger :=
            parked := l.parked + 1, admitted := l.admitted + 1 }
 
 /-- mirrors flare/http/_park_ledger.mojo#ParkLedger.admit+PARK_REJECT sha=ae8e6464664b at=c23181c4 -/
-def admit (l : Ledger) (conn : Int) : Ledger × Int :=
+def admitReq (l : Ledger) (conn : Int) : Ledger × Int :=
   if l.maxWorker ≤ l.parked ∨ l.maxConn ≤ l.perConn conn then
     ({ l with rejected := l.rejected + 1 }, -1)
   else
@@ -422,8 +422,8 @@ theorem grow_fields (l : Ledger) :
     (grow l).maxWorker = l.maxWorker ∧ (grow l).maxConn = l.maxConn := by
   unfold grow; split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem wf_admit (l : Ledger) (c : Int) (h : WF l) : WF (admit l c).1 := by
-  unfold admit
+theorem wf_admit (l : Ledger) (c : Int) (h : WF l) : WF (admitReq l c).1 := by
+  unfold admitReq
   split
   · obtain ⟨hc, hg, hp, hf, hn, hw, hcc⟩ := h
     exact ⟨hc, hg, hp, hf, hn, hw, hcc⟩
@@ -548,7 +548,7 @@ theorem wf_drainDeadline (l : Ledger) (h : WF l) : WF (drainDeadline l).1 :=
 /-! ## Traces -/
 
 inductive Event where
-  | admit (conn : Int)
+  | park (conn : Int)
   | finish (slot gen reason : Int)
   | wake (slot gen : Int)
   | ready (slot gen : Int)
@@ -558,7 +558,7 @@ inductive Event where
   | drain
 
 def step (l : Ledger) : Event → Ledger
-  | .admit c => (admit l c).1
+  | .park c => (admitReq l c).1
   | .finish s g r => (finish l s g r).1
   | .wake s g => (wake l s g).1
   | .ready s g => (markReady l s g).1
@@ -571,7 +571,7 @@ def run (l : Ledger) (es : List Event) : Ledger := es.foldl step l
 
 theorem wf_step (l : Ledger) (e : Event) (h : WF l) : WF (step l e) := by
   cases e with
-  | admit c => exact wf_admit l c h
+  | park c => exact wf_admit l c h
   | finish s g r => exact wf_finish l s g r h
   | wake s g => exact wf_wake l s g h
   | ready s g => exact wf_markReady l s g h
@@ -612,8 +612,8 @@ theorem step_maxWorker (l : Ledger) (e : Event) :
       have h2 := ih (sweepStep p r acc i)
       exact ⟨by rw [List.foldl_cons, h2.1, h1.1], by rw [List.foldl_cons, h2.2, h1.2]⟩
   cases e with
-  | admit c =>
-    simp only [step, admit]
+  | park c =>
+    simp only [step, admitReq]
     split
     · exact ⟨rfl, rfl⟩
     · split
@@ -684,8 +684,8 @@ theorem run_conserved (w c : Int) (es : List Event) :
 `rejected`. -/
 theorem admit_reject (l : Ledger) (c : Int)
     (h : l.maxWorker ≤ l.parked ∨ l.maxConn ≤ l.perConn c) :
-    admit l c = ({ l with rejected := l.rejected + 1 }, -1) := by
-  unfold admit; rw [if_pos h]
+    admitReq l c = ({ l with rejected := l.rejected + 1 }, -1) := by
+  unfold admitReq; rw [if_pos h]
 
 /-- A terminal event for a handle that is not live changes nothing. -/
 theorem finish_dead (l : Ledger) (s g r : Int) (h : l.isLive s g = false) :

@@ -39,7 +39,7 @@ open Flare.L5.SharedListener
 def requiresPerWorker (linux probe bufring : Bool) (tls : Nat) : Bool :=
   linux && probe && bufring && tls == 0
 
-/-- mirrors flare/http/frontend.mojo#HttpFrontend.run_worker sha=a464347a1707 at=12630564 -/
+/-- mirrors flare/http/frontend.mojo#HttpFrontend.run_worker sha=f1f9731c4da4 at=69c6fae5 -/
 def uringDispatch (linux probe bufring : Bool) (tls extras : Nat) : Bool :=
   linux && probe && bufring && tls == 0 && extras == 0
 

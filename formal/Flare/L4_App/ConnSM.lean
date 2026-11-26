@@ -45,8 +45,10 @@ flare/http/_reactor/keepalive_scan.mojo, as an LTS over socket events.
   `_parked_readable`, `finish_parked`, and the `park_resume` flush in
   `on_writable`) until the park table ends the request; the model covers
   handlers that answer at once (`handlerOk`). The accounting of parked
-  requests is `Flare.Kernels.ParkLedger`. The anchors below are not
-  refreshed past that change.
+  requests is `Flare.Kernels.ParkLedger`. `finalise` was re-checked
+  against that change (the buffered path is the same; a placeholder that
+  reaches it is answered 500); the `on_readable` / `on_writable` anchors
+  were not.
 
 ## Deviations (documented)
 
@@ -153,7 +155,7 @@ def queueError (P : Params Req) (s : St Req) (o : Out Req) : St Req :=
 /-- `_finalise_response` (buffered path): drop the request's bytes from
 `read_buf`, serialise, enter STATE_WRITING. `close_after` only selects the
 `Connection:` header; `should_close` is not touched here.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response sha=aa96b5d82b7a at=e767e34c -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response+ConnHandle._end_request sha=1ac543485af7 at=69c6fae5 -/
 def finalise (P : Params Req) (s : St Req) (r : Req) (n : Nat) (o : Out Req) : St Req :=
   { s with rbuf := s.rbuf.drop n, segs := s.segs ++ [(s.rbuf.take n, r)],
            wbuf := P.ser o, wpos := 0, phase := .writing, log := s.log ++ [o] }
