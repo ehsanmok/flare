@@ -72,7 +72,7 @@ runs at every release tag.
 
 ## Fuzz / property-test budget
 
-63 harnesses today (59 fuzz + 4 property), covering:
+66 harnesses today (62 fuzz + 4 property), covering:
 
 - HTTP parsing (request, response, headers, URL, cookies, auth)
 - WebSocket frames (mask, opcode, close codes)
@@ -95,7 +95,7 @@ runs at every release tag.
 - Property tests on the timer wheel, headers, auth, WebSocket
   round-trip
 
-63 harnesses, 9M+ runs combined, zero crashes to date.
+66 harnesses, 9M+ runs combined, zero crashes to date.
 
 **All 63 run nightly.** Until v0.11 the scheduled job ran ten of
 them by name, so the entire QUIC, HTTP/3 and QPACK family and both

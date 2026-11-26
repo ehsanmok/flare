@@ -29,8 +29,7 @@ Everything runs through pixi. Every task is defined in `pixi.toml`, and the envi
 pixi install                                    # default env: tests, examples, format-check
 pixi install -e dev                             # adds mojodoc + pre-commit
 pixi run tests                                  # full suite (per-area aggregate binaries) + every example
-pixi run mojo -I . tests/http/test_router.mojo  # run one test file
-pixi run test-<name>                            # per-file task, e.g. test-quic-varint
+pixi run mojo build -I . tests/http/test_router.mojo -o build/test_router && pixi run ./build/test_router  # one test file: build, then run
 pixi run tests-gen                              # REQUIRED after adding/removing a test file (regenerates tests/_agg/)
 pixi run format-check                           # CI check; `pixi run -e dev format` to fix
 pixi run bash benchmark/scripts/_make_self_signed.sh   # cert/key needed by the TLS tests
@@ -49,7 +48,7 @@ Build modes (`docs/build.md`): production and benchmarks use `mojo build -D ASSE
 ## Tests
 
 - Each test file defines `test_*` functions and a `main()` that calls `TestSuite.discover_tests[__functions_in_module()]().run()`.
-- `pixi run tests` does not run files one at a time. `tests/tools/gen_test_aggregates.py` combines each test area into one generated binary in `tests/_agg/`, because compiling the source graph is the slow part. Never hand-edit `tests/_agg/`. A new test file that isn't regenerated into an aggregate silently stops running, and CI fails on drift. Tests that mutate process-global state are excluded from aggregation and run as separate processes; the exclude lists in the generator and the runner script must match.
+- `pixi run tests` does not run files one at a time. `tests/tools/gen_test_aggregates.py` combines each test area into one generated binary in `tests/_agg/`, because compiling the source graph is the slow part. Never hand-edit `tests/_agg/`. A new test file that isn't regenerated into an aggregate silently stops running, and CI fails on drift. Tests that mutate process-global state are excluded from aggregation and built and run as separate binaries: every entry of `STANDALONE` in the runner script must also be in `EXCLUDE` in the generator, and an `EXCLUDE` entry outside `STANDALONE` is not run by `pixi run tests` at all (see `docs/build.md`).
 - Integration tests that need a real port use `flare.testing.fork_server`. Handler unit tests use the in-process `TestClient[H]` or `H2cTestClient[H]`.
 
 ## Architecture

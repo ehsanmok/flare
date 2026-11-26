@@ -43,8 +43,8 @@ asserts off is the difference between flare's HEAD multi-
 worker numbers landing at parity with actix_web and
 landing 4-15% behind on the same hardware.
 
-For local development, the default `mojo build my_app.mojo`
-or `mojo run my_app.mojo` keeps `ASSERT=safe` on. The
+For local development, the default
+`mojo build -I . my_app.mojo -o my_app` keeps `ASSERT=safe` on. The
 overhead is small but real (~3-4% throughput on the
 plaintext keep-alive workload); the trade is worth it
 because the asserts catch the kind of FFI mistakes that
@@ -65,14 +65,21 @@ area under `tests/` are compiled into a single binary:
 ```bash
 pixi run tests        # aggregate build + run (the CI gate)
 pixi run tests-gen    # regenerate tests/_agg after adding a test file
-pixi run mojo -I . tests/http/test_router.mojo   # one file on its own
+# one file on its own: build it, then run the binary
+pixi run mojo build -I . tests/http/test_router.mojo -o build/test_router
+pixi run ./build/test_router   # under pixi: the FFI libraries come from its env
 ```
+
+Nothing in the runner JIT-runs a source file: the aggregates,
+the standalone tests and the examples are all built with
+`mojo build` and then run as binaries. The `fuzz-*` / `prop-*`
+tasks do the same through [`fuzz/run.sh`](../fuzz/run.sh).
 
 There used to be a `tests-per-file` task holding a
 hand-maintained chain of ~300 invocations. It was removed in
 0.11: the aggregates replaced it, and unlike them it had no
 drift gate, so it had rotted to the point of naming a test file
-that did not exist. Run a single file directly, as above.
+that did not exist. Build and run a single file, as above.
 
 `tests/_agg/agg_<area>.mojo` is **generated** by
 [`tests/tools/gen_test_aggregates.py`](../tests/tools/gen_test_aggregates.py)
@@ -99,16 +106,20 @@ finds the *aggregate's* own functions -- of which there are
 none -- and prints `Running 0 tests ... 0 failed`, a green
 run that executed nothing.
 
-Nine tests are excluded from the aggregates and keep their
+Twelve tests are excluded from the aggregates and keep their
 own process: they mutate process-global state (environment
 variables, named semaphores, `io_uring` registrations) or are
 runtime-bound rather than compile-bound, so sharing a process
 with their neighbours is either unsound or buys nothing. They
-are listed in `EXCLUDE` in the generator and `STANDALONE` in
-[`tests/tools/run_test_aggregates.sh`](../tests/tools/run_test_aggregates.sh);
-the two lists must agree. Examples under `examples/` are
+are listed in `STANDALONE` in
+[`tests/tools/run_test_aggregates.sh`](../tests/tools/run_test_aggregates.sh),
+which builds each into its own binary and runs it. `EXCLUDE`
+in the generator is a superset of `STANDALONE`: every
+standalone test must be in it. The one extra entry,
+`test_h3_0rtt_e2e.mojo`, is flaky, so it is excluded and not
+run by `pixi run tests` at all; build and run it on its own. Examples under `examples/` are
 programs rather than test functions, so they also stay one
-invocation each -- `pixi run tests` still runs all of them.
+binary each -- `pixi run tests` still runs all of them.
 
 The aggregate builds are independent compiler invocations and
 run concurrently, capped at four (`AGG_JOBS` overrides). The

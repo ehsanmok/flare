@@ -1194,7 +1194,7 @@ assert-mode hierarchy + the sanitizer harness.)
 
 For production deployments, **use the same shape**: build
 with `mojo build -D ASSERT=none` and run the resulting binary.
-The `mojo run my_app.mojo` JIT path keeps the safety asserts
+A default `mojo build` (no `-D ASSERT=none`) keeps the safety asserts
 on, which is fine for development (catches use-after-free,
 EBADF, EFAULT in the FFI layer before they become silent
 kernel-mode UB) but adds a measurable per-event tax on the

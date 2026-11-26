@@ -2,8 +2,9 @@
 # Build and run the per-area aggregate test binaries, then the handful of
 # tests that must stay in their own process.
 #
-# The `tests` task runs one `mojo -I .` per test file. Measured on CI that
-# is ~9s per invocation across 274 of them, and the cost is dominated by
+# Everything here is built AOT with `mojo build` and run as a binary; nothing
+# JIT-runs a source file. The old per-file chain compiled every test file on
+# its own. Measured on CI that was ~9s per invocation across 274 of them, and the cost is dominated by
 # re-elaborating an ~90k-line source graph rather than by the test bodies:
 # one file measured 1.70s to compile and 0.31s to run. Aggregating an
 # area into a single binary pays the elaboration once per area.
@@ -37,8 +38,8 @@ MOJO_DEFINES="${MOJO_DEFINES:-}"
 
 # Tests that mutate process-global state (env vars, named semaphores,
 # io_uring registrations) or are runtime-bound rather than compile-bound.
-# Kept as their own processes; must match EXCLUDE in the generator, which
-# documents why each one is here.
+# Each is built into its own binary and run as its own process. Every entry
+# must also be in EXCLUDE in the generator, which documents why it is here.
 STANDALONE=(
   tests/runtime/test_block_in_pool.mojo
   tests/runtime/test_closure_send_contract.mojo
@@ -54,8 +55,9 @@ STANDALONE=(
   tests/runtime/stress_scheduler.mojo
 )
 
-# Excluded from the aggregates *and* not run here: flaky, and not in the
-# `tests` chain today either. See EXCLUDE in tests/tools/gen_test_aggregates.py.
+# EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not
+# run here; today that is only tests/h3/test_h3_0rtt_e2e.mojo, which is flaky.
+# See EXCLUDE in tests/tools/gen_test_aggregates.py.
 
 # Prerequisites the per-file chain interleaved into its `&&` sequence.
 # Hoisted here so they run once rather than being rediscovered mid-run.
@@ -137,11 +139,26 @@ for a in "${AGGS[@]}"; do
   if ! "$bin"; then failed+=("$a"); fi
 done
 
-echo "── running ${#STANDALONE[@]} standalone tests ──"
+# A program that keeps its own process (STANDALONE test or example) is built
+# to $BUILD_DIR/<prefix><path with / as _>, so the binary keeps the file stem.
+prog_bin() { local out="$BUILD_DIR/$1${2//\//_}"; echo "${out%.mojo}"; }
+build_prog() {
+  local src="$2" out; out="$(prog_bin "$1" "$2")"
+  rm -f "$out"  # same reason as build_one: never run a stale binary
+  # shellcheck disable=SC2086
+  if ! mojo build $MOJO_DEFINES -I . "$src" -o "$out" 2>"$out.log"; then
+    echo "BUILD FAILED: $src"; sed -n '1,20p' "$out.log"; return 1
+  fi
+}
+export -f prog_bin build_prog
+
+echo "── building and running ${#STANDALONE[@]} standalone tests ──"
+printf '%s\n' "${STANDALONE[@]}" | xargs -P "$JOBS" -I FF bash -c 'build_prog sa_ FF'
 for t in "${STANDALONE[@]}"; do
   [ -f "$t" ] || { echo "MISSING: $t"; failed+=("$t"); continue; }
-  # shellcheck disable=SC2086
-  if ! mojo $MOJO_DEFINES -I . "$t"; then failed+=("$t"); fi
+  bin="$(prog_bin sa_ "$t")"
+  if [ ! -x "$bin" ]; then failed+=("$t (build)"); continue; fi
+  if ! "$bin"; then failed+=("$t"); fi
 done
 
 # Examples are programs, not test functions, so they cannot be aggregated
@@ -165,23 +182,13 @@ if [ "${#EXAMPLES[@]}" -lt 50 ]; then
 fi
 echo "   ${#EXAMPLES[@]} examples"
 # Examples cannot share a process -- each is its own `main` -- but they can
-# share the *build* phase. Measured on ubuntu-latest, 68 `mojo -I .`
+# share the *build* phase. Measured on ubuntu-latest, 68 per-file JIT
 # invocations cost 12.5min of a 20.5min job, and that is compilation, not
 # run time. Building them concurrently and then running the binaries keeps
 # one process per example while cutting the wall clock by ~$JOBS.
-build_example() {
-  local src="$1" out="$BUILD_DIR/ex_${1//\//_}"
-  out="${out%.mojo}"
-  rm -f "$out"  # same reason as build_one: never run a stale example
-  # shellcheck disable=SC2086
-  if ! mojo build $MOJO_DEFINES -I . "$src" -o "$out" 2>"$out.log"; then
-    echo "BUILD FAILED: $src"; sed -n '1,20p' "$out.log"; return 1
-  fi
-}
-export -f build_example
-printf '%s\n' "${EXAMPLES[@]}" | xargs -P "$JOBS" -I FF bash -c 'build_example FF'
+printf '%s\n' "${EXAMPLES[@]}" | xargs -P "$JOBS" -I FF bash -c 'build_prog ex_ FF'
 for e in "${EXAMPLES[@]}"; do
-  bin="$BUILD_DIR/ex_${e//\//_}"; bin="${bin%.mojo}"
+  bin="$(prog_bin ex_ "$e")"
   if [ ! -x "$bin" ]; then failed+=("$e (build)"); continue; fi
   if ! "$bin" >/dev/null; then failed+=("$e"); fi
 done
