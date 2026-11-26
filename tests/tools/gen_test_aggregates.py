@@ -88,6 +88,9 @@ EXCLUDE = {
     # Stress/soak: runtime-bound, not compile-bound, so aggregating it buys
     # nothing and it would dominate the aggregate's wall clock.
     "tests/runtime/stress_scheduler.mojo",
+    # Raises RLIMIT_NOFILE (process-global) and parks 10k requests (~20k
+    # fds): a soak, runtime-bound, so it keeps its own process.
+    "tests/http/test_deferred_response_scale_acceptance.mojo",
     # Flaky and not in the `tests` chain today: fails roughly 2 runs in 5
     # from `fetch_0rtt(max_polls=200)` timing out over loopback h3, and
     # costs ~20s when it does. Aggregating it would newly introduce a

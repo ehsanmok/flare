@@ -53,6 +53,7 @@ STANDALONE=(
   tests/http/test_uring_bufring_buffers.mojo
   tests/http/test_uring_bufring_partial.mojo
   tests/runtime/stress_scheduler.mojo
+  tests/http/test_deferred_response_scale_acceptance.mojo
 )
 
 # EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not
