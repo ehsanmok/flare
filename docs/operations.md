@@ -18,6 +18,12 @@ users.
 | Multi worker, shared listener (`EPOLLEXCLUSIVE`) | When you want a single accept queue and willing to tolerate a small p99.99 bump under skewed keep-alive. | `HttpServer.serve_shared_listener(...)` |
 | Multi listener | Same handler exposed on multiple addresses (IPv4 + IPv6, public + UDS, etc). | `HttpServer.bind([SocketAddr.localhost(80), ...])` |
 
+`serve(..., num_workers=N)` shuts the `bind()` listener down before the
+workers bind their own, so the port stays free even if a forked parent still
+holds a copy of the server. Data every worker should share (rows, rendered
+fragments) goes in a `SharedCache` field on the handler; see
+[`concurrency.md`](concurrency.md).
+
 Sizing rule of thumb: start with `num_workers =
 runtime.scheduler.physical_core_count()` and *do not* oversubscribe.
 flare is thread-per-core; SMT siblings hurt tail latency more than

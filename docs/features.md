@@ -960,6 +960,11 @@ of what you might reasonably assume from the surrounding feature.
   names. That forwarded packet waits for the owner's next loop turn, at
   most 100 ms.
 - `bind(List[SocketAddr])` is single-worker only for its address cross product.
+- Multi-worker `serve`, `serve_streaming` and `serve_static` shut down the
+  `bind()` listener before closing it, so the workers can bind their own
+  `SO_REUSEPORT` sockets even while a forked parent still holds a copy of
+  the server. The bound socket therefore stops listening for every process
+  holding a copy; it costs one syscall per listener at startup.
 - The io_uring buffer-ring handler path (`FLARE_BUFRING_HANDLER=1`) is
   HTTP/1.1 cleartext only and cannot stream. It arms no timers and no
   connection cap, so it serves only a config with every timeout at 0, no
@@ -982,6 +987,11 @@ of what you might reasonably assume from the surrounding feature.
 
 **Elsewhere**
 
+- `SharedCache` holds bytes only. The largest value one `put` accepts is
+  `max_value_bytes()` (`max_bytes` split over up to 16 shards); a larger
+  one is rejected and removes the key's previous value. Eviction is
+  oldest-first per shard, and a `get` copies the value out under the
+  shard lock.
 - `flare.openapi` emits a spec from a router but derives no body
   schemas from extractors. Treat it as experimental.
 - WebSocket frames are capped at `max_frame_size`, 16 MiB by default,
