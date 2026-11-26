@@ -30,9 +30,9 @@ What is checked:
 - conservation of ``ParkStats`` at rest, N workers summed;
 - a seeded random mix of completions and peer FINs (property style).
 
-Open owner points (sketch section 9) are deliberately not locked: the
-deadline status is accepted as 503 or 504, and the shared-fd tests
-assert outcomes, never which waiter was polled first.
+Owner decisions (sketch section 10): the parked deadline answers 504
+(locked here); the shared-fd FIFO-head contract is accepted, but the
+shared-fd tests assert outcomes, never which waiter was polled first.
 """
 
 from std.atomic import Atomic
@@ -956,11 +956,8 @@ def test_deferred_h1_deadline_releases_once() raises:
     _stop(srv, th)
     _fd_close(p[1])
     var st = srv.park_stats()
-    # Sketch proposes 504; section 9 leaves 503 open. Either fails closed.
-    assert_true(
-        r.status == 504 or r.status == 503,
-        "deadline answered " + String(r.status),
-    )
+    # Owner decision 10.1: the parked deadline answers 504 Gateway Timeout.
+    assert_equal(r.status, 504, "deadline answered " + String(r.status))
     assert_equal(r.header("connection").lower(), "close")
     assert_true(closed, "connection kept open after the deadline response")
     assert_equal(_id_releases(ctr, 0), 1)

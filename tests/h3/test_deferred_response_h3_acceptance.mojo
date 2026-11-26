@@ -16,7 +16,7 @@ Checked:
   answered, while a sibling stream still completes;
 - closing the QUIC connection releases every parked stream once;
 - ``handler_timeout_ms`` releases a parked stream once with ``TIMEOUT``
-  (status 503 or 504: sketch section 9 leaves it open);
+  and answers 504 on that stream (owner decision 10.1);
 - the per-worker limit answers 503 with ``Retry-After`` on that stream
   and never polls the refused ``Pending``;
 - ``ParkStats`` conservation at rest.
@@ -565,7 +565,7 @@ def test_deferred_h3_deadline_releases_once() raises:
     var st = srv.park_stats()
     assert_true(answered, "no response after the parked deadline")
     var status = got[Int(s)].status
-    assert_true(status == 504 or status == 503, "deadline: " + String(status))
+    assert_equal(status, 504, "deadline: " + String(status))
     assert_equal(_id_releases(ctr, 0), 1)
     assert_equal(_id_reason(ctr, 0), CancelReason.TIMEOUT)
     assert_equal(st.released_timeout, 1)
