@@ -170,6 +170,7 @@ literal `flare/0.1.0` for nine releases.
 |---|---|---|
 | `Handler` | `serve(req: Request) raises -> Response` | `flare.http.handler` |
 | `CancelHandler` | `serve(req: Request, cancel: Cancel) raises -> Response`; `cancel.cancelled()` flips on peer FIN, deadline elapse, or graceful drain | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
+| Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
 | `ViewHandler` | Receives `RequestView[origin]` for zero-copy reads (no `String` materialisation) | `flare.http.handler` |
 | `WithCancel[Inner]` | Adapt a `CancelHandler` to fit the `Handler` shape | `flare.http.handler` |
 | `WithViewCancel[Inner]` | Same, for `ViewHandler` + `Cancel` | `flare.http.handler` |

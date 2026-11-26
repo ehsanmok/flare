@@ -549,6 +549,17 @@ struct StreamConn(Movable):
         just ride ``SSL_write`` instead of ``send``.
         """
         var head = List[UInt8]()
+        if resp.is_deferred():
+            # The streaming loop cannot park a deferred response: 500 and
+            # close. The caller still owns the placeholder; dropping it
+            # releases its ``Pending`` with ``REJECTED``.
+            frame_h1_stream_head_into(
+                head,
+                Response(status=500, reason="Internal Server Error"),
+                False,
+            )
+            self.send(Span[UInt8, _](head))
+            return
         frame_h1_stream_head_into(head, resp, keep_alive)
         self.send(Span[UInt8, _](head))
         if len(resp.body) > 0:

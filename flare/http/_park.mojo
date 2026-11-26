@@ -128,7 +128,11 @@ struct ParkTable(Movable):
     var published: List[Int]
 
     def __init__(
-        out self, max_per_worker: Int, max_per_conn: Int, timeout_ms: Int, ctl: Int
+        out self,
+        max_per_worker: Int,
+        max_per_conn: Int,
+        timeout_ms: Int,
+        ctl: Int,
     ) raises:
         var ledger = ParkLedger(max_per_worker, max_per_conn)
         ledger.owner = Int(current_thread_id())
@@ -221,8 +225,7 @@ struct ParkTable(Movable):
             if not self.warned:
                 self.warned = True
                 print(
-                    "flare: deferred response refused: handler_timeout_ms"
-                    " is 0",
+                    "flare: deferred response refused: handler_timeout_ms is 0",
                     file=stderr,
                 )
             return -500

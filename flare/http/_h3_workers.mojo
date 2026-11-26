@@ -181,7 +181,9 @@ def _h3_deliver(mut listener: QuicListener, var done: ParkDone):
         pass
 
 
-def _h3_park_phase(mut listener: QuicListener, parks: Int, mut reactor: Reactor):
+def _h3_park_phase(
+    mut listener: QuicListener, parks: Int, mut reactor: Reactor
+):
     """Release parked requests whose stream or connection is gone, then
     run every queued park entry once (first polls, polls after readiness
     or a wake, deadline releases)."""
@@ -212,7 +214,9 @@ def _h3_park_phase(mut listener: QuicListener, parks: Int, mut reactor: Reactor)
             _h3_deliver(listener, done.take())
 
 
-def _h3_park_drain(mut listener: QuicListener, parks: Int, mut reactor: Reactor):
+def _h3_park_drain(
+    mut listener: QuicListener, parks: Int, mut reactor: Reactor
+):
     """Release everything still parked with ``SHUTDOWN``; each stream
     gets a 503, best effort."""
     var left = park_table(parks)[].drain_deadline(reactor)

@@ -40,6 +40,13 @@ flare/http/_reactor/keepalive_scan.mojo, as an LTS over socket events.
   the interim `100 Continue` (an unsent tail kept in `continue_pending` is
   put ahead of the response by `_transition_to_writing`; `wire` holds the
   final responses only).
+* Also out of scope: deferred responses. A handler that returns
+  `defer(...)` moves the connection to `STATE_PARKED` (`_park`,
+  `_parked_readable`, `finish_parked`, and the `park_resume` flush in
+  `on_writable`) until the park table ends the request; the model covers
+  handlers that answer at once (`handlerOk`). The accounting of parked
+  requests is `Flare.Kernels.ParkLedger`. The anchors below are not
+  refreshed past that change.
 
 ## Deviations (documented)
 

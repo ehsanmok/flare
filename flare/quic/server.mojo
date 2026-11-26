@@ -2652,11 +2652,9 @@ struct QuicListener(Movable):
         var sender: SocketAddr
         var got: Int
         try:
-            var pair = (
-                self._socket.recv_from(Span[UInt8, _](buf))
-                if wait
-                else self._socket.try_recv_from(Span[UInt8, _](buf))
-            )
+            var pair = self._socket.recv_from(
+                Span[UInt8, _](buf)
+            ) if wait else self._socket.try_recv_from(Span[UInt8, _](buf))
             got = pair[0]
             sender = pair[1]
         except e:

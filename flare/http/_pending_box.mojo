@@ -25,8 +25,9 @@ def pending_drop(addr: Int, reason: Int):
     ``addr``: this is the one release."""
     if addr == 0:
         return
-    Pointer[_PendingHead, MutUntrackedOrigin](unsafe_from_address=addr)[
-    ].release_fn(addr, reason)
+    Pointer[_PendingHead, MutUntrackedOrigin](
+        unsafe_from_address=addr
+    )[].release_fn(addr, reason)
 
 
 struct PendingBox(Movable):

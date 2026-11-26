@@ -1,0 +1,51 @@
+# Verified kernel: accounting of parked (deferred) requests on one worker.
+# Shipped with G1 (deferred responses for Handler, flare v0.14).
+id = "deferred-park-ledger"
+issue = ""
+summary = "Every parked request holds one slot, ends exactly once, and is counted: admitted = completed + released + parked, within the per-worker and per-connection limits."
+
+# Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
+kernel = [
+    "flare/http/_park_ledger.mojo#ParkLedger.__init__+ParkLedger.is_live+ParkLedger.admit+ParkLedger.finish+ParkLedger._end",
+    "flare/http/_park_ledger.mojo#ParkLedger.mark_ready+ParkLedger.wake+ParkLedger.take_ready+ParkLedger.begin_poll+ParkLedger.close_conn+ParkLedger.drain_deadline",
+]
+call_sites = [
+    "flare/http/_park.mojo#ParkTable.admit+ParkTable.step+ParkTable.close_conn+ParkTable.drain_deadline+ParkTable.cancel+ParkTable.on_fd_event",
+    "flare/http/deferred.mojo#Waker.wake",
+]
+
+model = "Flare/Kernels/ParkLedger.lean"
+# No [spec]-tagged definition yet: the claims are the theorem statements below.
+# The owner reviews them (api.md section 7 asks for approval of the kernel spec)
+# and, once approved, runs formal-spec-lock; agents never do.
+specs = []
+theorems = [
+    "run_wf",
+    "run_conserved",
+    "run_parked_le",
+    "run_conn_le",
+    "admit_reject",
+    "finish_once",
+    "wake_after_finish",
+    "finish_dead",
+    "wake_dead",
+]
+difftest = ["park_ledger.trace"]
+tests = [
+    "tests/http/test_park_ledger.mojo",
+    "tests/http/test_deferred_response.mojo",
+    "tests/http/test_deferred_response_acceptance.mojo",
+    "tests/http/test_deferred_response_scale_acceptance.mojo",
+    "tests/h3/test_deferred_response_h3_acceptance.mojo",
+]
+
+# draft | spec-approved | proved. Draft until the owner has approved the claims.
+status = "draft"
+
+# What the proof does not cover, so nobody reads more into it.
+out_of_scope = [
+    "That an ended (slot, generation) stays ended across later events (generations only grow), and that close_conn / drain_deadline leave no live slot of the connection / at all: unit-tested and difftested, not proved.",
+    "That ParkTable releases the Pending exactly when the ledger ends its slot (one call site per terminal; exercised by the acceptance tests' per-request release counters).",
+    "Readiness: which waiter an fd event polls, deadline timers, and the wire response of each terminal (flare/http/_park.mojo and the loops).",
+    "The h1 STATE_PARKED transitions of ConnHandle (L4_App/ConnSM.lean models the non-deferring connection).",
+]

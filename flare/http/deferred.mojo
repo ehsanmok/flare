@@ -223,8 +223,9 @@ def _release_thunk[P: Pending](box: Int, reason: Int):
 
 def pending_poll(box: Int, mut park: Park) raises -> Poll:
     """Poll the ``Pending`` behind a box address."""
-    return Pointer[_BoxHead, MutUntrackedOrigin](unsafe_from_address=box)[
-    ].poll_fn(box, park)
+    return Pointer[_BoxHead, MutUntrackedOrigin](
+        unsafe_from_address=box
+    )[].poll_fn(box, park)
 
 
 def defer[P: Pending](var pending: P) -> Response:
@@ -319,7 +320,9 @@ def park_ctl_set(addr: Int, i: Int, value: Int):
 def park_ctl_get(addr: Int, i: Int) -> Int:
     if addr == 0:
         return 0
-    return Int(Atomic[Int64].load[ordering=Ordering.ACQUIRE](_ctl_cell(addr, i)))
+    return Int(
+        Atomic[Int64].load[ordering=Ordering.ACQUIRE](_ctl_cell(addr, i))
+    )
 
 
 def park_stats_read(addr: Int) -> ParkStats:

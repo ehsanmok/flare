@@ -200,6 +200,10 @@ struct H2cTestClient[H: Handler](Deinitable, Movable):
                 var rid = done[di]
                 var req = server.take_request(rid)
                 var resp = self.handler.serve(req).lower()
+                if resp.is_deferred():
+                    # No loop here to park on: the wire answer is the
+                    # same 500 a non-parking server loop gives.
+                    resp = Response(status=500, reason="Internal Server Error")
                 server.emit_response(rid, resp^)
             client.feed(Span[UInt8, _](server.drain()))
             if client.response_ready(sid):

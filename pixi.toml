@@ -644,6 +644,8 @@ test-uring-serve-handler-load = "mojo -I . tests/http/test_uring_serve_handler_l
 test-uring-bufring-dispatch = "mojo -I . tests/runtime/test_uring_bufring_dispatch.mojo"  # v0.7.1 — regression: bufring dispatch must stage kernel-pool bytes into read_buf BEFORE the handler runs (destructor reorder + Span origin tightening)
 test-idle-timer-reap = "mojo -I . tests/http/test_idle_timer_reap.mojo"  # deferred idle-timer reaping - a connection whose timer fired is reaped only if nothing re-armed, cleared or replaced it while the poll's events were handled (fd reuse, cleared timer, closed conn)
 test-bufring-ledger = "mojo -I . tests/http/test_bufring_ledger.mojo"  # buffer-ring receive kernel: every completion that took a provided buffer returns it exactly once (Lean: formal/Flare/Kernels/BufLedger.lean)
+test-park-ledger = "mojo -I . tests/http/test_park_ledger.mojo"  # deferred-response accounting kernel: limits, exactly-once terminals, stale/coalesced wakes, conservation over random traces (Lean: formal/Flare/Kernels/ParkLedger.lean)
+test-deferred-response = "mojo -I . tests/http/test_deferred_response.mojo"  # deferred responses: pipelined flush-then-park, parked read cap, Poll.writable, nested deferral 500, placeholder drop paths
 test-uring-bufring-buffers = "mojo -I . tests/http/test_uring_bufring_buffers.mojo"  # regression: buffer-ring loop returns the provided buffer of every recv CQE, including completions for connections already gone (two-write h2-opening churn, 20 x 64 conns over a 256-buffer pool); no-op skip on non-io_uring hosts
 test-uring-bufring-partial = "mojo -I . tests/http/test_uring_bufring_partial.mojo"  # regression: a request split across receive completions (split body, >8 KiB body, pipelined + split) is answered by the buffer-ring loop without stalling other connections, in sync-send and FLARE_SUBMIT_SEND=1 modes; no-op skip on non-io_uring hosts
 test-static-multicore   = "mojo -I . tests/http/test_static_multicore.mojo"       # End-to-end HttpServer.serve_static(resp, n) through StaticScheduler + run_reactor_loop_static_shared; forks a child server with 4 workers, drives 8x50 sequential keep-alive churn + 8x30 concurrent fan-out; validates the multi-worker static fast path. 2 tests, cross-platform (no io_uring dependency).
@@ -739,6 +741,7 @@ example-cancel          = "mojo -I . examples/intermediate/cancel.mojo"         
 example-drain           = "mojo -I . examples/intermediate/drain.mojo"            # v0.5.0 Step 1 — HttpServer.drain + ShutdownReport
 example-sse             = "mojo -I . examples/intermediate/sse.mojo"              # v0.5.0 Step 2 — Streaming body via ChunkSource (SSE shape)
 example-response-from-body = "mojo -I . examples/intermediate/response_from_body.mojo"  # opt-in Response[B: Body] bridge (buffered + streamed over a forked server)
+example-deferred-response = "mojo -I . examples/intermediate/deferred_response.mojo"  # defer(p): park a request on a slow backend socket, keep serving, answer later
 example-cert-reload     = "mojo -I . examples/advanced/cert_reload.mojo"      # v0.5.0 Step 3 — TLS cert reload trigger pattern
 example-mtls            = "mojo -I . examples/advanced/mtls.mojo"             # v0.5.0 Step 3 — mTLS config + validation
 example-request-cookies = "mojo -I . examples/intermediate/request_cookies.mojo"  # v0.6 Track A — Request/Response cookie ergonomics
@@ -779,6 +782,7 @@ examples = { depends-on = [
     "example-comptime-router",
     "example-cookies",
     "example-cors",
+    "example-deferred-response",
     "example-dns",
     "example-drain",
     "example-encoding",

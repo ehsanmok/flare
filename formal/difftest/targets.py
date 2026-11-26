@@ -108,6 +108,17 @@ TARGETS = {
         gen="bytes",
         max_len=48,
     ),
+    "park_ledger.trace": dict(
+        driver="dt_park_ledger",
+        symbols=[
+            "flare/http/_park_ledger.mojo#ParkLedger.__init__+ParkLedger.is_live+ParkLedger.admit+ParkLedger.finish+ParkLedger._end",
+            "flare/http/_park_ledger.mojo#ParkLedger.mark_ready+ParkLedger.wake+ParkLedger.take_ready+ParkLedger.begin_poll+ParkLedger.close_conn+ParkLedger.drain_deadline",
+        ],
+        models=["Flare/Kernels/ParkLedger.lean"],
+        fuzz=[],
+        gen="bytes",
+        max_len=64,
+    ),
     "cstr.cross": dict(
         driver="dt_cstr",
         symbols=["flare/net/cstr.mojo#c_str_verdict+c_str_addr+CSTR_PASS+CSTR_NULL+CSTR_REJECT"],

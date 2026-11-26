@@ -368,9 +368,7 @@ struct ServerConfig(Copyable):
         comptime assert (
             cfg.max_parked_per_conn >= 1
         ), "ServerConfig.max_parked_per_conn must be >= 1"
-        comptime assert (
-            cfg.max_parked_per_worker >= cfg.max_parked_per_conn
-        ), (
+        comptime assert cfg.max_parked_per_worker >= cfg.max_parked_per_conn, (
             "ServerConfig.max_parked_per_worker must be >="
             " ServerConfig.max_parked_per_conn"
         )

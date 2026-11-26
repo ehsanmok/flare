@@ -4,6 +4,7 @@ import Flare.L1_Encoding.QuicVarint
 import Flare.L1_Encoding.Utf8
 import Flare.L1_Encoding.Huffman
 import Flare.Kernels.BufLedger
+import Flare.Kernels.ParkLedger
 import Flare.Kernels.CStr
 import Flare.L3_Protocol.H1.Chunked
 import Oracle.H2
@@ -120,6 +121,90 @@ def ledgerTrace (check : Bool) : Bytes → String
 
 end Ledger
 
+section Park
+open Flare.Kernels.ParkLedger
+
+structure ParkSt where
+  l : Ledger
+  handles : List (Int × Int)
+  out : String
+  ok : Bool
+
+/-- The decidable part of `WF`: conservation, the gauge equals the live
+slots, and the per-worker limit (always at least 1 in these traces). -/
+def parkOk (l : Ledger) : Bool :=
+  decide (l.admitted =
+      l.completed + l.relPeer + l.relTimeout + l.relShutdown + l.relError + l.parked)
+    && decide (l.parked = cnt liveP l.slots) && decide (l.parked ≤ l.maxWorker)
+
+/-- The `k`-th handle issued so far (wrapping), or `(-1, 0)` before any. -/
+def parkHandle (hs : List (Int × Int)) (k : Nat) : Int × Int :=
+  if hs.isEmpty then (-1, 0) else hs.getD (k % hs.length) (-1, 0)
+
+/-- One trace byte: `op = b % 8`, `arg = b / 8`.
+0, 1: admit on connection `arg % 3` (`A<slot>` or `R`). 2: finish handle
+`arg` with reason `arg / 4 % 5` (`F1`/`F0`). 3: wake handle `arg`
+(`W1`/`W0`). 4: take the ready queue and begin each poll (`P<due>`).
+5: close connection `arg % 3` (`C<released>`). 6: drain when `arg % 8 = 0`
+(`D<released>`), else mark handle `arg` ready (`M1`/`M0`). 7: wake the raw
+handle `(arg % 5 - 1, arg / 5 % 3)` (`w1`/`w0`). -/
+def parkStep (st : ParkSt) (b : UInt8) : ParkSt :=
+  let op := b.toNat % 8
+  let arg := b.toNat / 8
+  let h := parkHandle st.handles arg
+  match op with
+  | 0 | 1 =>
+    let r := admit st.l ((arg % 3 : Nat) : Int)
+    if r.2 < 0 then { st with l := r.1, out := st.out ++ "R", ok := st.ok && parkOk r.1 }
+    else { l := r.1, handles := st.handles ++ [(r.2, (nth r.1.slots r.2.toNat).gen)],
+           out := st.out ++ s!"A{r.2}", ok := st.ok && parkOk r.1 }
+  | 2 =>
+    let r := finish st.l h.1 h.2 ((arg / 4 % 5 : Nat) : Int)
+    { st with l := r.1, out := st.out ++ (if r.2 then "F1" else "F0"),
+              ok := st.ok && parkOk r.1 }
+  | 3 =>
+    let r := wake st.l h.1 h.2
+    { st with l := r.1, out := st.out ++ (if r.2 then "W1" else "W0"),
+              ok := st.ok && parkOk r.1 }
+  | 4 =>
+    let t := takeReady st.l
+    let r := t.2.foldl (fun (acc : Ledger × Nat) e =>
+      let p := beginPoll acc.1 (e.1 : Int) e.2
+      (p.1, if p.2 then acc.2 + 1 else acc.2)) (t.1, 0)
+    { st with l := r.1, out := st.out ++ s!"P{r.2}", ok := st.ok && parkOk r.1 }
+  | 5 =>
+    let r := closeConn st.l ((arg % 3 : Nat) : Int)
+    { st with l := r.1, out := st.out ++ s!"C{r.2.length}", ok := st.ok && parkOk r.1 }
+  | 6 =>
+    if arg % 8 = 0 then
+      let r := drainDeadline st.l
+      { st with l := r.1, out := st.out ++ s!"D{r.2.length}", ok := st.ok && parkOk r.1 }
+    else
+      let r := markReady st.l h.1 h.2
+      { st with l := r.1, out := st.out ++ (if r.2 then "M1" else "M0"),
+                ok := st.ok && parkOk r.1 }
+  | _ =>
+    let r := wake st.l (((arg % 5 : Nat) : Int) - 1) ((arg / 5 % 3 : Nat) : Int)
+    { st with l := r.1, out := st.out ++ (if r.2 then "w1" else "w0"),
+              ok := st.ok && parkOk r.1 }
+
+/-- byte 0 picks the limits: per worker `byte0 % 4 + 1`, per connection
+`byte0 / 4 % 3 + 1`; each later byte is one event (`parkStep`). Output: one
+token per event, then `;parked,admitted,completed,released_peer,
+released_timeout,released_shutdown,released_error,rejected,stale_wakes`.
+With `check`, any step that breaks `parkOk` turns the answer into
+`VIOLATION`. -/
+def parkTrace (check : Bool) : Bytes → String
+  | [] => "ERR"
+  | n :: evs =>
+    let w : Int := ((n.toNat % 4 + 1 : Nat) : Int)
+    let c : Int := ((n.toNat / 4 % 3 + 1 : Nat) : Int)
+    let st := evs.foldl parkStep ⟨init w c, [], "", true⟩
+    if check && !st.ok then "VIOLATION"
+    else s!"OK:{st.out};{st.l.parked},{st.l.admitted},{st.l.completed},{st.l.relPeer},{st.l.relTimeout},{st.l.relShutdown},{st.l.relError},{st.l.rejected},{st.l.staleWakes}"
+
+end Park
+
 /-- byte 0: bits 0-1 pick what an empty value means, `% 3` (refused, NULL,
 `""`); bits 2-3 only change how the Mojo driver builds the string. The rest
 is the string. Output: what C reads (`PASS:<hex>`), `NULL`, or `REJECT`. The
@@ -154,6 +239,7 @@ def targets : List Target := [
   { name := "huffman.length", impl := fun b => s!"OK:{Huffman.encodedLengthImpl b}",
     spec := some fun b => s!"OK:{(Huffman.encode b).length}", specMax := 24 },
   { name := "bufring_ledger.trace", impl := ledgerTrace false, spec := some (ledgerTrace true) },
+  { name := "park_ledger.trace", impl := parkTrace false, spec := some (parkTrace true) },
   { name := "cstr.cross", impl := cstrCross false, spec := some (cstrCross true) },
   { name := "h1_chunked.resume", impl := chunkedResume },
   { name := "h2_conn.frames", impl := Oracle.H2.frames },

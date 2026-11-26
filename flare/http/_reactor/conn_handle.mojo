@@ -879,9 +879,7 @@ struct ConnHandle(Movable):
         self.state = STATE_PARKED
         return StepResult(want_read=True, want_write=False, idle_timeout_ms=0)
 
-    def _parked_readable(
-        mut self, config: ServerConfig
-    ) raises -> StepResult:
+    def _parked_readable(mut self, config: ServerConfig) raises -> StepResult:
         """A readable event while parked. Bytes are buffered (not
         dispatched) so a peer close is noticed; once ``max_header_size``
         bytes wait, reading stops and the caller drops read interest, so
