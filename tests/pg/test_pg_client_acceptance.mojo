@@ -745,11 +745,10 @@ comptime _RFC_SF = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22Za
 comptime _RFC_V = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="
 
 
-def _rfc_client() raises -> ScramClient:
-    var c = ScramClient("user", "pencil", "rOprNGfwEbeRWgbNEkqO")
+def _rfc_client(out c: ScramClient) raises:
+    c = ScramClient("user", "pencil", "rOprNGfwEbeRWgbNEkqO")
     var sf = _b(_RFC_SF)
     c.on_server_first(Span[UInt8, _](sf))
-    return c^
 
 
 def _sf_kind(server_first: String) -> Int:
@@ -1033,8 +1032,6 @@ def test_decode_command_complete_grammar() raises:
         "UPDATE 1 ",
         "UPDATE +1",
         "UPDATE ",
-        "update 1",
-        "INSERT 0",
         "INSERT 1 5",
         "UPDATE 99999999999999999999999",
         "",

@@ -510,43 +510,56 @@ def _settle(c: HttpClient, base: String, k: Int, ms: Int = 5_000) raises -> _St:
     return st
 
 
-struct _Observer(Movable):
-    """A second server with its own pool, used to read pg_stat_activity."""
+def _await(
+    c: HttpClient,
+    base: String,
+    k: Int,
+    leased: Int,
+    waiting: Int,
+    ms: Int = 5_000,
+) raises -> _St:
+    """Poll /stats until ``leased`` and ``waiting`` are reached (bounded)."""
+    var st = _stats(c, base, k)
+    var waited = 0
+    while (st.leased != leased or st.waiting != waiting) and waited < ms:
+        _ = libc_nanosleep_ms(10)
+        waited += 10
+        st = _stats(c, base, k)
+    assert_equal(st.leased, leased, "leased never reached")
+    assert_equal(st.waiting, waiting, "waiting never reached")
+    return st
 
-    var srv: HttpServer
-    var th: ThreadHandle
-    var client: HttpClient
 
-    def __init__(out self) raises:
-        self.srv = HttpServer.bind(
-            SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=10_000)
-        )
-        var run = _Run[App](
-            Int(Pointer[HttpServer, _](to=self.srv)), _app(_cfg(1))
-        )
-        self.th = _start(run)
-        self.client = HttpClient()
+# The observer is a second in-process server with its own pool (k = 1)
+# serving the same App; it reads and edits pg_stat_activity. Each test keeps
+# its HttpServer as a function local (the serve thread holds its address).
 
-    def active(self) raises -> Int:
-        var r = self.client.get(_base(self.srv) + "/active/x")
-        assert_equal(r.status, 200, "observer /active")
-        return atol(r.text())
 
-    def wait_no_active(self, ms: Int = 6_000) raises:
-        var waited = 0
-        var n = self.active()
-        while n != 0 and waited < ms:
-            _ = libc_nanosleep_ms(50)
-            waited += 50
-            n = self.active()
-        assert_equal(n, 0, "lingering active backend in pg_stat_activity")
+def _observer_bind() raises -> HttpServer:
+    return HttpServer.bind(
+        SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=10_000)
+    )
 
-    def kill_others(self) raises:
-        var r = self.client.get(_base(self.srv) + "/kill/x")
-        assert_equal(r.status, 200, "observer /kill")
 
-    def stop(mut self) raises:
-        _stop(self.srv, self.th)
+def _active(ob: String) raises -> Int:
+    var r = HttpClient().get(ob + "/active/x")
+    assert_equal(r.status, 200, "observer /active")
+    return atol(r.text())
+
+
+def _wait_no_active(ob: String, ms: Int = 6_000) raises:
+    var waited = 0
+    var n = _active(ob)
+    while n != 0 and waited < ms:
+        _ = libc_nanosleep_ms(50)
+        waited += 50
+        n = _active(ob)
+    assert_equal(n, 0, "lingering active backend in pg_stat_activity")
+
+
+def _kill_others(ob: String) raises:
+    var r = HttpClient().get(ob + "/kill/x")
+    assert_equal(r.status, 200, "observer /kill")
 
 
 # ── Raw h1 helpers (for peer FIN while parked) ──────────────────────────────
@@ -696,7 +709,7 @@ def test_live_http3_select() raises:
         Int(Pointer[HttpServer, _](to=srv)), _app(_cfg(2)), mode=1
     )
     var th = _start(run)
-    var addr = srv.local_addrs()[len(srv.local_addrs()) - 1]
+    var addr = srv.local_http3_addr()
     var connector = RustlsQuicConnector(
         Path(_FIXDIR + "ca.pem").read_text(), _alpn_h3()
     )
@@ -866,7 +879,10 @@ def test_live_pool_cap_under_load() raises:
         Int(Pointer[HttpServer, _](to=srv)), r^, workers=WORKERS
     )
     var th = _start(run)
-    var obs = _Observer()
+    var osrv = _observer_bind()
+    var orun = _Run[App](Int(Pointer[HttpServer, _](to=osrv)), _app(_cfg(1)))
+    var oth = _start(orun)
+    var ob = _base(osrv)
     var port = Int(srv.local_addr().port)
     var ctr = _ctr_new()
     var args = List[_LoadArg]()
@@ -887,7 +903,7 @@ def test_live_pool_cap_under_load() raises:
     while _ld(ctr, 2) < THREADS:
         var st = _stats(c, _base(srv), K)  # invariants checked inside
         samples += 1
-        max_active = max(max_active, obs.active())
+        max_active = max(max_active, _active(ob))
         assert_true(
             max_active <= K * WORKERS,
             "server-side backends " + String(max_active) + " > k x N",
@@ -905,8 +921,8 @@ def test_live_pool_cap_under_load() raises:
         assert_true(st.peak_open <= K)
         assert_equal(st.idle, st.open)
     _stop(srv, th)
-    obs.wait_no_active()
-    obs.stop()
+    _wait_no_active(ob)
+    _stop(osrv, oth)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -920,7 +936,10 @@ def test_live_reuse_idle_check_and_open_transaction() raises:
     )
     var run = _Run[App](Int(Pointer[HttpServer, _](to=srv)), _app(_cfg(1)))
     var th = _start(run)
-    var obs = _Observer()
+    var osrv = _observer_bind()
+    var orun = _Run[App](Int(Pointer[HttpServer, _](to=osrv)), _app(_cfg(1)))
+    var oth = _start(orun)
+    var ob = _base(osrv)
     var c = HttpClient()
     var b = _base(srv)
     for _ in range(5):
@@ -929,8 +948,8 @@ def test_live_reuse_idle_check_and_open_transaction() raises:
     assert_equal(st.opened, 1, "sequential calls reuse one connection")
     assert_equal(st.idle, 1)
     # the server terminates the idle backend (FATAL 57P01 then close)
-    obs.kill_others()
-    _ = libc_nanosleep_ms(300)
+    _kill_others(ob)
+    _ = libc_nanosleep_ms(500)
     var r = c.get(b + "/items/2")
     assert_equal(r.status, 200, "idle check must replace a dead connection")
     st = _settle(c, b, 1)
@@ -944,7 +963,7 @@ def test_live_reuse_idle_check_and_open_transaction() raises:
     assert_equal(st.open, 0)
     assert_equal(c.get(b + "/items/2").status, 200)
     _stop(srv, th)
-    obs.stop()
+    _stop(osrv, oth)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -952,58 +971,71 @@ def test_live_reuse_idle_check_and_open_transaction() raises:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_live_release_deadline_and_fin() raises:
+def test_live_release_deadline_while_leased() raises:
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=600)
     )
     var run = _Run[App](Int(Pointer[HttpServer, _](to=srv)), _app(_cfg(1)))
     var th = _start(run)
-    var obs = _Observer()
+    var osrv = _observer_bind()
+    var orun = _Run[App](Int(Pointer[HttpServer, _](to=osrv)), _app(_cfg(1)))
+    var oth = _start(orun)
+    var ob = _base(osrv)
     var c = HttpClient()
     var b = _base(srv)
-    var port = srv.local_addr().port
     # deadline while leased: G1 answers 504; the lease is closed
     var r = c.get(b + "/sleep/3000")
     assert_equal(r.status, 504, "parked deadline")
     var st = _settle(c, b, 1)
     assert_equal(st.open, 0, "mid-statement lease closed")
     assert_true(st.closed >= 1)
-    obs.wait_no_active()
+    _wait_no_active(ob)
+    # the slot is free again
+    assert_equal(c.get(b + "/items/2").status, 200)
+    _stop(srv, th)
+    _stop(osrv, oth)
+
+
+def test_live_release_fin_leased_and_queued() raises:
+    var srv = HttpServer.bind(
+        SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=20_000)
+    )
+    var run = _Run[App](Int(Pointer[HttpServer, _](to=srv)), _app(_cfg(1)))
+    var th = _start(run)
+    var osrv = _observer_bind()
+    var orun = _Run[App](Int(Pointer[HttpServer, _](to=osrv)), _app(_cfg(1)))
+    var oth = _start(orun)
+    var ob = _base(osrv)
+    var c = HttpClient()
+    var b = _base(srv)
+    var port = srv.local_addr().port
     # peer FIN while leased
-    var a = _raw_get(port, "/sleep/3000")
-    _ = libc_nanosleep_ms(150)
-    st = _stats(c, b, 1)
-    assert_equal(st.leased, 1, "leased while the statement runs")
+    var a = _raw_get(port, "/sleep/5000")
+    _ = _await(c, b, 1, leased=1, waiting=0)
     a.close()
-    st = _settle(c, b, 1)
-    assert_equal(st.open, 0)
-    obs.wait_no_active()
+    var st = _settle(c, b, 1)
+    assert_equal(st.open, 0, "mid-statement lease closed on FIN")
+    _wait_no_active(ob)
     # peer FIN while queued (k = 1): the waiter leaves the queue, the
     # leaseholder is unaffected
-    var hold = _raw_get(port, "/sleep/400")
-    _ = libc_nanosleep_ms(100)
+    var hold = _raw_get(port, "/sleep/2000")
+    _ = _await(c, b, 1, leased=1, waiting=0)
     var queued = _raw_get(port, "/sleep/10")
-    _ = libc_nanosleep_ms(100)
-    st = _stats(c, b, 1)
-    assert_equal(st.waiting, 1, "second call queued at the cap")
+    st = _await(c, b, 1, leased=1, waiting=1)
     assert_equal(st.idle, 0)
     queued.close()
-    _ = libc_nanosleep_ms(100)
-    st = _stats(c, b, 1)
-    assert_equal(st.waiting, 0, "released waiter left the queue")
+    st = _await(c, b, 1, leased=1, waiting=0)
     assert_equal(_raw_status(hold), "200", "leaseholder still completes")
     hold.close()
     st = _settle(c, b, 1)
     assert_equal(st.idle, 1, "clean lease returned to idle")
-    # FIFO under the cap: three queued behind a holder all complete
-    var h2 = _raw_get(port, "/sleep/200")
-    _ = libc_nanosleep_ms(50)
+    # three queued behind a holder all complete, under the cap
+    var h2 = _raw_get(port, "/sleep/2000")
+    _ = _await(c, b, 1, leased=1, waiting=0)
     var q1 = _raw_get(port, "/echo/1")
     var q2 = _raw_get(port, "/echo/2")
     var q3 = _raw_get(port, "/echo/3")
-    _ = libc_nanosleep_ms(50)
-    st = _stats(c, b, 1)
-    assert_equal(st.waiting, 3)
+    _ = _await(c, b, 1, leased=1, waiting=3)
     assert_equal(_raw_status(h2), "200")
     assert_equal(_raw_status(q1), "200")
     assert_equal(_raw_status(q2), "200")
@@ -1011,7 +1043,7 @@ def test_live_release_deadline_and_fin() raises:
     st = _settle(c, b, 1)
     assert_true(st.peak_open <= 1)
     _stop(srv, th)
-    obs.stop()
+    _stop(osrv, oth)
 
 
 def test_live_release_drain_while_leased_and_queued() raises:
@@ -1020,17 +1052,17 @@ def test_live_release_drain_while_leased_and_queued() raises:
     )
     var run = _Run[App](Int(Pointer[HttpServer, _](to=srv)), _app(_cfg(1)))
     var th = _start(run)
-    var obs = _Observer()
+    var osrv = _observer_bind()
+    var orun = _Run[App](Int(Pointer[HttpServer, _](to=osrv)), _app(_cfg(1)))
+    var oth = _start(orun)
+    var ob = _base(osrv)
     var c = HttpClient()
     var b = _base(srv)
     var port = srv.local_addr().port
-    var a = _raw_get(port, "/sleep/5000")
-    _ = libc_nanosleep_ms(100)
-    var q = _raw_get(port, "/sleep/5000")
-    _ = libc_nanosleep_ms(100)
-    var st = _stats(c, b, 1)
-    assert_equal(st.leased, 1)
-    assert_equal(st.waiting, 1)
+    var a = _raw_get(port, "/sleep/8000")
+    _ = _await(c, b, 1, leased=1, waiting=0)
+    var q = _raw_get(port, "/sleep/8000")
+    _ = _await(c, b, 1, leased=1, waiting=1)
     _ = srv.drain(timeout_ms=300)
     th.join()
     var ps = srv.park_stats()
@@ -1038,8 +1070,8 @@ def test_live_release_drain_while_leased_and_queued() raises:
     assert_true(ps.released_shutdown >= 2, "both parked calls released")
     a.close()
     q.close()
-    obs.wait_no_active()
-    obs.stop()
+    _wait_no_active(ob)
+    _stop(osrv, oth)
 
 
 def main() raises:
