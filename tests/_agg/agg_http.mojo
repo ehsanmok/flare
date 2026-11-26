@@ -3687,6 +3687,9 @@ from test_server_multicore import (
 from test_server_multicore import (
     test_multicore_accepts_struct_handler as test_server_multicore__test_multicore_accepts_struct_handler,
 )
+from test_server_multicore import (
+    test_multicore_serves_while_parent_holds_listener as test_server_multicore__test_multicore_serves_while_parent_holds_listener,
+)
 from test_server_reactor_state import (
     test_fresh_connhandle_is_in_reading_state as test_server_reactor_state__test_fresh_connhandle_is_in_reading_state,
 )
@@ -6525,6 +6528,9 @@ def main() raises:
     ]()
     suite.test[test_server_multicore__test_multicore_accepts_router]()
     suite.test[test_server_multicore__test_multicore_accepts_struct_handler]()
+    suite.test[
+        test_server_multicore__test_multicore_serves_while_parent_holds_listener
+    ]()
     # tests/http/test_server_reactor_state.mojo
     suite.test[
         test_server_reactor_state__test_fresh_connhandle_is_in_reading_state

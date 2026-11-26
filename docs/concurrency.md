@@ -54,7 +54,7 @@ state lives in three places: per-connection state machines (owned by
 one reactor thread), per-worker pools (`Pool[T]`, `Pool[BufferHandle]`,
 `Pool[Response]`, etc., scoped to one worker), and a small set of
 cross-thread primitives (`Cancel`, `HandoffQueue`, `block_in_pool`'s
-heap-handoff) that are explicitly designed for cross-thread use.
+heap-handoff, `SharedCache`) that are explicitly designed for cross-thread use.
 
 The rest of this doc is about the third bucket — the cross-thread
 primitives — and about the closure / `def`-binding rules in the
@@ -123,6 +123,21 @@ The cross-thread surfaces are an explicit, narrow list:
    submitter joins, then checks `Cancel`. This is the only public
    API that crosses thread boundaries with a user-supplied callable.
 
+4. **`SharedCache`** — see
+   [`flare/runtime/shared_cache.mojo`](../flare/runtime/shared_cache.mojo).
+   A bounded TTL cache of bytes shared by every worker. The handle is
+   an `Int` address with an atomic reference count, so the per-worker
+   `H.copy()` of a handler that holds one shares the store, and the
+   last copy dropped frees it from whichever thread that is. Keys and
+   values are copied into heap blocks the store owns and copied out
+   into the caller's buffer; no `String` or `List` crosses threads.
+   Each of up to 16 shards has its own `pthread_mutex_t`, held for one
+   lookup plus one `memcpy` and never across I/O. `max_entries` and
+   `max_bytes` are split over the shards, so the largest value one
+   `put` accepts is `max_value_bytes()`, and keys are capped at
+   `MAX_KEY_BYTES`. Example:
+   [`examples/intermediate/shared_cache.mojo`](../examples/intermediate/shared_cache.mojo).
+
 ## The Send-discipline obligation (thread-bound work)
 
 The pinned Mojo release has no compiler-checked notion of state
@@ -190,6 +205,7 @@ trips the test instead of silently changing behaviour.
 | A handler that closes over per-request derived state | A function chain with the state passed explicitly through `Request.params` / `Request.headers`, or a struct that re-builds the derived state on every call. |
 | Background work outside the reactor | `block_in_pool[T](work, cancel)` with `work: def() raises thin -> T`. Capture-by-reference is impossible because the type is `thin`; data shared with the worker travels via heap-allocated structs whose addresses are read on the worker side. |
 | Cross-worker connection migration | `WorkerHandoffPool[N]` — push the fd as an `Int` token, the receiving worker pops and adopts. |
+| Data cached once and read by every worker (rows, rendered fragments, tokens) | A `SharedCache` field on the handler: `get(key, out)`, `put(key, value, ttl_ms)`, `invalidate(key)`. |
 | Cooperative cancellation across threads | `Cancel.cancelled()` — the cell is multi-thread safe. |
 
 ## When the closure story changes

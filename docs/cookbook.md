@@ -54,6 +54,7 @@ basics.
 | [`middleware.mojo`](../examples/intermediate/middleware.mojo) | Middleware composition (outside-in): `RequestID` → `Logger` → `Timing` → `Recover` → `RequireAuth` → `Router` |
 | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) | `Logger` + `RequestId` + `Compress` + `CatchPanic` chain |
 | [`multicore.mojo`](../examples/intermediate/multicore.mojo) | `HttpServer.serve(..., num_workers=default_worker_count())` |
+| [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) | `SharedCache`: a TTL cache every worker shares (`put` / `get` / `invalidate`) |
 | [`static_response.mojo`](../examples/intermediate/static_response.mojo) | Pre-encoded `StaticResponse` + `HttpServer.serve_static` fast path |
 | [`cancel.mojo`](../examples/intermediate/cancel.mojo) | `CancelHandler` polling `cancel.cancelled()` between expensive steps |
 | [`drain.mojo`](../examples/intermediate/drain.mojo) | `HttpServer.drain(timeout_ms)` per-worker (caller wires SIGTERM today) |
@@ -137,6 +138,7 @@ natural.
 | Stack middleware | [`middleware.mojo`](../examples/intermediate/middleware.mojo) |
 | Stack `Logger` / `RequestId` / `Compress` / `CatchPanic` | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) |
 | Scale to all cores | [`multicore.mojo`](../examples/intermediate/multicore.mojo) |
+| Cache data once for every worker | [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) |
 | Skip the parser entirely | [`static_response.mojo`](../examples/intermediate/static_response.mojo) |
 | Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |

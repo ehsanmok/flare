@@ -772,6 +772,7 @@ removes its socket file only if the file is still the one it created.
 | `default_worker_count()`, `num_cpus()` | `flare.runtime` |
 | AsyncRT thread engine — server workers and short tasks run on Mojo's AsyncRT pool, the one the stdlib uses; serving workers beyond the pool's `parallelism_level() - 1` leases, leaked watchdogs, per-connection WebSocket threads and forked children get dedicated OS threads | [`threading.md`](threading.md) |
 | `HandoffPolicy.from_env()`, `HandoffQueue` (bounded MPSC FIFO of fd tokens), `WorkerHandoffPool.peek_idle_worker(exclude)` — cross-worker steering, gated on `FLARE_SOAK_WORKERS=on` | [`work_stealing.mojo`](../examples/advanced/work_stealing.mojo) |
+| `SharedCache(max_entries=, max_bytes=)` — cross-worker TTL cache of bytes: `put(key, value, ttl_ms)`, `get(key, out)`, `invalidate(key)`; sharded, bounded by entries and value bytes, keys capped at `MAX_KEY_BYTES`, every copy of the handle shares one store | [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) |
 | `IoUringRing`, `IoUringParams`, `is_io_uring_available()` — opt-in `io_uring` reactor on Linux ≥ 6.0 (`FLARE_BUFRING_HANDLER=1`); auto-fallback to `epoll` | `flare.runtime.io_uring` |
 | `Cancel`, `CancelCell`, `CancelReason` (peer FIN / deadline / drain) plumbed to `CancelHandler` | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 
@@ -1102,7 +1103,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 | | Count |
 |---|---|
 | Unit + integration tests | 2499 across `tests/`, run as 20 per-area aggregate binaries |
-| Examples (each part of `pixi run tests`) | 73 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
+| Examples (each part of `pixi run tests`) | 75 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
 | Fuzz harnesses | 66 under [`fuzz/`](../fuzz/) (62 fuzz + 4 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
 | Conformance corpora | RFC 7230 HTTP/1 wire shapes under [`tests/conformance/h1/`](../tests/conformance/h1/) (runner: `test-conformance-h1`); RFC 6455 WebSocket frames under [`tests/conformance/ws/`](../tests/conformance/ws/) (runner: `test-conformance-ws`, 13 fixtures; Autobahn-anchored case ids 1.x / 2.x / 3.x / 5.x / 7.x). External suites run through `pixi run conformance`: h2spec, and since v0.11 the full Autobahn fuzzing client against [`websocket_echo_server.mojo`](../examples/basic/websocket_echo_server.mojo), each gated against a documented known-fail list |

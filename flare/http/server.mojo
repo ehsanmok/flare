@@ -53,6 +53,7 @@ from ..ws.server_h2 import WsH2Handler, WsH2Hooks
 from ..ws.server_h3 import WsH3Handler, WsH3Hooks
 from ..errors import map_handler_error, log_handler_error
 from ..net import IpAddr, SocketAddr, NetworkError, BrokenPipe, Timeout
+from ..net._libc import SHUT_RDWR, _shutdown
 from ..tcp import TcpListener, TcpStream
 from ..quic.server import QuicListener, QuicServerConfig
 from ._h3_workers import (
@@ -232,6 +233,24 @@ struct HttpServer(Movable):
                 _ = external_call["close", Int32](Int32(fd))
         self._extra_listener_fds.clear()
         self._extra_local_addrs.clear()
+
+    def _release_listeners(mut self):
+        """Shut down and close every listener ``bind`` created, so the
+        workers can bind their own ``SO_REUSEPORT`` listeners there.
+
+        ``close(2)`` drops only this process's descriptor. A copy
+        inherited across ``fork`` (a parent that has not dropped its
+        server yet) kept the plain-bound socket listening, and the
+        workers' binds raised ``AddressInUse``. ``shutdown(2)`` takes
+        the socket itself out of the listening state for every holder.
+        Its result is ignored: where a listener cannot be shut down
+        (``ENOTCONN`` on macOS) this is the plain close.
+        """
+        _ = _shutdown(self._listener.as_raw_fd(), SHUT_RDWR)
+        for i in range(len(self._extra_listener_fds)):
+            _ = _shutdown(c_int(self._extra_listener_fds[i]), SHUT_RDWR)
+        self._listener.close()
+        self._close_extras()
 
     @staticmethod
     def bind(
@@ -1001,7 +1020,7 @@ struct HttpServer(Movable):
         from .frontend import StreamFrontend
 
         var addr = self._listener.local_addr()
-        self._listener.close()
+        self._release_listeners()
         self._stopping = False
 
         var frontend = StreamFrontend[H](
@@ -1079,8 +1098,7 @@ struct HttpServer(Movable):
         # SO_REUSEPORT sockets, and the list-bind originals are plain
         # binds holding the address.
         var extra_addrs = self._extra_local_addrs.copy()
-        self._listener.close()
-        self._close_extras()
+        self._release_listeners()
 
         # Before the config is handed to the worker threads.
         self._resolve_bufring()
@@ -1346,7 +1364,7 @@ struct HttpServer(Movable):
         from .frontend import StaticHttpFrontend
 
         var addr = self._listener.local_addr()
-        self._listener.close()
+        self._release_listeners()
 
         var frontend = StaticHttpFrontend(self.config.copy(), resp^)
         var scheduler = Scheduler[StaticHttpFrontend].start(

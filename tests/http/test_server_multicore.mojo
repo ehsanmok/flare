@@ -14,9 +14,11 @@ Real multicore throughput is measured by the bench step; no
 wall-clock behaviour is asserted here.
 """
 
+from std.sys import CompilationTarget
 from std.testing import assert_true, assert_equal, TestSuite
 
 from flare.http import (
+    HttpClient,
     HttpServer,
     Handler,
     Router,
@@ -28,6 +30,7 @@ from flare.http import (
 )
 from flare.http.server import ServerConfig
 from flare.net import SocketAddr
+from flare.utils import SIGKILL, exit, fork, kill, usleep, waitpid
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -93,6 +96,45 @@ def test_multicore_accepts_struct_handler() raises:
     var h = _StaticHandler(0)
     var resp = h.serve(Request(method=Method.GET, url="/"))
     assert_equal(resp.text(), "multicore")
+
+
+# ── serve(..., num_workers=N) in a forked child ────────────────────────────
+
+
+def test_multicore_serves_while_parent_holds_listener() raises:
+    """A forked child's ``serve(num_workers=2)`` comes up while the parent
+    still holds its inherited copy of the bound listener.
+
+    The child closed only its own copy, so the plain-bound socket kept the
+    port and the workers' ``SO_REUSEPORT`` binds raised ``AddressInUse``
+    whenever the child got there before the parent dropped its copy."""
+    comptime if not CompilationTarget.is_linux():
+        return
+    var srv = HttpServer.bind(SocketAddr.localhost(0), _mc_config())
+    var url = "http://127.0.0.1:" + String(Int(srv.local_addr().port)) + "/"
+    var pid = fork()
+    if pid == 0:
+        try:
+            srv.serve(_hello, num_workers=2, pin_cores=False)
+        except:
+            pass
+        exit()
+    var up = False
+    for _ in range(100):
+        try:
+            # Bounded read: a connection the parent's copy queues is
+            # never accepted.
+            with HttpClient().with_read_timeout(100) as c:
+                if c.get(url).text() == "hello":
+                    up = True
+                    break
+        except:
+            usleep(50000)
+    _ = kill(pid, SIGKILL)
+    waitpid(pid)
+    # The parent's copy stayed open until here.
+    srv.close()
+    assert_true(up, "multi-worker serve never came up in the forked child")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────

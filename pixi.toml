@@ -623,7 +623,9 @@ test-template        = "mojo -I . tests/http/test_template.mojo"                
 test-request-chunks  = "mojo -I . tests/http/test_request_chunks.mojo"             # RequestChunkSource (ChunkSource for inbound bodies, ~10 tests)
 test-chunked-request = "mojo -I . tests/http/test_chunked_request.mojo"   # v0.10 S2a: inbound Transfer-Encoding: chunked
 test-errors          = "mojo -I . tests/test_errors.mojo"                     # v0.7 typed-errors vocabulary (flare.errors.ValidationError + IoError, ~10 tests)
-test-date-cache      = "mojo -I . tests/runtime/test_date_cache.mojo"                 # Per-worker DateCache (one gmtime per second per worker, ~14 tests)
+test-shared-cache    = "mojo -I . tests/runtime/test_shared_cache.mojo"               # SharedCache edge cases: key/value limits, tiny caps, eviction order, TTL saturation
+test-cross-worker-ttl-cache-acceptance = "mojo -I . tests/runtime/test_cross_worker_ttl_cache_acceptance.mojo"  # SharedCache contract: TTL/cap/invalidate properties, 8-thread stress, 4-worker MISS then HIT
+test-date-cache      ="mojo -I . tests/runtime/test_date_cache.mojo"                 # Per-worker DateCache (one gmtime per second per worker, ~14 tests)
 test-intern          = "mojo -I . tests/http/test_intern.mojo"                     # StaticString intern table for HTTP method names + common header values (~16 tests)
 test-response-pool   = "mojo -I . tests/http/test_response_pool.mojo"              # Response.reset(mut self) + per-worker ResponsePool for keep-alive reuse (~12 tests)
 test-buffer-pool     = "mojo -I . tests/runtime/test_buffer_pool.mojo"                # Per-worker BufferPool with 1KB / 4KB / 16KB / 64KB size classes (~17 tests)
@@ -727,6 +729,7 @@ example-openapi = "mojo -I . examples/intermediate/openapi.mojo"                
 example-router      = "mojo -I . examples/basic/router.mojo"        # v0.4.0 — Router paths + methods
 example-state       = "mojo -I . examples/intermediate/state.mojo"         # shared state via captured handler
 example-multicore   = "mojo -I . examples/intermediate/multicore.mojo"     # v0.4.0 — Multicore primitives
+example-shared-cache = "mojo -I . examples/intermediate/shared_cache.mojo" # SharedCache: cross-worker TTL cache
 example-middleware  = "mojo -I . examples/intermediate/middleware.mojo"    # v0.4.0 — Middleware composition (Logger + Auth + Router)
 example-extractors  = "mojo -I . examples/intermediate/extractors.mojo"    # v0.4.1 — Typed extractors + Extracted[H]
 example-typed-extractors = "mojo -I . examples/intermediate/typed_extractors.mojo"  # v0.9 — OptionalPath* + JsonAs[T]
@@ -820,6 +823,7 @@ examples = { depends-on = [
     "example-response-from-body",
     "example-router",
     "example-sessions",
+    "example-shared-cache",
     "example-sse",
     "example-state",
     "example-static-files",

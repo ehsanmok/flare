@@ -14,7 +14,7 @@ directory carry the detail.
 | [`tls-strategy.md`](tls-strategy.md) | The TLS backend choice (OpenSSL via FFI for TCP, rustls binding for QUIC), what stays out-of-tree, version + verification cadence. |
 | [`threat-model.md`](threat-model.md) | Adversary classes (anonymous attacker, authenticated abuser, malicious peer), per-attack mitigations, non-goals, disclosure process, verification cadence. |
 | [`operations.md`](operations.md) | Production runbook -- topology choices, TLS posture, health endpoints, graceful shutdown, observability, resource limits, common failure modes, container deployment, soak harness. |
-| [`concurrency.md`](concurrency.md) | The Mojo closure-binding rules flare relies on, the cross-thread primitive surface (`Cancel`, `HandoffQueue`, `block_in_pool`), and the owned-by-one-thread invariant. |
+| [`concurrency.md`](concurrency.md) | The Mojo closure-binding rules flare relies on, the cross-thread primitive surface (`Cancel`, `HandoffQueue`, `block_in_pool`, `SharedCache`), and the owned-by-one-thread invariant. |
 | [`threading.md`](threading.md) | The AsyncRT thread engine: where each thread runs, serving leases, join semantics, forked children, known limits, and how to measure it. |
 | [`development.md`](development.md) | Pixi environments, the task list (tests, lints, conformance, fuzz, bench, formal), and the common commands for contributors. |
 | [`cookbook.md`](cookbook.md) | Index of files under `examples/{basic,intermediate,advanced}/` mapped to use cases. |

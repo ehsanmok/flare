@@ -23,7 +23,7 @@ Cases (7):
 """
 
 from std.ffi import c_int, external_call
-from std.testing import assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_true
 
 
 from flare.utils import (
@@ -253,11 +253,4 @@ def test_serve_static_rejects_extra_listeners() raises:
 
 
 def main() raises:
-    test_bind_list_two_ports_serve_both()
-    test_bind_list_local_addrs_returns_in_order()
-    test_bind_list_empty_addrs_raises()
-    test_bind_list_multi_worker_serves_every_address()
-    test_serve_cancellable_rejects_extra_listeners()
-    test_serve_view_rejects_extra_listeners()
-    test_serve_static_rejects_extra_listeners()
-    print("test_multi_listener: 7 passed")
+    TestSuite.discover_tests[__functions_in_module()]().run()

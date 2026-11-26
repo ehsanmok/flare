@@ -11,6 +11,7 @@ Public exports, by area:
   ``IoVecBuf``, ``writev_buf``.
 - Cross-worker handoff: ``HandoffQueue``, ``WorkerHandoffPool``,
   ``HandoffPolicy``.
+- Cross-worker cache: ``SharedCache`` (bounded, per-entry TTL).
 - Misc: ``DateCache``, the io_uring block, and the time helpers.
 
 Read the module source for the authoritative list; names here that are
@@ -60,3 +61,4 @@ from .blocking import block_in_pool, MAX_POOL_SIZE
 from ._libc_time import libc_usleep, libc_nanosleep_ms, monotonic_now_ms
 from .handoff import HandoffPolicy, HandoffQueue, WorkerHandoffPool
 from .date_cache import DateCache
+from .shared_cache import SharedCache, MAX_KEY_BYTES

@@ -11,7 +11,7 @@ a time (peak memory independent of body size) -- the B5 acceptance.
 """
 
 from std.collections import Dict
-from std.testing import assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_true
 
 from flare.http import HttpServer
 from flare.http.streaming_server import StreamConn, StreamHandler
@@ -135,4 +135,4 @@ def test_inbound_body() raises:
 
 
 def main() raises:
-    test_inbound_body()
+    TestSuite.discover_tests[__functions_in_module()]().run()
