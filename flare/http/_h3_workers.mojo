@@ -189,7 +189,7 @@ def _h3_park_phase(mut listener: QuicListener, parks: Int, mut reactor: Reactor)
     # shortcut: one pass over the park slots per loop turn while any
     # request is parked; have QuicListener report reset streams and
     # closed slots if a profile shows this scan.
-    for slot in range(len(t[].box)):
+    for slot in range(len(t[]._l()[].live)):
         if (
             t[]._l()[].live[slot]
             and t[].kill[slot] == 0

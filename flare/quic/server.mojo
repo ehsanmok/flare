@@ -1998,13 +1998,17 @@ struct QuicListener(Movable):
         self, slot: Int, serial: UInt64, stream_id: Int
     ) -> Bool:
         """Whether a request stream taken from connection ``serial`` in
-        ``slot`` can still be answered: that connection is up, and the
-        peer has neither reset the stream nor asked us to stop sending."""
+        ``slot`` can still be answered: that connection is up (not
+        closing, and not draining after the peer's CONNECTION_CLOSE), and
+        the peer has neither reset the stream nor asked us to stop
+        sending."""
         if (
             slot < 0
             or slot >= len(self.connections)
             or self.connections[slot].serial != serial
             or not self.connections[slot].alive
+            or self.connections[slot].conn.state == CONN_STATE_CLOSING
+            or self.connections[slot].conn.state == CONN_STATE_DRAINING
         ):
             return False
         var s = self.connections[slot].conn.streams.get(UInt64(stream_id))

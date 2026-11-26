@@ -326,7 +326,7 @@ struct ParkTable(Movable):
     def signal_drain(mut self):
         self.draining = True
         var l = self._l()
-        for slot in range(len(self.box)):
+        for slot in range(len(l[].live)):
             if l[].live[slot]:
                 self.cells[slot].flip(CancelReason.SHUTDOWN)
 

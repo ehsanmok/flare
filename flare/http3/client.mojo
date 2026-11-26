@@ -804,6 +804,11 @@ struct Http3ClientConnection(Movable, PoolableConn):
             self._ctrl = rest^
 
     def close(mut self):
+        """Close the connection: a CONNECTION_CLOSE to the server when
+        one can be sent (RFC 9000 sec 10.2), then the socket. Without the
+        frame the server holds the connection, and any request still in
+        flight on it, until its idle timeout."""
+        self.retire()
         self.quic.close()
 
     def retire(mut self):
