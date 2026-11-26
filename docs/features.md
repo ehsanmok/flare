@@ -1103,7 +1103,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 |---|---|
 | Unit + integration tests | 2499 across `tests/`, run as 20 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 73 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
-| Fuzz harnesses | 63 under [`fuzz/`](../fuzz/), 9M+ runs combined, zero known crashes; all 63 run nightly since v0.11 |
+| Fuzz harnesses | 66 under [`fuzz/`](../fuzz/) (62 fuzz + 4 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
 | Conformance corpora | RFC 7230 HTTP/1 wire shapes under [`tests/conformance/h1/`](../tests/conformance/h1/) (runner: `test-conformance-h1`); RFC 6455 WebSocket frames under [`tests/conformance/ws/`](../tests/conformance/ws/) (runner: `test-conformance-ws`, 13 fixtures; Autobahn-anchored case ids 1.x / 2.x / 3.x / 5.x / 7.x). External suites run through `pixi run conformance`: h2spec, and since v0.11 the full Autobahn fuzzing client against [`websocket_echo_server.mojo`](../examples/basic/websocket_echo_server.mojo), each gated against a documented known-fail list |
 
@@ -1166,6 +1166,10 @@ Per-harness breakdown (input → fuzzer):
 | HTTP/3 client response-stream reader (whole / byte-at-a-time / split feed) | `fuzz-h3-response-reader` |
 | proto3 `ProtoReader` (varint / zigzag / wire-type decode) | `fuzz-proto-reader` |
 | Template engine parser + renderer | `fuzz-template` |
+| Server-side inbound chunked framing scanner (`scan_chunked_end`; total function on attacker bytes) | `fuzz-chunked-framing` |
+| Sans-I/O WebSocket protocol core (`WsProtocol`; message cap, UTF-8, bounded outbox) | `fuzz-ws-protocol` |
+| C-string handoff (`flare.net.cstr`; no NUL, libc `strlen` / `memcmp` agree) | `fuzz-cstr` |
+| HTTP/3 capsule parser (RFC 9297 §3; split invariance, value cap) | `fuzz-h3-capsule` |
 | QUIC 0-RTT EarlyData length framing | `fuzz-quic-early-data-len` |
 | QUIC 0-RTT cross-connection replay strike set | `fuzz-quic-early-data-strike` |
 | QUIC connection migration (CID switch / PATH_CHALLENGE parse) | `fuzz-quic-migration` |
