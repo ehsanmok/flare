@@ -97,6 +97,10 @@ EXCLUDE = {
     # nondeterministic failure into the gating job. It keeps its own
     # `test-h3-0rtt-e2e` task; a nightly job is the right home for it.
     "tests/h3/test_h3_0rtt_e2e.mojo",
+    # Needs two live postgres:18 instances and the PG_* variables that
+    # acceptance/G2/e2e.sh sets up; without them it fails by design (it
+    # never skips). Not in the `tests` chain: the G2 E2E runs it.
+    "tests/pg/test_pg_live_acceptance.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)
