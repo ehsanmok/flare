@@ -61,6 +61,7 @@ from flare.tls._server_ffi import SSL_IO_WANT_READ, SSL_IO_WANT_WRITE
 from flare.ws.server_h2 import WsH2Hooks, WsOverH2ServerStream
 from flare.ws.frame import WsFrame
 
+from ._park import park_admit, park_refusal, park_table
 from ._reactor.tls_transport import TlsTransport
 
 from ._server_reactor_impl import (
@@ -246,6 +247,14 @@ struct Http2ConnHandle(Movable):
     readability (renegotiation / KeyUpdate). The step arms both
     interests; the reactor re-enters the other drive path."""
 
+    # ── Deferred responses ─────────────────────────────────────────────────
+    var parks: Int
+    """Address of the worker's park table, set by the unified loop; 0 in
+    a loop that cannot park (a deferred response is then a 500)."""
+
+    var parked: Dict[Int, Int]
+    """Streams whose response is deferred: stream id -> park slot."""
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def __init__(
@@ -282,6 +291,8 @@ struct Http2ConnHandle(Movable):
         self._ws_tunnels = Dict[Int, WsOverH2ServerStream]()
         self.tls = Optional[TlsTransport]()
         self.tls_cross_interest = False
+        self.parks = 0
+        self.parked = Dict[Int, Int]()
 
     def __init__(
         out self,
@@ -351,6 +362,8 @@ struct Http2ConnHandle(Movable):
         self._ws_tunnels = Dict[Int, WsOverH2ServerStream]()
         self.tls = Optional[TlsTransport]()
         self.tls_cross_interest = False
+        self.parks = 0
+        self.parked = Dict[Int, Int]()
 
     def attach_tls(mut self, var transport: TlsTransport):
         """Adopt the ``SSL*`` of a connection whose ALPN selected ``h2``."""
@@ -534,6 +547,18 @@ struct Http2ConnHandle(Movable):
         # 200-OK HEADERS + any server frames ride out on this event.
         if self._ws_hooks:
             self._ws_dispatch()
+        if len(self.parked) > 0:
+            # RST_STREAM on a parked stream releases just that request
+            # (the park phase does it); nothing more is sent on it.
+            var resets = self.h2.take_reset_streams()
+            for i in range(len(resets)):
+                if resets[i] in self.parked:
+                    park_table(self.parks)[].cancel(
+                        self.parked.pop(resets[i]),
+                        Int(self.fd()),
+                        resets[i],
+                        CancelReason.PEER_CLOSED,
+                    )
         # Dispatch any newly-completed streams.
         var ids = self.h2.take_completed_streams()
         for i in range(len(ids)):
@@ -541,8 +566,8 @@ struct Http2ConnHandle(Movable):
             # An active streaming response's stream stays open (not
             # CLOSED) until its source drains, so take_completed_streams
             # keeps returning it; skip re-dispatch for any stream that is
-            # already streaming.
-            if sid in self._stream_out:
+            # already streaming, or whose response is deferred.
+            if sid in self._stream_out or sid in self.parked:
                 continue
             # WS tunnels are driven by _ws_dispatch, not the request path;
             # never dispatch a WS stream (even if it END_STREAM's).
@@ -559,6 +584,20 @@ struct Http2ConnHandle(Movable):
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
+            if resp.is_deferred():
+                var slot = park_admit(
+                    self.parks,
+                    Int(self.fd()),
+                    sid,
+                    UInt64(0),
+                    resp,
+                    expose_errors,
+                    request_id,
+                )
+                if slot >= 0:
+                    self.parked[sid] = slot
+                    continue
+                resp = park_refusal(-slot)
             try:
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
@@ -674,6 +713,31 @@ struct Http2ConnHandle(Movable):
         self.h2.begin_stream_response(sid, resp^)
         var addr = Pool[H2StreamOut].alloc_move(H2StreamOut(src^, tk^, tv^))
         self._stream_out[sid] = addr
+
+    def finish_parked(mut self, sid: Int, var resp: Response):
+        """The deferred response of ``sid`` is ready: queue it like a
+        handler's. Called by the loop's park phase; the caller then drives
+        the writable side. A stream the peer reset meanwhile is skipped."""
+        if sid not in self.parked:
+            return
+        try:
+            _ = self.parked.pop(sid)
+        except:
+            pass
+        try:
+            if resp.is_deferred():
+                resp = park_refusal(500)
+            if self.h2._stream_still_sendable(sid):
+                if resp.body_stream:
+                    self._begin_stream(sid, resp^)
+                    self._stream_pump()
+                else:
+                    self._emit_buffered(sid, resp^)
+        except:
+            self.should_close = True
+        self._take_outbox()
+        if len(self.write_buf) > self.write_pos:
+            self.state = STATE_WRITING
 
     def _emit_buffered(mut self, sid: Int, var resp: Response) raises:
         """Queue a fully-buffered response (no streaming source).
@@ -990,6 +1054,10 @@ struct Http2ConnHandle(Movable):
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
+            if resp.is_deferred():
+                # The cancel-aware loop cannot park: 500, and dropping
+                # the placeholder releases its Pending (REJECTED).
+                resp = park_refusal(500)
             try:
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)

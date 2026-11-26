@@ -1986,6 +1986,59 @@ struct QuicListener(Movable):
         if early:
             self.connections[slot].stop_tx.append(stream_id)
 
+    def slot_serial(self, slot: Int) -> UInt64:
+        """The serial of the connection now in ``slot`` (0 when out of
+        range). A slot is reused by later connections; the serial tells
+        them apart."""
+        if slot < 0 or slot >= len(self.connections):
+            return 0
+        return self.connections[slot].serial
+
+    def http3_request_live(
+        self, slot: Int, serial: UInt64, stream_id: Int
+    ) -> Bool:
+        """Whether a request stream taken from connection ``serial`` in
+        ``slot`` can still be answered: that connection is up, and the
+        peer has neither reset the stream nor asked us to stop sending."""
+        if (
+            slot < 0
+            or slot >= len(self.connections)
+            or self.connections[slot].serial != serial
+            or not self.connections[slot].alive
+        ):
+            return False
+        var s = self.connections[slot].conn.streams.get(UInt64(stream_id))
+        return Bool(s) and not s.value().peer_reset and not s.value().send_reset
+
+    def abandon_http3_request(
+        mut self, slot: Int, serial: UInt64, stream_id: Int
+    ):
+        """Give up an unanswered request stream the peer cancelled, so it
+        no longer counts as in flight. A STOP_SENDING is answered with
+        RESET_STREAM (RFC 9000 sec 3.5) by the egress drain, which then
+        reclaims the stream; otherwise it is reclaimed here."""
+        if (
+            slot < 0
+            or slot >= len(self.connections)
+            or self.connections[slot].serial != serial
+            or not self.connections[slot].alive
+        ):
+            return
+        try:
+            var s = self.connections[slot].conn.streams.get(UInt64(stream_id))
+            if s and s.value().send_reset:
+                self._append_http3_egress(slot, stream_id, List[UInt8]())
+                self._mark(slot, 1)
+            else:
+                self._reclaim_http3_stream(slot, stream_id)
+        except:
+            pass
+
+    def udp_fd(self) -> Int:
+        """The listener's UDP socket, borrowed, for readiness
+        registration."""
+        return self._socket.fd()
+
     def take_http3_response_egress(
         mut self, slot: Int, stream_id: Int
     ) raises -> List[UInt8]:
@@ -2529,8 +2582,12 @@ struct QuicListener(Movable):
         except:
             return _SessionSlot(handle=0)
 
-    def tick(mut self, timeout_ms: Int = 100) raises -> Bool:
+    def tick(mut self, timeout_ms: Int = 100, wait: Bool = True) raises -> Bool:
         """Drain a burst of inbound datagrams and pump egress.
+
+        With ``wait=False`` nothing blocks (``timeout_ms`` is unused):
+        the caller already waited for the socket in its own reactor, as
+        the HTTP/3 loop does while deferred responses are parked.
 
         Reactor I/O loop step:
 
@@ -2549,7 +2606,7 @@ struct QuicListener(Movable):
         Returns ``True`` if at least one datagram was dispatched,
         ``False`` if the initial ``recv_from`` timed out.
         """
-        if timeout_ms != self._rcv_timeout_ms:
+        if wait and timeout_ms != self._rcv_timeout_ms:
             # One setsockopt per change, not one per loop turn.
             self._socket.set_recv_timeout(timeout_ms)
             self._rcv_timeout_ms = timeout_ms
@@ -2562,7 +2619,7 @@ struct QuicListener(Movable):
             # datagram and takes the rest of the burst, with each one's
             # ECN codepoint; the blocking recv_from below saw neither.
             try:
-                var n = self._rx_batch.recv(self._socket.fd(), wait=True)
+                var n = self._rx_batch.recv(self._socket.fd(), wait=wait)
                 for i in range(n):
                     self._rx_ecn = self._rx_batch.ecn(i)
                     var nslot = self.dispatch_datagram(
@@ -2591,7 +2648,11 @@ struct QuicListener(Movable):
         var sender: SocketAddr
         var got: Int
         try:
-            var pair = self._socket.recv_from(Span[UInt8, _](buf))
+            var pair = (
+                self._socket.recv_from(Span[UInt8, _](buf))
+                if wait
+                else self._socket.try_recv_from(Span[UInt8, _](buf))
+            )
             got = pair[0]
             sender = pair[1]
         except e:

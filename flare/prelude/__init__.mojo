@@ -82,6 +82,7 @@ from ..http.request_view import RequestView
 from ..http.url import Url, UrlParseError
 from ..http.headers import HeaderMap, HeaderInjectionError
 from ..http.cancel import Cancel
+from ..http.deferred import Park, ParkStats, Pending, Poll, Waker, defer
 from ..http.handler import (
     Handler,
     CancelHandler,

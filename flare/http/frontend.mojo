@@ -83,6 +83,8 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
     var ws_hooks: Optional[WsH2Hooks]
     """The server's WebSocket-over-h2 sidecar; each worker serves a copy
     of it (:meth:`WsH2Hooks.clone`)."""
+    var park_ctl: Int
+    """The server's deferred-response counter/drain block, or 0."""
 
     def __init__(
         out self,
@@ -92,6 +94,7 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
         auto_protocol: Bool = False,
         tls_ctx_addr: Int = 0,
         ws_hooks: Optional[WsH2Hooks] = None,
+        park_ctl: Int = 0,
     ):
         """Build a frontend with the given handler + config combo.
 
@@ -118,6 +121,7 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
         self.auto_protocol = auto_protocol
         self.tls_ctx_addr = tls_ctx_addr
         self.ws_hooks = ws_hooks.copy()
+        self.park_ctl = park_ctl
 
     def requires_per_worker_listener(self) -> Bool:
         """The io_uring buffer-ring path needs per-worker listeners.
@@ -183,6 +187,7 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
                         self.tls_ctx_addr,
                         extra_fds,
                         ws,
+                        self.park_ctl,
                     )
                 finally:
                     if ws:

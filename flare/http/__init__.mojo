@@ -98,6 +98,7 @@ def main() raises:
 """
 
 from .cancel import Cancel, CancelCell, CancelReason
+from .deferred import Park, ParkStats, Pending, Poll, Waker, defer
 from .headers import HeaderMap, HeaderInjectionError
 from .header_view import HeaderMapView, parse_header_view
 from .request_view import RequestView, parse_request_view

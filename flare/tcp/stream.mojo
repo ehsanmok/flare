@@ -546,6 +546,12 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
 
     # ── Introspection ─────────────────────────────────────────────────────────
 
+    def fd(self) -> c_int:
+        """The underlying file descriptor, borrowed: the stream still
+        owns and closes it. For readiness registration, e.g.
+        ``Poll.readable(stream.fd())`` in a deferred response."""
+        return self._socket.fd
+
     def peer_addr(self) -> SocketAddr:
         """Return the remote socket address.
 

@@ -8,6 +8,7 @@ from .cancel import Cancel
 from .headers import HeaderMap
 from .cookie import Cookie, CookieJar, parse_set_cookie_header
 from .error import HttpError
+from ._pending_box import PendingBox
 from .proto.utf8 import utf8_lossy_string
 from .response_stream import ChunkSourceBox
 
@@ -100,6 +101,9 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
     reactor emits ``Transfer-Encoding: chunked`` headers and pulls this
     source a bounded batch of chunks at a time per writable edge instead
     of sending ``body``. Move-only, so ``Response`` stays move-only."""
+    var deferred: PendingBox
+    """Empty unless :func:`flare.http.deferred.defer` built this response
+    as the placeholder of a deferred request (see ``docs/deferred.md``)."""
 
     def __init__(
         out self,
@@ -115,6 +119,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.version = version^
         self.trailers = HeaderMap()
         self.body_stream = Optional[ChunkSourceBox]()
+        self.deferred = PendingBox()
 
     def reset(mut self, status: Int = 200, var reason: String = ""):
         """Recycle this ``Response`` in place for the next request on
@@ -141,6 +146,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         # Drop any attached streaming source so a recycled Response
         # never carries a stale chunk source into the next request.
         self.body_stream = Optional[ChunkSourceBox]()
+        self.deferred = PendingBox()
         # ``HeaderMap`` does not currently expose a public
         # ``clear()`` so we drop in-place by length-truncate.
         # The backing ``List[String]`` storage retains capacity
@@ -158,6 +164,12 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
             True when ``200 <= status < 300``.
         """
         return self.status >= 200 and self.status < 300
+
+    @always_inline
+    def is_deferred(self) -> Bool:
+        """True for the placeholder a handler returned from ``defer(...)``:
+        status 0, empty body, the final response still to come."""
+        return self.deferred.addr != 0
 
     def is_redirect(self) -> Bool:
         """Return True if the status code is a redirect (3xx).
@@ -287,6 +299,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         out.headers = self.headers^
         out.trailers = self.trailers^
         out.body_stream = self.body_stream^
+        out.deferred = self.deferred^
         return out^
 
 

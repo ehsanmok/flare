@@ -52,6 +52,14 @@ from ..http2.server import Http2Config
 from ..ws.server_h2 import WsH2Handler, WsH2Hooks
 from ..ws.server_h3 import WsH3Handler, WsH3Hooks
 from ..errors import map_handler_error, log_handler_error
+from .deferred import (
+    PARK_CTL_DRAIN,
+    ParkStats,
+    park_ctl_free,
+    park_ctl_new,
+    park_ctl_set,
+    park_stats_read,
+)
 from ..net import IpAddr, SocketAddr, NetworkError, BrokenPipe, Timeout
 from ..net._libc import SHUT_RDWR, _shutdown
 from ..tcp import TcpListener, TcpStream
@@ -144,6 +152,9 @@ struct HttpServer(Movable):
     var _h3_drain_ms: Int
     """Grace window :meth:`drain` asked the HTTP/3 loop for; -1 when no
     drain was requested. :meth:`serve_http3` reads it each turn."""
+    var _park_ctl: Int
+    """Heap block every worker shares: the deferred-response counters
+    (:meth:`park_stats`) and the drain-requested flag."""
     var _http3_listener: Optional[QuicListener]
     """Optional HTTP/3 UDP listener.
 
@@ -204,6 +215,7 @@ struct HttpServer(Movable):
         self._stopping = False
         self._h3_drain_ms = -1
         self._h3_ctl = 0
+        self._park_ctl = park_ctl_new()
         self._http3_listener = None
         self._tls_ctx = None
         self._tls_certs = List[TlsSniCert]()
@@ -211,6 +223,7 @@ struct HttpServer(Movable):
         self._ws_h3_hooks = None
 
     def __deinit__(deinit self):
+        park_ctl_free(self._park_ctl)
         self._listener.close()
         self._close_extras()
         # The Optional[QuicListener] field's destructor closes
@@ -662,7 +675,14 @@ struct HttpServer(Movable):
             h3_control_set(ctl, 0, 1)
         self._h3_ctl = ctl
         try:
-            serve_h3[H](listener, handler, ctl, self._ws_h3_hooks.copy())
+            serve_h3[H](
+                listener,
+                handler,
+                ctl,
+                self._ws_h3_hooks.copy(),
+                self.config,
+                self._park_ctl,
+            )
         except e:
             self._h3_ctl = 0
             free_h3_control(ctl)
@@ -821,6 +841,7 @@ struct HttpServer(Movable):
         from std.sys.info import CompilationTarget
 
         self._stopping = False
+        park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 0)
         self._resolve_bufring()
         comptime if CompilationTarget.is_linux():
             if (
@@ -847,6 +868,7 @@ struct HttpServer(Movable):
                 hooks,
                 self._tls_ctx_addr(),
                 self._extra_listener_fds,
+                self._park_ctl,
             )
         finally:
             self._drop_ws_h2_hooks()
@@ -1110,7 +1132,9 @@ struct HttpServer(Movable):
             auto_protocol=True,
             tls_ctx_addr=self._tls_ctx_addr(),
             ws_hooks=self._ws_h2_hooks.copy(),
+            park_ctl=self._park_ctl,
         )
+        park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 0)
         var scheduler = Scheduler[HttpFrontend[H]].start(
             addr=addr,
             frontend=frontend^,
@@ -1387,6 +1411,11 @@ struct HttpServer(Movable):
         """Return the local address the server is bound to."""
         return self._listener.local_addr()
 
+    def park_stats(self) -> ParkStats:
+        """Deferred-response counters summed over this server's workers.
+        Callable from any thread, while serving or after."""
+        return park_stats_read(self._park_ctl)
+
     def close(mut self):
         """Stop accepting new connections and break the reactor loop.
 
@@ -1449,6 +1478,8 @@ struct HttpServer(Movable):
         # sends GOAWAY and closes each connection once it is idle.
         self._h3_drain_ms = timeout_ms if timeout_ms > 0 else 0
         h3_control_set(self._h3_ctl, 1, self._h3_drain_ms)
+        # Parked deferred requests see Cancel.SHUTDOWN from now on.
+        park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 1)
         self._listener.close()
 
         # Step 2: hold the reactor open for the grace window. The wait

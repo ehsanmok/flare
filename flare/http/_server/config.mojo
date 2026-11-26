@@ -143,13 +143,17 @@ struct ServerConfig(Copyable):
             last body byte (default 30_000). 0 disables. Guards the
             slow-body-upload variant of the slow-client DoS surface.
             Mirrors nginx's ``client_body_timeout``.
-        handler_timeout_ms: Intended cap on ``Handler.serve`` (or
-            ``CancelHandler.serve``) wall time (default 30_000). **Not
-            enforced yet**: handlers run synchronously on the worker
-            thread and nothing flips ``Cancel.TIMEOUT`` while one is
-            running. Kept so configs that set it stay valid, and still
-            checked against ``request_timeout_ms`` by
-            ``ServerConfig.check``.
+        handler_timeout_ms: Deadline of a deferred response (default
+            30_000): a request parked by ``defer(...)`` longer than this
+            is answered 504 and its ``Pending`` released with
+            ``CancelReason.TIMEOUT``. With 0 every deferral is refused
+            (500), because a park would be unbounded. It does not
+            interrupt a synchronous ``Handler.serve``, which runs on the
+            worker thread to completion.
+        max_parked_per_conn: Deferred responses one connection may have
+            parked at once (default 100).
+        max_parked_per_worker: Deferred responses one worker may have
+            parked at once (default 16_384).
         request_timeout_ms: Max ms to read one whole request, head and
             body, from its first byte (default 60_000); the reactor
             answers 408 and closes when it runs out. 0 disables. It
@@ -236,6 +240,14 @@ struct ServerConfig(Copyable):
     file-descriptor-exhaustion / connection-flood DoS surface on the
     plain Handler path, mirroring what the streaming path already
     does with its own 503 + Retry-After shed."""
+    var max_parked_per_conn: Int
+    """Deferred responses one connection may have parked at once
+    (default 100, below h2's ``max_concurrent_streams``); the next
+    deferral on it is answered 503 with ``Retry-After``."""
+    var max_parked_per_worker: Int
+    """Deferred responses one worker may have parked at once (default
+    16_384); the next deferral is answered 503 with ``Retry-After``.
+    Requests that answer without deferring never count."""
     var ws: WsUpgrade
     """WebSocket-on-the-same-port configuration. Default: HTTP only.
 
@@ -269,6 +281,8 @@ struct ServerConfig(Copyable):
         max_connections: Int = 0,
         var ws: WsUpgrade = WsUpgrade(),
         var h2: Http2Config = Http2Config(),
+        max_parked_per_conn: Int = 100,
+        max_parked_per_worker: Int = 16_384,
     ):
         self.read_buffer_size = read_buffer_size
         self.max_header_size = max_header_size
@@ -289,6 +303,8 @@ struct ServerConfig(Copyable):
         self.use_bufring = use_bufring
         self.h1_leniency = h1_leniency^
         self.max_connections = max_connections
+        self.max_parked_per_conn = max_parked_per_conn
+        self.max_parked_per_worker = max_parked_per_worker
         self.ws = ws^
         self.h2 = h2^
 
@@ -349,6 +365,15 @@ struct ServerConfig(Copyable):
         comptime assert (
             cfg.request_timeout_ms >= 0
         ), "ServerConfig.request_timeout_ms must be >= 0 (0 disables)"
+        comptime assert (
+            cfg.max_parked_per_conn >= 1
+        ), "ServerConfig.max_parked_per_conn must be >= 1"
+        comptime assert (
+            cfg.max_parked_per_worker >= cfg.max_parked_per_conn
+        ), (
+            "ServerConfig.max_parked_per_worker must be >="
+            " ServerConfig.max_parked_per_conn"
+        )
         # When request_timeout_ms is non-zero (enabled), it must
         # bound the per-handler and per-body deadlines so the
         # outer-most reactor deadline is the last to fire. A

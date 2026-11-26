@@ -112,6 +112,12 @@ struct CancelReason:
     response goes out normally, otherwise the connection is
     hard-closed. """
 
+    comptime REJECTED: Int = 4
+    """The server ended a deferred request with its own error response
+    (park limit, a raising ``poll``, an invalid wait fd, or a path that
+    cannot park). Only ever passed to ``Pending.release``; never stored
+    in a cancel cell."""
+
 
 # ── CancelCell ───────────────────────────────────────────────────────────────
 

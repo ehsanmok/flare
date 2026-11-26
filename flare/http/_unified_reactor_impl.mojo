@@ -102,12 +102,21 @@ from ._h2_conn_handle import (
     _pending_conn_free_addr,
     _pending_conn_ptr_from_int,
 )
+from ._park import (
+    PARK_TOKEN,
+    ParkDone,
+    park_table,
+    park_table_free,
+    park_table_new,
+    park_take_ready,
+)
 from ._reactor.lifecycle import (
     _collect_fired_timers,
     _expired_idle_conns,
     _hand_off_stream,
     ListenerGate,
 )
+from ._reactor.keepalive_scan import STATE_PARKED
 from ._server_reactor_impl import (
     ConnHandle,
     StepResult,
@@ -248,6 +257,18 @@ def _drive_h1[
             # brings the connection back through the writable branch,
             # which re-parses. See ConnHandle.has_buffered_request.
             last_step.want_write = True
+        if (
+            not step_done
+            and ch_ptr[].state == STATE_PARKED
+            and not last_step.want_read
+            and not last_step.want_write
+            and ch_ptr[].last_interest != 0
+        ):
+            # Parked with a full read buffer: stop watching the socket
+            # (the reactor has no empty interest) until the response is
+            # ready; `_park_deliver_unified` registers it again.
+            reactor.unregister(c_int(fd))
+            ch_ptr[].last_interest = 0
         if not step_done:
             _apply_step(fd, last_step, reactor, wheel, timers, ch_ptr)
     except:
@@ -357,6 +378,14 @@ def _drive_h2[
                 step_done = last_step.done
             else:
                 break
+        if (
+            not step_done
+            and len(h2_ptr[].parked) > 0
+            and not last_step.want_write
+        ):
+            # Streams with a deferred response are bounded by their own
+            # deadline; the idle timer must not reap the connection.
+            last_step.idle_timeout_ms = 0
         if not step_done:
             _apply_step_h2(fd, last_step, reactor, wheel, timers, h2_ptr)
     except:
@@ -401,8 +430,16 @@ def _cleanup_conn_unified(
         if k == KIND_PENDING:
             _pending_conn_free_addr(a)
         elif k == KIND_H1:
+            # Requests parked on this connection are released before its
+            # fd is closed (PEER_CLOSED); nothing is written for them.
+            var parks = _conn_ptr_from_int(a)[].parks
+            if parks != 0 and park_table(parks)[].active():
+                park_table(parks)[].close_conn(fd, reactor)
             _conn_free_addr(a)
         elif k == KIND_H2:
+            var parks2 = _h2_conn_ptr_from_int(a)[].parks
+            if parks2 != 0 and park_table(parks2)[].active():
+                park_table(parks2)[].close_conn(fd, reactor)
             _h2_conn_free_addr(a)
         elif k == KIND_TLS:
             _tls_conn_free_addr(a)
@@ -461,6 +498,7 @@ def _migrate_h1_to_h2(
     # close the fd we want to inherit.
     var inherited_fd = h1_ptr[]._stream._socket.fd
     var inherited_peer = h1_ptr[].peer
+    var parks = h1_ptr[].parks
     debug_assert[assert_mode="safe"](
         Int(inherited_fd) == fd,
         "_migrate_h1_to_h2: h1 fd does not match dispatch fd; got ",
@@ -479,6 +517,7 @@ def _migrate_h1_to_h2(
             stream^, h2_config.copy(), req, settings_payload^, ws_hooks.copy()
         )
         conns[fd] = _pack(KIND_H2, addr)
+        _h2_conn_ptr_from_int(addr)[].parks = parks
         return True
     except:
         try:
@@ -493,6 +532,7 @@ def _migrate_tls(
     h2_config: Http2Config,
     mut conns: Dict[Int, Int],
     ws_hooks: Optional[WsH2Hooks] = None,
+    parks: Int = 0,
 ) raises -> Bool:
     """Promote a handshaken ``TlsConnHandle`` to h1 or h2 by ALPN.
 
@@ -552,6 +592,7 @@ def _migrate_tls(
             )
             conns[fd] = _pack(KIND_H2, addr)
             var h2_ptr = _h2_conn_ptr_from_int(addr)
+            h2_ptr[].parks = parks
             h2_ptr[].attach_tls(TlsTransport.adopt(ssl_addr))
             return True
         except:
@@ -564,6 +605,7 @@ def _migrate_tls(
         var addr = _conn_alloc_addr(stream^)
         conns[fd] = _pack(KIND_H1, addr)
         var ch_ptr = _conn_ptr_from_int(addr)
+        ch_ptr[].parks = parks
         ch_ptr[].attach_tls(TlsTransport.adopt(ssl_addr))
         return True
     except:
@@ -580,6 +622,7 @@ def _migrate_pending(
     h2_config: Http2Config,
     mut conns: Dict[Int, Int],
     ws_hooks: Optional[WsH2Hooks] = None,
+    parks: Int = 0,
 ) raises -> Bool:
     """Promote a pending conn to either ConnHandle or Http2ConnHandle.
 
@@ -641,6 +684,7 @@ def _migrate_pending(
             )
             conns[fd] = _pack(KIND_H2, addr)
             var h2_ptr = _h2_conn_ptr_from_int(addr)
+            h2_ptr[].parks = parks
             if len(prefaced) > 0:
                 h2_ptr[].push_initial_bytes(Span[UInt8, _](prefaced))
             return True
@@ -660,6 +704,7 @@ def _migrate_pending(
         # Cleartext, and this loop can migrate to h2: the one case
         # where Upgrade: h2c may be honoured.
         ch_ptr[].h2c_upgrade_allowed = True
+        ch_ptr[].parks = parks
         if len(prefaced) > 0:
             for i in range(len(prefaced)):
                 ch_ptr[].read_buf.append(prefaced[i])
@@ -848,6 +893,7 @@ def _unified_handle_conn_event[
     mut timers: Dict[Int, UInt64],
     ws_hooks: Optional[WsH2Hooks] = None,
     peer_hup: Bool = False,
+    parks: Int = 0,
 ) raises:
     """Dispatch one reactor event for an already-known connection fd.
 
@@ -992,7 +1038,7 @@ def _unified_handle_conn_event[
                 timers[fd] = wheel.schedule(config.idle_timeout_ms, UInt64(fd))
             return
         # Handshake complete: ALPN decides the protocol handle.
-        if not _migrate_tls(fd, h2_config, conns, ws_hooks.copy()):
+        if not _migrate_tls(fd, h2_config, conns, ws_hooks.copy(), parks):
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
             return
         # Drive once so the first application record (which OpenSSL may
@@ -1041,7 +1087,9 @@ def _unified_handle_conn_event[
         decision = PROTO_HTTP1
     if decision == PROTO_NEED_MORE:
         return
-    var ok = _migrate_pending(fd, decision, h2_config, conns, ws_hooks.copy())
+    var ok = _migrate_pending(
+        fd, decision, h2_config, conns, ws_hooks.copy(), parks
+    )
     if not ok:
         _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
         return
@@ -1132,6 +1180,126 @@ def _drain_remaining_conns_unified(
     return len(leftover)
 
 
+# ── Deferred responses: the park phase ─────────────────────────────────────
+
+
+def _park_deliver_unified[
+    H: Handler
+](
+    var done: ParkDone,
+    ref handler: H,
+    config: ServerConfig,
+    h2_config: Http2Config,
+    mut conns: Dict[Int, Int],
+    mut reactor: Reactor,
+    mut wheel: TimerWheel,
+    mut timers: Dict[Int, UInt64],
+    ws_hooks: Optional[WsH2Hooks],
+    parks: Int,
+) raises:
+    """Queue the response of a parked request that just ended on its
+    connection, then drive the connection's writable side (which also
+    serves a pipelined request that waited behind it)."""
+    var fd = done.conn
+    if not done.resp or fd not in conns:
+        return
+    var packed = conns[fd]
+    var k = _kind(packed)
+    if k == KIND_H1:
+        var ch = _conn_ptr_from_int(_addr(packed))
+        _ = ch[].finish_parked(done.resp.take(), done.close)
+        if ch[].last_interest == 0:
+            # Read interest was dropped at the parked read cap.
+            reactor.register(c_int(fd), UInt64(fd), INTEREST_WRITE)
+            ch[].last_interest = INTEREST_WRITE
+    elif k == KIND_H2:
+        _h2_conn_ptr_from_int(_addr(packed))[].finish_parked(
+            done.sid, done.resp.take()
+        )
+    else:
+        return
+    _unified_handle_conn_event(
+        fd,
+        packed,
+        False,
+        True,
+        handler,
+        config,
+        h2_config,
+        conns,
+        reactor,
+        wheel,
+        timers,
+        ws_hooks.copy(),
+        parks=parks,
+    )
+
+
+def _park_phase_unified[
+    H: Handler
+](
+    parks: Int,
+    ref handler: H,
+    config: ServerConfig,
+    h2_config: Http2Config,
+    mut conns: Dict[Int, Int],
+    mut reactor: Reactor,
+    mut wheel: TimerWheel,
+    mut timers: Dict[Int, UInt64],
+    ws_hooks: Optional[WsH2Hooks],
+) raises:
+    """Run every queued park entry once: first polls, polls after a
+    readiness event or a wake, deadline and reset releases. Entries
+    queued while this runs wait for the next turn, so a wake loop cannot
+    starve I/O."""
+    var slots = List[Int]()
+    var gens = List[Int]()
+    park_take_ready(parks, slots, gens)
+    for i in range(len(slots)):
+        var done = park_table(parks)[].step(slots[i], gens[i], reactor)
+        if done:
+            _park_deliver_unified(
+                done.take(),
+                handler,
+                config,
+                h2_config,
+                conns,
+                reactor,
+                wheel,
+                timers,
+                ws_hooks,
+                parks,
+            )
+
+
+def _park_drain_unified(
+    parks: Int,
+    config: ServerConfig,
+    conns: Dict[Int, Int],
+    mut reactor: Reactor,
+):
+    """The loop is stopping: release what is still parked with
+    ``SHUTDOWN`` and try once to write each a 503 before the connections
+    are closed."""
+    var left = park_table(parks)[].drain_deadline(reactor)
+    for i in range(len(left)):
+        var fd = left[i].conn
+        var packed = conns.get(fd, 0)
+        if not left[i].resp or packed == 0:
+            continue
+        try:
+            if _kind(packed) == KIND_H1:
+                var ch = _conn_ptr_from_int(_addr(packed))
+                _ = ch[].finish_parked(left[i].resp.take(), True)
+                _ = ch[].on_writable(config)
+            elif _kind(packed) == KIND_H2:
+                var h2 = _h2_conn_ptr_from_int(_addr(packed))
+                h2[].finish_parked(left[i].sid, left[i].resp.take())
+                _ = h2[].on_writable(config)
+        except:
+            pass
+
+
 # ── Unified reactor loop -- single listener (single-worker) ────────────────
 
 
@@ -1148,6 +1316,7 @@ def _run_unified_loop_for_fd[
     ws_hooks: Optional[WsH2Hooks] = None,
     tls_ctx_addr: Int = 0,
     extra_fds: List[Int] = List[Int](),
+    park_ctl: Int = 0,
 ) raises:
     """Shared body for the unified reactor loops.
 
@@ -1170,6 +1339,14 @@ def _run_unified_loop_for_fd[
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()
     var timers = Dict[Int, UInt64]()
+    # This worker's park table for deferred responses. Idle (one branch
+    # per turn) until a handler returns ``defer(...)``.
+    var parks = park_table_new(
+        config.max_parked_per_worker,
+        config.max_parked_per_conn,
+        config.handler_timeout_ms,
+        park_ctl,
+    )
 
     comptime if is_shared:
         reactor.register_exclusive(
@@ -1200,8 +1377,13 @@ def _run_unified_loop_for_fd[
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
         bal.publish(len(conns))
         events.clear()
+        var timeout_ms = _poll_timeout_ms(wheel)
+        if park_table(parks)[].active():
+            # No blocking while a parked request is due a poll, and no
+            # sleeping past the next parked deadline.
+            timeout_ms = park_table(parks)[].poll_timeout(timeout_ms)
         try:
-            _ = reactor.poll(_poll_timeout_ms(wheel), events)
+            _ = reactor.poll(timeout_ms, events)
         except:
             exit_status = WORKER_STATUS_CRASHED
             break
@@ -1254,6 +1436,15 @@ def _run_unified_loop_for_fd[
                 )
                 continue
             if fd not in conns:
+                if (evt.token & PARK_TOKEN) != 0:
+                    # A parked request's wait fd: queue its poll for the
+                    # park phase below.
+                    var any = evt.is_error() or evt.is_hup()
+                    park_table(parks)[].on_fd_event(
+                        Int(evt.token ^ PARK_TOKEN),
+                        evt.is_readable() or any,
+                        evt.is_writable() or any,
+                    )
                 continue
             var packed = conns[fd]
             _unified_handle_conn_event(
@@ -1270,6 +1461,20 @@ def _run_unified_loop_for_fd[
                 timers,
                 ws_hooks.copy(),
                 peer_hup=evt.is_hup(),
+                parks=parks,
+            )
+
+        if park_table(parks)[].active():
+            _park_phase_unified(
+                parks,
+                handler,
+                config,
+                h2_config,
+                conns,
+                reactor,
+                wheel,
+                timers,
+                ws_hooks,
             )
 
         # Deadlines that passed while this poll's events were pending are
@@ -1292,9 +1497,11 @@ def _run_unified_loop_for_fd[
     # Publish what was actually still in flight when the loop stopped,
     # so Scheduler.drain reports a measured number rather than the
     # count from whichever iteration happened to run last.
+    _park_drain_unified(parks, config, conns, reactor)
     var still_live = _drain_remaining_conns_unified(
         conns, timers, reactor, wheel
     )
+    park_table_free(parks, reactor)
     store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, still_live)
 
 
@@ -1309,6 +1516,7 @@ def run_unified_reactor_loop[
     ws_hooks: Optional[WsH2Hooks] = None,
     tls_ctx_addr: Int = 0,
     extra_fds: List[Int] = List[Int](),
+    park_ctl: Int = 0,
 ) raises:
     """Single-threaded reactor loop that auto-dispatches HTTP/1.1 vs
     HTTP/2 per connection.
@@ -1363,6 +1571,7 @@ def run_unified_reactor_loop[
         ws_hooks,
         tls_ctx_addr,
         extra_fds,
+        park_ctl,
     )
 
 
@@ -1381,6 +1590,7 @@ def run_unified_reactor_loop_shared[
     tls_ctx_addr: Int = 0,
     extra_fds: List[Int] = List[Int](),
     ws_hooks: Optional[WsH2Hooks] = None,
+    park_ctl: Int = 0,
 ) raises:
     """Multi-worker variant of :func:`run_unified_reactor_loop`.
 
@@ -1410,4 +1620,5 @@ def run_unified_reactor_loop_shared[
         ws_hooks,
         tls_ctx_addr,
         extra_fds,
+        park_ctl,
     )

@@ -48,6 +48,10 @@ comptime STATE_WRITING: Int = 1
 comptime STATE_CLOSING: Int = 2
 """Connection is shutting down; next event should finalize close."""
 
+comptime STATE_PARKED: Int = 3
+"""The request was answered with a deferred response and waits in the
+worker's park table: nothing is dispatched or written until it ends."""
+
 
 # ── h2c upgrade detection ─────────────────────────────────────────────
 

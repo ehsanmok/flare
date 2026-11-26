@@ -78,6 +78,7 @@ from flare.runtime import DateCache
 
 from .keepalive_scan import (
     STATE_CLOSING,
+    STATE_PARKED,
     STATE_READING,
     STATE_WRITING,
     StepResult,
@@ -105,6 +106,7 @@ from flare.http.proto.chunked import (
     scan_chunked_resume,
 )
 
+from flare.http._park import park_admit, park_refusal
 from .tls_transport import TlsTransport
 from .write_path import (
     build_error_response,
@@ -397,6 +399,20 @@ struct ConnHandle(Movable):
     interests and the reactor re-enters the *other* drive function on
     the next edge. Always False for cleartext."""
 
+    var parks: Int
+    """Address of the worker's park table, set by the unified loop; 0 in
+    every loop that cannot park, where a deferred response is answered
+    500."""
+
+    var park_resume: Bool
+    """Responses to pipelined requests served before the parked one are
+    still being flushed; once they are, the connection goes (back) to
+    ``STATE_PARKED``, or straight to ``park_done``."""
+
+    var park_done: Optional[Response]
+    """The parked request's final response, held while ``park_resume``
+    is flushing what precedes it."""
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def __init__(
@@ -451,6 +467,9 @@ struct ConnHandle(Movable):
         self.tls = Optional[TlsTransport]()
         self.is_chunked = False
         self.tls_cross_interest = False
+        self.parks = 0
+        self.park_resume = False
+        self.park_done = Optional[Response]()
 
     def attach_tls(mut self, var transport: TlsTransport):
         """Adopt the ``SSL*`` of an already-handshaken connection.
@@ -819,6 +838,81 @@ struct ConnHandle(Movable):
         return final
 
     @always_inline
+    def _end_request(mut self):
+        """Drop the dispatched request from the read buffer and reset the
+        per-request offsets. Idempotent."""
+        if self.body_total > 0 and self.body_total <= len(self.read_buf):
+            _compact_read_buf_drop_prefix(self.read_buf, self.body_total)
+        self.headers_end = -1
+        self.content_length = 0
+        self.body_total = -1
+        self.is_chunked = False
+
+    def _park(
+        mut self,
+        var resp: Response,
+        close_after: Bool,
+        expose_errors: Bool,
+        request_id: String,
+    ) -> StepResult:
+        """Hand a deferred response to the worker's park table and enter
+        ``STATE_PARKED``; a refusal (limit, a loop that cannot park) is
+        answered at once instead.
+
+        While parked nothing is dispatched, so pipelined requests wait in
+        ``read_buf``; the idle timer is cleared (the parked deadline
+        bounds the request) and read interest stays on so a peer close is
+        seen.
+        """
+        var slot = park_admit(
+            self.parks,
+            Int(self.fd()),
+            0,
+            UInt64(0),
+            resp,
+            expose_errors,
+            request_id,
+        )
+        if slot < 0:
+            return self._finalise_response(park_refusal(-slot), close_after)
+        self._end_request()
+        self.state = STATE_PARKED
+        return StepResult(want_read=True, want_write=False, idle_timeout_ms=0)
+
+    def _parked_readable(
+        mut self, config: ServerConfig
+    ) raises -> StepResult:
+        """A readable event while parked. Bytes are buffered (not
+        dispatched) so a peer close is noticed; once ``max_header_size``
+        bytes wait, reading stops and the caller drops read interest, so
+        only the parked deadline still bounds the connection."""
+        var drained = self._drain_recv[flips_cancel_on_close=False](config)
+        if drained:
+            var step = drained.value()
+            if step.done or self.tls_cross_interest:
+                return step
+            # An over-limit buffer queued a 413: close instead.
+            return StepResult(want_read=False, want_write=False, done=True)
+        return StepResult(
+            want_read=len(self.read_buf) < config.max_header_size,
+            want_write=False,
+        )
+
+    def finish_parked(
+        mut self, var resp: Response, force_close: Bool
+    ) -> StepResult:
+        """The parked request ended with ``resp``: queue it. Called by the
+        loop's park phase; the caller then drives the writable side."""
+        if force_close:
+            self.should_close = True
+        if self.park_resume:
+            # Earlier pipelined responses are still flushing; on_writable
+            # queues this one right after them.
+            self.park_done = Optional[Response](resp^)
+            return StepResult(want_read=False, want_write=True)
+        return self._finalise_response(resp^, self.should_close)
+
+    @always_inline
     def _finalise_response(
         mut self, var resp: Response, close_after: Bool
     ) -> StepResult:
@@ -826,12 +920,13 @@ struct ConnHandle(Movable):
         serialise ``resp`` into ``self.write_buf``, and transition
         into ``STATE_WRITING``.
         """
-        if self.body_total > 0 and self.body_total <= len(self.read_buf):
-            _compact_read_buf_drop_prefix(self.read_buf, self.body_total)
-        self.headers_end = -1
-        self.content_length = 0
-        self.body_total = -1
-        self.is_chunked = False
+        self._end_request()
+        if resp.is_deferred():
+            # Only ``_park`` parks. A placeholder that reaches the wire
+            # here (a loop that cannot park, a deferral returned from a
+            # ``poll``) is answered 500; dropping it releases its
+            # ``Pending`` with ``REJECTED``.
+            resp = park_refusal(500)
         # Streaming path (K1): a handler that returned a streaming
         # Response carries a chunk source. Take it onto the connection,
         # emit chunked-framed headers, and let ``on_writable`` pull the
@@ -876,6 +971,11 @@ struct ConnHandle(Movable):
             step = self._serve_next(handler, config, False)
             served += 1
         self._merge_batch()
+        if self.state == STATE_PARKED and len(self.write_buf) > 0:
+            # A later request of the batch parked: the responses already
+            # queued ahead of it go out first.
+            self.park_resume = True
+            return self._transition_to_writing()
         return step
 
     def _serve_next[
@@ -899,6 +999,8 @@ struct ConnHandle(Movable):
             A ``StepResult`` describing the new reactor-interest state.
         """
         if self.state != STATE_READING:
+            if self.state == STATE_PARKED:
+                return self._parked_readable(config)
             return StepResult(
                 want_read=False, want_write=self.state == STATE_WRITING
             )
@@ -1065,6 +1167,8 @@ struct ConnHandle(Movable):
             var mapped = map_handler_error(String(e), expose_errors)
             self._queue_error(mapped.status, mapped.reason)
             return self._transition_to_writing()
+        if resp.is_deferred():
+            return self._park(resp^, final_close, expose_errors, request_id)
         return self._finalise_response(resp^, final_close)
 
     def on_readable_from_buf[
@@ -1608,6 +1712,18 @@ struct ConnHandle(Movable):
                     want_write=True,
                     idle_timeout_ms=config.write_timeout_ms,
                 )
+
+        if self.park_resume:
+            # What preceded a parked request has flushed.
+            self.park_resume = False
+            if self.park_done:
+                return self._finalise_response(
+                    self.park_done.take(), self.should_close
+                )
+            self.state = STATE_PARKED
+            return StepResult(
+                want_read=True, want_write=False, idle_timeout_ms=0
+            )
 
         if self._ws_upgrade_pending:
             return StepResult(idle_timeout_ms=0, ws_upgrade=True)
