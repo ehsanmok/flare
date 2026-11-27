@@ -163,6 +163,13 @@ def test_data_row_cells_partition_body() raises:
     assert_equal(cells[0], 6)
     assert_equal(cells[1], 2)
     assert_equal(cells[3], -1)
+    var neg: List[UInt8] = [0xFF, 0xFF]
+    var k = 0
+    try:
+        decode_data_row(neg, -1, cells)
+    except e:
+        k = e.kind
+    assert_equal(k, PgErrorKind.PROTOCOL, "negative count with ncols -1")
 
 
 def _ef(b: List[UInt8]) -> Int:

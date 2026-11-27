@@ -310,7 +310,7 @@ def decode_data_row(
     if len(body) < 2:
         raise _protocol("DataRow without a count")
     var n = get_i16(body, 0)
-    if n != ncols:
+    if n < 0 or n != ncols:
         raise _protocol("DataRow column count mismatch")
     var i = 2
     for _ in range(n):
