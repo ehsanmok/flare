@@ -68,6 +68,8 @@ SANS_IO_FILES=(
     "flare/pg/error.mojo"
     "flare/pg/wire.mojo"
     "flare/pg/scram.mojo"
+    "flare/pg/session.mojo"
+    "flare/pg/_pool_ledger.mojo"
 )
 
 # Forbidden import patterns. Each matches both ``from flare.<X>`` /

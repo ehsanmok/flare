@@ -19,6 +19,10 @@ struct PgErrorKind:
     """Malformed, truncated or unexpected server message."""
     comptime LIMIT: Int = 5
     """Over ``max_result_bytes``, or another protocol cap."""
+    comptime INTERNAL: Int = 6
+    """Misuse or a local failure, not caused by the server: a call
+    polled off its thread or after it failed, too many threads on one
+    pool."""
 
 
 comptime _MAX_MESSAGE = 256

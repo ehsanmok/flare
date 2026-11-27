@@ -10,5 +10,6 @@ client (``flare.pg.scram``) and the connection state machine
 """
 
 from .error import PgError, PgErrorKind
+from .pool import PgCall, PgConfig, PgPool, PgPoolStats, PgStatement
 from .session import PgResult
 from .wire import PgParams
