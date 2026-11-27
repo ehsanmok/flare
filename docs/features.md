@@ -837,7 +837,8 @@ their `libflare_tls.so`. A bare checkout run outside pixi now needs
 `ServerConfig` defaults (override per-server): `max_header_size` (8192 B),
 `max_body_size` (10 MiB), `max_keepalive_requests` (1000), `idle_timeout_ms`
 (500), `read_body_timeout_ms` (30_000), `request_timeout_ms` (60_000),
-and `handler_timeout_ms`.
+`handler_timeout_ms` (30_000, the deadline of a [deferred response](deferred.md)),
+`max_parked_per_conn` (100) and `max_parked_per_worker` (16_384).
 
 `max_body_size` may be as large as `Int.MAX` (effectively unlimited): the read-buffer
 cap is compared as `len(read_buf) - max_header_size > max_body_size`, so the sum of
@@ -860,9 +861,9 @@ a connection that has not sent its first byte: it is armed at accept,
 where before a silent connection was never timed out. `request_timeout_ms`
 is enforced: reading one request, head and body, may take at most that
 long from its first byte, and the answer to a peer that trickles bytes
-just inside the idle timeout is a 408. `handler_timeout_ms` is still not
-enforced -- handlers run synchronously on the worker thread -- and its
-docstring now says so. The streaming (`serve_streaming`) and io_uring
+just inside the idle timeout is a 408. `handler_timeout_ms` did not interrupt a
+synchronous handler (it runs on the worker thread); it now bounds a
+[deferred response](deferred.md) (504 past it). The streaming (`serve_streaming`) and io_uring
 loops are unchanged.
 
 WebSocket on the same port: set `ServerConfig.ws` to a

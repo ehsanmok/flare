@@ -231,7 +231,25 @@ def pending_poll(box: Int, mut park: Park) raises -> Poll:
 def defer[P: Pending](var pending: P) -> Response:
     """Box ``pending`` and return the placeholder ``Response`` (status 0,
     empty body). Return it from the handler; middleware may add headers
-    to it, and they are merged into the final response."""
+    to it, and they are merged into the final response.
+
+    Parameters:
+        P: The user's ``Pending`` type.
+
+    Args:
+        pending: The continuation; the worker owns it from here and calls
+            ``release`` on it exactly once.
+
+    Returns:
+        The placeholder response (``is_deferred()`` is True). If boxing
+        fails (out of memory) it is a plain status-0 response, sent as 500.
+
+    Example:
+        ```mojo
+        def serve(self, req: Request) raises -> Response:
+            return defer(LookupPending(req.url))
+        ```
+    """
     var resp = Response(status=0)
     try:
         resp.deferred = PendingBox(
