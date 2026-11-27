@@ -480,6 +480,19 @@ int flare_hmac_sha256_verify(const uint8_t* key, size_t key_len,
                               const uint8_t* msg, size_t msg_len,
                               const uint8_t* mac_32);
 
+/* ── SHA-256 and PBKDF2-HMAC-SHA256 (SCRAM-SHA-256, RFC 5802 / 7677) ───── */
+
+/** SHA-256(data) into out_32. @return 0 on success, -1 on failure. */
+int flare_sha256(const uint8_t* data, size_t len, uint8_t* out_32);
+
+/**
+ * PBKDF2-HMAC-SHA256(pass, salt, iterations) with a 32-byte output
+ * (SCRAM's Hi()). @return 0 on success, -1 on failure (iterations < 1).
+ */
+int flare_pbkdf2_hmac_sha256(const uint8_t* pass, size_t pass_len,
+                             const uint8_t* salt, size_t salt_len,
+                             int iterations, uint8_t* out_32);
+
 /* ── QUIC AEAD (RFC 9001 §5.3) ──────────────────────────────────────────── */
 
 /*

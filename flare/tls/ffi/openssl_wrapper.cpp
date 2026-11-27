@@ -1234,6 +1234,38 @@ extern "C" int flare_hmac_sha256_verify(const uint8_t* key, size_t key_len,
     return CRYPTO_memcmp(computed, mac_32, 32) == 0 ? 1 : 0;
 }
 
+/* ── SHA-256 / PBKDF2-HMAC-SHA256 ──────────────────────────────────────── */
+
+#include <climits>
+#include <openssl/evp.h>
+
+extern "C" int flare_sha256(const uint8_t* data, size_t len, uint8_t* out_32) {
+    if (!out_32) return -1;
+    unsigned int out_len = 0;
+    const uint8_t* d = (data && len > 0) ? data : (const uint8_t*)"";
+    if (EVP_Digest(d, len, out_32, &out_len, EVP_sha256(), nullptr) != 1
+        || out_len != 32) {
+        capture_openssl_errors();
+        return -1;
+    }
+    return 0;
+}
+
+extern "C" int flare_pbkdf2_hmac_sha256(const uint8_t* pass, size_t pass_len,
+                                        const uint8_t* salt, size_t salt_len,
+                                        int iterations, uint8_t* out_32) {
+    if (!out_32 || iterations < 1 || pass_len > INT_MAX || salt_len > INT_MAX)
+        return -1;
+    const char* p = (pass && pass_len > 0) ? (const char*)pass : "";
+    const uint8_t* s = (salt && salt_len > 0) ? salt : (const uint8_t*)"";
+    if (PKCS5_PBKDF2_HMAC(p, (int)pass_len, s, (int)salt_len, iterations,
+                          EVP_sha256(), 32, out_32) != 1) {
+        capture_openssl_errors();
+        return -1;
+    }
+    return 0;
+}
+
 /* ── QUIC AEAD (RFC 9001 §5.3) ──────────────────────────────────────────── */
 
 #include <openssl/evp.h>
