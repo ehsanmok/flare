@@ -106,7 +106,7 @@ finds the *aggregate's* own functions -- of which there are
 none -- and prints `Running 0 tests ... 0 failed`, a green
 run that executed nothing.
 
-Twelve tests are excluded from the aggregates and keep their
+Thirteen tests are excluded from the aggregates and keep their
 own process: they mutate process-global state (environment
 variables, named semaphores, `io_uring` registrations) or are
 runtime-bound rather than compile-bound, so sharing a process
