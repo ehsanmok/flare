@@ -19,13 +19,13 @@ from std.testing import (
     assert_raises,
     TestSuite,
 )
-from std.ffi import c_int, external_call
-from std.memory import Layout, alloc
+from std.ffi import c_int, c_uint, external_call
+from std.memory import Layout, alloc, stack_allocation
 from flare.tcp import TcpStream, TcpListener
 from flare.tcp.listener import _PeerDecoder, _adopt_accepted
 from flare.net import SocketAddr, IpAddr, NetworkError
 from flare.net.socket import AF_INET, SOCK_STREAM
-from flare.net._libc import _fcntl2
+from flare.net._libc import _fcntl2, _poll
 
 
 # ── Test helpers ──────────────────────────────────────────────────────────────
@@ -492,6 +492,70 @@ def test_accept_hands_fd_to_the_stream_on_success() raises:
     assert_equal(String(stream.peer_addr()), "192.0.2.7:4242")
     stream.close()
     assert_true(not _fd_is_open(fd), "closing the stream closes the fd")
+
+
+# ── Non-blocking client I/O ──────────────────────────────────────────────────
+
+
+def _wait_fd(fd: c_int, events: Int, ms: Int = 2000) -> Bool:
+    """poll(2) one fd; True when it reported any event."""
+    var pfd = stack_allocation[8, UInt8]()
+    for i in range(8):
+        pfd.unsafe_offset(i).unsafe_write(0)
+    pfd.unsafe_bitcast[c_int]().unsafe_write(fd)
+    pfd.unsafe_offset(4).unsafe_bitcast[Int16]().unsafe_write(Int16(events))
+    return _poll(pfd, c_uint(1), c_int(ms)) > 0
+
+
+def test_nonblocking_connect_read_and_idle_check() raises:
+    var l = TcpListener.bind(SocketAddr.localhost(0))
+    var c = TcpStream.connect_nonblocking(l.local_addr())
+    assert_true(_wait_fd(c.fd(), 4), "connect never became writable")
+    c.finish_connect()
+    var buf = zero_buf(16)
+    assert_equal(c.try_read(buf.unsafe_ptr(), 16), -1, "nothing to read yet")
+    assert_true(c.peek_idle(), "connected and quiet is idle")
+    var s = l.accept()
+    s.write_all("hi".as_bytes())
+    assert_true(_wait_fd(c.fd(), 1), "bytes never arrived")
+    assert_true(not c.peek_idle(), "pending bytes are not idle")
+    assert_equal(c.try_read(buf.unsafe_ptr(), 16), 2)
+    assert_true(c.peek_idle(), "the peek must not consume")
+    assert_equal(c.try_write("ok".as_bytes()), 2)
+    s.close()
+    assert_true(_wait_fd(c.fd(), 1), "EOF never arrived")
+    assert_true(not c.peek_idle(), "a closed peer is not idle")
+    assert_equal(c.try_read(buf.unsafe_ptr(), 16), 0, "EOF reads 0")
+
+
+def test_nonblocking_connect_refused() raises:
+    var l = TcpListener.bind(SocketAddr.localhost(0))
+    var addr = l.local_addr()
+    l.close()
+    var raised = False
+    try:
+        var c = TcpStream.connect_nonblocking(addr)
+        _ = _wait_fd(c.fd(), 4)
+        c.finish_connect()
+    except:
+        raised = True
+    assert_true(raised, "a refused connect must raise by finish_connect")
+
+
+def test_nonblocking_write_reports_would_block() raises:
+    var l = TcpListener.bind(SocketAddr.localhost(0))
+    var c = TcpStream.connect_nonblocking(l.local_addr())
+    assert_true(_wait_fd(c.fd(), 4))
+    c.finish_connect()
+    var s = l.accept()  # never reads
+    var chunk = zero_buf(65536)
+    var blocked = False
+    for _ in range(4096):
+        if c.try_write(Span[UInt8, _](chunk)) == -1:
+            blocked = True
+            break
+    assert_true(blocked, "a full send buffer must report -1, not block")
+    s.close()
 
 
 def main() raises:

@@ -101,6 +101,7 @@ comptime MSG_NOSIGNAL: c_int = c_int(
 comptime MSG_DONTWAIT: c_int = c_int(
     _pm["MSG_DONTWAIT", linux=0x40, macos=0x80]()
 )
+comptime MSG_PEEK: c_int = 2
 # macOS: MSG_NOSIGNAL = 0 (not supported). Use SO_NOSIGPIPE socket option to
 # suppress SIGPIPE delivery when writing to a broken connection.
 comptime SO_NOSIGPIPE: c_int = c_int(

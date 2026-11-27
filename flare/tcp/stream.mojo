@@ -60,7 +60,9 @@ from ..net._libc import (
     _fcntl2,
     _poll,
     _getsockopt,
+    MSG_DONTWAIT,
     MSG_NOSIGNAL,
+    MSG_PEEK,
     SHUT_RD,
     SHUT_WR,
     F_GETFL,
@@ -543,6 +545,144 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     def _write_chunk(self, data: Span[UInt8, _]) raises -> Int:
         """One ``write`` call; the ``_ChunkWriter`` hook for ``write_all``."""
         return self.write(data)
+
+    # ── Non-blocking client I/O ───────────────────────────────────────────────
+
+    @staticmethod
+    def connect_nonblocking(addr: SocketAddr) raises -> TcpStream:
+        """Start a TCP connect without waiting for it.
+
+        The socket is left in non-blocking mode. A connect still in
+        progress counts as success: wait for the fd to become writable,
+        then call :meth:`finish_connect`.
+
+        Raises:
+            ConnectionRefused: If the port refuses at once.
+            NetworkError: For any other immediate OS error.
+        """
+        var family = AF_INET6 if addr.ip.is_v6() else AF_INET
+        var sock = RawSocket(family, SOCK_STREAM)
+        sock.set_nonblocking(True)
+        var sa = _build_sockaddr_in(addr)
+        var rc = _connect(sock.fd, sa[0], sa[1])
+        var e = get_errno()  # before free() can touch errno
+        sa[0].unsafe_free()
+        if rc < 0 and e != ErrNo.EINPROGRESS and e != ErrNo.EINTR:
+            if e == ErrNo.ECONNREFUSED:
+                raise ConnectionRefused(String(addr), Int(e.value))
+            raise NetworkError(
+                _strerror(e.value) + " (connect " + String(addr) + ")",
+                Int(e.value),
+            )
+        sock.set_tcp_nodelay(True)
+        return TcpStream(sock^, addr)
+
+    def finish_connect(self) raises:
+        """The result of a :meth:`connect_nonblocking`, read from
+        ``SO_ERROR`` once the fd is writable.
+
+        Raises:
+            ConnectionRefused: If the port refused.
+            ConnectionTimeout: If the OS connect timeout expired.
+            NetworkError: For any other error, including a failing
+                ``getsockopt``.
+        """
+        var so_err = stack_allocation[1, c_int]()
+        so_err.unsafe_write(c_int(0))
+        var so_len = stack_allocation[1, c_uint]()
+        so_len.unsafe_write(c_uint(4))
+        var rc = _getsockopt(
+            self._socket.fd,
+            SOL_SOCKET,
+            SO_ERROR,
+            so_err.unsafe_bitcast[UInt8](),
+            so_len,
+        )
+        if rc < 0:
+            var e = get_errno()
+            raise NetworkError(
+                _strerror(e.value) + " (getsockopt SO_ERROR)", Int(e.value)
+            )
+        var err_val = Int(so_err.unsafe_load())
+        if err_val == 0:
+            return
+        var s = String(self._peer)
+        if err_val == Int(ErrNo.ECONNREFUSED.value):
+            raise ConnectionRefused(s, err_val)
+        if err_val == Int(ErrNo.ETIMEDOUT.value):
+            raise ConnectionTimeout(s, err_val)
+        raise NetworkError(
+            _strerror(c_int(err_val)) + " (connect " + s + ")", err_val
+        )
+
+    def try_read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
+        """One non-blocking ``recv``: bytes read (> 0), 0 at EOF, or -1
+        when it would block. ``size`` must be > 0.
+
+        Raises:
+            ConnectionReset: If the peer sent a TCP RST.
+            NetworkError: For any other OS read error.
+        """
+        while True:
+            var got = _recv(self._socket.fd, buf, c_size_t(size), MSG_DONTWAIT)
+            if got >= 0:
+                return Int(got)
+            var e = get_errno()
+            if e == ErrNo.EINTR:
+                continue
+            if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
+                return -1
+            if e == ErrNo.ECONNRESET:
+                raise ConnectionReset(String(self._peer), Int(e.value))
+            raise NetworkError(_strerror(e.value) + " (recv)", Int(e.value))
+
+    def try_write(self, data: Span[UInt8, _]) raises -> Int:
+        """One non-blocking ``send``: bytes written (>= 0), or -1 when it
+        would block (also while a non-blocking connect is in progress).
+
+        Raises:
+            BrokenPipe: If the peer has closed the read end.
+            ConnectionReset: If the peer sent a TCP RST.
+            NetworkError: For any other OS write error.
+        """
+        if len(data) == 0:
+            return 0
+        while True:
+            var sent = _send(
+                self._socket.fd,
+                data.unsafe_ptr(),
+                c_size_t(len(data)),
+                MSG_NOSIGNAL | MSG_DONTWAIT,
+            )
+            if sent >= 0:
+                return Int(sent)
+            var e = get_errno()
+            if e == ErrNo.EINTR:
+                continue
+            if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
+                return -1
+            if e == ErrNo.EPIPE:
+                raise BrokenPipe(String(self._peer), Int(e.value))
+            if e == ErrNo.ECONNRESET:
+                raise ConnectionReset(String(self._peer), Int(e.value))
+            raise NetworkError(_strerror(e.value) + " (send)", Int(e.value))
+
+    def peek_idle(self) -> Bool:
+        """Whether a pooled connection is still usable: one
+        ``recv(MSG_PEEK | MSG_DONTWAIT)``. True only when there is
+        nothing to read and the peer has not closed; pending bytes, EOF
+        and every error are False."""
+        var b = stack_allocation[1, UInt8]()
+        while True:
+            var got = _recv(
+                self._socket.fd, b, c_size_t(1), MSG_PEEK | MSG_DONTWAIT
+            )
+            if got >= 0:
+                return False
+            var e = get_errno()
+            if e == ErrNo.EINTR:
+                continue
+            return e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK
 
     # ── Introspection ─────────────────────────────────────────────────────────
 

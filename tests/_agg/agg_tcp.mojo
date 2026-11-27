@@ -81,6 +81,15 @@ from test_tcp import (
 from test_tcp import (
     test_accept_hands_fd_to_the_stream_on_success as test_tcp__test_accept_hands_fd_to_the_stream_on_success,
 )
+from test_tcp import (
+    test_nonblocking_connect_read_and_idle_check as test_tcp__test_nonblocking_connect_read_and_idle_check,
+)
+from test_tcp import (
+    test_nonblocking_connect_refused as test_tcp__test_nonblocking_connect_refused,
+)
+from test_tcp import (
+    test_nonblocking_write_reports_would_block as test_tcp__test_nonblocking_write_reports_would_block,
+)
 
 
 def main() raises:
@@ -115,4 +124,7 @@ def main() raises:
     suite.test[test_tcp__test_v6_peer_addr]()
     suite.test[test_tcp__test_accept_closes_fd_when_peer_decode_fails]()
     suite.test[test_tcp__test_accept_hands_fd_to_the_stream_on_success]()
+    suite.test[test_tcp__test_nonblocking_connect_read_and_idle_check]()
+    suite.test[test_tcp__test_nonblocking_connect_refused]()
+    suite.test[test_tcp__test_nonblocking_write_reports_would_block]()
     suite^.run()

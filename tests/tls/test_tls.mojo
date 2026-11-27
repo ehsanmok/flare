@@ -19,8 +19,13 @@ Test certificates (tests/certs/):
 """
 
 from std.testing import assert_equal, assert_true, assert_false, TestSuite
-from std.ffi import OwnedDLHandle, c_char, c_int, CStringSpan
+from std.ffi import OwnedDLHandle, c_char, c_int, c_uint, CStringSpan
 from std.memory import Pointer, stack_allocation
+
+from flare.net import SocketAddr
+from flare.net._libc import _poll
+from flare.tcp import TcpStream
+from flare.tls._server_ffi import SSL_IO_WANT_READ, SSL_IO_WANT_WRITE
 
 
 from flare.utils import (
@@ -434,6 +439,121 @@ def test_tls_use_after_close_raises() raises:
     assert_equal(stream.tls_version(), "unknown")
     assert_false(stream.was_session_reused())
     waitpid(pid)
+
+
+# ── Non-blocking client ──────────────────────────────────────────────────────
+
+
+def _wait_fd(fd: c_int, events: Int, ms: Int = 3000) -> Bool:
+    var pfd = stack_allocation[8, UInt8]()
+    for i in range(8):
+        pfd.unsafe_offset(i).unsafe_write(0)
+    pfd.unsafe_bitcast[c_int]().unsafe_write(fd)
+    pfd.unsafe_offset(4).unsafe_bitcast[Int16]().unsafe_write(Int16(events))
+    return _poll(pfd, c_uint(1), c_int(ms)) > 0
+
+
+def _wait_want(fd: c_int, want: Int) raises:
+    if want != SSL_IO_WANT_READ and want != SSL_IO_WANT_WRITE:
+        raise Error("unexpected TLS step result " + String(want))
+    if not _wait_fd(fd, 1 if want == SSL_IO_WANT_READ else 4):
+        raise Error("TLS peer went quiet")
+
+
+def _nb_handshake(
+    port: Int, cfg: TlsConfig, host: String, mut steps: Int
+) raises -> TlsStream:
+    var tcp = TcpStream.connect_nonblocking(SocketAddr.localhost(UInt16(port)))
+    _ = _wait_fd(tcp.fd(), 4)
+    tcp.finish_connect()
+    var tls = TlsStream.client_nonblocking(tcp^, host, cfg)
+    while True:
+        var rc = tls.handshake_step()
+        if rc == 0:
+            return tls^
+        steps += 1
+        _wait_want(tls.fd(), rc)
+
+
+def _spawn_message_echo_server(server: _TlsTestServer) -> Int:
+    """Like ``_spawn_echo_server``, but each read is echoed at once
+    (``echo_once`` answers only after EOF)."""
+    var pid = fork()
+    if pid == 0:
+        try:
+            var echo_n = dl_sym[def(Int, c_int) thin abi("C") -> c_int](
+                server._lib, "flare_test_server_echo_n"
+            )
+            _ = echo_n(server._ptr, c_int(1))
+        except:
+            pass
+        exit()
+    return pid
+
+
+def test_tls_nonblocking_handshake_and_echo() raises:
+    var srv = _TlsTestServer(_SERVER_CRT, _SERVER_KEY)
+    var port = srv.port()
+    var pid = _spawn_message_echo_server(srv)
+    usleep(80000)
+    var steps = 0
+    var tls = _nb_handshake(
+        port, TlsConfig(ca_bundle=_CA_CRT), "localhost", steps
+    )
+    assert_true(steps >= 1, "the handshake must have waited for the server")
+    var msg = "ping".as_bytes()
+    while True:
+        var w = tls.try_write(msg)
+        if w > 0:
+            assert_equal(w, 4)
+            break
+        _wait_want(tls.fd(), w)
+    var buf = List[UInt8](length=16, fill=0)
+    var got = 0
+    while got < 4:
+        var n = tls.try_read(buf.unsafe_ptr().unsafe_offset(got), 16 - got)
+        if n > 0:
+            got += n
+            continue
+        assert_true(n != 0, "peer closed before the echo")
+        _wait_want(tls.fd(), n)
+    assert_equal(String(unsafe_from_utf8=Span[UInt8, _](buf)[0:4]), "ping")
+    assert_equal(tls.try_read(buf.unsafe_ptr(), 16), SSL_IO_WANT_READ)
+    tls.close()
+    waitpid(pid)
+
+
+def _nb_handshake_fails(cfg: TlsConfig, host: String) raises -> Bool:
+    var srv = _TlsTestServer(_SERVER_CRT, _SERVER_KEY)
+    var port = srv.port()
+    var pid = _spawn_echo_server(srv)
+    usleep(80000)
+    var raised = False
+    var steps = 0
+    try:
+        var tls = _nb_handshake(port, cfg, host, steps)
+        tls.close()
+    except:
+        raised = True
+    waitpid(pid)
+    return raised
+
+
+def test_tls_nonblocking_handshake_rejects_untrusted_ca() raises:
+    assert_true(
+        _nb_handshake_fails(TlsConfig(), "localhost"),
+        "a certificate outside the CA bundle must fail the handshake",
+    )
+
+
+def test_tls_nonblocking_handshake_rejects_wrong_name() raises:
+    assert_true(
+        _nb_handshake_fails(
+            TlsConfig(ca_bundle=_CA_CRT, server_name="not-the-server.example"),
+            "localhost",
+        ),
+        "a name the certificate does not carry must fail the handshake",
+    )
 
 
 def main() raises:

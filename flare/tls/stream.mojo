@@ -60,9 +60,12 @@ from .config import TlsConfig, TlsVerify
 from ..net.error import Timeout
 from ..net.cstr import EMPTY_NULL, EMPTY_REJECT, c_str_addr
 from ._server_ffi import (
+    SSL_IO_CLOSED,
     SSL_IO_EOF_UNCLEAN,
     SSL_IO_WANT_READ,
     SSL_IO_WANT_WRITE,
+    _do_ssl_read_ex,
+    _do_ssl_write_ex,
 )
 from .error import (
     TlsHandshakeError,
@@ -553,6 +556,9 @@ struct TlsStream(Movable, Readable):
     var _unclean_eof: Bool
     """Set when :meth:`read` reached end of stream without the peer's
     close_notify; see :meth:`eof_was_unclean`."""
+    var _sni: String
+    """The name :meth:`handshake_step` sends and verifies; empty on a
+    stream whose handshake finished in its factory."""
     var _lib: OwnedDLHandle
     """Cached handle to the OpenSSL FFI wrapper, opened once per
     connection instead of per ``read`` / ``write`` (the per-write
@@ -584,6 +590,7 @@ struct TlsStream(Movable, Readable):
         self._lib = OwnedDLHandle(_find_flare_lib())
         self._origin = origin^
         self._unclean_eof = False
+        self._sni = String("")
 
     def __deinit__(deinit self):
         """Send ``close_notify`` and free OpenSSL objects (best-effort)."""
@@ -800,6 +807,107 @@ struct TlsStream(Movable, Readable):
             _classify_tls_error(err, host)
             raise TlsHandshakeError(err)
         return TlsStream(tcp^, ctx, ssl)
+
+    @staticmethod
+    def client_nonblocking(
+        var tcp: TcpStream, host: String, config: TlsConfig
+    ) raises -> TlsStream:
+        """A client TLS stream over a connected, non-blocking ``tcp``,
+        with the handshake not started: drive it with
+        :meth:`handshake_step`. ``host`` is the SNI and the verified name
+        when ``config.server_name`` is empty.
+
+        Raises:
+            TlsHandshakeError: If the TLS context cannot be built (for
+                example an unreadable CA bundle).
+        """
+        if config.verify == TlsVerify.NONE:
+            print(
+                (
+                    "[flare TLS SECURITY WARNING] Certificate verification is"
+                    " disabled. This connection is vulnerable to"
+                    " man-in-the-middle attacks. Never use TlsConfig.insecure()"
+                    " in production."
+                ),
+                file=stderr,
+            )
+        var lib = OwnedDLHandle(_find_flare_lib())
+        var ctx = _build_ssl_ctx(lib, config)
+        var ssl = _do_ssl_new(lib, ctx, tcp._socket.fd)
+        if ssl == 0:
+            var err = _c_err(lib)
+            _do_ssl_ctx_free(lib, ctx)
+            raise TlsHandshakeError(err)
+        var sni = config.server_name if config.server_name != "" else host
+        var port = tcp.peer_addr().port
+        var out = TlsStream(tcp^, ctx, ssl, sni + ":" + String(port))
+        out._sni = sni
+        return out^
+
+    def handshake_step(mut self) raises -> Int:
+        """Advance the handshake of a :meth:`client_nonblocking` stream.
+
+        Returns 0 when it is complete (the certificate chain and name are
+        verified by then), else ``SSL_IO_WANT_READ`` or
+        ``SSL_IO_WANT_WRITE``: wait for that readiness on :meth:`fd` and
+        call again.
+
+        Raises:
+            CertificateExpired: The certificate is outside its validity.
+            CertificateHostnameMismatch: The name does not match.
+            CertificateUntrusted: Any other verification failure.
+            TlsHandshakeError: Any other handshake failure.
+        """
+        if self._ssl == 0:
+            raise TlsHandshakeError("TLS handshake on a closed stream")
+        var rc = _do_ssl_connect_ex(self._lib, self._ssl, self._sni)
+        if rc == 0 or rc == SSL_IO_WANT_READ or rc == SSL_IO_WANT_WRITE:
+            return rc
+        var err = _c_err(self._lib)
+        _classify_tls_error(err, self._sni)
+        raise TlsHandshakeError(err)
+
+    def try_read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
+        """One non-blocking read of decrypted bytes: the count (> 0), 0
+        when the peer closed, ``SSL_IO_WANT_READ`` or
+        ``SSL_IO_WANT_WRITE``. Call until it is not positive: OpenSSL may
+        hold decrypted bytes that the fd no longer signals.
+
+        Raises:
+            NetworkError: On an I/O or decryption error.
+        """
+        if self._ssl == 0:
+            raise NetworkError("TLS read on a closed stream")
+        var n = _do_ssl_read_ex(self._lib, self._ssl, Int(buf), size)
+        if n > 0 or n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
+            return n
+        if n == SSL_IO_CLOSED:
+            return 0
+        raise NetworkError("TLS read error: " + _c_err(self._lib))
+
+    def try_write(mut self, data: Span[UInt8, _]) raises -> Int:
+        """One non-blocking write: plaintext bytes consumed (> 0, or 0
+        for empty ``data``), ``SSL_IO_WANT_READ`` or
+        ``SSL_IO_WANT_WRITE``. After a WANT result, call again with the
+        same bytes.
+
+        Raises:
+            NetworkError: On an I/O or encryption error, or a closed peer.
+        """
+        if self._ssl == 0:
+            raise NetworkError("TLS write on a closed stream")
+        if len(data) == 0:
+            return 0
+        var n = _do_ssl_write_ex(
+            self._lib, self._ssl, Int(data.unsafe_ptr()), len(data)
+        )
+        if n > 0 or n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
+            return n
+        raise NetworkError("TLS write error: " + _c_err(self._lib))
+
+    def fd(self) -> c_int:
+        """The underlying TCP fd, borrowed, for readiness registration."""
+        return self._tcp.fd()
 
     # ── I/O ───────────────────────────────────────────────────────────────────
 
