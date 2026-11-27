@@ -880,6 +880,9 @@ from test_deferred_response import (
     test_pipelined_batch_flushes_before_a_later_request_parks as test_deferred_response__test_pipelined_batch_flushes_before_a_later_request_parks,
 )
 from test_deferred_response import (
+    test_request_read_with_its_fin_parks_and_is_answered as test_deferred_response__test_request_read_with_its_fin_parks_and_is_answered,
+)
+from test_deferred_response import (
     test_parked_read_cap_holds_pipelined_bytes_then_serves_them as test_deferred_response__test_parked_read_cap_holds_pipelined_bytes_then_serves_them,
 )
 from test_deferred_response import (
@@ -5270,6 +5273,9 @@ def main() raises:
     # tests/http/test_deferred_response.mojo
     suite.test[
         test_deferred_response__test_pipelined_batch_flushes_before_a_later_request_parks
+    ]()
+    suite.test[
+        test_deferred_response__test_request_read_with_its_fin_parks_and_is_answered
     ]()
     suite.test[
         test_deferred_response__test_parked_read_cap_holds_pipelined_bytes_then_serves_them
