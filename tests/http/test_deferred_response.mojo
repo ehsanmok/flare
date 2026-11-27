@@ -2,6 +2,8 @@
 
 - a pipelined batch whose later request parks still flushes the earlier
   responses at once, and the request behind the parked one waits;
+- a request read together with its FIN (half-close) that parks is still
+  answered, then the connection closes;
 - more than ``max_header_size`` pipelined bytes behind a parked request
   are held back (read interest dropped) and served, in order, afterwards;
 - ``Poll.writable``; a ``poll`` that returns another deferral is a 500;
@@ -34,6 +36,8 @@ comptime C_POLLS = 0
 comptime C_REL = 1
 comptime C_REASON = 2  # last release reason + 1
 comptime C_FD = 3  # pipe read end handed to the next /d request
+comptime C_GATE = 4  # pipe read end /gate blocks on
+comptime C_IN = 5  # 1 once /gate is inside the handler
 
 
 def _cells() -> Int:
@@ -129,6 +133,13 @@ struct _App(Copyable, Handler):
             return defer(_P(self.ctr, K_WRITE, _ld(self.ctr, C_FD)))
         if req.url == "/nest":
             return defer(_P(self.ctr, K_NEST, -1))
+        if req.url == "/gate":
+            # Holds the worker until the test writes the gate pipe.
+            _st(self.ctr, C_IN, 1)
+            var b = List[UInt8](length=1, fill=0)
+            _ = external_call["read", Int](
+                c_int(_ld(self.ctr, C_GATE)), b.unsafe_ptr(), UInt(1)
+            )
         return ok("plain")
 
 
@@ -258,6 +269,69 @@ def test_pipelined_batch_flushes_before_a_later_request_parks() raises:
     assert_true(second > 0 and all.endswith("plain"))
     assert_equal(_ld(ctr, C_REL), 1)
     assert_equal(_ld(ctr, C_REASON) - 1, CancelReason.NONE)
+
+
+def test_request_read_with_its_fin_parks_and_is_answered() raises:
+    """``nc -N``: request, then shutdown(SHUT_WR). When the FIN is read in
+    the same drain as the request and the handler defers, the response is
+    still written (with ``Connection: close``) and the connection closed,
+    as on the synchronous path."""
+    var ctr = _cells()
+    var p = _pipe()
+    var g = _pipe()
+    _st(ctr, C_FD, p[0])
+    _st(ctr, C_GATE, g[0])
+    var srv = HttpServer.bind(SocketAddr.localhost(0))
+    var run = _Run(Int(Pointer[HttpServer, _](to=srv)), _App(ctr))
+    var th = _start(run)
+    # Hold the worker inside /gate so the request and the FIN of the
+    # second connection are both queued before the worker reads them.
+    var a = TcpStream.connect(srv.local_addr())
+    a.set_recv_timeout(10_000)
+    a.write_all(_req("/gate").as_bytes())
+    var gated = _wait(ctr, C_IN, 1)
+    var c = TcpStream.connect(srv.local_addr())
+    c.set_recv_timeout(10_000)
+    c.write_all(_req("/d").as_bytes())
+    c.shutdown_write()
+    _ = libc_nanosleep_ms(50)
+    _write(g[1], "x")
+    var first = String("")
+    _ = _read_some(a, first)
+    var parked = _wait_parked(srv, 1)
+    # The FIN is level-triggered: a release for it would land here.
+    _ = libc_nanosleep_ms(100)
+    var still_parked = srv.park_stats().parked == 1
+    _write(p[1], "late")
+    _close(p[1])
+    var all = String("")
+    while _read_some(c, all):
+        pass
+    var buf = List[UInt8](length=1, fill=0)
+    var eof = False
+    try:
+        eof = c.read(buf.unsafe_ptr(), 1) == 0
+    except:
+        pass
+    c.close()
+    a.close()
+    _ = srv.drain(timeout_ms=0)
+    th.join()
+    _close(p[0])
+    _close(g[0])
+    _close(g[1])
+    assert_true(gated and parked)
+    assert_true(first.endswith("plain"))
+    assert_true(still_parked, "the FIN read with the request ended the park")
+    assert_true(
+        all.startswith("HTTP/1.1 200") and all.endswith("late"),
+        "request that arrived with its FIN was dropped: '" + all + "'",
+    )
+    assert_true("connection: close" in all.lower())
+    assert_true(eof, "the connection was not closed after the response")
+    assert_equal(_ld(ctr, C_REL), 1)
+    assert_equal(_ld(ctr, C_REASON) - 1, CancelReason.NONE)
+    assert_equal(srv.park_stats().released_peer, 0)
 
 
 def test_parked_read_cap_holds_pipelined_bytes_then_serves_them() raises:

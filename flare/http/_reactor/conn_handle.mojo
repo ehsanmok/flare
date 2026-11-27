@@ -883,7 +883,13 @@ struct ConnHandle(Movable):
         """A readable event while parked. Bytes are buffered (not
         dispatched) so a peer close is noticed; once ``max_header_size``
         bytes wait, reading stops and the caller drops read interest, so
-        only the parked deadline still bounds the connection."""
+        only the parked deadline still bounds the connection.
+
+        A request read together with its FIN (``peer_eof``) is a
+        half-close: it stays parked and is answered. The end of stream
+        stays readable, so read interest is dropped the same way."""
+        if self.peer_eof:
+            return StepResult(want_read=False, want_write=False)
         var drained = self._drain_recv[flips_cancel_on_close=False](config)
         if drained:
             var step = drained.value()

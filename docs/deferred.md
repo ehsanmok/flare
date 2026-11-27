@@ -87,6 +87,7 @@ Everything fails closed. No text from a `Pending` reaches the peer.
 | `poll` names a negative fd or one the loop owns, or returns another deferral | `500` | `REJECTED` |
 | parked longer than `handler_timeout_ms` | `504`; on h1 with `Connection: close` | `TIMEOUT` |
 | peer closes or resets | nothing | `PEER_CLOSED` |
+| h1: the peer's FIN was read together with the request (`nc -N`, `shutdown(SHUT_WR)` right after sending) | the response, with `Connection: close` | `NONE` if it completes |
 | `drain(t)` | the cancel token turns `SHUTDOWN` at once; the request may still complete until `t` | `NONE` if it completes |
 | still parked at the end of the drain window | `503`, best effort | `SHUTDOWN` |
 | `handler_timeout_ms == 0` | every deferral is refused with `500` (a park would be unbounded) | `REJECTED` |
@@ -112,6 +113,14 @@ While an HTTP/1.1 request is parked:
 - Bytes the peer sends are buffered up to `max_header_size`. Past that
   the worker stops reading from the connection until the response is
   ready.
+- A FIN that arrives *after* the request parked releases it with
+  `PEER_CLOSED` and nothing is written, whether the peer closed or only
+  shut down its write side: the two look the same to the server. This
+  differs from a synchronous handler, whose response is already written
+  by then. A FIN read *together with* the request is a half-close: the
+  request stays parked and is answered, then the connection closes. The
+  worker does not watch that connection meanwhile, so a later reset is
+  seen only when the response is written or the deadline passes.
 
 `HttpServer.park_stats()` returns counters summed over the workers
 (`parked`, `admitted`, `completed`, `released_*`, `rejected`,
