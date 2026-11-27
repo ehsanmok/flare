@@ -65,6 +65,9 @@ SANS_IO_FILES=(
     "flare/qpack/codec.mojo"
     "flare/http/_bufring_ledger.mojo"
     "flare/http/_park_ledger.mojo"
+    "flare/pg/error.mojo"
+    "flare/pg/wire.mojo"
+    "flare/pg/scram.mojo"
 )
 
 # Forbidden import patterns. Each matches both ``from flare.<X>`` /
