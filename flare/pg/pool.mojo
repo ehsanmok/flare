@@ -403,7 +403,7 @@ struct _PgConn(Movable):
         if not direct:
             self.rbuf.extend(Span[UInt8, _](self.scratch)[0:n])
         var total = n if direct else len(self.rbuf)
-        var used = 0
+        var used: Int
         try:
             used = self._feed_once(direct, n)
         except e:
@@ -910,7 +910,7 @@ struct PgCall(Movable):
             self._state = _S_FAILED
             raise _unavailable("database unreachable")
         var shared = self._pool._shared
-        var nonce = String("")
+        var nonce: String
         try:
             sp[].conns[self._slot].tcp = Optional[TcpStream](
                 TcpStream.connect_nonblocking(
@@ -992,7 +992,7 @@ struct PgCall(Movable):
                 self._start_tls()
                 continue
             if conn[].stage == _C_TLS_HS:
-                var rc = 0
+                var rc: Int
                 try:
                     rc = conn[].tls.value().handshake_step()
                 except:
@@ -1017,7 +1017,7 @@ struct PgCall(Movable):
             # _C_STARTUP and _C_QUERY: write what is pending, then read
             # until the session is idle or the socket would block.
             var querying = conn[].stage == _C_QUERY
-            var want = 0
+            var want: Int
             try:
                 want = self._pump()
             except e:

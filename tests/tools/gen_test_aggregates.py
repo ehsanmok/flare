@@ -104,6 +104,9 @@ EXCLUDE = {
     # The same, for the S001/S002 story tests (it also imports the live
     # module's app, so it builds with `-I tests/pg`).
     "tests/pg/test_pg_stories_acceptance.mojo",
+    # Forks a scripted Postgres backend per test and serves from an OS
+    # thread: it keeps its own process.
+    "tests/pg/test_pg_driver.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)

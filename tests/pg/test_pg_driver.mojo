@@ -1,0 +1,875 @@
+"""``flare.pg`` driver against a scripted backend in this repo.
+
+A forked child plays the PostgreSQL server on a loopback socket (plain or
+TLS) using ``flare.testing.pg_backend``; what it does for a statement is
+chosen by the statement's one text parameter. The app is served by a real
+``HttpServer`` on an OS thread and driven by real clients, so the whole
+path runs: deferred handler, pool, non-blocking connect, TLS, SCRAM,
+statement, return or close.
+
+Covers reuse and Parse-once, statement errors, a connection lost
+mid-statement (S002), release while leased by peer close, deadline and
+drain (S007), the wait limit and the waiter cap (S001), reconnect
+backoff, and TLS: verified, wrong CA, wrong name, unverified, and a
+server that refuses TLS (S008). Standalone: it forks.
+"""
+
+from std.atomic import Atomic
+from std.ffi import OwnedDLHandle
+from std.memory import Layout, Pointer, alloc
+from std.os import remove
+from std.pathlib import Path
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
+from std.time import perf_counter_ns
+
+from flare.http import (
+    HttpClient,
+    HttpServer,
+    Request,
+    Response,
+    ServerConfig,
+    ok,
+)
+from flare.http.deferred import Park, Pending, Poll, defer
+from flare.http.handler import Handler
+from flare.net import SocketAddr
+from flare.net.socket import _find_flare_lib
+from flare.pg import (
+    PgCall,
+    PgConfig,
+    PgErrorKind,
+    PgParams,
+    PgPool,
+    PgStatement,
+)
+from flare.pg.wire import find_nul, get_i16, get_i32
+from flare.runtime._libc_time import libc_nanosleep_ms
+from flare.runtime._thread import ThreadHandle
+from flare.tcp import TcpListener, TcpStream
+from flare.testing.pg_backend import (
+    ScramServer,
+    be_command,
+    be_empty,
+    be_error,
+    be_ready,
+    be_ready_tail,
+    be_row_description,
+    be_sasl_mechanisms,
+    be_text_row,
+)
+from flare.tls import TlsConfig, TlsVerify
+from flare.tls._server_ffi import _do_ssl_read_ex, _do_ssl_write_ex
+from flare.tls.acceptor import TlsAcceptor, TlsServerConfig
+from flare.utils import SIGKILL, exit, fork, getpid, kill, usleep, waitpid
+
+comptime _PASSWORD = "driver-test-pw"
+comptime _CA = "tests/certs/ca.crt"
+comptime _CERT = "tests/certs/server.crt"
+comptime _KEY = "tests/certs/server.key"
+
+comptime M_PLAIN = 0
+comptime M_TLS = 1
+comptime M_REFUSE_TLS = 2
+"""Answers SSLRequest with 'N', then records any byte that follows."""
+comptime M_FIRST_EOF = 3
+"""Closes the first connection at once; serves the rest."""
+
+
+# ── The scripted backend (runs in forked children) ──────────────────────────
+
+
+struct _Chan(Movable):
+    """A blocking byte channel to the client: plain, or TLS after
+    ``ssl`` is set."""
+
+    var tcp: TcpStream
+    var ssl: Int
+    var lib: OwnedDLHandle
+
+    def __init__(out self, var tcp: TcpStream) raises:
+        self.tcp = tcp^
+        self.ssl = 0
+        self.lib = OwnedDLHandle(_find_flare_lib())
+
+    def read_exact(mut self, n: Int) raises -> List[UInt8]:
+        var buf = List[UInt8](length=n, fill=0)
+        var got = 0
+        while got < n:
+            var r: Int
+            if self.ssl != 0:
+                r = _do_ssl_read_ex(
+                    self.lib,
+                    self.ssl,
+                    Int(buf.unsafe_ptr().unsafe_offset(got)),
+                    n - got,
+                )
+            else:
+                r = self.tcp.read(buf.unsafe_ptr().unsafe_offset(got), n - got)
+            if r <= 0:
+                raise Error("backend: client went away")
+            got += r
+        return buf^
+
+    def write_all(mut self, data: List[UInt8]) raises:
+        if self.ssl == 0:
+            self.tcp.write_all(Span[UInt8, _](data))
+            return
+        var sent = 0
+        while sent < len(data):
+            var w = _do_ssl_write_ex(
+                self.lib,
+                self.ssl,
+                Int(data.unsafe_ptr().unsafe_offset(sent)),
+                len(data) - sent,
+            )
+            if w <= 0:
+                raise Error("backend: TLS write failed")
+            sent += w
+
+    def read_startup(mut self) raises -> List[UInt8]:
+        """An untagged message (StartupMessage, SSLRequest): its body."""
+        var head = self.read_exact(4)
+        return self.read_exact(get_i32(Span[UInt8, _](head), 0) - 4)
+
+    def read_message(mut self) raises -> List[UInt8]:
+        """A tagged frontend message, whole (tag, length, body)."""
+        var msg = self.read_exact(5)
+        var body = self.read_exact(get_i32(Span[UInt8, _](msg), 1) - 4)
+        msg.extend(Span[UInt8, _](body))
+        return msg^
+
+
+def _bind_param(msg: List[UInt8]) raises -> String:
+    """The first parameter of a Bind message, as text."""
+    var b = Span[UInt8, _](msg)
+    var i = find_nul(b, 5, len(b)) + 1  # portal
+    i = find_nul(b, i, len(b)) + 1  # statement
+    i += 2 + 2 * get_i16(b, i)  # parameter formats
+    if get_i16(b, i) < 1:
+        raise Error("backend: Bind without a parameter")
+    var n = get_i32(b, i + 2)
+    return String(unsafe_from_utf8=b[i + 6 : i + 6 + n])
+
+
+def _answer(mut chan: _Chan, cmd: String, parse: Bool) raises -> Bool:
+    """Reply to one statement; False to close the connection."""
+    var parts = cmd.split("-")
+    var verb = String(parts[0])
+    var m = List[UInt8]()
+    if parse:
+        be_empty("1", m)
+    be_empty("2", m)
+    if verb == "eof":
+        return False
+    if verb == "fatal":
+        be_error("E", "FATAL", "57P01", "terminating connection MOCKTEXT", m)
+        chan.write_all(m)
+        return False
+    if verb == "error":
+        be_error("E", "ERROR", "22P02", "invalid input MOCKTEXT", m)
+        be_ready("I", m)
+        chan.write_all(m)
+        return True
+    if verb == "txn":
+        be_empty("n", m)
+        be_command("BEGIN", m)
+        be_ready("T", m)
+        chan.write_all(m)
+        return True
+    var value = String(parts[len(parts) - 1])
+    if verb == "sleep":
+        usleep(atol(String(parts[1])) * 1000)
+    be_row_description(["v"], m)
+    be_text_row([value], m)
+    be_command("SELECT 1", m)
+    be_ready("I", m)
+    chan.write_all(m)
+    if verb == "garbage":
+        # bytes pushed into a connection that sits idle in the pool
+        usleep(250_000)
+        var g = List[UInt8]()
+        be_error("E", "FATAL", "57P01", "admin shutdown MOCKTEXT", g)
+        chan.write_all(g)
+        return False
+    return True
+
+
+def _serve_conn(var tcp: TcpStream, mode: Int, marker: String) raises:
+    var fd = Int(tcp.fd())
+    tcp.set_recv_timeout(15_000)  # an orphaned child must not linger
+    var chan = _Chan(tcp^)
+    var body = chan.read_startup()
+    if get_i32(Span[UInt8, _](body), 0) == 80877103:
+        if mode == M_REFUSE_TLS:
+            chan.write_all(List[UInt8]("N".as_bytes()))
+            chan.tcp.set_recv_timeout(400)
+            var seen = False
+            try:
+                _ = chan.read_exact(1)
+                seen = True
+            except:
+                pass
+            if seen:
+                Path(marker).write_text("plaintext after N")
+            return
+        chan.write_all(List[UInt8]("S".as_bytes()))
+        var acc = TlsAcceptor(TlsServerConfig(_CERT, _KEY))
+        chan.ssl = acc.handshake_fd(fd)[0]
+        body = chan.read_startup()
+        Path(marker).write_text("startup over TLS")
+    var scram = ScramServer(_PASSWORD)
+    var m = List[UInt8]()
+    be_sasl_mechanisms(m)
+    chan.write_all(m)
+    m.clear()
+    var initial = chan.read_message()
+    scram.on_initial(Span[UInt8, _](initial), m)
+    chan.write_all(m)
+    m.clear()
+    var final = chan.read_message()
+    scram.on_final(Span[UInt8, _](final), m)
+    be_ready_tail(m)
+    chan.write_all(m)
+    var parsed = List[String]()
+    var parse = False
+    var cmd = String("")
+    while True:
+        var msg = chan.read_message()
+        var tag = chr(Int(msg[0]))
+        if tag == "X":
+            return
+        if tag == "P":
+            var z = find_nul(Span[UInt8, _](msg), 5, len(msg))
+            var name = String(unsafe_from_utf8=Span[UInt8, _](msg)[5:z])
+            if name in parsed:
+                # a second Parse of one name is a driver bug
+                var e = List[UInt8]()
+                be_error("E", "ERROR", "42P05", "already prepared", e)
+                be_ready("I", e)
+                chan.write_all(e)
+                return
+            parsed.append(name)
+            parse = True
+        elif tag == "B":
+            cmd = _bind_param(msg)
+        elif tag == "S":
+            if not _answer(chan, cmd, parse):
+                return
+            parse = False
+
+
+def _spawn_backend(listener: TcpListener, mode: Int, marker: String) -> Int:
+    """Fork the accept loop: one grandchild per connection."""
+    var pid = fork()
+    if pid != 0:
+        return pid
+    var first = True
+    while True:
+        try:
+            var tcp = listener.accept()
+            if mode == M_FIRST_EOF and first:
+                first = False
+                tcp.close()
+                continue
+            if fork() == 0:
+                try:
+                    _serve_conn(tcp^, mode, marker)
+                except:
+                    pass
+                exit()
+            else:
+                tcp.close()
+        except:
+            exit()
+
+
+# ── The app ─────────────────────────────────────────────────────────────────
+
+
+struct Query(Pending):
+    var call: PgCall
+
+    def __init__(out self, var call: PgCall):
+        self.call = call^
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        var done = False
+        var kind = 0
+        var text = String()
+        try:
+            done = self.call.poll(park)
+        except e:
+            kind = e.kind
+            text = String(e)
+        if kind == PgErrorKind.UNAVAILABLE or kind == PgErrorKind.LIMIT:
+            return Poll.ready(
+                Response(status=503, reason="Service Unavailable")
+            )
+        if kind == PgErrorKind.PROTOCOL:
+            return Poll.ready(Response(status=502, reason="Bad Gateway"))
+        if kind != 0:
+            raise Error("pg failed: " + text)  # -> sanitized 500
+        if not done:
+            return self.call.wait()
+        var res = self.call.take_result()
+        if res.rows() == 0:
+            return Poll.ready(ok("none"))
+        return Poll.ready(ok(String(res.text(0, 0))))
+
+    def release(mut self, reason: Int):
+        pass
+
+
+@fieldwise_init
+struct App(Copyable, Handler):
+    """``/stats``, else the last path segment is the statement's
+    parameter (the backend's script)."""
+
+    var pool: PgPool
+    var stmt: PgStatement
+
+    def serve(self, req: Request) raises -> Response:
+        if req.url.endswith("/stats"):
+            var st = self.pool.stats()
+            var f = [
+                st.open,
+                st.idle,
+                st.leased,
+                st.waiting,
+                st.opened,
+                st.closed,
+                st.calls_ok,
+                st.calls_failed,
+                st.broken,
+                st.peak_open,
+            ]
+            var s = String()
+            for v in f:
+                s += String(v) + " "
+            return ok(s)
+        var parts = req.url.split("/")
+        var p = PgParams()
+        p.add(String(parts[len(parts) - 1]))
+        return defer(Query(self.pool.call(self.stmt, p^)))
+
+
+def _app(
+    port: UInt16,
+    k: Int,
+    tls: Optional[TlsConfig] = None,
+    max_wait_ms: Int = 5_000,
+    max_waiters: Int = 64,
+) raises -> App:
+    var cfg = PgConfig(
+        addr=SocketAddr.localhost(port),
+        user="app",
+        password=_PASSWORD,
+        database="appdb",
+        tls=tls.copy(),
+        max_connections=k,
+        max_result_bytes=1 << 20,
+    )
+    cfg.max_wait_ms = max_wait_ms
+    cfg.max_waiters = max_waiters
+    var pool = PgPool(cfg^)
+    var stmt = pool.prepare("SELECT $1")
+    return App(pool^, stmt)
+
+
+# ── An HttpServer on an OS thread ───────────────────────────────────────────
+
+comptime _Opaque = Pointer[UInt8, MutUntrackedOrigin]
+
+
+struct _Run(Movable):
+    var srv: Int
+    var app: App
+    var started: Int
+
+    def __init__(out self, srv: Int, var app: App):
+        self.srv = srv
+        self.app = app^
+        var p = alloc(Layout[Int64](count=1)).unsafe_leak()
+        p[] = Int64(0)
+        self.started = Int(p)
+
+
+def _flag(addr: Int) -> Pointer[Scalar[DType.int64], MutUntrackedOrigin]:
+    return Pointer[Scalar[DType.int64], MutUntrackedOrigin](
+        unsafe_from_address=addr
+    )
+
+
+def _serve_entry(arg: _Opaque) -> _Opaque:
+    var run = arg.unsafe_bitcast[_Run]()
+    var srv = Pointer[HttpServer, MutUntrackedOrigin](
+        unsafe_from_address=run[].srv
+    )
+    var app = run[].app.copy()
+    Atomic[Int64].store(_flag(run[].started), Int64(1))
+    try:
+        srv[].serve(app^)
+    except e:
+        print("pg driver test: serve raised:", e)
+    var z = 0
+    return _Opaque(unsafe_from_address=z)
+
+
+def _start(mut run: _Run) raises -> ThreadHandle:
+    var th = ThreadHandle.spawn_os[_serve_entry](
+        _Opaque(unsafe_from_address=Int(Pointer[_Run, _](to=run)))
+    )
+    for _ in range(5_000):
+        if Int(Atomic[Int64].load(_flag(run.started))) == 1:
+            _ = libc_nanosleep_ms(100)
+            return th^
+        _ = libc_nanosleep_ms(1)
+    raise Error("serve thread did not start")
+
+
+def _stop(mut srv: HttpServer, mut th: ThreadHandle) raises:
+    _ = srv.drain(timeout_ms=0)
+    th.join()
+
+
+def _base(srv: HttpServer) -> String:
+    return "http://127.0.0.1:" + String(srv.local_addr().port)
+
+
+def _now_ms() -> Int:
+    return Int(perf_counter_ns() // 1_000_000)
+
+
+@fieldwise_init
+struct _St(Copyable, ImplicitlyCopyable):
+    var open: Int
+    var idle: Int
+    var leased: Int
+    var waiting: Int
+    var opened: Int
+    var closed: Int
+    var calls_ok: Int
+    var calls_failed: Int
+    var broken: Int
+    var peak_open: Int
+
+
+def _stats(base: String, k: Int) raises -> _St:
+    var r = HttpClient().get(base + "/stats")
+    assert_equal(r.status, 200, "/stats")
+    var f = r.text().split(" ")
+    var v = List[Int]()
+    for i in range(10):
+        v.append(atol(String(f[i])))
+    var st = _St(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9])
+    assert_equal(st.open, st.idle + st.leased, "open == idle + leased")
+    assert_equal(st.opened - st.closed, st.open, "opened - closed == open")
+    assert_true(st.open <= k and st.peak_open <= k, "cap")
+    if st.waiting > 0:
+        assert_equal(st.idle, 0, "idle while waiting")
+    return st
+
+
+def _settle(
+    base: String, k: Int, leased: Int = 0, waiting: Int = 0
+) raises -> _St:
+    """Poll /stats until ``leased`` and ``waiting`` are reached."""
+    var st = _stats(base, k)
+    var waited = 0
+    while (st.leased != leased or st.waiting != waiting) and waited < 5_000:
+        _ = libc_nanosleep_ms(10)
+        waited += 10
+        st = _stats(base, k)
+    assert_equal(st.leased, leased, "leased never reached")
+    assert_equal(st.waiting, waiting, "waiting never reached")
+    return st
+
+
+def _get(base: String, path: String) raises -> Response:
+    return HttpClient().get(base + "/q/" + path)
+
+
+def _raw(port: UInt16, path: String) raises -> TcpStream:
+    var c = TcpStream.connect(SocketAddr.localhost(port))
+    c.write_all(
+        (
+            "GET /q/"
+            + path
+            + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        ).as_bytes()
+    )
+    return c^
+
+
+def _raw_reply(mut c: TcpStream) raises -> String:
+    """Status and body of a ``Connection: close`` reply: ``"200 body"``."""
+    var buf = List[UInt8](length=4096, fill=0)
+    var got = List[UInt8]()
+    while True:
+        var n: Int
+        try:
+            n = c.read(buf.unsafe_ptr(), 4096)
+        except:
+            break
+        if n <= 0:
+            break
+        got.extend(Span[UInt8, _](buf)[0:n])
+    var s = String(unsafe_from_utf8=Span[UInt8, _](got))
+    var cut = s.find("\r\n\r\n")
+    if s.byte_length() < 12 or cut < 0:
+        return s
+    return String(s[byte=9:12]) + " " + String(s[byte = cut + 4 :])
+
+
+def _marker(port: UInt16) -> String:
+    return "/tmp/flare_pg_driver_" + String(getpid()) + "_" + String(port)
+
+
+struct _Env(Movable):
+    """One scripted backend plus one server whose pool points at it."""
+
+    var backend: Int
+    var marker: String
+    var srv: HttpServer
+    var run: _Run
+    var th: ThreadHandle
+    var base: String
+    var port: UInt16
+
+    def __init__(
+        out self,
+        mode: Int,
+        k: Int,
+        tls: Optional[TlsConfig] = None,
+        max_wait_ms: Int = 5_000,
+        max_waiters: Int = 64,
+        timeout_ms: Int = 5_000,
+    ) raises:
+        var listener = TcpListener.bind(SocketAddr.localhost(0))
+        var db_port = listener.local_addr().port
+        self.marker = _marker(db_port)
+        # fork before any thread exists in this test
+        self.backend = _spawn_backend(listener, mode, self.marker)
+        listener.close()
+        self.srv = HttpServer.bind(
+            SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=timeout_ms)
+        )
+        self.run = _Run(
+            Int(Pointer[HttpServer, _](to=self.srv)),
+            _app(db_port, k, tls.copy(), max_wait_ms, max_waiters),
+        )
+        self.th = _start(self.run)
+        self.base = _base(self.srv)
+        self.port = self.srv.local_addr().port
+
+    def stop(mut self) raises:
+        _stop(self.srv, self.th)
+        _ = kill(self.backend, SIGKILL)
+        waitpid(self.backend)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Statements, reuse, errors
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def test_statements_reuse_one_connection_and_parse_once() raises:
+    var e = _Env(M_PLAIN, 1)
+    for i in range(4):
+        var r = _get(e.base, "ok-" + String(i))
+        assert_equal(r.status, 200)
+        assert_equal(r.text(), String(i))
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "one connection for sequential calls")
+    assert_equal(st.idle, 1)
+    assert_equal(st.calls_ok, 4)
+    assert_equal(st.calls_failed, 0)
+    e.stop()
+
+
+def test_statement_error_is_500_and_keeps_the_connection() raises:
+    var e = _Env(M_PLAIN, 1)
+    var r = _get(e.base, "error")
+    assert_equal(r.status, 500, "SERVER -> sanitized 500")
+    assert_false(r.text().find("MOCKTEXT") >= 0, "server text reached the peer")
+    assert_equal(_get(e.base, "ok-5").text(), "5")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "the connection was reused")
+    assert_equal(st.closed, 0)
+    assert_equal(st.calls_failed, 1)
+    e.stop()
+
+
+def test_s002_connection_lost_mid_statement_is_discarded() raises:
+    var e = _Env(M_PLAIN, 1)
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    var st0 = _settle(e.base, 1)
+    assert_equal(st0.idle, 1)
+    # ErrorResponse FATAL 57P01, then the server closes
+    var r = _get(e.base, "fatal")
+    assert_equal(r.status, 503, "retryable loss, not a statement error")
+    assert_false(r.text().find("MOCKTEXT") >= 0)
+    assert_false(r.text().find("57P01") >= 0)
+    var st = _settle(e.base, 1)
+    assert_equal(st.open, 0, "the broken connection is discarded")
+    assert_equal(st.closed - st0.closed, 1)
+    assert_equal(st.broken, 0, "nothing left marked broken")
+    # the next checkout opens exactly one new connection, at once
+    assert_equal(_get(e.base, "ok-2").text(), "2")
+    st = _settle(e.base, 1)
+    assert_equal(st.opened - st0.opened, 1)
+    assert_equal(st.open, 1)
+    # EOF with no message at all
+    assert_equal(_get(e.base, "eof").status, 503)
+    st = _settle(e.base, 1)
+    assert_equal(st.open, 0)
+    assert_equal(st.broken, 0)
+    assert_equal(_get(e.base, "ok-3").text(), "3")
+    e.stop()
+
+
+def test_open_transaction_closes_the_connection() raises:
+    var e = _Env(M_PLAIN, 1)
+    var r = _get(e.base, "txn")
+    assert_equal(r.status, 200, "the statement itself succeeded")
+    var st = _settle(e.base, 1)
+    assert_equal(st.open, 0, "a connection inside a transaction is not pooled")
+    assert_equal(st.closed, 1)
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    e.stop()
+
+
+def test_dirty_idle_connection_is_replaced_without_failing() raises:
+    var e = _Env(M_PLAIN, 1)
+    assert_equal(_get(e.base, "garbage-9").text(), "9")
+    var st0 = _settle(e.base, 1)
+    assert_equal(st0.idle, 1)
+    _ = libc_nanosleep_ms(600)  # the backend pushes bytes, then closes
+    var r = _get(e.base, "ok-3")
+    assert_equal(r.status, 200, "the idle check must replace it")
+    assert_equal(r.text(), "3")
+    var st = _settle(e.base, 1)
+    assert_equal(st.closed - st0.closed, 1)
+    assert_equal(st.opened - st0.opened, 1)
+    assert_equal(st.calls_failed, 0, "no call failed")
+    assert_equal(st.broken, 0)
+    e.stop()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# S007: release while a statement runs
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def test_s007_peer_close_and_deadline_close_the_connection() raises:
+    var e = _Env(M_PLAIN, 1, timeout_ms=400)
+    comptime N = 4
+    for i in range(N):
+        # peer FIN mid-statement
+        var c = _raw(e.port, "sleep-3000-111")
+        _ = _settle(e.base, 1, leased=1)
+        c.close()
+        var st = _settle(e.base, 1)
+        assert_equal(st.open, 0, "an abandoned statement closes its connection")
+        # the next statement gets its own row, never the abandoned one's
+        var r = _get(e.base, "ok-" + String(i))
+        assert_equal(r.status, 200)
+        assert_equal(r.text(), String(i))
+        # deadline mid-statement
+        assert_equal(_get(e.base, "sleep-3000-222").status, 504)
+        st = _settle(e.base, 1)
+        assert_equal(st.open, 0)
+        assert_equal(_get(e.base, "ok-7").text(), "7")
+    var st = _settle(e.base, 1)
+    assert_equal(st.closed, 2 * N, "one close per abandoned statement")
+    assert_equal(st.opened, 2 * N + 1, "one replacement per close")
+    assert_equal(st.idle, 1)
+    assert_equal(st.calls_failed, 2 * N)
+    assert_equal(st.calls_ok, 2 * N)
+    assert_true(st.peak_open <= 1)
+    var ps = e.srv.park_stats()
+    assert_equal(ps.released_peer, N)
+    assert_equal(ps.released_timeout, N)
+    assert_equal(ps.parked, 0)
+    e.stop()
+
+
+def test_s007_drain_releases_leased_and_queued() raises:
+    var e = _Env(M_PLAIN, 1, timeout_ms=20_000)
+    var a = _raw(e.port, "sleep-3000-1")
+    _ = _settle(e.base, 1, leased=1)
+    var q = _raw(e.port, "sleep-3000-2")
+    _ = _settle(e.base, 1, leased=1, waiting=1)
+    _ = e.srv.drain(timeout_ms=300)
+    e.th.join()
+    var ps = e.srv.park_stats()
+    assert_equal(ps.parked, 0)
+    assert_true(ps.released_shutdown >= 2, "both parked calls released")
+    a.close()
+    q.close()
+    _ = kill(e.backend, SIGKILL)
+    waitpid(e.backend)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# S001: wait limit, waiter cap, handoff
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def test_s001_wait_limit_and_waiter_cap() raises:
+    var e = _Env(M_PLAIN, 1, max_wait_ms=150, max_waiters=1)
+    var hold = _raw(e.port, "sleep-900-1")
+    _ = _settle(e.base, 1, leased=1)
+    var w = _raw(e.port, "ok-2")
+    _ = _settle(e.base, 1, leased=1, waiting=1)
+    # the queue is full: refused at once, never queued
+    var t0 = _now_ms()
+    var r = _get(e.base, "ok-3")
+    assert_equal(r.status, 503, "waiter max_waiters + 1")
+    assert_true(_now_ms() - t0 < 120, "the waiter-cap 503 must not wait")
+    assert_equal(r.text().byte_length(), 0, "empty 503 body")
+    # the queued call expires after max_wait_ms with a 503
+    assert_equal(_raw_reply(w), "503 ")
+    assert_true(_now_ms() - t0 >= 100, "the queued call did wait")
+    var st = _settle(e.base, 1, leased=1)
+    assert_equal(st.opened, 1, "no waiter ever opened a connection")
+    assert_equal(_raw_reply(hold), "200 1", "the holder is unaffected")
+    st = _settle(e.base, 1)
+    assert_equal(st.idle, 1)
+    assert_equal(e.srv.park_stats().parked, 0)
+    e.stop()
+
+
+def test_s001_freed_connection_goes_to_the_oldest_live_waiter() raises:
+    var e = _Env(M_PLAIN, 1, max_wait_ms=10_000)
+    var hold = _raw(e.port, "sleep-500-1")
+    _ = _settle(e.base, 1, leased=1)
+    var w1 = _raw(e.port, "sleep-300-2")
+    _ = _settle(e.base, 1, leased=1, waiting=1)
+    var wx = _raw(e.port, "ok-3")
+    _ = _settle(e.base, 1, leased=1, waiting=2)
+    var w3 = _raw(e.port, "ok-4")
+    _ = _settle(e.base, 1, leased=1, waiting=3)
+    wx.close()  # leaves the queue; never leases
+    _ = _settle(e.base, 1, leased=1, waiting=2)
+    assert_equal(_raw_reply(hold), "200 1")
+    assert_equal(_raw_reply(w1), "200 2")
+    assert_equal(_raw_reply(w3), "200 4")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "every waiter reused the one connection")
+    assert_equal(st.calls_ok, 3)
+    assert_equal(st.calls_failed, 1, "the cancelled waiter")
+    assert_equal(st.idle, 1)
+    e.stop()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# S002: reconnect backoff
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def test_s002_backoff_then_reconnect_on_demand() raises:
+    var e = _Env(M_FIRST_EOF, 2)
+    # the database drops the first connection during setup
+    assert_equal(_get(e.base, "ok-1").status, 503)
+    var st = _settle(e.base, 2)
+    assert_equal(st.opened, 1)
+    assert_equal(st.open, 0)
+    # inside the backoff window: fail fast, no connection attempt
+    var t0 = _now_ms()
+    assert_equal(_get(e.base, "ok-2").status, 503)
+    if _now_ms() - t0 < 40:
+        assert_equal(_stats(e.base, 2).opened, 1, "no attempt in the window")
+    # after it, the next call connects (SCRAM again) without a restart
+    _ = libc_nanosleep_ms(120)
+    assert_equal(_get(e.base, "ok-3").text(), "3")
+    st = _settle(e.base, 2)
+    assert_equal(st.open, 1)
+    assert_equal(st.broken, 0)
+    e.stop()
+
+
+def test_connect_refused_is_503() raises:
+    var l = TcpListener.bind(SocketAddr.localhost(0))
+    var dead = l.local_addr().port
+    l.close()
+    var srv = HttpServer.bind(
+        SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=3_000)
+    )
+    var run = _Run(Int(Pointer[HttpServer, _](to=srv)), _app(dead, 1))
+    var th = _start(run)
+    var t0 = _now_ms()
+    assert_equal(_get(_base(srv), "ok-1").status, 503)
+    assert_true(_now_ms() - t0 < 1_000, "a refused connect fails fast")
+    var st = _settle(_base(srv), 1)
+    assert_equal(st.open, 0)
+    assert_equal(st.closed, st.opened)
+    _stop(srv, th)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# S008: TLS to the database
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def _verified(name: String = "localhost") -> TlsConfig:
+    return TlsConfig(verify=TlsVerify.REQUIRED, ca_bundle=_CA, server_name=name)
+
+
+def test_s008_verified_tls_runs_statements_and_reuses() raises:
+    var e = _Env(M_TLS, 1, Optional[TlsConfig](_verified()))
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    assert_equal(_get(e.base, "ok-2").text(), "2")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "the TLS connection passed the idle check")
+    assert_true(Path(e.marker).exists(), "startup went over TLS")
+    remove(e.marker)
+    e.stop()
+
+
+def test_s008_wrong_ca_or_name_fails_before_any_startup() raises:
+    # the default bundle does not hold the test CA
+    var bad_ca = TlsConfig(verify=TlsVerify.REQUIRED, server_name="localhost")
+    var bad_name = _verified("not-the-db.example")
+    var cfgs = List[TlsConfig]()
+    cfgs.append(bad_ca^)
+    cfgs.append(bad_name^)
+    for i in range(len(cfgs)):
+        var e = _Env(M_TLS, 1, Optional[TlsConfig](cfgs[i].copy()))
+        var r = _get(e.base, "ok-1")
+        assert_equal(r.status, 503, "verification failure " + String(i))
+        var st = _settle(e.base, 1)
+        assert_equal(st.open, 0)
+        assert_true(st.closed >= 1)
+        _ = libc_nanosleep_ms(100)
+        assert_false(
+            Path(e.marker).exists(),
+            "a StartupMessage was sent to an unverified server",
+        )
+        e.stop()
+
+
+def test_s008_unverified_tls_connects() raises:
+    var e = _Env(M_TLS, 1, Optional[TlsConfig](TlsConfig.insecure()))
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    assert_true(Path(e.marker).exists(), "startup went over TLS")
+    remove(e.marker)
+    e.stop()
+
+
+def test_s008_tls_refused_sends_no_plaintext_startup() raises:
+    var e = _Env(M_REFUSE_TLS, 1, Optional[TlsConfig](_verified()))
+    var r = _get(e.base, "ok-1")
+    assert_equal(r.status, 503, "'N' with TLS required: no fallback")
+    var st = _settle(e.base, 1)
+    assert_equal(st.open, 0)
+    assert_true(st.closed >= 1)
+    _ = libc_nanosleep_ms(600)  # the backend watches for more bytes
+    assert_false(
+        Path(e.marker).exists(), "plaintext was sent after TLS was refused"
+    )
+    e.stop()
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
