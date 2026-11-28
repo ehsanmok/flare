@@ -181,7 +181,7 @@ struct PgConfig(Copyable):
         var tls: Optional[TlsConfig] = None,
         max_connections: Int = 4,
         max_result_bytes: Int = 1 << 20,
-        max_wait_ms: Int = 30_000,
+        max_wait_ms: Int = 10_000,
         max_waiters: Int = 1024,
     ):
         self.addr = addr

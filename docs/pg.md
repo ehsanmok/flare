@@ -149,7 +149,7 @@ on NULL or on anything else.
 | `tls` | `None` | | See below. |
 | `max_connections` | 4 | 1..1024 | Connections **per worker thread**. |
 | `max_result_bytes` | 1 MiB | 8 KiB..256 MiB | Bytes the server may send for one call, notices included. |
-| `max_wait_ms` | 30 000 | 0..600 000 | Longest a call waits for a connection. 0: never wait. |
+| `max_wait_ms` | 10 000 | 0..600 000 | Longest a call waits for a connection. 0: never wait. |
 | `max_waiters` | 1024 | 0..1 000 000 | Calls that may wait in one worker's queue. 0: never wait. |
 
 `max_wait_ms` and `max_waiters` are fields with constructor defaults;
@@ -196,10 +196,10 @@ The wait limit is driven by one timer file descriptor per sub-pool,
 created the first time a call has to wait (`timerfd` on Linux, a kqueue
 timer on macOS). A worker that never queues a call never creates it.
 
-`max_wait_ms` defaults to 30 s, the same as `ServerConfig`'s default
-`handler_timeout_ms`. With both at their defaults a request that waits
-the full time may be answered by the server's 504 instead of the pool's
-503. Set `max_wait_ms` below `handler_timeout_ms` if you want the 503.
+`max_wait_ms` defaults to 10 s, below `ServerConfig`'s default
+`handler_timeout_ms` (30 s), so a request that waits the full time gets
+the pool's 503 before the server's 504. Keep `max_wait_ms` below
+`handler_timeout_ms` if you change either.
 
 **Reuse.** A connection goes back to the pool only when the server
 reports it idle and outside a transaction, with nothing left unread.
