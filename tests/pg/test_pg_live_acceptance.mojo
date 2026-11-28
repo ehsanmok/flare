@@ -81,7 +81,7 @@ from flare.tls import RustlsQuicConnector, TlsConfig, TlsVerify
 
 comptime _I64P = Pointer[Scalar[DType.int64], MutUntrackedOrigin]
 comptime _Opaque = Pointer[UInt8, MutUntrackedOrigin]
-comptime _FIXDIR = "tests/tls/fixtures/rustls-quic-cert/"
+comptime _FIXDIR = "tests/tls/fixtures/rustls-quic-client/"
 
 comptime K_ITEM = 0
 comptime K_UPDATE = 1
