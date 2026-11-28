@@ -12,10 +12,16 @@ mid-statement (S002), release while leased by peer close, deadline and
 drain (S007), the wait limit and the waiter cap (S001), reconnect
 backoff, and TLS: verified, wrong CA, wrong name, unverified, and a
 server that refuses TLS (S008). Standalone: it forks.
+
+No forked process outlives the test: a backend ends, with its
+per-connection children killed and reaped, when its ``_Backend`` is
+stopped or dropped, and also when the test process dies with no chance
+to clean up (``test_no_backend_outlives_a_killed_test_process``).
+The last test checks that no child is left.
 """
 
 from std.atomic import Atomic
-from std.ffi import OwnedDLHandle
+from std.ffi import OwnedDLHandle, c_int, c_uint, external_call
 from std.memory import Layout, Pointer, alloc
 from std.os import remove
 from std.pathlib import Path
@@ -33,6 +39,8 @@ from flare.http import (
 from flare.http.deferred import Park, Pending, Poll, defer
 from flare.http.handler import Handler
 from flare.net import SocketAddr
+from flare.net._libc import _close, _poll
+from flare.net._libc_event import _pipe
 from flare.net.socket import _find_flare_lib
 from flare.pg import (
     PgCall,
@@ -60,7 +68,7 @@ from flare.testing.pg_backend import (
 from flare.tls import TlsConfig, TlsVerify
 from flare.tls._server_ffi import _do_ssl_read_ex, _do_ssl_write_ex
 from flare.tls.acceptor import TlsAcceptor, TlsServerConfig
-from flare.utils import SIGKILL, exit, fork, getpid, kill, usleep, waitpid
+from flare.utils import SIGKILL, exit, fork, getpid, kill, usleep
 
 comptime _PASSWORD = "driver-test-pw"
 comptime _CA = "tests/certs/ca.crt"
@@ -258,20 +266,59 @@ def _serve_conn(var tcp: TcpStream, mode: Int, marker: String) raises:
             parse = False
 
 
-def _spawn_backend(listener: TcpListener, mode: Int, marker: String) -> Int:
-    """Fork the accept loop: one grandchild per connection."""
-    var pid = fork()
-    if pid != 0:
-        return pid
+comptime _WNOHANG = 1
+
+
+def _wait(pid: Int, options: Int) -> Int:
+    """``waitpid(2)``: the reaped pid, 0 when ``_WNOHANG`` found a child
+    still running, -1 with no such child. ``pid`` -1 is any child."""
+    return Int(external_call["waitpid", c_int](c_int(pid), 0, c_int(options)))
+
+
+def _signal_group(pgid: Int, sig: Int) -> Int:
+    """``kill(2)`` on a process group; ``sig`` 0 only asks whether any
+    process is left in it. Refuses ``pgid <= 1``: negated, 0 and 1 name
+    the caller's own group and every process it may signal."""
+    if pgid <= 1:
+        return -1
+    return Int(external_call["kill", c_int](c_int(-pgid), c_int(sig)))
+
+
+def _accept_loop(listener: TcpListener, mode: Int, marker: String, life: c_int):
+    """Serve each connection in a child until ``life`` reports that its
+    write end closed, then kill and reap every child still running."""
+    var kids = List[Int]()
     var first = True
+    # two pollfd: {int fd; short events; short revents}
+    var pfd = List[Int32](length=4, fill=0)
     while True:
+        pfd[0] = Int32(listener.as_raw_fd())
+        pfd[1] = 1  # POLLIN
+        pfd[2] = Int32(life)
+        pfd[3] = 1
+        var n = _poll(
+            pfd.unsafe_ptr().unsafe_bitcast[UInt8](), c_uint(2), c_int(200)
+        )
+        while True:
+            var done = _wait(-1, _WNOHANG)
+            if done <= 0:
+                break
+            for i in range(len(kids)):
+                if kids[i] == done:
+                    _ = kids.pop(i)
+                    break
+        if n < 0 or Int(pfd[3]) >> 16 != 0:
+            break
+        if Int(pfd[1]) >> 16 == 0:
+            continue
         try:
             var tcp = listener.accept()
             if mode == M_FIRST_EOF and first:
                 first = False
                 tcp.close()
                 continue
-            if fork() == 0:
+            var kid = fork()
+            if kid == 0:
                 try:
                     _serve_conn(tcp^, mode, marker)
                 except:
@@ -279,8 +326,76 @@ def _spawn_backend(listener: TcpListener, mode: Int, marker: String) -> Int:
                 exit()
             else:
                 tcp.close()
+                if kid > 0:
+                    kids.append(kid)
         except:
+            break
+    for i in range(len(kids)):
+        _ = kill(kids[i], SIGKILL)
+        _ = _wait(kids[i], 0)
+
+
+struct _Backend(Movable):
+    """The forked scripted backend: an accept loop with one child per
+    connection, in a process group of its own.
+
+    It ends when the write end of its life pipe closes: at ``stop``,
+    when this value is dropped (a test that raised), and when the test
+    process dies in any way, since the test process holds the only
+    write end."""
+
+    var pid: Int
+    var life: Int
+
+    def __init__(
+        out self, listener: TcpListener, mode: Int, marker: String
+    ) raises:
+        var fds = List[c_int](length=2, fill=c_int(-1))
+        if _pipe(fds.unsafe_ptr()) != 0:
+            raise Error("pg driver test: pipe failed")
+        var pid = fork()
+        if pid < 0:
+            _ = _close(fds[0])
+            _ = _close(fds[1])
+            raise Error("pg driver test: fork failed")
+        if pid == 0:
+            _ = external_call["setpgid", c_int](c_int(0), c_int(0))
+            _ = _close(fds[1])
+            _accept_loop(listener, mode, marker, fds[0])
             exit()
+        # also set here: the group exists as soon as fork returns
+        _ = external_call["setpgid", c_int](c_int(pid), c_int(pid))
+        _ = _close(fds[0])
+        self.pid = pid
+        self.life = Int(fds[1])
+
+    def stop(mut self) raises:
+        """End the backend, reap it and check that none of its processes
+        is left. Does nothing the second time."""
+        if self.pid <= 0:
+            return
+        var pid = self.pid
+        self.pid = 0
+        _ = _close(c_int(self.life))
+        var reaped = 0
+        for _ in range(500):
+            reaped = _wait(pid, _WNOHANG)
+            if reaped != 0:
+                break
+            usleep(10_000)
+        if reaped == 0:
+            _ = _signal_group(pid, SIGKILL)
+            _ = _wait(pid, 0)
+            raise Error("pg driver test: the backend did not end when stopped")
+        if _signal_group(pid, 0) == 0:
+            _ = _signal_group(pid, SIGKILL)
+            raise Error("pg driver test: a backend process outlived its test")
+
+    def __deinit__(deinit self):
+        try:
+            self.stop()
+        except e:
+            print(e)
 
 
 # ── The app ─────────────────────────────────────────────────────────────────
@@ -528,8 +643,9 @@ def _marker(port: UInt16) -> String:
 struct _Env(Movable):
     """One scripted backend plus one server whose pool points at it."""
 
-    var backend: Int
+    var backend: _Backend
     var marker: String
+    var serving: Bool
     var srv: HttpServer
     var run: _Run
     var th: ThreadHandle
@@ -549,8 +665,9 @@ struct _Env(Movable):
         var db_port = listener.local_addr().port
         self.marker = _marker(db_port)
         # fork before any thread exists in this test
-        self.backend = _spawn_backend(listener, mode, self.marker)
+        self.backend = _Backend(listener, mode, self.marker)
         listener.close()
+        self.serving = False
         self.srv = HttpServer.bind(
             SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=timeout_ms)
         )
@@ -559,13 +676,24 @@ struct _Env(Movable):
             _app(db_port, k, tls.copy(), max_wait_ms, max_waiters),
         )
         self.th = _start(self.run)
+        self.serving = True
         self.base = _base(self.srv)
         self.port = self.srv.local_addr().port
 
     def stop(mut self) raises:
-        _stop(self.srv, self.th)
-        _ = kill(self.backend, SIGKILL)
-        waitpid(self.backend)
+        try:
+            if self.serving:
+                self.serving = False
+                _stop(self.srv, self.th)
+        finally:
+            self.backend.stop()
+
+    def __deinit__(deinit self):
+        # a test that raised never reached stop()
+        try:
+            self.stop()
+        except e:
+            print(e)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -707,8 +835,8 @@ def test_s007_drain_releases_leased_and_queued() raises:
     assert_true(ps.released_shutdown >= 2, "both parked calls released")
     a.close()
     q.close()
-    _ = kill(e.backend, SIGKILL)
-    waitpid(e.backend)
+    e.serving = False
+    e.stop()
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -869,6 +997,96 @@ def test_s008_tls_refused_sends_no_plaintext_startup() raises:
         Path(e.marker).exists(), "plaintext was sent after TLS was refused"
     )
     e.stop()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Forked children
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def _stand_in(note: String):
+    """Plays a test process that starts a backend and is then killed."""
+    try:
+        var listener = TcpListener.bind(SocketAddr.localhost(0))
+        var port = listener.local_addr().port
+        var b = _Backend(listener, M_TLS, note + "_tls")
+        listener.close()
+        Path(note).write_text(String(port) + " " + String(b.pid) + "\n")
+        usleep(30_000_000)
+        b.stop()
+    except:
+        pass
+    exit()
+
+
+def test_no_backend_outlives_a_killed_test_process() raises:
+    var note = _marker(0)
+    var standin = fork()
+    if standin == 0:
+        _stand_in(note)
+    assert_true(standin > 0, "fork failed")
+    var port = 0
+    var group = 0
+    try:
+        for _ in range(1_000):
+            if Path(note).exists():
+                var text = Path(note).read_text()
+                if text.endswith("\n"):
+                    var parts = text.strip().split(" ")
+                    port = Int(parts[0])
+                    group = Int(parts[1])
+                    break
+            usleep(10_000)
+        assert_true(port > 0 and group > 1, "the stand-in started no backend")
+        var c = TcpStream.connect(SocketAddr.localhost(UInt16(port)))
+        c.set_recv_timeout(10_000)
+        # SSLRequest: the 'S' shows a per-connection child is serving; it
+        # then waits for a TLS handshake that never comes
+        var hello: List[UInt8] = [0, 0, 0, 8, 4, 210, 22, 47]
+        c.write_all(Span[UInt8, _](hello))
+        var buf = List[UInt8](length=8, fill=0)
+        assert_equal(c.read(buf.unsafe_ptr(), 1), 1)
+        assert_equal(Int(buf[0]), 83)
+        # the test process dies with no cleanup at all
+        _ = kill(standin, SIGKILL)
+        _ = _wait(standin, 0)
+        standin = 0
+        var t0 = _now_ms()
+        var n = 0
+        try:
+            n = c.read(buf.unsafe_ptr(), 8)
+        except:
+            pass
+        assert_equal(n, 0, "the per-connection child was not killed")
+        assert_true(
+            _now_ms() - t0 < 2_000,
+            "the per-connection child outlived the test process",
+        )
+        var refused = False
+        for _ in range(200):
+            try:
+                var again = TcpStream.connect(
+                    SocketAddr.localhost(UInt16(port))
+                )
+                again.close()
+            except:
+                refused = True
+                break
+            usleep(10_000)
+        assert_true(refused, "the accept loop outlived the test process")
+    finally:
+        if standin > 0:
+            _ = kill(standin, SIGKILL)
+            _ = _wait(standin, 0)
+        _ = _signal_group(group, SIGKILL)
+        if Path(note).exists():
+            remove(note)
+
+
+def test_no_forked_child_is_left() raises:
+    """Last on purpose (tests run in file order): whatever the tests
+    above did, pass or fail, each forked child has been reaped."""
+    assert_equal(_wait(-1, _WNOHANG), -1, "a forked child outlived its test")
 
 
 def main() raises:
