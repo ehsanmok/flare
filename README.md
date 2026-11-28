@@ -9,6 +9,8 @@
   <a href="https://github.com/ehsanmok/flare/actions/workflows/fuzz.yml"><img src="https://github.com/ehsanmok/flare/actions/workflows/fuzz.yml/badge.svg?branch=main&event=workflow_dispatch" alt="Fuzz"></a>
   <a href="https://ehsanmok.github.io/flare/"><img src="https://github.com/ehsanmok/flare/actions/workflows/docs.yaml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://mojourney.dev/repos/ehsanmok/flare#used-by"><img src="https://mojourney.dev/badge/ehsanmok/flare/used-by.svg" alt="Used by"></a>
+  <a href="https://mojourney.dev/repos/ehsanmok/flare"><img src="https://mojourney.dev/badge/ehsanmok/flare/mojo.svg" alt="Mojo version"></a>
 </p>
 
 **Full networking stack for Mojo** 🔥 HTTP/1.1, HTTP/2, and HTTP/3 server and client (HTTP/3 over QUIC), WebSocket, TLS, TCP, UDP, Unix sockets, DNS, all in one library on top of one non-blocking reactor. Drop to raw sockets when HTTP isn't the right shape. The codecs and protocol state machines are [proved against the RFCs in Lean 4](#formal-verification).
