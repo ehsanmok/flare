@@ -841,10 +841,10 @@ from test_db_gateway_docs_acceptance import (
     test_example_defers_the_handler as test_db_gateway_docs_acceptance__test_example_defers_the_handler,
 )
 from test_db_gateway_docs_acceptance import (
-    test_example_uses_the_shared_cache as test_db_gateway_docs_acceptance__test_example_uses_the_shared_cache,
+    test_example_is_cache_aside_with_invalidation as test_db_gateway_docs_acceptance__test_example_is_cache_aside_with_invalidation,
 )
 from test_db_gateway_docs_acceptance import (
-    test_example_queries_postgres as test_db_gateway_docs_acceptance__test_example_queries_postgres,
+    test_example_queries_postgres_from_the_environment as test_db_gateway_docs_acceptance__test_example_queries_postgres_from_the_environment,
 )
 from test_db_gateway_docs_acceptance import (
     test_example_has_a_pixi_task as test_db_gateway_docs_acceptance__test_example_has_a_pixi_task,
@@ -854,6 +854,9 @@ from test_db_gateway_docs_acceptance import (
 )
 from test_db_gateway_docs_acceptance import (
     test_cookbook_covers_the_three_features_and_the_example as test_db_gateway_docs_acceptance__test_cookbook_covers_the_three_features_and_the_example,
+)
+from test_db_gateway_docs_acceptance import (
+    test_cookbook_gives_the_postgres_command_and_seed_sql as test_db_gateway_docs_acceptance__test_cookbook_gives_the_postgres_command_and_seed_sql,
 )
 from test_deferred_middleware import (
     test_logger_passes_the_placeholder as test_deferred_middleware__test_logger_passes_the_placeholder,
@@ -5271,15 +5274,20 @@ def main() raises:
         test_db_gateway_docs_acceptance__test_example_defers_the_handler
     ]()
     suite.test[
-        test_db_gateway_docs_acceptance__test_example_uses_the_shared_cache
+        test_db_gateway_docs_acceptance__test_example_is_cache_aside_with_invalidation
     ]()
-    suite.test[test_db_gateway_docs_acceptance__test_example_queries_postgres]()
+    suite.test[
+        test_db_gateway_docs_acceptance__test_example_queries_postgres_from_the_environment
+    ]()
     suite.test[test_db_gateway_docs_acceptance__test_example_has_a_pixi_task]()
     suite.test[
         test_db_gateway_docs_acceptance__test_features_doc_covers_the_three_features
     ]()
     suite.test[
         test_db_gateway_docs_acceptance__test_cookbook_covers_the_three_features_and_the_example
+    ]()
+    suite.test[
+        test_db_gateway_docs_acceptance__test_cookbook_gives_the_postgres_command_and_seed_sql
     ]()
     # tests/http/test_deferred_middleware.mojo
     suite.test[test_deferred_middleware__test_logger_passes_the_placeholder]()

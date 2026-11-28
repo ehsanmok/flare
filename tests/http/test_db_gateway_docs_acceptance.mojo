@@ -1,19 +1,22 @@
 """G6 acceptance: docs and example for deferred responses, Postgres and the cache.
 
 Locked, hermetic structure checks (no database needed, so this runs in the
-CI aggregate). The behaviour of the example against a real postgres:18 and
-the AOT build of every ``def main`` doc snippet are checked by the G6 e2e
-script; this file pins what must exist for that run to mean anything:
+CI aggregate). The behaviour of the example against a real postgres:18
+(cache-aside with invalidate-on-write, story S013) and the AOT build of
+every ``def main`` doc snippet are checked by the G6 e2e script; this file
+pins what must exist for that run to mean anything:
 
 - ``examples/advanced/db_gateway.mojo`` exists, is a runnable example with a
-  ``main``, defers its handler (``defer(``), caches through ``SharedCache``,
-  talks to Postgres (the live query is proven by the e2e run), and takes
-  its database from the
-  ``DATABASE_URL`` environment variable and its port from ``PORT``;
+  ``main``, defers its handlers (``defer(``), caches through ``SharedCache``
+  and invalidates on write, reports ``X-Cache``, serves ``price``, takes its
+  database from ``DATABASE_URL``, its port from ``PORT`` and its worker
+  count from ``WORKERS`` (``num_workers``);
 - it has an ``example-db-gateway`` pixi task naming that file;
 - ``docs/features.md`` covers all three features (deferred responses with
   ``Pending``/``defer``, ``SharedCache``, Postgres);
-- ``docs/cookbook.md`` covers all three and points at the new example.
+- ``docs/cookbook.md`` covers all three, points at the new example, and
+  gives the one-line ``docker run ... postgres:18`` command and the seed
+  SQL (``CREATE TABLE items``).
 
 Paths are relative to the repository root, which is where the test
 runner and the e2e script run the binary from.
@@ -31,13 +34,9 @@ def _read(path: String) raises -> String:
         return f.read()
 
 
-def _has(text: String, needle: String) -> Bool:
-    return text.find(needle) >= 0
-
-
 def _require(text: String, needle: String, place: String) raises:
     assert_true(
-        _has(text, needle), String(place, " must mention `", needle, "`")
+        text.find(needle) >= 0, String(place, " must mention `", needle, "`")
     )
 
 
@@ -49,18 +48,27 @@ def test_example_exists_and_is_runnable() raises:
 def test_example_defers_the_handler() raises:
     var src = _read(EXAMPLE)
     _require(src, "defer(", EXAMPLE)
+    _require(src, "Pending", EXAMPLE)
 
 
-def test_example_uses_the_shared_cache() raises:
+def test_example_is_cache_aside_with_invalidation() raises:
     var src = _read(EXAMPLE)
     _require(src, "SharedCache", EXAMPLE)
+    _require(src, ".invalidate(", EXAMPLE)
+    _require(src, "X-Cache", EXAMPLE)
+    _require(src, "HIT", EXAMPLE)
+    _require(src, "MISS", EXAMPLE)
+    _require(src, "price", EXAMPLE)
 
 
-def test_example_queries_postgres() raises:
+def test_example_queries_postgres_from_the_environment() raises:
     var src = _read(EXAMPLE)
-    _require(src.lower(), "postgres", EXAMPLE)
+    _require(src, "flare.pg", EXAMPLE)
+    _require(src, "UPDATE items", EXAMPLE)
     _require(src, "DATABASE_URL", EXAMPLE)
     _require(src, "PORT", EXAMPLE)
+    _require(src, "WORKERS", EXAMPLE)
+    _require(src, "num_workers", EXAMPLE)
 
 
 def test_example_has_a_pixi_task() raises:
@@ -71,8 +79,7 @@ def test_example_has_a_pixi_task() raises:
 
 def test_features_doc_covers_the_three_features() raises:
     var doc = _read("docs/features.md")
-    var low = doc.lower()
-    _require(low, "deferred", "docs/features.md")
+    _require(doc.lower(), "deferred", "docs/features.md")
     _require(doc, "Pending", "docs/features.md")
     _require(doc, "defer(", "docs/features.md")
     _require(doc, "SharedCache", "docs/features.md")
@@ -85,6 +92,22 @@ def test_cookbook_covers_the_three_features_and_the_example() raises:
     _require(doc, "SharedCache", "docs/cookbook.md")
     _require(doc, "Postgres", "docs/cookbook.md")
     _require(doc, "db_gateway", "docs/cookbook.md")
+    _require(doc, "X-Cache", "docs/cookbook.md")
+
+
+def test_cookbook_gives_the_postgres_command_and_seed_sql() raises:
+    var doc = _read("docs/cookbook.md")
+    var found = False
+    for line in doc.splitlines():
+        if line.find("docker run") >= 0 and line.find("postgres:18") >= 0:
+            found = True
+            break
+    assert_true(
+        found,
+        "docs/cookbook.md must give a one-line `docker run ... postgres:18`",
+    )
+    _require(doc, "CREATE TABLE items", "docs/cookbook.md")
+    _require(doc, "DATABASE_URL", "docs/cookbook.md")
 
 
 def main() raises:
