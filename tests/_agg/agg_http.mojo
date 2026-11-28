@@ -2125,6 +2125,9 @@ from test_http_server_with_h3 import (
     test_tick_http3_once_returns_zero_for_idle_listener as test_http_server_with_h3__test_tick_http3_once_returns_zero_for_idle_listener,
 )
 from test_http_server_with_h3 import (
+    test_local_http3_addr_while_serve_http3_runs as test_http_server_with_h3__test_local_http3_addr_while_serve_http3_runs,
+)
+from test_http_server_with_h3 import (
     test_tick_http3_once_raises_on_tcp_only_server as test_http_server_with_h3__test_tick_http3_once_raises_on_tcp_only_server,
 )
 from test_http_server_with_h3 import (
@@ -5958,6 +5961,9 @@ def main() raises:
     ]()
     suite.test[
         test_http_server_with_h3__test_tick_http3_once_returns_zero_for_idle_listener
+    ]()
+    suite.test[
+        test_http_server_with_h3__test_local_http3_addr_while_serve_http3_runs
     ]()
     suite.test[
         test_http_server_with_h3__test_tick_http3_once_raises_on_tcp_only_server

@@ -169,6 +169,9 @@ struct HttpServer(Movable):
     :meth:`tick_http3_once` entry point lets unit tests advance the
     listener's timer wheel without spinning up the full reactor.
     """
+    var _http3_addr: Optional[SocketAddr]
+    """Where the HTTP/3 listener is bound; fixed at bind, so it stays
+    readable while :meth:`serve_http3` holds the listener."""
     var _tls_ctx: Optional[ServerCtx]
     """Optional server-side ``SSL_CTX`` for the HTTPS (TLS-terminated)
     path. ``None`` (the default) for the plaintext flows; set to a loaded
@@ -217,6 +220,7 @@ struct HttpServer(Movable):
         self._h3_ctl = 0
         self._park_ctl = park_ctl_new()
         self._http3_listener = None
+        self._http3_addr = None
         self._tls_ctx = None
         self._tls_certs = List[TlsSniCert]()
         self._ws_h2_hooks = None
@@ -435,6 +439,7 @@ struct HttpServer(Movable):
         var tcp_listener = TcpListener.bind(tcp_addr)
         var quic_listener = QuicListener.bind(udp_cfg)
         var srv = HttpServer(tcp_listener^, config^)
+        srv._http3_addr = quic_listener.local_addr()
         srv._http3_listener = quic_listener^
         return srv^
 
@@ -541,9 +546,9 @@ struct HttpServer(Movable):
         Raises:
             Error: If no h3 listener is bound.
         """
-        if not self.has_http3():
+        if not self._http3_addr:
             raise Error("HttpServer.local_http3_addr: no h3 listener bound")
-        return self._http3_listener.value().local_addr()
+        return self._http3_addr.value().copy()
 
     def advertised_alpn_protocols(self) -> List[String]:
         """Return the ALPN identifier list this server expects to

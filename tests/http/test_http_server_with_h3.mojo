@@ -33,10 +33,16 @@ from flare.http.alpn_dispatch import (
     ALPN_HTTP_3,
     WireProtocol,
 )
+from flare.http import Request, Response, ok
+from flare.http.handler import Handler
 from flare.http.server import HttpServer, ServerConfig
 from flare.http2.server import Http2Config
 from flare.net import IpAddr, SocketAddr
 from flare.quic.server import QuicServerConfig
+from flare.runtime._libc_time import libc_nanosleep_ms
+from flare.runtime._thread import ThreadHandle
+
+comptime _Opaque = Pointer[UInt8, MutUntrackedOrigin]
 
 
 def _local_tcp(port: UInt16 = 0) -> SocketAddr:
@@ -124,6 +130,43 @@ def test_tick_http3_once_returns_zero_for_idle_listener() raises:
     assert_true(srv.has_http3())
 
 
+@fieldwise_init
+struct _Up(Copyable, Handler):
+    def serve(self, req: Request) raises -> Response:
+        return ok("up")
+
+
+def _serve_h3_entry(arg: _Opaque) -> _Opaque:
+    var srv = arg.unsafe_bitcast[HttpServer]()
+    try:
+        srv[].serve_http3(_Up())
+    except e:
+        print("test_http_server_with_h3: serve_http3 raised:", e)
+    return arg
+
+
+def test_local_http3_addr_while_serve_http3_runs() raises:
+    """``serve_http3`` holds the listener while it runs; the bound
+    address must stay readable from the thread that owns the server."""
+    var srv = HttpServer.bind_with_http3(_local_tcp(), _local_quic_cfg())
+    var before = srv.local_http3_addr()
+    var th = ThreadHandle.spawn_os[_serve_h3_entry](
+        _Opaque(unsafe_from_address=Int(Pointer[HttpServer, _](to=srv)))
+    )
+    _ = libc_nanosleep_ms(200)
+    var raised = False
+    var port = UInt16(0)
+    try:
+        port = srv.local_http3_addr().port
+    except:
+        raised = True
+    _ = srv.drain(timeout_ms=0)
+    th.join()
+    assert_false(raised, "local_http3_addr raised while serve_http3 runs")
+    assert_equal(port, before.port)
+    assert_equal(srv.local_http3_addr().port, before.port)
+
+
 def test_tick_http3_once_raises_on_tcp_only_server() raises:
     var srv = HttpServer.bind(_local_tcp())
     var raised = False
@@ -161,6 +204,7 @@ def main() raises:
     test_route_alpn_h3_only_when_bound()
     test_route_alpn_unknown_returns_unknown()
     test_tick_http3_once_returns_zero_for_idle_listener()
+    test_local_http3_addr_while_serve_http3_runs()
     test_tick_http3_once_raises_on_tcp_only_server()
     test_close_releases_udp_port_for_rebind()
-    print("test_http_server_with_h3: 10 passed")
+    print("test_http_server_with_h3: 11 passed")
