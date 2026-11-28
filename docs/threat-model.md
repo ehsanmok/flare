@@ -33,11 +33,13 @@ lifecycle invariants.
 | Process / OpenSSL | The host's libssl + libcrypto. | flare pins major versions via pixi; CVE response is a pixi bump. |
 | Process / zlib + libdeflate + brotli + FFI shims | The host's libz + libdeflate + libbrotli + the flare-built `libflare_*.so`. | The flare shims are built from `flare/{http,tls}/ffi/*.c` at activation time; they're trivially auditable. |
 | flare / network | Anyone on the public internet (worst case). | Everything below. |
+| flare / database (`flare.pg`) | The PostgreSQL server, and anyone on the path to it when `PgConfig.tls` is `None`. | The server is semi-trusted: every byte it sends is bounded and checked. See A4. |
 
 ## Adversaries
 
-We model three. Mitigations downgrade gracefully: the things
-that stop A1 also help against A2 and A3.
+We model four. Mitigations downgrade gracefully: the things
+that stop A1 also help against A2 and A3. A4 is the other direction:
+the database flare connects to.
 
 ### A1. Anonymous internet attacker
 
@@ -98,6 +100,41 @@ a malicious origin, a hostile WS client).
 | Hostile origin in proxy mode. | flare is not a forward proxy; we do not parse upstream responses as separate requests. If you write a proxy on top of flare, *you* own the response parsing surface. |
 | Untrusted cert (mTLS scenario). | `TlsAcceptor.with_client_cert_verification` enforces a CA bundle; if it isn't set, mTLS is not active and the cert is not consulted. There is no "trust on first use" behaviour. |
 
+### A4. The database server (`flare.pg`)
+
+The PostgreSQL client ([pg.md](pg.md)) talks to a server the application
+chose, so the server is semi-trusted. In scope: a compromised or buggy
+database, an attacker on the network path when TLS is off or
+unverified, and an HTTP client that uses the application's database
+calls to exhaust the pool.
+
+| Attack | Mitigation |
+|---|---|
+| Malformed, truncated or oversized server messages. | A bounds-checked frame splitter and exact-fit decoders; each session state accepts a fixed set of message types and anything else fails the connection for good (`PROTOCOL`). `fuzz_pg_wire`, `fuzz_pg_session`, `prop_pg_wire_roundtrip`; Lean models `Pg/Frame.lean` and `Kernels/PgSession.lean`. |
+| Memory or CPU pinning by the server. | `max_result_bytes` counts every server byte of one call, notices included, in connection setup as well as statements; at most 1664 columns; SCRAM iterations accepted only in 4096..100 000 and the salt up to 64 bytes, so one login costs one bounded PBKDF2. Buffers kept by an idle connection are capped at 64 KiB each. |
+| Auth downgrade or server impersonation. | SCRAM-SHA-256 only. AuthenticationOk is accepted only after the server's SCRAM signature verified (constant-time compare). `trust`, cleartext, MD5 and a `-PLUS`-only offer are refused with `AUTH`. |
+| TLS stripping. | With `PgConfig.tls` set there is no plaintext fallback: the startup message (user, database) is produced only after the handshake, including CA and host name checks, succeeded. A "no" to the TLS request, or any byte sent after the "yes" before the handshake, fails the connection. |
+| SQL injection. | Parameters travel as length-prefixed `Bind` values, never inside SQL. SQL is registered with `PgPool.prepare` before the pool is shared and cannot be built per request. NUL is refused in SQL and in config text. |
+| An HTTP client exhausts the pool or memory. | `max_connections` per worker, `max_waiters` and `max_wait_ms` (both answered with `UNAVAILABLE`, a 503 in the handler), behind them `max_parked_per_worker` and `handler_timeout_ms`. |
+| Stale rows or an open transaction on a reused connection. | A connection returns to the pool only at ReadyForQuery "idle" with nothing left unread, and is leased to one call at a time. A request that goes away mid-statement closes its connection. |
+| A dead database is hammered with reconnects. | After a transport failure a sub-pool waits 50 ms, doubling to 1 s, before it opens another connection; calls inside the window fail fast. |
+| Leaked secrets. | The password lives in the pool's config block (zeroed when the pool is freed) and briefly in the SCRAM client, which zeroes it after key derivation. It is never placed in a `PgError` or a log line. `PgError.message` is capped at 256 printable bytes and is for logs only; `flare.pg` never writes server text, SQLSTATE or SQL into a `Response`. |
+
+Residual risks:
+
+- **No channel binding.** With `TlsConfig.insecure()` (`verify=NONE`)
+  the channel is encrypted but the server is not authenticated, and
+  SCRAM without channel binding does not stop a relay. Use verified TLS.
+- **`tls=None` is plaintext.** Statements and results are readable and
+  changeable by anyone on the path.
+- **An abandoned statement keeps running on the server.** flare closes
+  the connection but sends no cancel request, so the backend can stay
+  busy until the statement ends, and a client that repeatedly starts a
+  slow statement and disconnects can hold more backends than workers ×
+  `max_connections` for a while. Bound it on the server with
+  `statement_timeout` or `client_connection_check_interval`
+  ([pg.md](pg.md#a-request-that-goes-away-mid-statement)).
+
 ## Non-goals
 
 These are real classes of risk; flare does not address them, and
@@ -134,7 +171,7 @@ PR is fixing it), the normal issue tracker is fine.
 | What | When | Where |
 |---|---|---|
 | Sanitiser builds (asan + tsan) | Every cycle, before release. | `pixi run tests-asan` / `pixi run tests-tsan` |
-| Fuzz corpora (66 harnesses, 9M+ runs combined) | Every cycle, >= 200K runs each. | `pixi run fuzz-all` |
+| Fuzz corpora (71 harnesses, 9M+ runs combined) | Every cycle, >= 200K runs each. | `pixi run fuzz-all` |
 | Conformance fixtures (h1 + ws) | Every cycle. | `pixi run test-conformance-h1` + `pixi run test-conformance-ws` |
 | Soak (24 h) | Once per minor release on EPYC 7R32. | `SOAK_DURATION_SECS=86400 pixi run --environment bench bench-soak-mixed` (output under `benchmark/results/`) |
 | Cross-arch soak (Apple Silicon) | Once per minor release. | Same task on the M2 host. |

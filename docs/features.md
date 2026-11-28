@@ -171,6 +171,7 @@ literal `flare/0.1.0` for nine releases.
 | `Handler` | `serve(req: Request) raises -> Response` | `flare.http.handler` |
 | `CancelHandler` | `serve(req: Request, cancel: Cancel) raises -> Response`; `cancel.cancelled()` flips on peer FIN, deadline elapse, or graceful drain | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
+| PostgreSQL client: `PgPool`, `PgCall`, `PgParams`, `PgResult` (`flare.pg`) | Pure-Mojo protocol v3 client for a deferred handler: prepared statements (extended query, text format), SCRAM-SHA-256, optional TLS with no plaintext fallback, one capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`), every server byte bounded by `max_result_bytes`. No runnable example (it needs a database). See [pg.md](pg.md) | [`tests/pg/`](../tests/pg/) |
 | `ViewHandler` | Receives `RequestView[origin]` for zero-copy reads (no `String` materialisation) | `flare.http.handler` |
 | `WithCancel[Inner]` | Adapt a `CancelHandler` to fit the `Handler` shape | `flare.http.handler` |
 | `WithViewCancel[Inner]` | Same, for `ViewHandler` + `Cancel` | `flare.http.handler` |
@@ -1116,7 +1117,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 |---|---|
 | Unit + integration tests | 2499 across `tests/`, run as 20 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 75 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
-| Fuzz harnesses | 66 under [`fuzz/`](../fuzz/) (62 fuzz + 4 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
+| Fuzz harnesses | 71 under [`fuzz/`](../fuzz/) (65 fuzz + 6 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
 | Conformance corpora | RFC 7230 HTTP/1 wire shapes under [`tests/conformance/h1/`](../tests/conformance/h1/) (runner: `test-conformance-h1`); RFC 6455 WebSocket frames under [`tests/conformance/ws/`](../tests/conformance/ws/) (runner: `test-conformance-ws`, 13 fixtures; Autobahn-anchored case ids 1.x / 2.x / 3.x / 5.x / 7.x). External suites run through `pixi run conformance`: h2spec, and since v0.11 the full Autobahn fuzzing client against [`websocket_echo_server.mojo`](../examples/basic/websocket_echo_server.mojo), each gated against a documented known-fail list |
 

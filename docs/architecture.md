@@ -100,6 +100,18 @@ flare.openapi  OpenAPI 3.1 spec model + deterministic JSON
                emitter (stable key order for diffable specs).
                Auto-derivation from ComptimeRouter +
                serve_openapi + Swagger UI mount ship later.
+flare.pg       PostgreSQL client (protocol v3), pure Mojo. Three
+               sans-I/O pieces: the wire codec (`wire`), the
+               SCRAM-SHA-256 client (`scram`) and the connection
+               state machine (`session`); `_pool_ledger` is the
+               sans-I/O accounting of one worker's sub-pool.
+               `pool` is the I/O driver: PgPool (a shared handle,
+               one capped sub-pool per worker thread) and PgCall,
+               one statement run from a deferred handler on
+               non-blocking TcpStream / TlsStream. Sits on
+               flare.http.deferred, flare.tls, flare.tcp,
+               flare.crypto and flare.runtime (TimerFd); nothing
+               in the reactor knows about it.
 flare.quic     Sans-I/O QUIC v1 codec primitives + pure state
                machines: variable-length integer codec
                (RFC 9000 §16); long / short packet header codec
@@ -182,7 +194,7 @@ flare.qpack    Sans-I/O QPACK encoder + decoder (RFC 9204).
                `flare.http.proto.huffman`, plus the dynamic
                table (RFC 9204 §3-4: capacity-bounded eviction
                + encoder/decoder instruction streams).
-flare.crypto   HMAC-SHA256, base64url codec
+flare.crypto   HMAC-SHA256, SHA-256, PBKDF2-HMAC-SHA256, base64url codec
 flare.tls      TLS 1.2/1.3 (OpenSSL); TlsAcceptor + ALPN +
                session resumption (RFC 5077 tickets / RFC 8446
                §4.6.1 NewSessionTicket capture and replay).
@@ -207,7 +219,8 @@ flare.net      IpAddr, SocketAddr, RawSocket
 flare.runtime  Reactor (kqueue/epoll + EPOLLEXCLUSIVE), TimerWheel,
                Scheduler, HandoffQueue + WorkerHandoffPool,
                num_cpus / default_worker_count, AsyncRT thread
-               engine + pinning, block_in_pool (blocking escape hatch)
+               engine + pinning, block_in_pool (blocking escape hatch),
+               TimerFd (one-shot monotonic timer as a pollable fd)
 flare.testing  fork-and-serve helpers (`fork_server` /
                `kill_forked_server`) for cookbook examples and
                integration tests that need a real bound port
@@ -560,6 +573,9 @@ the reactor thread:
 | Reactor-integrated upstream sources | [`flare/http/async_body.mojo`](../flare/http/async_body.mojo) |
 | Multiplexed framed transport (`FrameMux`) | [`flare/uds/frame_mux.mojo`](../flare/uds/frame_mux.mojo) |
 | `block_in_pool` escape hatch | [`flare/runtime/blocking.mojo`](../flare/runtime/blocking.mojo) |
+| PostgreSQL client: pool and driver ([pg.md](pg.md)) | [`flare/pg/pool.mojo`](../flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](../flare/pg/_pool_ledger.mojo)) |
+| PostgreSQL client: session, wire codec, SCRAM | [`flare/pg/session.mojo`](../flare/pg/session.mojo), [`wire.mojo`](../flare/pg/wire.mojo), [`scram.mojo`](../flare/pg/scram.mojo) |
+| Timer as a pollable fd | [`flare/runtime/timer_fd.mojo`](../flare/runtime/timer_fd.mojo) |
 
 If you want a one-page tour of each, the layered docstrings on the
 public types (`HttpServer`, `Router`, `Handler`, `App`) are the place

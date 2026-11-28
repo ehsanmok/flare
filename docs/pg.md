@@ -1,0 +1,323 @@
+# PostgreSQL client
+
+`flare.pg` runs SQL statements against PostgreSQL from a
+[deferred handler](deferred.md), without blocking the worker thread. It
+is written in Mojo: no libpq. It speaks protocol v3 with the
+extended-query flow (prepared statements, text format), authenticates
+with SCRAM-SHA-256, optionally over TLS, and keeps a pool of connections
+per worker thread with a hard cap.
+
+One `PgCall` is one execution of one statement. Connect, TLS, SCRAM and
+the statement all run on non-blocking sockets; while a call waits, its
+request is parked and the worker serves other connections.
+
+Import from `flare.pg`. It is not part of `flare.prelude`.
+
+## Example
+
+```mojo
+from flare.prelude import *
+from flare.http.deferred import Park, Pending, Poll, defer
+from flare.net import SocketAddr
+from flare.pg import (
+    PgCall,
+    PgConfig,
+    PgErrorKind,
+    PgParams,
+    PgPool,
+    PgStatement,
+)
+
+
+def _strict_int(s: String) -> Optional[Int]:
+    """Digits only, 1..18 of them, so the value cannot overflow."""
+    if s.byte_length() == 0 or s.byte_length() > 18:
+        return None
+    var v = 0
+    for b in s.as_bytes():
+        if b < UInt8(ord("0")) or b > UInt8(ord("9")):
+            return None
+        v = v * 10 + Int(b - UInt8(ord("0")))
+    return v
+
+
+struct ItemQuery(Pending):
+    """One SELECT. Owns its PgCall; borrows nothing from the request."""
+
+    var call: PgCall
+
+    def __init__(out self, var call: PgCall):
+        self.call = call^
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        var done = False
+        var kind = 0
+        var text = String()
+        try:
+            done = self.call.poll(park)
+        except e:
+            kind = e.kind
+            text = String(e)
+        if kind == PgErrorKind.UNAVAILABLE or kind == PgErrorKind.LIMIT:
+            return Poll.ready(
+                Response(status=503, reason="Service Unavailable")
+            )
+        if kind == PgErrorKind.PROTOCOL:
+            return Poll.ready(Response(status=502, reason="Bad Gateway"))
+        if kind != 0:
+            raise Error("pg failed: " + text)  # logged; the peer gets a 500
+        if not done:
+            return self.call.wait()
+        var res = self.call.take_result()
+        if res.rows() == 0:
+            return Poll.ready(Response(status=404, reason="Not Found"))
+        return Poll.ready(
+            ok(String(res.int(0, 0)) + "," + String(res.text(0, 1)))
+        )
+
+    def release(mut self, reason: Int):
+        pass  # dropping `call` returns or closes its connection
+
+
+@fieldwise_init
+struct GetItem(Copyable, Handler):
+    var pool: PgPool
+    var stmt: PgStatement
+
+    def serve(self, req: Request) raises -> Response:
+        var parts = req.url.split("/")
+        var id = _strict_int(String(parts[len(parts) - 1]))
+        if not id:
+            return Response(status=400, reason="Bad Request")
+        var p = PgParams()
+        p.add(id.value())  # bound as $1, never spliced into the SQL
+        return defer(ItemQuery(self.pool.call(self.stmt, p^)))
+
+
+def main() raises:
+    var cfg = PgConfig(
+        addr=SocketAddr.localhost(5432),
+        user="app",
+        password="secret",
+        database="app",
+        max_connections=4,  # per worker: 8 workers -> at most 32 backends
+    )
+    var pool = PgPool(cfg^)
+    var stmt = pool.prepare("SELECT id, name FROM items WHERE id = $1")
+    var srv = HttpServer.bind(SocketAddr.localhost(8080))
+    srv.serve(GetItem(pool^, stmt), num_workers=8)
+```
+
+There is no runnable file under `examples/`: it would need a database.
+The same shape runs against a real server in
+[`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
+
+## The API
+
+| Type | What it is |
+|---|---|
+| `PgConfig` | Address, credentials, TLS and limits. Checked when the pool is built. |
+| `PgPool` | A shared handle to one pool. Copies (one per worker, per route, per request) all reach the same pool. |
+| `PgStatement` | Handle to SQL registered with `pool.prepare(sql)`. |
+| `PgParams` | Positional parameters `$1..$n`: `add(Int)`, `add(String)`, `add_null()`. |
+| `PgCall` | One execution: `pool.call(stmt, params^)`, then `poll(park)`, `wait()` and `take_result()` from a `Pending`. |
+| `PgResult` | Rows of one statement: `rows()`, `columns()`, `rows_affected()`, `column_name(c)`, `is_null(r, c)`, `text(r, c)`, `bytes(r, c)`, `int(r, c)`. |
+| `PgError`, `PgErrorKind` | The one error type; `kind` is one of the values below. |
+| `PgPoolStats` | Counters of the calling worker's sub-pool, from `pool.stats()`. |
+
+**Statements are registered up front.** `prepare` works only while the
+pool handle has never been copied; once a handler holds a copy it
+raises. SQL therefore cannot be built from request data, and workers
+read the statement registry without locks. Each connection sends
+`Parse` for a statement the first time it runs it, and only `Bind` /
+`Execute` after that.
+
+**A call belongs to one worker.** `pool.call` binds the call to the
+calling thread and its sub-pool, and `poll` must run on that thread,
+which is what a `Pending` does.
+
+**Values are text.** Parameters are sent, and columns are returned, in
+PostgreSQL's text format. `int(r, c)` parses a decimal column and raises
+on NULL or on anything else.
+
+## Configuration
+
+| Field | Default | Allowed | Meaning |
+|---|---|---|---|
+| `addr` | required | | A resolved `SocketAddr`. No DNS lookup runs on a worker. |
+| `user`, `password`, `database` | required | at most 1024 bytes, no NUL | Credentials. `user` may not be empty. An empty `database` selects the one named after the user, as PostgreSQL does. |
+| `tls` | `None` | | See below. |
+| `max_connections` | 4 | 1..1024 | Connections **per worker thread**. |
+| `max_result_bytes` | 1 MiB | 8 KiB..256 MiB | Bytes the server may send for one call, notices included. |
+| `max_wait_ms` | 30 000 | 0..600 000 | Longest a call waits for a connection. 0: never wait. |
+| `max_waiters` | 1024 | 0..1 000 000 | Calls that may wait in one worker's queue. 0: never wait. |
+
+`max_wait_ms` and `max_waiters` are fields with constructor defaults;
+set them on the config before building the pool. An invalid config
+raises in `PgPool(cfg)`, never at first use.
+
+### TLS
+
+| `tls` | libpq equivalent | What you get |
+|---|---|---|
+| `None` | `sslmode=disable` | Plaintext. Use only on a trusted network. |
+| `TlsConfig(ca_bundle=..., server_name=...)` | `verify-full` | Encrypted, and the server's certificate chain and name are verified. `server_name` is required, because `addr` is an IP address. An empty `ca_bundle` uses the default CA bundle. |
+| `TlsConfig.insecure()` (`verify=NONE`) | `require` | Encrypted, but the server is **not** authenticated: an active attacker can impersonate it. |
+
+With `tls` set there is no fallback to plaintext. If the server answers
+the TLS request with "no", or the handshake or verification fails, the
+call fails with `UNAVAILABLE` and no startup message, user name or
+password is sent. Client certificates and ALPN are not supported and are
+refused by `PgConfig.check`.
+
+Authentication is SCRAM-SHA-256 only. A server that asks for cleartext
+or MD5 passwords, offers only `SCRAM-SHA-256-PLUS`, or skips
+authentication (`trust`) is refused with `AUTH`. Channel binding is not
+implemented, so with `verify=NONE` SCRAM alone does not stop a relay
+attack; use verified TLS.
+
+## The pool
+
+Each worker thread has its own sub-pool of at most `max_connections`
+connections, created on that worker's first call. The server therefore
+sees at most (workers that used the pool) × `max_connections` backends
+from one flare process. Size PostgreSQL's `max_connections` for that
+product.
+
+A call takes an idle connection if there is one, else opens a new one if
+the sub-pool is below its cap, else waits:
+
+- A freed connection goes to the **oldest** waiting call.
+- A call that has waited `max_wait_ms` fails with `UNAVAILABLE`.
+- A call that would be waiter number `max_waiters + 1` fails with
+  `UNAVAILABLE` at once.
+
+The wait limit is driven by one timer file descriptor per sub-pool,
+created the first time a call has to wait (`timerfd` on Linux, a kqueue
+timer on macOS). A worker that never queues a call never creates it.
+
+`max_wait_ms` defaults to 30 s, the same as `ServerConfig`'s default
+`handler_timeout_ms`. With both at their defaults a request that waits
+the full time may be answered by the server's 504 instead of the pool's
+503. Set `max_wait_ms` below `handler_timeout_ms` if you want the 503.
+
+**Reuse.** A connection goes back to the pool only when the server
+reports it idle and outside a transaction, with nothing left unread.
+Before a pooled connection is used again it is checked once; a dead one,
+or one with unexpected bytes waiting, is closed and replaced without
+failing the call. A connection that ends a statement inside a
+transaction block (a statement such as `BEGIN`) is closed, so no call
+ever inherits another call's transaction.
+
+**Reconnecting.** When a new connection fails for a transport reason
+(refused, reset, TLS failure, the server starting up or shutting down),
+the sub-pool stops opening connections for a short time: 50 ms, doubling
+on each further failure up to 1 s, and reset by the first success.
+Calls that would need a new connection inside that window fail with
+`UNAVAILABLE` immediately. The next call after it connects again, with
+TLS and SCRAM redone; nothing needs restarting. A wrong password is not
+a transport failure and does not start the window.
+
+`pool.stats()` returns the calling worker's counters: `open`, `idle`,
+`leased`, `waiting`, `peak_open`, `opened`, `closed`, `calls_ok`,
+`calls_failed`, `broken`. At any time `open == idle + leased` and
+`opened - closed == open`; `broken` is 0 whenever no call is running.
+
+## Errors
+
+`PgCall.poll` raises `PgError`. Its `message` is for logs only. Do not
+put it, the SQLSTATE or the SQL in a response; the example above returns
+empty 503 and 502 bodies and lets everything else become flare's
+sanitised 500.
+
+| `PgErrorKind` | When | Connection | Suggested response |
+|---|---|---|---|
+| `SERVER` | The server rejected this statement (constraint, syntax, bad value). `sqlstate` is set. | Reused | 500, or your own mapping of `sqlstate` |
+| `UNAVAILABLE` | No connection in time, queue full, backoff window, connect refused, TLS refused or failed, connection lost, server shutting down. | Closed | 503 |
+| `AUTH` | Wrong password, or the server asked for a method flare refuses. | Closed | 500 |
+| `PROTOCOL` | A malformed, truncated or unexpected server message. | Closed | 502 |
+| `LIMIT` | The call's server bytes exceeded `max_result_bytes`, or another protocol cap. | Closed | 503 |
+| `INTERNAL` | Misuse: a call polled off its thread or after it failed, or more than 256 threads on one pool. | | 500 |
+
+flare does not retry a statement. `UNAVAILABLE` means a retry on a new
+connection may succeed, but whether the statement already ran on the
+server is unknown once it was sent.
+
+## A request that goes away mid-statement
+
+When the client disconnects, the request passes `handler_timeout_ms`, or
+the server drains, flare releases the parked request and drops its
+`PgCall`. What happens then:
+
+- A call still waiting in the queue just leaves it.
+- A call that holds a connection with a statement in flight **closes
+  that connection**. It is never returned to the pool, so the next call
+  cannot read the abandoned statement's rows.
+
+flare does not send a PostgreSQL cancel request. Closing the socket does
+not by itself stop the statement: stock PostgreSQL notices the closed
+connection only when it next reads from or writes to it, so the
+statement can run to completion. Two consequences:
+
+- The slot is free as soon as the socket is closed, while the backend is
+  still busy. After many abandoned slow statements the server can
+  briefly hold more backends than workers × `max_connections`.
+- A client that keeps starting a slow statement and disconnecting can
+  keep backends busy.
+
+Set these on the server (or on the role flare connects as) to bound it:
+
+| Setting | Effect |
+|---|---|
+| `statement_timeout` | Ends any statement that runs longer. The simplest bound. |
+| `client_connection_check_interval` (PostgreSQL 14+) | The server checks during a statement whether the client is still connected and stops if not. |
+| `idle_in_transaction_session_timeout` | Not needed for flare's own connections (they never stay in a transaction), but a sound default for the role. |
+
+Keeping `handler_timeout_ms` and `max_parked_per_worker` at sensible
+values bounds how many statements can be in flight in the first place.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Statements per pool | 256 |
+| SQL text | 64 KiB, no NUL |
+| Parameters per statement | 65 535 |
+| Columns per result | 1664 |
+| Server bytes per call | `max_result_bytes` |
+| Worker threads per pool | 256 |
+| SCRAM iterations accepted | 4096..100 000 |
+| SCRAM salt | at most 64 bytes |
+| Buffer memory kept per idle connection | 64 KiB for each of the read and write buffers |
+
+Anything over a limit fails the call (or `prepare`); nothing is
+truncated.
+
+## Not supported
+
+Transactions that span calls, `COPY`, `LISTEN` / `NOTIFY`, the
+simple-query protocol, binary format, pipelining, more than one
+statement in flight per connection, MD5 or cleartext passwords, channel
+binding, client certificates, connection strings (DSNs) and cancel
+requests.
+
+## Server-side cost
+
+Requests that do not use `flare.pg` pay nothing. A call on a pooled
+connection costs one liveness check (a non-blocking `recv` peek), one
+clock read and integer bookkeeping on top of the protocol messages.
+
+## Verification
+
+- Unit and driver tests in [`tests/pg/`](../tests/pg/): the wire codec
+  against golden bytes, SCRAM against the RFC 7677 vector, the session
+  state machine, the pool ledger, and the whole driver against a
+  scripted backend (plain and TLS).
+- Fuzz and property harnesses: `fuzz_pg_wire`, `fuzz_pg_scram`,
+  `fuzz_pg_session`, `prop_pg_wire_roundtrip`, `prop_pg_pool_ledger`.
+- Lean models in [`formal/`](../formal/README.md): the pool accounting
+  (`Kernels/PgPool.lean`) and the accepted-message table
+  (`Kernels/PgSession.lean`), both differentially tested against the
+  Mojo code, plus the frame splitter and the SCRAM server-first checks.
+- The threats considered are listed in
+  [threat-model.md](threat-model.md#a4-the-database-server-flarepg).
