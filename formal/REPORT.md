@@ -43,8 +43,8 @@ flare's security documentation and its code (section 6).
 
 | | |
 |---|---|
-| Lean files | 167 (54527 lines) |
-| Theorems | 2726 |
+| Lean files | 172 (55851 lines) |
+| Theorems | 2793 |
 | Headline theorems in the axiom audit | 736 |
 | Confirmed findings | 138 (6 high, 50 medium, 81 low, 1 info) |
 | Resolved (fix landed, regression test in `tests/`) | 138 of 138 |

@@ -9,6 +9,7 @@ import Flare.Kernels.CStr
 import Flare.L3_Protocol.H1.Chunked
 import Oracle.H2
 import Oracle.Ws
+import Oracle.Pg
 /-!
 # Oracle targets
 
@@ -243,7 +244,11 @@ def targets : List Target := [
   { name := "cstr.cross", impl := cstrCross false, spec := some (cstrCross true) },
   { name := "h1_chunked.resume", impl := chunkedResume },
   { name := "h2_conn.frames", impl := Oracle.H2.frames },
-  { name := "ws_protocol.trace", impl := Oracle.Ws.trace }
+  { name := "ws_protocol.trace", impl := Oracle.Ws.trace },
+  { name := "pg_pool.trace", impl := Oracle.Pg.poolTrace false,
+    spec := some (Oracle.Pg.poolTrace true) },
+  { name := "pg_session.trace", impl := Oracle.Pg.sessionTrace },
+  { name := "pg_frame.decode", impl := Oracle.Pg.frameDecode }
 ]
 
 def find? (name : String) : Option Target := targets.find? (·.name == name)

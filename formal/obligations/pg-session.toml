@@ -1,0 +1,48 @@
+# Verified kernel: which server message a Postgres session accepts in which state.
+# Shipped with G2 (async Postgres client, flare v0.14).
+id = "pg-session"
+issue = ""
+summary = "A Postgres session accepts a server message only at its place: no StartupMessage state after a refused or stripped TLS negotiation, no AuthenticationOk before the SCRAM server signature, rows only inside a statement, idle only after ReadyForQuery, and the bytes of one exchange stay within max_result_bytes."
+
+# Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
+kernel = [
+    "flare/pg/session.mojo#session_step+exchange_room",
+]
+call_sites = [
+    "flare/pg/session.mojo#PgSession._feed+PgSession._message",
+]
+
+model = "Flare/Kernels/PgSession.lean"
+# No [spec]-tagged definition yet: the claims are the theorem statements below.
+# The owner reviews them (design section 8.1: result_bound is restated over
+# every byte of an exchange) and, once approved, runs formal-spec-lock;
+# agents never do.
+specs = []
+theorems = [
+    "absorbing",
+    "ssl_wait_only_s",
+    "sasl_in_order",
+    "no_ok_without_proof",
+    "rows_only_busy",
+    "idle_after_rfq",
+    "err_only_ready",
+    "accepted_in_range",
+    "room_bound",
+]
+difftest = ["pg_session.trace"]
+tests = [
+    "tests/pg/test_pg_session.mojo",
+    "tests/pg/test_pg_client_acceptance.mojo",
+    "fuzz/fuzz_pg_session.mojo",
+]
+
+# draft | spec-approved | proved. Draft until the owner has approved the claims.
+status = "draft"
+
+# What the proof does not cover, so nobody reads more into it.
+out_of_scope = [
+    "The body checks PgSession._message runs on an accepted message: the decoders (Flare/L3_Protocol/Pg/Frame.lean models the frame splitter and DataRow), the SCRAM nonce, salt and iteration checks (Flare/L3_Protocol/Pg/Scram.lean) and the server-signature comparison. A failing check fails the session before the node changes.",
+    "That PgSession adds every framed message to the exchange counter and resets it only in begin: room_bound is about one message against the counter it is given.",
+    "The client messages (StartupMessage, SASL responses, Parse/Bind/Describe/Execute/Sync): golden bytes in tests/pg/test_pg_wire.mojo.",
+    "The driver: that pool.mojo calls on_tls_ready only after a verified TLS handshake (tests/pg/test_pg_driver.mojo, S008 cases).",
+]

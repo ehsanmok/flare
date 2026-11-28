@@ -383,7 +383,29 @@ def g_cstr(r, m):
     return bytes([r.randrange(16)]) + bytes(out)
 
 
+def g_pg_frame(r, m):
+    """byte 0: max_len selector, byte 1: ncols selector, then one backend
+    message whose body is a DataRow (count, then length-prefixed cells, -1
+    for NULL), often with a wrong count, a bad length, or cut short."""
+    n = r.randrange(4)
+    body = bytearray(r.choice([n, n, n, n + 1, 0xFFFF]).to_bytes(2, "big"))
+    for _ in range(n):
+        k = r.choice([-1, 0, 1, 2, 3])
+        body += (k & 0xFFFFFFFF).to_bytes(4, "big") + bytes(_byte(r) for _ in range(max(k, 0)))
+    if r.random() < 0.15:
+        body += bytes([_byte(r)])
+    length = len(body) + 4
+    if r.random() < 0.2:
+        length = r.choice([0, 3, 4, length + 1, length - 1, 0x80000000, 0xFFFFFFFF, 70])
+    out = bytearray([r.choice([64, 64, 63, r.randrange(256)]), r.choice([n, n, n, r.randrange(4)])])
+    out += bytes([r.choice(b"DDDTCZ")]) + (length & 0xFFFFFFFF).to_bytes(4, "big") + body
+    if r.random() < 0.2:
+        out = out[: r.randrange(len(out) + 1)]
+    return bytes(out[:m])
+
+
 GENERATORS = {"cstr": g_cstr, "bytes": g_bytes, "text": g_text, "hpack_int_decode": g_hpack_int_decode,
+              "pg_frame": g_pg_frame,
               "hpack_int_encode": g_hpack_int_encode, "quic_decode": g_quic_decode,
               "quic_encode": g_quic_encode, "utf8": g_utf8, "chunked": g_chunked, "h2": g_h2}
 
