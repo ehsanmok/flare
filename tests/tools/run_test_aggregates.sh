@@ -58,7 +58,8 @@ STANDALONE=(
 )
 
 # EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not
-# run here; today that is only tests/h3/test_h3_0rtt_e2e.mojo, which is flaky.
+# run here: tests/h3/test_h3_0rtt_e2e.mojo, which is flaky, and the two pg
+# acceptance tests that need live PostgreSQL instances.
 # See EXCLUDE in tests/tools/gen_test_aggregates.py.
 
 # Prerequisites the per-file chain interleaved into its `&&` sequence.
