@@ -583,6 +583,15 @@ struct PgPool(Copyable):
     pool) x ``max_connections``. The pool is freed with its last
     reference (handles and live calls); its idle connections are then
     closed.
+
+    Example:
+        ```mojo
+        var pool = PgPool(PgConfig(
+            addr=SocketAddr.localhost(5432), user="app",
+            password="secret", database="app",
+        ))
+        var stmt = pool.prepare("SELECT id, name FROM items WHERE id = $1")
+        ```
     """
 
     var _shared: Int
@@ -671,8 +680,25 @@ struct PgPool(Copyable):
 
     def call(self, stmt: PgStatement, var params: PgParams) raises -> PgCall:
         """One execution of ``stmt``, bound to the calling thread. No
-        I/O happens until it is polled. Raises for a statement of
-        another pool."""
+        I/O happens until it is polled.
+
+        Args:
+            stmt: A handle from ``prepare`` on this pool.
+            params: The values bound to ``$1..$n``.
+
+        Returns:
+            The call, to be polled from a ``Pending``.
+
+        Raises:
+            If ``stmt`` belongs to another pool.
+
+        Example:
+            ```mojo
+            var p = PgParams()
+            p.add(42)
+            return defer(ItemQuery(pool.call(stmt, p^)))
+            ```
+        """
         var c = _cells(self._shared)
         if (
             stmt._pool != c[unsafe_offset=_P_ID]
@@ -817,6 +843,24 @@ struct PgCall(Movable):
         A server ErrorResponse for the statement raises ``SERVER`` only
         after ReadyForQuery, so the connection stays usable. Every other
         error closes the connection. Call it on the creating thread.
+
+        Args:
+            park: The park handle passed to ``Pending.poll``.
+
+        Returns:
+            True when the result is ready, False to wait.
+
+        Raises:
+            PgError: ``kind`` says why (see ``PgErrorKind``).
+
+        Example:
+            ```mojo
+            def poll(mut self, mut park: Park) raises -> Poll:
+                if not self.call.poll(park):
+                    return self.call.wait()
+                var res = self.call.take_result()
+                return Poll.ready(ok(String(res.rows())))
+            ```
         """
         if current_thread_id() != self._tid:
             raise PgError(PgErrorKind.INTERNAL, "PgCall polled off its thread")

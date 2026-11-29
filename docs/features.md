@@ -974,6 +974,15 @@ of what you might reasonably assume from the surrounding feature.
   `max_connections` and no WebSocket upgrades; any other server uses the
   unified loop and says so on stderr at startup.
 
+**PostgreSQL client**
+
+- No runnable example: it needs a database. The same shape is in
+  [pg.md](pg.md) and runs against a real server in
+  [`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
+- Transactions spanning calls, `COPY`, `LISTEN` / `NOTIFY`, binary
+  format, pipelining, channel binding, client certificates and cancel
+  requests are not supported (full list in [pg.md](pg.md#not-supported)).
+
 **QUIC and HTTP/3**
 
 - Pacing works from whole-millisecond RTTs, so a path under 4 ms RTT is

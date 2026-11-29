@@ -144,6 +144,7 @@ natural.
 | Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |
 | Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable |
+| Query PostgreSQL without blocking the worker | [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler (no runnable example: it needs a database) |
 | Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
 | Read inbound cookies | [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) |
 | Parse a form POST | [`forms.mojo`](../examples/intermediate/forms.mojo) |
