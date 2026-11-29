@@ -13,7 +13,7 @@ the cache as it was and answers an empty 500.
 
 Start a database and seed it (see docs/cookbook.md for the one-liners):
 
-    docker run -d --name flare-pg -p 5432:5432 -e POSTGRES_PASSWORD=secret postgres:18
+    docker run -d --name flare-pg -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret postgres:18
 
 Run:
     DATABASE_URL=postgres://postgres:secret@127.0.0.1:5432/postgres \\
@@ -40,7 +40,7 @@ from flare.runtime import SharedCache
 
 comptime TTL_MS = 10_000
 """How long a row may be served from the cache. Also bounds how stale a
-row can be in the two windows invalidation does not close (see
+row can be in the two windows invalidation does not close (above
 ``WriteItem``)."""
 comptime INT4_MAX = 2147483647
 
@@ -144,27 +144,24 @@ struct ReadItem(Pending):
         pass  # dropping `call` returns or closes its connection
 
 
+# shortcut: two windows serve the old row until TTL_MS runs out: a GET that
+# missed and read the old row just before an UPDATE can put it back after the
+# invalidate, and an UPDATE whose request ended before its result (client
+# gone, deadline, lost connection) may still commit with no invalidate;
+# upgrade to a per-key version check in the cache if a write must be seen at
+# once.
 struct WriteItem(Pending):
-    """UPDATE the row, then drop its cache entry.
-
-    # shortcut: a GET that missed and read the old row just before this
-    # UPDATE can put that old row back after the invalidate, and it is
-    # then served until TTL_MS runs out; upgrade to a per-key version
-    # check in the cache if a write must be seen at once under concurrent
-    # reads of the same row.
-    """
+    """UPDATE the row; drop its cache entry only once the UPDATE succeeded.
+    Every failure leaves the cache as it was."""
 
     var call: PgCall
     var cache: SharedCache
     var key: String
-    var settled: Bool
-    """The outcome is known: the cache was updated, or must not be."""
 
     def __init__(out self, var call: PgCall, cache: SharedCache, key: String):
         self.call = call^
         self.cache = cache.copy()
         self.key = key
-        self.settled = False
 
     def poll(mut self, mut park: Park) raises -> Poll:
         var done = False
@@ -173,29 +170,19 @@ struct WriteItem(Pending):
             done = self.call.poll(park)
         except e:
             kind = e.kind
-        if kind == PgErrorKind.SERVER:
-            # The server rejected the UPDATE (a constraint, say): the row
-            # did not change, so neither does the cache.
-            self.settled = True
-            return Poll.ready(_status(500, "Internal Server Error"))
         if kind != 0:
-            # The UPDATE may or may not have run; `release` invalidates.
+            # Rejected by the server (a constraint, say): an empty 500.
             return Poll.ready(_db_failure(kind))
         if not done:
             return self.call.wait()
         var res = self.call.take_result()
-        self.settled = True
         if res.rows_affected() == 0:
             return Poll.ready(_status(404, "Not Found"))
         _ = self.cache.invalidate(self.key)  # only after the UPDATE succeeded
         return Poll.ready(_status(204, "No Content"))
 
     def release(mut self, reason: Int):
-        if not self.settled:
-            # The client left, the deadline passed or the connection was
-            # lost mid-statement: the UPDATE may have committed, and
-            # dropping the key is always safe.
-            _ = self.cache.invalidate(self.key)
+        pass  # dropping `call` returns or closes its connection
 
 
 @fieldwise_init
@@ -239,15 +226,13 @@ struct DbGateway(Copyable, Handler):
         return resp^
 
 
+# shortcut: no percent-decoding, query parameters or host names (the host must
+# be an IP literal: no DNS runs on a worker); use a real URL parser and resolve
+# the name at startup when you need them.
 def _config(url: String) raises -> PgConfig:
     """``postgres://USER:PASSWORD@IP:PORT/DATABASE``. ``flare.pg`` takes
     no connection strings, so the example splits this one itself. The
-    error never echoes the URL: it holds the password.
-
-    # shortcut: no percent-decoding, query parameters or host names (the
-    # host must be an IP literal: no DNS runs on a worker); use a real URL
-    # parser and resolve the name at startup when you need them.
-    """
+    error never echoes the URL: it holds the password."""
     var rest: String
     if url.startswith("postgres://"):
         rest = String(url[byte=11:])

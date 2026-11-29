@@ -984,9 +984,11 @@ of what you might reasonably assume from the surrounding feature.
   [`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
 - `PgConfig` takes a resolved address, not a connection string;
   `db_gateway.mojo` parses a minimal `postgres://` URL itself.
-- A cache-aside read that missed just before an UPDATE can put the old
-  row back after the write's invalidate; it is served until its TTL
-  runs out (see [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache)).
+- In `db_gateway.mojo`, a cache-aside read that missed just before an
+  UPDATE can put the old row back after the write's invalidate, and an
+  UPDATE abandoned mid-statement may commit with no invalidate; either
+  way the old row is served until its TTL runs out (see
+  [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache)).
 - Transactions spanning calls, `COPY`, `LISTEN` / `NOTIFY`, binary
   format, pipelining, channel binding, client certificates and cancel
   requests are not supported (full list in [pg.md](pg.md#not-supported)).

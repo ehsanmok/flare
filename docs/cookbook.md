@@ -216,7 +216,7 @@ Start Postgres 18 (the image stores passwords as SCRAM-SHA-256, which is
 what `flare.pg` speaks):
 
 ```bash
-docker run -d --name flare-pg -p 5432:5432 -e POSTGRES_PASSWORD=secret postgres:18
+docker run -d --name flare-pg -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret postgres:18
 ```
 
 Seed it, with `docker exec -i flare-pg psql -U postgres -v ON_ERROR_STOP=1`
@@ -338,18 +338,18 @@ that are easy to get wrong:
   price), and two concurrent writes can put their rows in the opposite
   order to their commits. Dropping the key after the UPDATE lets the
   next read fetch whatever is committed.
-- **Invalidate after success, and when the outcome is unknown.** A
-  statement the server rejected changed nothing, so the cache stays. If
-  the request ends before the result is known (the client left, the
-  deadline passed, the connection was lost mid-statement) the UPDATE may
-  have committed, so `release` drops the key: an extra miss is always
-  safe, a stale hit is not.
+- **Invalidate only after success.** A failed write (rejected by the
+  server, database down, pool full) changed nothing, so the cached row
+  stays correct and keeps taking load off the database.
 
-What invalidation does not cover, and the TTL bounds: a GET that missed
+What invalidation does not cover, and the TTL bounds. A GET that missed
 and read the old row just before an UPDATE can put that row back after
-the invalidate. It is then served until its TTL (10 s in the example)
-runs out. Keep the TTL as short as the data needs; a stricter scheme
-needs a per-key version check.
+the invalidate. An UPDATE whose request ended before its result (the
+client left, the deadline passed, the connection was lost) may still
+commit with no invalidate, since flare sends no cancel request. In both
+cases the old row is served until its TTL (10 s in the example) runs
+out. Keep the TTL as short as the data needs; a stricter scheme needs a
+per-key version check.
 
 ## Reading data from a `Request`
 
