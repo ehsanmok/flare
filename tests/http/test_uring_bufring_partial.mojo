@@ -108,6 +108,19 @@ def _connect_loopback(port: UInt16) raises -> c_int:
     return c_int(-1)
 
 
+comptime _EINTR: Int = 4
+
+
+def _recv_once(fd: c_int, buf: Pointer[UInt8, _], cap: Int) -> Int:
+    """``recv`` restarted on ``EINTR``: a signal to this process (which
+    interrupts a socket wait with ``SO_RCVTIMEO`` set) is not the server's
+    answer. The 2 s timeout still ends the wait with ``EAGAIN``."""
+    while True:
+        var n = Int(_recv(fd, buf, c_size_t(cap), c_int(0)))
+        if n >= 0 or Int(get_errno().value) != _EINTR:
+            return n
+
+
 def _send_all(fd: c_int, data: String) raises:
     var bytes = data.as_bytes()
     var sent = 0
@@ -140,7 +153,7 @@ def _await_responses(fd: c_int, want: Int) -> Int:
     var buf = stack_allocation[4096, UInt8]()
     var got = String()
     while _count(got, _OK) < want:
-        var n = Int(_recv(fd, buf, c_size_t(4096), c_int(0)))
+        var n = _recv_once(fd, buf, 4096)
         if n <= 0:
             break
         for i in range(n):
@@ -171,7 +184,7 @@ def _read_all(fd: c_int, want: Int) -> Int:
     var buf = stack_allocation[65536, UInt8]()
     var got = 0
     while got < want:
-        var n = Int(_recv(fd, buf, c_size_t(65536), c_int(0)))
+        var n = _recv_once(fd, buf, 65536)
         if n <= 0:
             break
         got += n
@@ -370,7 +383,7 @@ def test_timeouts_keep_the_reactor_loop() raises:
     var fd = _connect_loopback(port)
     if Int(fd) >= 0:
         var buf = stack_allocation[16, UInt8]()
-        n = Int(_recv(fd, buf, c_size_t(16), c_int(0)))
+        n = _recv_once(fd, buf, 16)
         _ = _close(fd)
     _ = kill(pid, SIGKILL)
     waitpid(pid)
