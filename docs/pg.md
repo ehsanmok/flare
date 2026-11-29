@@ -108,8 +108,11 @@ def main() raises:
     srv.serve(GetItem(pool^, stmt), num_workers=8)
 ```
 
-There is no runnable file under `examples/`: it would need a database.
-The same shape runs against a real server in
+The runnable version, with a `SharedCache` in front and an UPDATE that
+invalidates it, is [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo);
+[cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache)
+has the `docker run` line and the seed SQL. The same shape runs against
+a real server in
 [`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
 
 ## The API

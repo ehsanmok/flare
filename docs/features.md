@@ -171,7 +171,8 @@ literal `flare/0.1.0` for nine releases.
 | `Handler` | `serve(req: Request) raises -> Response` | `flare.http.handler` |
 | `CancelHandler` | `serve(req: Request, cancel: Cancel) raises -> Response`; `cancel.cancelled()` flips on peer FIN, deadline elapse, or graceful drain | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
-| PostgreSQL client: `PgPool`, `PgCall`, `PgParams`, `PgResult` (`flare.pg`) | Pure-Mojo protocol v3 client for a deferred handler: prepared statements (extended query, text format), SCRAM-SHA-256, optional TLS with no plaintext fallback, one capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`), every server byte bounded by `max_result_bytes`. No runnable example (it needs a database). See [pg.md](pg.md) | [`tests/pg/`](../tests/pg/) |
+| PostgreSQL client: `PgPool`, `PgCall`, `PgParams`, `PgResult` (`flare.pg`) | Pure-Mojo protocol v3 client for a deferred handler: prepared statements (extended query, text format), SCRAM-SHA-256, optional TLS with no plaintext fallback, one capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`), every server byte bounded by `max_result_bytes`. See [pg.md](pg.md) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) (needs `DATABASE_URL`), [`tests/pg/`](../tests/pg/) |
+| Deferred handler + Postgres + `SharedCache` together | Cache-aside API: a GET serves a `SharedCache` hit at once (`X-Cache: HIT`) or defers a `SELECT` and caches the row for a short TTL (`MISS`); a POST/PUT validates its JSON body (400 first), defers a parameterized `UPDATE` and invalidates the key only after it succeeded, leaving the cache untouched (empty 500) when Postgres rejects it. Runs on N workers that share one cache. Walkthrough, `docker run` line and seed SQL in [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) |
 | `ViewHandler` | Receives `RequestView[origin]` for zero-copy reads (no `String` materialisation) | `flare.http.handler` |
 | `WithCancel[Inner]` | Adapt a `CancelHandler` to fit the `Handler` shape | `flare.http.handler` |
 | `WithViewCancel[Inner]` | Same, for `ViewHandler` + `Cancel` | `flare.http.handler` |
@@ -976,9 +977,16 @@ of what you might reasonably assume from the surrounding feature.
 
 **PostgreSQL client**
 
-- No runnable example: it needs a database. The same shape is in
-  [pg.md](pg.md) and runs against a real server in
+- [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) needs a
+  database (`DATABASE_URL`); without one it prints a hint and exits, so
+  `pixi run examples` does not exercise the Postgres path. That runs
+  against a real server in
   [`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
+- `PgConfig` takes a resolved address, not a connection string;
+  `db_gateway.mojo` parses a minimal `postgres://` URL itself.
+- A cache-aside read that missed just before an UPDATE can put the old
+  row back after the write's invalidate; it is served until its TTL
+  runs out (see [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache)).
 - Transactions spanning calls, `COPY`, `LISTEN` / `NOTIFY`, binary
   format, pipelining, channel binding, client certificates and cancel
   requests are not supported (full list in [pg.md](pg.md#not-supported)).

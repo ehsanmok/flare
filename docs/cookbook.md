@@ -92,6 +92,7 @@ natural.
 | [`reactor.mojo`](../examples/advanced/reactor.mojo) | direct `flare.runtime.Reactor` usage for custom protocols |
 | [`work_stealing.mojo`](../examples/advanced/work_stealing.mojo) | `HandoffQueue` + `WorkerHandoffPool` + `FLARE_SOAK_WORKERS` knob |
 | [`uds_sidecar.mojo`](../examples/advanced/uds_sidecar.mojo) | `UnixListener` / `UnixStream` AF_UNIX sidecar IPC |
+| [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) | A Postgres-backed API: `defer(p)` handlers running `flare.pg` statements, a `SharedCache` read-through (`X-Cache: HIT` / `MISS`) and invalidate-after-UPDATE, on `WORKERS` workers. Needs a database; see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
 | [`streaming_proxy.mojo`](../examples/advanced/streaming_proxy.mojo) | streaming-proxy surface: `StreamHandler` + `attach_upstream(UpstreamChunkSource)` + `relay_upstream()` over `serve_streaming`, relaying a `FrameMux` backend with watermark backpressure, no fd, no `Span`, no per-connection table in front code |
 | [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) | `TlsAcceptor.reload()` for ACME / Let's Encrypt cert rotation without restart |
 | [`mtls.mojo`](../examples/advanced/mtls.mojo) | mTLS configuration + construction-time validation |
@@ -144,7 +145,8 @@ natural.
 | Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |
 | Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable |
-| Query PostgreSQL without blocking the worker | [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler (no runnable example: it needs a database) |
+| Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
+| Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
 | Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
 | Read inbound cookies | [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) |
 | Parse a form POST | [`forms.mojo`](../examples/intermediate/forms.mojo) |
@@ -185,6 +187,169 @@ natural.
 | Route inbound TLS connections to h1 / h2 / h3 by ALPN | [`alpn_dispatch_demo.mojo`](../examples/advanced/alpn_dispatch_demo.mojo) |
 | Serve HTTP/3 alongside HTTP/1.1 + HTTP/2 on the same Handler | [`http3_server.mojo`](../examples/advanced/http3_server.mojo) |
 | Pick the WebSocket carrier wire by negotiated ALPN | `flare.ws.WsAutoClient` + `flare.ws.decide_wire` (`tests/ws/test_ws_autoclient.mojo`) |
+
+## Postgres gateway: deferred handlers and a shared cache
+
+[`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) puts the three
+pieces together: a [deferred response](deferred.md) (`defer(p)` with a
+`Pending`) lets a handler wait for Postgres without blocking its worker,
+[`flare.pg`](pg.md) runs the statements, and a `SharedCache` keeps rows
+that every worker can serve. It is the cache-aside pattern:
+
+- `GET /items/{id}`: a cache hit answers at once with `X-Cache: HIT`. A
+  miss defers, runs `SELECT ... WHERE id = $1`, caches the rendered row
+  for 10 s and answers `X-Cache: MISS`. A missing row is 404 and is not
+  cached.
+- `POST` or `PUT /items/{id}` with `{"price": N}`: the body is checked
+  first, and anything but exactly that shape is 400 before the cache or
+  the database is touched. Then the handler defers
+  `UPDATE items SET price = $1 WHERE id = $2` and invalidates the key
+  **only after the UPDATE succeeded**, so the next GET is a MISS that
+  reads the new price. If the server rejects the UPDATE (a constraint,
+  say), the cache is left alone and the client gets an empty 500. No
+  database text reaches the client on any path.
+- Ids and prices are bound as parameters, never spliced into SQL, and
+  are checked to fit a Postgres `integer` first, so an out-of-range
+  value is a 400 rather than a database error.
+
+Start Postgres 18 (the image stores passwords as SCRAM-SHA-256, which is
+what `flare.pg` speaks):
+
+```bash
+docker run -d --name flare-pg -p 5432:5432 -e POSTGRES_PASSWORD=secret postgres:18
+```
+
+Seed it, with `docker exec -i flare-pg psql -U postgres -v ON_ERROR_STOP=1`
+and this SQL on stdin:
+
+```sql
+CREATE TABLE items (id integer PRIMARY KEY, name text NOT NULL, price integer NOT NULL);
+INSERT INTO items VALUES (1, 'widget', 1000), (2, 'gadget', 2500);
+```
+
+Run the example and try it:
+
+```bash
+DATABASE_URL=postgres://postgres:secret@127.0.0.1:5432/postgres WORKERS=4 pixi run example-db-gateway
+curl -i http://127.0.0.1:8080/items/1                            # X-Cache: MISS
+curl -i http://127.0.0.1:8080/items/1                            # X-Cache: HIT
+curl -i -X POST -d '{"price": 1250}' http://127.0.0.1:8080/items/1   # 204
+curl -i http://127.0.0.1:8080/items/1                            # X-Cache: MISS, "price":1250
+```
+
+`DATABASE_URL` takes `postgres://USER:PASSWORD@IP:PORT/DATABASE`, with an
+IP address rather than a host name (no DNS runs on a worker) and no
+percent-encoding. `PORT` defaults to 8080 and `WORKERS` to 4. Without
+`DATABASE_URL` the example prints a hint and exits, which is what
+`pixi run examples` sees. In production connect as a role that has only
+`SELECT, UPDATE` on `items`, not as `postgres`.
+
+The read path, cut down to fit here (it builds as it stands):
+
+```mojo
+from flare.prelude import *
+from flare.http.deferred import Park, Pending, Poll, defer
+from flare.pg import PgCall, PgConfig, PgPool, PgParams, PgStatement
+from flare.runtime import SharedCache
+
+
+def _id(s: StringSlice) -> Optional[Int]:
+    """1..9 digits: always fits a Postgres integer."""
+    var b = s.as_bytes()
+    if len(b) == 0 or len(b) > 9:
+        return None
+    var v = 0
+    for c in b:
+        if c < UInt8(ord("0")) or c > UInt8(ord("9")):
+            return None
+        v = v * 10 + Int(c - UInt8(ord("0")))
+    return v
+
+
+struct CachedRead(Pending):
+    """A miss: read the row, cache it for 10 s, answer MISS."""
+
+    var call: PgCall
+    var cache: SharedCache
+    var key: String
+
+    def __init__(out self, var call: PgCall, cache: SharedCache, key: String):
+        self.call = call^
+        self.cache = cache.copy()
+        self.key = key
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        if not self.call.poll(park):  # a PgError becomes a sanitized 500
+            return self.call.wait()
+        var res = self.call.take_result()
+        if res.rows() == 0:
+            return Poll.ready(Response(status=404, reason="Not Found"))
+        var body = List[UInt8](String(res.int(0, 0)).as_bytes())
+        _ = self.cache.put(self.key, body, 10_000)
+        var resp = Response(status=200, reason="OK", body=body^)
+        resp.headers.set("X-Cache", "MISS")
+        return Poll.ready(resp^)
+
+    def release(mut self, reason: Int):
+        pass  # dropping `call` returns or closes its connection
+
+
+@fieldwise_init
+struct Prices(Copyable, Handler):
+    var pool: PgPool
+    var select: PgStatement
+    var cache: SharedCache
+
+    def serve(self, req: Request) raises -> Response:
+        if not req.url.startswith("/items/"):
+            return Response(status=404, reason="Not Found")
+        var id = _id(req.url[byte=7:])
+        if not id:
+            return Response(status=400, reason="Bad Request")
+        var key = String("item:", id.value())
+        var body = List[UInt8]()
+        if self.cache.get(key, body):
+            var resp = Response(status=200, reason="OK", body=body^)
+            resp.headers.set("X-Cache", "HIT")
+            return resp^
+        var p = PgParams()
+        p.add(id.value())
+        return defer(CachedRead(self.pool.call(self.select, p^), self.cache, key))
+
+
+def main() raises:
+    var pool = PgPool(PgConfig(
+        addr=SocketAddr.localhost(5432),
+        user="postgres",
+        password="secret",
+        database="postgres",
+    ))
+    var select = pool.prepare("SELECT price FROM items WHERE id = $1")
+    var cache = SharedCache(max_entries=10_000, max_bytes=8 << 20)
+    var srv = HttpServer.bind(SocketAddr.localhost(8080))
+    srv.serve(Prices(pool^, select, cache^), num_workers=4)
+```
+
+The write path is in the example (`WriteItem`). Two things it gets right
+that are easy to get wrong:
+
+- **Invalidate, do not write through.** A write handler that puts its
+  own row in the cache needs the whole row (the UPDATE only knows the
+  price), and two concurrent writes can put their rows in the opposite
+  order to their commits. Dropping the key after the UPDATE lets the
+  next read fetch whatever is committed.
+- **Invalidate after success, and when the outcome is unknown.** A
+  statement the server rejected changed nothing, so the cache stays. If
+  the request ends before the result is known (the client left, the
+  deadline passed, the connection was lost mid-statement) the UPDATE may
+  have committed, so `release` drops the key: an extra miss is always
+  safe, a stale hit is not.
+
+What invalidation does not cover, and the TTL bounds: a GET that missed
+and read the old row just before an UPDATE can put that row back after
+the invalidate. It is then served until its TTL (10 s in the example)
+runs out. Keep the TTL as short as the data needs; a stricter scheme
+needs a per-key version check.
 
 ## Reading data from a `Request`
 
