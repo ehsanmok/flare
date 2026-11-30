@@ -154,6 +154,7 @@ on NULL or on anything else.
 | `max_result_bytes` | 1 MiB | 8 KiB..256 MiB | Bytes the server may send for one call, notices included. |
 | `max_wait_ms` | 10 000 | 0..600 000 | Longest a call waits for a connection. 0: never wait. |
 | `max_waiters` | 1024 | 0..1 000 000 | Calls that may wait in one worker's queue. 0: never wait. |
+| `allow_trust` | `False` | | Also accept a server that asks for no password (`trust`). See [Passwordless servers](#passwordless-servers-allow_trust). |
 
 `max_wait_ms` and `max_waiters` are fields with constructor defaults;
 set them on the config before building the pool. An invalid config
@@ -173,11 +174,45 @@ call fails with `UNAVAILABLE` and no startup message, user name or
 password is sent. Client certificates and ALPN are not supported and are
 refused by `PgConfig.check`.
 
-Authentication is SCRAM-SHA-256 only. A server that asks for cleartext
-or MD5 passwords, offers only `SCRAM-SHA-256-PLUS`, or skips
-authentication (`trust`) is refused with `AUTH`. Channel binding is not
-implemented, so with `verify=NONE` SCRAM alone does not stop a relay
-attack; use verified TLS.
+Authentication is SCRAM-SHA-256. A server that asks for cleartext or MD5
+passwords (or Kerberos, GSS, SSPI) or offers only `SCRAM-SHA-256-PLUS`
+is refused with `AUTH`. By default, so is a server that skips
+authentication (`trust`). Channel binding is not implemented, so with
+`verify=NONE` SCRAM alone does not stop a relay attack; use verified
+TLS.
+
+### Passwordless servers (`allow_trust`)
+
+`PgConfig(..., allow_trust=True)` (in the spirit of libpq's
+`require_auth`) also accepts a server that answers the startup message
+with AuthenticationOk and asks for no password, which is what a pg_hba
+`trust` rule does. Nothing is sent to such a server before the first
+statement, and the configured password, if any, is never sent and is
+wiped from the connection.
+
+What stays refused with the setting on:
+
+- cleartext and MD5 passwords, and every other method but SCRAM: the
+  password is never sent in a form the server could read or replay;
+- AuthenticationOk once SCRAM has started and before the server's
+  signature is verified: a server that asks for SCRAM must finish it;
+- with `tls` set, anything before the TLS handshake, verification
+  included, has finished.
+
+If the server asks for SCRAM, SCRAM runs as without the setting, and a
+wrong password still fails with `AUTH`.
+
+**The risk.** With `allow_trust` the server is no longer authenticated,
+for every connection of the pool, including when the real server uses
+SCRAM: anyone who can answer on `addr` (a spoofed or hijacked address, a
+process that took the port) can reply AuthenticationOk without a
+password, then see every statement and parameter and forge results.
+Only two things contain this: a network you trust end to end (loopback
+on a host you control, a local container network, a private link), or
+verified TLS (`TlsConfig` with a CA and `server_name`), which
+authenticates the server by its certificate instead. On the server
+side, `trust` lets any client that reaches it in; that is the server
+operator's choice. Keep the setting off for anything else.
 
 ## The pool
 
@@ -319,8 +354,10 @@ clock read and integer bookkeeping on top of the protocol messages.
 - Fuzz and property harnesses: `fuzz_pg_wire`, `fuzz_pg_scram`,
   `fuzz_pg_session`, `prop_pg_wire_roundtrip`, `prop_pg_pool_ledger`.
 - Lean models in [`formal/`](../formal/README.md): the pool accounting
-  (`Kernels/PgPool.lean`) and the accepted-message table
-  (`Kernels/PgSession.lean`), both differentially tested against the
+  (`Kernels/PgPool.lean`) and the accepted-message table with its
+  `allow_trust` gate (`Kernels/PgSession.lean`: the gate differs from
+  the table only at an AuthenticationOk at startup, and only with the
+  setting on), both differentially tested against the
   Mojo code, plus the frame splitter and the SCRAM server-first checks.
 - The threats considered are listed in
   [threat-model.md](threat-model.md#a4-the-database-server-flarepg).

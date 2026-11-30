@@ -6,11 +6,11 @@ session covers SSL negotiation, startup, SCRAM-SHA-256, ReadyForQuery and
 one extended-query exchange at a time, in text format.
 
 Every server message is framed by ``split_message`` and then accepted or
-refused by ``session_accept``: ``session_step``, the accepted-message table,
-behind the ``allow_trust`` opt-in. A refused or
-malformed message fails the session: FAILED is absorbing and produces no
-output. Every backend byte of an exchange (setup, or one statement),
-including skipped notices, counts against ``max_result_bytes``.
+refused by ``session_accept``: ``session_step``, the accepted-message
+table, behind the ``allow_trust`` opt-in. A refused or malformed message
+fails the session: FAILED is absorbing and produces no output. Every
+backend byte of an exchange (setup, or one statement), including skipped
+notices, counts against ``max_result_bytes``.
 """
 
 from .error import PgError, PgErrorKind, _auth, _limit, _protocol

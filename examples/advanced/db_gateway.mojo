@@ -23,7 +23,9 @@ Run:
     curl -i -X POST -d '{"price": 1250}' http://127.0.0.1:8080/items/1
 
 Environment: ``DATABASE_URL`` (unset: print a hint and exit), ``PORT``
-(8080) and ``WORKERS`` (4).
+(8080), ``WORKERS`` (4) and ``PG_ALLOW_TRUST`` (``1``: also accept a
+passwordless ``trust`` server, on a local or trusted network only; see
+docs/pg.md).
 """
 
 from std.os import getenv
@@ -251,6 +253,9 @@ def _config(url: String) raises -> PgConfig:
         password=String(rest[byte = colon + 1 : at]),
         database=String(rest[byte = slash + 1 :]),
         max_connections=4,  # per worker: WORKERS x 4 backends at most
+        # A server that asks for no password (pg_hba trust) is refused
+        # unless this is set; see docs/pg.md for when that is safe.
+        allow_trust=getenv("PG_ALLOW_TRUST") == "1",
     )
 
 

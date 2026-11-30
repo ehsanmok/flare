@@ -112,13 +112,13 @@ calls to exhaust the pool.
 |---|---|
 | Malformed, truncated or oversized server messages. | A bounds-checked frame splitter and exact-fit decoders; each session state accepts a fixed set of message types and anything else fails the connection for good (`PROTOCOL`). `fuzz_pg_wire`, `fuzz_pg_session`, `prop_pg_wire_roundtrip`; Lean models `Pg/Frame.lean` and `Kernels/PgSession.lean`. |
 | Memory or CPU pinning by the server. | `max_result_bytes` counts every server byte of one call, notices included, in connection setup as well as statements; at most 1664 columns; SCRAM iterations accepted only in 4096..100 000 and the salt up to 64 bytes, so one login costs one bounded PBKDF2. Buffers kept by an idle connection are capped at 64 KiB each. |
-| Auth downgrade or server impersonation. | SCRAM-SHA-256 only. AuthenticationOk is accepted only after the server's SCRAM signature verified (constant-time compare). `trust`, cleartext, MD5 and a `-PLUS`-only offer are refused with `AUTH`. |
+| Auth downgrade or server impersonation. | SCRAM-SHA-256 only. AuthenticationOk is accepted only after the server's SCRAM signature verified (constant-time compare). Cleartext, MD5 and a `-PLUS`-only offer are refused with `AUTH`. `trust` is refused too unless the pool sets `PgConfig.allow_trust`; then only an AuthenticationOk as the first reply to the startup message (after the TLS handshake when `tls` is set) is accepted, never once SCRAM has started, and nothing is sent. |
 | TLS stripping. | With `PgConfig.tls` set there is no plaintext fallback: the startup message (user, database) is produced only after the handshake, including CA and host name checks, succeeded. A "no" to the TLS request, or any byte sent after the "yes" before the handshake, fails the connection. |
 | SQL injection. | Parameters travel as length-prefixed `Bind` values, never inside SQL. SQL is registered with `PgPool.prepare` before the pool is shared and cannot be built per request. NUL is refused in SQL and in config text. |
 | An HTTP client exhausts the pool or memory. | `max_connections` per worker, `max_waiters` and `max_wait_ms` (both answered with `UNAVAILABLE`, a 503 in the handler), behind them `max_parked_per_worker` and `handler_timeout_ms`. |
 | Stale rows or an open transaction on a reused connection. | A connection returns to the pool only at ReadyForQuery "idle" with nothing left unread, and is leased to one call at a time. A request that goes away mid-statement closes its connection. |
 | A dead database is hammered with reconnects. | After a transport failure a sub-pool waits 50 ms, doubling to 1 s, before it opens another connection; calls inside the window fail fast. |
-| Leaked secrets. | The password lives in the pool's config block (zeroed when the pool is freed) and briefly in the SCRAM client, which zeroes it after key derivation. It is never placed in a `PgError` or a log line. `PgError.message` is capped at 256 printable bytes and is for logs only; `flare.pg` never writes server text, SQLSTATE or SQL into a `Response`. |
+| Leaked secrets. | The password lives in the pool's config block (zeroed when the pool is freed) and briefly in the SCRAM client, which zeroes it after key derivation (or at AuthenticationOk when a `trust` server asked for none). It is never placed in a `PgError` or a log line. `PgError.message` is capped at 256 printable bytes and is for logs only; `flare.pg` never writes server text, SQLSTATE or SQL into a `Response`. |
 
 Residual risks:
 
@@ -127,6 +127,11 @@ Residual risks:
   SCRAM without channel binding does not stop a relay. Use verified TLS.
 - **`tls=None` is plaintext.** Statements and results are readable and
   changeable by anyone on the path.
+- **`allow_trust` does not authenticate the server.** With it, anyone
+  who can answer on the database address can reply AuthenticationOk,
+  then read every statement and forge results, even when the real
+  server uses SCRAM. It is off by default; use it only on a local or
+  otherwise trusted network, or with verified TLS.
 - **An abandoned statement keeps running on the server.** flare closes
   the connection but sends no cancel request, so the backend can stay
   busy until the statement ends, and a client that repeatedly starts a
