@@ -40,6 +40,8 @@ difftest = ["pg_session.trace"]
 tests = [
     "tests/pg/test_pg_session.mojo",
     "tests/pg/test_pg_client_acceptance.mojo",
+    "tests/pg/test_pg_trust_acceptance.mojo",
+    "tests/pg/test_pg_driver.mojo",
     "fuzz/fuzz_pg_session.mojo",
 ]
 
