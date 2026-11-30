@@ -23,6 +23,7 @@ from flare.pg.session import (
     STEP_AUTH,
     STEP_PROTOCOL,
     STEP_UNAVAILABLE,
+    session_accept,
     session_step,
 )
 from flare.testing.pg_backend import (
@@ -278,6 +279,35 @@ def test_ok_before_the_server_signature_is_auth() raises:
     be_auth(0, "", m)
     assert_equal(_kind(s, m), PgErrorKind.AUTH)
     assert_equal(s.state(), ST_FAILED)
+
+
+def test_trust_gate_differs_from_the_table_at_one_triple() raises:
+    for node in range(17):
+        for tag in range(256):
+            for arg in [0, 3, 5, 8, 10, 11, 12, 73]:
+                var step = session_step(node, tag, arg)
+                assert_equal(session_accept(node, tag, arg, False), step)
+                var on = session_accept(node, tag, arg, True)
+                if node == ST_STARTUP and tag == ord("R") and arg == 0:
+                    assert_equal(on, ST_AWAIT_READY)
+                else:
+                    assert_equal(on, step)
+
+
+def test_trust_wipes_the_unused_password() raises:
+    var s = PgSession(
+        "app", TEST_PASSWORD, "db", False, 8192, TEST_NONCE, allow_trust=True
+    )
+    var out = List[UInt8]()
+    s.start(out)
+    assert_true(len(s._scram._password) > 0)
+    var m = List[UInt8]()
+    be_auth(0, "", m)
+    out.clear()
+    assert_equal(_kind(s, m), 0)
+    assert_equal(len(out), 0)
+    assert_equal(s.state(), ST_AWAIT_READY)
+    assert_equal(len(s._scram._password), 0, "password outlives trust")
 
 
 def main() raises:

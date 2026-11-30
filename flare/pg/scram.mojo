@@ -159,6 +159,13 @@ struct ScramClient(Movable):
         self._password.clear()
         self._ready = True
 
+    def forget(mut self):
+        """Zero and drop the password (a ``trust`` server never asks for
+        it)."""
+        for i in range(len(self._password)):
+            self._password[i] = 0
+        self._password.clear()
+
     def client_final(self, mut out: List[UInt8]):
         """``c=biws,r=<nonce>,p=<proof>``; call after ``on_server_first``."""
         out.extend(Span[UInt8, _](self._final_bare))

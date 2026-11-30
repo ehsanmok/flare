@@ -6,7 +6,8 @@ session covers SSL negotiation, startup, SCRAM-SHA-256, ReadyForQuery and
 one extended-query exchange at a time, in text format.
 
 Every server message is framed by ``split_message`` and then accepted or
-refused by ``session_step``, the accepted-message table. A refused or
+refused by ``session_accept``: ``session_step``, the accepted-message table,
+behind the ``allow_trust`` opt-in. A refused or
 malformed message fails the session: FAILED is absorbing and produces no
 output. Every backend byte of an exchange (setup, or one statement),
 including skipped notices, counts against ``max_result_bytes``.
@@ -156,6 +157,16 @@ def session_step(node: Int, tag: Int, arg: Int) -> Int:
     return STEP_PROTOCOL
 
 
+def session_accept(node: Int, tag: Int, arg: Int, allow_trust: Bool) -> Int:
+    """``session_step`` behind the opt-in: with ``allow_trust`` an empty
+    AuthenticationOk in ``ST_STARTUP`` (a ``trust`` server) is accepted.
+    Every other triple, and every triple without the opt-in, is the
+    table's decision."""
+    if allow_trust and node == ST_STARTUP and tag == ord("R") and arg == 0:
+        return ST_AWAIT_READY
+    return session_step(node, tag, arg)
+
+
 def exchange_room(used: Int, max_bytes: Int) -> Int:
     """The largest length field the next message may carry so that the
     exchange stays within ``max_bytes`` (the tag byte is counted too)."""
@@ -271,6 +282,7 @@ struct PgSession(Movable):
     var _skip: Int
     """Bytes a raising ``feed`` had consumed; the next ``feed`` reports
     them."""
+    var _allow_trust: Bool
 
     def __init__(
         out self,
@@ -280,10 +292,12 @@ struct PgSession(Movable):
         tls: Bool,
         max_result_bytes: Int,
         client_nonce: String,
+        allow_trust: Bool = False,
     ):
         """``client_nonce`` must be fresh random printable ASCII per
         connection. The SCRAM user name is sent empty, as libpq does:
-        the server takes the user from the startup message."""
+        the server takes the user from the startup message.
+        ``allow_trust``: see ``PgConfig.allow_trust``."""
         self._node = ST_NEW
         self._tls = tls
         self._max = max_result_bytes
@@ -298,6 +312,7 @@ struct PgSession(Movable):
         self._has_err = False
         self._err = PgError(PgErrorKind.SERVER, "")
         self._skip = 0
+        self._allow_trust = allow_trust
 
     def state(self) -> Int:
         return self._node if self._node < ST_BUSY else ST_BUSY
@@ -422,7 +437,9 @@ struct PgSession(Movable):
             if len(data) == 0:
                 return 0
             self._node = self._check(
-                session_step(self._node, Int(data[0]), len(data) - 1)
+                session_accept(
+                    self._node, Int(data[0]), len(data) - 1, self._allow_trust
+                )
             )
             return 1
         var pos = 0
@@ -483,7 +500,9 @@ struct PgSession(Movable):
                 arg |= ERR_FATAL
             if _eq(ef.sqlstate.as_bytes()[0:2], "28"):
                 arg |= ERR_CLASS_28
-            var next = session_step(self._node, Int(tag), arg)
+            var next = session_accept(
+                self._node, Int(tag), arg, self._allow_trust
+            )
             var msg = body[ef.msg_start : ef.msg_end]
             if next == STEP_AUTH:
                 raise PgError(PgErrorKind.AUTH, msg, "")
@@ -493,7 +512,9 @@ struct PgSession(Movable):
             self._has_err = True
             self._err = PgError(PgErrorKind.SERVER, msg, ef.sqlstate)
             return
-        var next = self._check(session_step(self._node, Int(tag), arg))
+        var next = self._check(
+            session_accept(self._node, Int(tag), arg, self._allow_trust)
+        )
         if tag == UInt8(ord("R")):
             self._on_auth(arg, body[4:], out)
         elif tag == UInt8(ord("Z")):
@@ -542,6 +563,10 @@ struct PgSession(Movable):
             self._scram.verify_server_final(data)
         elif len(data) != 0:
             raise _protocol("bad AuthenticationOk")
+        else:
+            # SCRAM wiped the password after key derivation; a trust
+            # server never got that far.
+            self._scram.forget()
 
 
 def _rebase(mut pairs: List[Int], start: Int, base: Int):

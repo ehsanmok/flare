@@ -65,7 +65,8 @@ comptime _P_MAX_WAITERS = 5
 comptime _P_TLS = 6  # 0: none, 1: verify NONE, 2: verify REQUIRED
 comptime _P_NSTMT = 7
 comptime _P_FROZEN = 8  # set by the first copy of the handle, for good
-comptime _P_TEXT = 9  # (address, length) pairs, indexed by _T_*
+comptime _P_TRUST = 9  # 1: PgConfig.allow_trust
+comptime _P_TEXT = 10  # (address, length) pairs, indexed by _T_*
 comptime _T_ADDR = 0
 comptime _T_USER = 1
 comptime _T_PASSWORD = 2
@@ -170,6 +171,12 @@ struct PgConfig(Copyable):
     """Longest a call waits in its sub-pool's queue; 0: never wait."""
     var max_waiters: Int
     """Calls that may wait in one sub-pool's queue; 0: never wait."""
+    var allow_trust: Bool
+    """Also accept a server that sends AuthenticationOk without asking
+    for a password (pg_hba ``trust``). Off: SCRAM-SHA-256 only. Cleartext
+    and MD5 stay refused either way, and so does AuthenticationOk once
+    SCRAM has started. On, the server is not authenticated: use it only
+    on a local or otherwise trusted network, or with verified TLS."""
 
     def __init__(
         out self,
@@ -183,6 +190,7 @@ struct PgConfig(Copyable):
         max_result_bytes: Int = 1 << 20,
         max_wait_ms: Int = 10_000,
         max_waiters: Int = 1024,
+        allow_trust: Bool = False,
     ):
         self.addr = addr
         self.user = user
@@ -193,6 +201,7 @@ struct PgConfig(Copyable):
         self.max_result_bytes = max_result_bytes
         self.max_wait_ms = max_wait_ms
         self.max_waiters = max_waiters
+        self.allow_trust = allow_trust
 
     def check(self) raises:
         """Fail closed at construction, never at first use."""
@@ -612,6 +621,7 @@ struct PgPool(Copyable):
         p[unsafe_offset=_P_MAX_RESULT] = config.max_result_bytes
         p[unsafe_offset=_P_MAX_WAIT] = config.max_wait_ms
         p[unsafe_offset=_P_MAX_WAITERS] = config.max_waiters
+        p[unsafe_offset=_P_TRUST] = 1 if config.allow_trust else 0
         _blob(s, _P_TEXT + 2 * _T_ADDR, String(config.addr).as_bytes())
         _blob(s, _P_TEXT + 2 * _T_USER, config.user.as_bytes())
         _blob(s, _P_TEXT + 2 * _T_PASSWORD, config.password.as_bytes())
@@ -973,6 +983,7 @@ struct PgCall(Movable):
                 _cells(shared)[unsafe_offset=_P_TLS] != 0,
                 _cells(shared)[unsafe_offset=_P_MAX_RESULT],
                 nonce,
+                _cells(shared)[unsafe_offset=_P_TRUST] != 0,
             )
         )
         sp[].conns[self._slot].stage = _C_DIAL
