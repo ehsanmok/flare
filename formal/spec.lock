@@ -132,6 +132,12 @@ a3a90c61ce70 thm Flare/Kernels/PgPool.lean::wf_reserve
 8ad176217449 thm Flare/Kernels/PgPool.lean::wf_same_st
 11fae162de64 thm Flare/Kernels/PgPool.lean::wf_step
 e37bc883602b thm Flare/Kernels/PgSession.lean::absorbing
+22911459c7e2 thm Flare/Kernels/PgSession.lean::accept_differs_only_at_startup_ok
+68adb688813c thm Flare/Kernels/PgSession.lean::accept_in_range
+e213c78eb297 thm Flare/Kernels/PgSession.lean::accept_no_ok_mid_sasl
+f0d86110bb61 thm Flare/Kernels/PgSession.lean::accept_off
+32663aa1a8e3 thm Flare/Kernels/PgSession.lean::accept_ok_needs_proof_or_opt_in
+9ff2046f5262 thm Flare/Kernels/PgSession.lean::accept_refuses_password_methods
 9537d7effe21 thm Flare/Kernels/PgSession.lean::accepted_in_range
 52793f1bea64 thm Flare/Kernels/PgSession.lean::err_only_ready
 c4fe26596c19 thm Flare/Kernels/PgSession.lean::idle_after_rfq
