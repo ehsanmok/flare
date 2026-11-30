@@ -81,6 +81,8 @@ comptime M_REFUSE_TLS = 2
 """Answers SSLRequest with 'N', then records any byte that follows."""
 comptime M_FIRST_EOF = 3
 """Closes the first connection at once; serves the rest."""
+comptime M_TRUST = 4
+"""``trust`` in pg_hba: AuthenticationOk straight after the StartupMessage."""
 
 
 # ── The scripted backend (runs in forked children) ──────────────────────────
@@ -225,17 +227,18 @@ def _serve_conn(var tcp: TcpStream, mode: Int, marker: String) raises:
         chan.ssl = acc.handshake_fd(fd)[0]
         body = chan.read_startup()
         Path(marker).write_text("startup over TLS")
-    var scram = ScramServer(_PASSWORD)
     var m = List[UInt8]()
-    be_sasl_mechanisms(m)
-    chan.write_all(m)
-    m.clear()
-    var initial = chan.read_message()
-    scram.on_initial(Span[UInt8, _](initial), m)
-    chan.write_all(m)
-    m.clear()
-    var final = chan.read_message()
-    scram.on_final(Span[UInt8, _](final), m)
+    if mode != M_TRUST:
+        var scram = ScramServer(_PASSWORD)
+        be_sasl_mechanisms(m)
+        chan.write_all(m)
+        m.clear()
+        var initial = chan.read_message()
+        scram.on_initial(Span[UInt8, _](initial), m)
+        chan.write_all(m)
+        m.clear()
+        var final = chan.read_message()
+        scram.on_final(Span[UInt8, _](final), m)
     be_ready_tail(m)
     chan.write_all(m)
     var parsed = List[String]()
@@ -474,6 +477,7 @@ def _app(
     tls: Optional[TlsConfig] = None,
     max_wait_ms: Int = 5_000,
     max_waiters: Int = 64,
+    allow_trust: Bool = False,
 ) raises -> App:
     var cfg = PgConfig(
         addr=SocketAddr.localhost(port),
@@ -483,6 +487,7 @@ def _app(
         tls=tls.copy(),
         max_connections=k,
         max_result_bytes=1 << 20,
+        allow_trust=allow_trust,
     )
     cfg.max_wait_ms = max_wait_ms
     cfg.max_waiters = max_waiters
@@ -660,6 +665,7 @@ struct _Env(Movable):
         max_wait_ms: Int = 5_000,
         max_waiters: Int = 64,
         timeout_ms: Int = 5_000,
+        allow_trust: Bool = False,
     ) raises:
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var db_port = listener.local_addr().port
@@ -673,7 +679,7 @@ struct _Env(Movable):
         )
         self.run = _Run(
             Int(Pointer[HttpServer, _](to=self.srv)),
-            _app(db_port, k, tls.copy(), max_wait_ms, max_waiters),
+            _app(db_port, k, tls.copy(), max_wait_ms, max_waiters, allow_trust),
         )
         self.th = _start(self.run)
         self.serving = True
@@ -914,6 +920,40 @@ def test_s002_backoff_then_reconnect_on_demand() raises:
     st = _settle(e.base, 2)
     assert_equal(st.open, 1)
     assert_equal(st.broken, 0)
+    e.stop()
+
+
+def test_trust_server_is_refused_by_default() raises:
+    var e = _Env(M_TRUST, 1)
+    assert_equal(_get(e.base, "ok-1").status, 500, "AUTH -> sanitized 500")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1)
+    assert_equal(st.closed, 1)
+    assert_equal(st.open, 0)
+    assert_equal(st.calls_ok, 0)
+    # AUTH opens no backoff window: the next call tries again and fails
+    assert_equal(_get(e.base, "ok-2").status, 500)
+    assert_equal(_settle(e.base, 1).opened, 2)
+    e.stop()
+
+
+def test_trust_server_with_allow_trust_runs_statements() raises:
+    var e = _Env(M_TRUST, 1, allow_trust=True)
+    for i in range(4):
+        var r = _get(e.base, "ok-" + String(i))
+        assert_equal(r.status, 200)
+        assert_equal(r.text(), String(i))
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "one connection, Parse once")
+    assert_equal(st.calls_ok, 4)
+    assert_equal(st.calls_failed, 0)
+    e.stop()
+
+
+def test_scram_server_with_allow_trust_still_runs_scram() raises:
+    var e = _Env(M_PLAIN, 1, allow_trust=True)
+    assert_equal(_get(e.base, "ok-7").text(), "7")
+    assert_equal(_settle(e.base, 1).calls_ok, 1)
     e.stop()
 
 

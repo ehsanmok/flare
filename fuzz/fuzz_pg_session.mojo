@@ -12,6 +12,9 @@ Properties:
    FAILED is absorbing: later bytes change nothing and produce no output.
 3. A result is only ever returned within ``max_result_bytes``.
 4. Output is produced only by the SASL steps.
+5. A session started at STARTUP reaches IDLE only with ``allow_trust``
+   (selectors 6 and 7), an empty AuthenticationOk as the first message,
+   and no output.
 
 Run:
     pixi run -e fuzz fuzz-pg-session
@@ -35,6 +38,7 @@ from flare.testing.pg_backend import (
     be_empty,
     be_error,
     be_ready,
+    be_ready_tail,
     be_row_description,
     be_sasl_mechanisms,
     be_text_row,
@@ -82,12 +86,27 @@ def target(data: List[UInt8]) raises:
     if len(data) < 2:
         return
     var which = Int(data[0]) % 8
-    if which > 5:
-        which = 1
-    var s = _start(which)
-    var from_sasl = s.state() == ST_STARTUP or s.state() == ST_SASL_CONT
+    var trust = which > 5
+    var s: PgSession
+    if trust:
+        s = PgSession(
+            "app",
+            TEST_PASSWORD,
+            "db",
+            False,
+            _MAX,
+            TEST_NONCE,
+            allow_trust=True,
+        )
+        var o = List[UInt8]()
+        s.start(o)
+    else:
+        s = _start(which)
+    var from_startup = s.state() == ST_STARTUP
+    var from_sasl = from_startup or s.state() == ST_SASL_CONT
     var out = List[UInt8]()
     var pend = List[UInt8]()
+    var fed = List[UInt8]()
     var failed = False
     var out_at_failure = 0
     var i = 1
@@ -96,6 +115,7 @@ def target(data: List[UInt8]) raises:
         i += 1
         var end = min(i + n, len(data))
         pend.extend(Span[UInt8, _](data)[i:end])
+        fed.extend(Span[UInt8, _](data)[i:end])
         i = end
         var was_busy = s.state() == ST_BUSY
         var kind = 0
@@ -122,6 +142,13 @@ def target(data: List[UInt8]) raises:
             out_at_failure = len(out)
         if len(out) > 0 and not from_sasl:
             raise Error("output outside the SASL exchange")
+        if from_startup and s.state() == ST_IDLE:
+            # SCRAM cannot complete without the password, so idle from
+            # STARTUP is the trust path: opt-in, an empty
+            # AuthenticationOk first, nothing written.
+            if not trust or len(out) != 0 or not _empty_ok_first(fed):
+                raise Error("idle from STARTUP without the trust path")
+            return
         if was_busy and s.state() == ST_IDLE and kind == 0:
             var res = s.take_result()
             var total = 0
@@ -132,6 +159,16 @@ def target(data: List[UInt8]) raises:
             if total > _MAX:
                 raise Error("result over max_result_bytes")
             return  # the exchange is over
+
+
+def _empty_ok_first(m: List[UInt8]) -> Bool:
+    """``m`` starts with ``R``, length 8, auth code 0."""
+    if len(m) < 9 or m[0] != UInt8(ord("R")) or m[4] != 8:
+        return False
+    for i in [1, 2, 3, 5, 6, 7, 8]:
+        if m[i] != 0:
+            return False
+    return True
 
 
 def _seed(which: Int, msgs: List[UInt8]) -> List[UInt8]:
@@ -176,6 +213,10 @@ def main() raises:
     seeds.append(_seed(0, List[UInt8]("S".as_bytes())))
     seeds.append(_seed(0, List[UInt8]("N".as_bytes())))
     seeds.append(_seed(3, sel))
+    var trust = List[UInt8]()
+    be_ready_tail(trust)
+    seeds.append(_seed(6, trust))
+    seeds.append(_seed(1, trust))
     fuzz(
         target,
         FuzzConfig(
