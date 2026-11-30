@@ -219,6 +219,12 @@ from test_pg_session import (
 from test_pg_session import (
     test_ok_before_the_server_signature_is_auth as test_pg_session__test_ok_before_the_server_signature_is_auth,
 )
+from test_pg_session import (
+    test_trust_gate_differs_from_the_table_at_one_triple as test_pg_session__test_trust_gate_differs_from_the_table_at_one_triple,
+)
+from test_pg_session import (
+    test_trust_wipes_the_unused_password as test_pg_session__test_trust_wipes_the_unused_password,
+)
 from test_pg_trust_acceptance import (
     test_default_refuses_trust as test_pg_trust_acceptance__test_default_refuses_trust,
 )
@@ -412,6 +418,10 @@ def main() raises:
     suite.test[test_pg_session__test_statement_index_bounds]()
     suite.test[test_pg_session__test_table_absorbing_nodes_and_auth_gate]()
     suite.test[test_pg_session__test_ok_before_the_server_signature_is_auth]()
+    suite.test[
+        test_pg_session__test_trust_gate_differs_from_the_table_at_one_triple
+    ]()
+    suite.test[test_pg_session__test_trust_wipes_the_unused_password]()
     # tests/pg/test_pg_trust_acceptance.mojo
     suite.test[test_pg_trust_acceptance__test_default_refuses_trust]()
     suite.test[test_pg_trust_acceptance__test_opt_in_trust_select_and_update]()
