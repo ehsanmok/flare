@@ -151,7 +151,7 @@ TARGETS = {
     ),
     "pg_session.trace": dict(
         driver="dt_pg",
-        symbols=["flare/pg/session.mojo#session_step+exchange_room"],
+        symbols=["flare/pg/session.mojo#session_accept+session_step+exchange_room"],
         models=["Flare/Kernels/PgSession.lean"],
         fuzz=[],
         gen="bytes",

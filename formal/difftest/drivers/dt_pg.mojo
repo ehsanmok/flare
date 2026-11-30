@@ -12,7 +12,8 @@ Targets (input layouts as in formal/Oracle/Pg.lean):
                     expire; 6 ``mark_broken(granted(c), c)``; 7
                     ``connect_failed`` when ``arg`` is odd, else
                     ``connect_ok``.
-  pg_session.trace  byte 0 -> starting node ``b % 17``; then pairs of bytes:
+  pg_session.trace  byte 0 -> starting node ``b % 17`` and ``allow_trust =
+                    b // 17 % 2 == 1``; then pairs of bytes:
                     a tag (index ``b % 16`` into ``S N E R K Z 1 2 T n D C I
                     X t A``) and its argument (``R``: one of 0, 10, 11, 12,
                     3, 5; ``Z``: one of ``I T E X``; ``E``: ``b % 4``; ``K``:
@@ -34,7 +35,7 @@ from flare.pg._pool_ledger import (
     OUT_OK,
     PgPoolLedger,
 )
-from flare.pg.session import exchange_room, session_step
+from flare.pg.session import exchange_room, session_accept
 from flare.pg.wire import decode_data_row, split_message
 
 from _dtio import read_cases, write_lines
@@ -101,6 +102,7 @@ def _session(data: List[UInt8]) -> String:
     var auth = [0, 10, 11, 12, 3, 5]
     var status = [73, 84, 69, 88]
     var node = Int(data[0]) % 17
+    var trust = (Int(data[0]) // 17) % 2 == 1
     var out = String("OK:")
     var i = 1
     while i + 1 < len(data):
@@ -115,7 +117,7 @@ def _session(data: List[UInt8]) -> String:
             arg = a % 4
         elif tag == 75:
             arg = 8 if a % 2 == 0 else 12
-        var next = session_step(node, tag, arg)
+        var next = session_accept(node, tag, arg, trust)
         if next < 0:
             out += "!" + String(-next)
             node = 9

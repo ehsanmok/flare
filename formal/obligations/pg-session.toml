@@ -2,11 +2,11 @@
 # Shipped with G2 (async Postgres client, flare v0.14).
 id = "pg-session"
 issue = ""
-summary = "A Postgres session accepts a server message only at its place: no StartupMessage state after a refused or stripped TLS negotiation, no AuthenticationOk before the SCRAM server signature, rows only inside a statement, idle only after ReadyForQuery, and the bytes of one exchange stay within max_result_bytes."
+summary = "A Postgres session accepts a server message only at its place: no StartupMessage state after a refused or stripped TLS negotiation, no AuthenticationOk before the SCRAM server signature (with allow_trust (G2b), also an AuthenticationOk as the first reply to the StartupMessage, never once SASL has started, and cleartext and MD5 stay refused), rows only inside a statement, idle only after ReadyForQuery, and the bytes of one exchange stay within max_result_bytes."
 
 # Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
 kernel = [
-    "flare/pg/session.mojo#session_step+exchange_room",
+    "flare/pg/session.mojo#session_accept+session_step+exchange_room",
 ]
 call_sites = [
     "flare/pg/session.mojo#PgSession._feed+PgSession._message",
@@ -28,6 +28,13 @@ theorems = [
     "err_only_ready",
     "accepted_in_range",
     "room_bound",
+    # G2b: the allow_trust gate (owner review pending, then lock)
+    "accept_off",
+    "accept_differs_only_at_startup_ok",
+    "accept_ok_needs_proof_or_opt_in",
+    "accept_no_ok_mid_sasl",
+    "accept_refuses_password_methods",
+    "accept_in_range",
 ]
 difftest = ["pg_session.trace"]
 tests = [

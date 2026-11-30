@@ -31,6 +31,12 @@ Theorems (all over the transliterated `step` below):
 * `room_bound`: a message that fits `exchange_room` keeps the exchange
   within `max_result_bytes`.
 
+The session runs `accept` (`session_accept`), which is `step` behind the
+`allow_trust` opt-in: `accept_off` carries every theorem above to the
+default config; `accept_differs_only_at_startup_ok`,
+`accept_ok_needs_proof_or_opt_in`, `accept_no_ok_mid_sasl`,
+`accept_refuses_password_methods` and `accept_in_range` bound the opt-in.
+
 Representation note. The Mojo code tests the `'E'` argument with bit masks
 (`arg & 1`, `arg & 2`); the model uses `arg % 2` and `arg / 2 % 2`, which
 agree for the non-negative values the session passes (0..3).
@@ -142,5 +148,67 @@ theorem accepted_in_range (node tag arg : Int) :
 theorem room_bound (used maxBytes len : Int) (h : len ≤ room used maxBytes) :
     used + (1 + len) ≤ maxBytes := by
   unfold room at h; omega
+
+/-! ## The `allow_trust` gate
+
+`PgSession` runs every message through `session_accept`, which is `step`
+except, with the opt-in, at one triple: an AuthenticationOk at STARTUP
+(a server that asks for no password). The theorems above hold of `step`,
+so of the session with the opt-in off (`accept_off`); with it on, the
+gate differs from `step` only there. -/
+
+/-- mirrors flare/pg/session.mojo#session_accept sha=82ef6447243f at=bc155ce1 -/
+def accept (trust : Bool) (node tag arg : Int) : Int :=
+  if trust = true ∧ node = 3 ∧ tag = 82 ∧ arg = 0 then 7 else step node tag arg
+
+theorem accept_off (node tag arg : Int) : accept false node tag arg = step node tag arg := by
+  simp [accept]
+
+theorem accept_differs_only_at_startup_ok (trust : Bool) (node tag arg : Int)
+    (h : accept trust node tag arg ≠ step node tag arg) :
+    trust = true ∧ node = 3 ∧ tag = 82 ∧ arg = 0 ∧ accept trust node tag arg = 7 := by
+  by_cases hc : trust = true ∧ node = 3 ∧ tag = 82 ∧ arg = 0
+  · exact ⟨hc.1, hc.2.1, hc.2.2.1, hc.2.2.2, by unfold accept; rw [if_pos hc]⟩
+  · exact absurd (by unfold accept; rw [if_neg hc]) h
+
+theorem accept_ok_needs_proof_or_opt_in (trust : Bool) (node tag arg : Int)
+    (h : accept trust node tag arg = 7) :
+    node = 7 ∨ (node = 6 ∧ tag = 82 ∧ arg = 0) ∨
+      (trust = true ∧ node = 3 ∧ tag = 82 ∧ arg = 0) := by
+  by_cases hc : trust = true ∧ node = 3 ∧ tag = 82 ∧ arg = 0
+  · exact Or.inr (Or.inr hc)
+  · unfold accept at h
+    rw [if_neg hc] at h
+    rcases (no_ok_without_proof node tag arg).1 h with h' | h'
+    · exact Or.inl h'
+    · exact Or.inr (Or.inl h')
+
+theorem accept_no_ok_mid_sasl (trust : Bool) (node : Int) (hn : node = 4 ∨ node = 5) :
+    accept trust node 82 0 = -2 := by
+  have hc : ¬ (trust = true ∧ node = 3 ∧ (82 : Int) = 82 ∧ (0 : Int) = 0) :=
+    fun h => by omega
+  unfold accept
+  rw [if_neg hc]
+  unfold step want
+  repeat' split
+  all_goals omega
+
+theorem accept_refuses_password_methods (trust : Bool) (node arg : Int)
+    (hn : 3 ≤ node ∧ node ≤ 6) (ha : arg ≠ 0 ∧ arg ≠ 10 ∧ arg ≠ 11 ∧ arg ≠ 12) :
+    accept trust node 82 arg = -2 := by
+  have hc : ¬ (trust = true ∧ node = 3 ∧ (82 : Int) = 82 ∧ arg = 0) :=
+    fun h => by omega
+  unfold accept
+  rw [if_neg hc]
+  unfold step want
+  repeat' split
+  all_goals omega
+
+theorem accept_in_range (trust : Bool) (node tag arg : Int) :
+    0 ≤ accept trust node tag arg → accept trust node tag arg ≤ 16 := by
+  unfold accept
+  split
+  · omega
+  · exact accepted_in_range node tag arg
 
 end Flare.Kernels.PgSession

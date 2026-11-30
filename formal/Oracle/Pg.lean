@@ -115,15 +115,16 @@ def argOf (tag : Int) (b : UInt8) : Int :=
   else if tag = 75 then ([8, 12] : List Int).getD (b.toNat % 2) 0
   else ((b.toNat % 2 : Nat) : Int)
 
-def sessionGo (node : Int) (out : String) : Bytes → String
+def sessionGo (trust : Bool) (node : Int) (out : String) : Bytes → String
   | t :: a :: rest =>
     let tag := tagOf t
-    let next := Kernels.PgSession.step node tag (argOf tag a)
-    if next < 0 then sessionGo 9 (out ++ s!"!{-next}") rest
-    else sessionGo next (out ++ s!",{next}") rest
+    let next := Kernels.PgSession.accept trust node tag (argOf tag a)
+    if next < 0 then sessionGo trust 9 (out ++ s!"!{-next}") rest
+    else sessionGo trust next (out ++ s!",{next}") rest
   | _ => out
 
-/-- byte 0: the starting node, `b % 17`. Then pairs of bytes: a tag (index
+/-- byte 0: the starting node, `b % 17`, and `allow_trust`, `b / 17 % 2 = 1`
+(every message goes through `session_accept`). Then pairs of bytes: a tag (index
 `b % 16` into `S N E R K Z 1 2 T n D C I X t A`) and its argument (`R`: one
 of 0, 10, 11, 12, 3, 5; `Z`: one of `I T E X`; `E`: `b % 4`; `K`: 8 or 12;
 otherwise `b % 2`). Output: `,<node>` for an accepted message, `!<code>`
@@ -132,7 +133,7 @@ session is FAILED (node 9); then `;exchange_room(len(input), 100)`. -/
 def sessionTrace : Bytes → String
   | [] => "ERR"
   | n :: evs =>
-    let out := sessionGo ((n.toNat % 17 : Nat) : Int) "" evs
+    let out := sessionGo (n.toNat / 17 % 2 == 1) ((n.toNat % 17 : Nat) : Int) "" evs
     s!"OK:{out};{Kernels.PgSession.room ((evs.length + 1 : Nat) : Int) 100}"
 
 /-! ## pg_frame.decode -/
