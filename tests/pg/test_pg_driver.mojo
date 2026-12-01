@@ -11,7 +11,10 @@ Covers reuse and Parse-once, statement errors, a connection lost
 mid-statement (S002), release while leased by peer close, deadline and
 drain (S007), the wait limit and the waiter cap (S001), reconnect
 backoff, and TLS: verified, wrong CA, wrong name, unverified, and a
-server that refuses TLS (S008). Standalone: it forks.
+server that refuses TLS (S008). A host name: looked up again for each new
+connection and never for a literal, a failed lookup backed off, shared
+and abandoned lookups, and TLS verified against the host. Standalone: it
+forks.
 
 No forked process outlives the test: a backend ends, with its
 per-connection children killed and reaped, when its ``_Backend`` is
@@ -460,6 +463,8 @@ struct App(Copyable, Handler):
                 st.calls_failed,
                 st.broken,
                 st.peak_open,
+                st.lookups,
+                st.lookups_failed,
             ]
             var s = String()
             for v in f:
@@ -478,7 +483,9 @@ def _app(
     max_wait_ms: Int = 5_000,
     max_waiters: Int = 64,
     allow_trust: Bool = False,
+    host: String = "",
 ) raises -> App:
+    """``host`` empty: ``addr=``; else ``host=`` and ``port=``."""
     var cfg = PgConfig(
         addr=SocketAddr.localhost(port),
         user="app",
@@ -489,6 +496,18 @@ def _app(
         max_result_bytes=1 << 20,
         allow_trust=allow_trust,
     )
+    if host.byte_length() > 0:
+        cfg = PgConfig(
+            host=host,
+            port=port,
+            user="app",
+            password=_PASSWORD,
+            database="appdb",
+            tls=tls.copy(),
+            max_connections=k,
+            max_result_bytes=1 << 20,
+            allow_trust=allow_trust,
+        )
     cfg.max_wait_ms = max_wait_ms
     cfg.max_waiters = max_waiters
     var pool = PgPool(cfg^)
@@ -572,6 +591,8 @@ struct _St(Copyable, ImplicitlyCopyable):
     var calls_failed: Int
     var broken: Int
     var peak_open: Int
+    var lookups: Int
+    var lookups_failed: Int
 
 
 def _stats(base: String, k: Int) raises -> _St:
@@ -579,9 +600,11 @@ def _stats(base: String, k: Int) raises -> _St:
     assert_equal(r.status, 200, "/stats")
     var f = r.text().split(" ")
     var v = List[Int]()
-    for i in range(10):
+    for i in range(12):
         v.append(atol(String(f[i])))
-    var st = _St(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9])
+    var st = _St(
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]
+    )
     assert_equal(st.open, st.idle + st.leased, "open == idle + leased")
     assert_equal(st.opened - st.closed, st.open, "opened - closed == open")
     assert_true(st.open <= k and st.peak_open <= k, "cap")
@@ -666,6 +689,7 @@ struct _Env(Movable):
         max_waiters: Int = 64,
         timeout_ms: Int = 5_000,
         allow_trust: Bool = False,
+        host: String = "",
     ) raises:
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var db_port = listener.local_addr().port
@@ -679,7 +703,15 @@ struct _Env(Movable):
         )
         self.run = _Run(
             Int(Pointer[HttpServer, _](to=self.srv)),
-            _app(db_port, k, tls.copy(), max_wait_ms, max_waiters, allow_trust),
+            _app(
+                db_port,
+                k,
+                tls.copy(),
+                max_wait_ms,
+                max_waiters,
+                allow_trust,
+                host,
+            ),
         )
         self.th = _start(self.run)
         self.serving = True
@@ -973,6 +1005,117 @@ def test_connect_refused_is_503() raises:
     assert_equal(st.open, 0)
     assert_equal(st.closed, st.opened)
     _stop(srv, th)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# A host name: looked up off the worker for every new connection
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def _refused_name() -> String:
+    """A name ``resolve`` refuses before libc sees it (a 64-byte label):
+    a failed lookup with no network."""
+    var label = String()
+    for _ in range(64):
+        label += "a"
+    return label + ".invalid"
+
+
+def test_host_name_is_looked_up_again_for_each_new_connection() raises:
+    # localhost may resolve to ::1 first while the backend listens on
+    # 127.0.0.1 only: the call then goes on down the list
+    var e = _Env(M_PLAIN, 1, host="localhost")
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    assert_equal(_get(e.base, "ok-2").text(), "2")
+    var st = _settle(e.base, 1)
+    assert_equal(st.lookups, 1, "a pooled connection needs no lookup")
+    assert_equal(st.lookups_failed, 0)
+    # the connection is lost: the next one starts with a new lookup
+    assert_equal(_get(e.base, "eof").status, 503)
+    assert_equal(_get(e.base, "ok-3").text(), "3")
+    st = _settle(e.base, 1)
+    assert_equal(st.lookups, 2)
+    assert_equal(st.opened, 2)
+    assert_equal(st.broken, 0)
+    e.stop()
+
+
+def test_literal_host_is_never_looked_up() raises:
+    var e = _Env(M_PLAIN, 1, host="127.0.0.1")
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    assert_equal(_get(e.base, "eof").status, 503)
+    assert_equal(_get(e.base, "ok-2").text(), "2")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 2)
+    assert_equal(st.lookups, 0)
+    e.stop()
+
+
+def test_failed_lookup_is_503_and_backs_off() raises:
+    var e = _Env(M_PLAIN, 2, host=_refused_name())
+    var r = _get(e.base, "ok-1")
+    assert_equal(r.status, 503)
+    assert_equal(r.text().byte_length(), 0, "empty 503 body")
+    var st = _settle(e.base, 2)
+    assert_equal(st.lookups, 1)
+    assert_equal(st.lookups_failed, 1)
+    assert_equal(st.open, 0)
+    # calls inside the backoff window fail fast with no lookup
+    var n = 0
+    var t0 = _now_ms()
+    while _now_ms() - t0 < 300:
+        assert_equal(_get(e.base, "ok-2").status, 503)
+        n += 1
+    st = _settle(e.base, 2)
+    assert_equal(st.lookups_failed, st.lookups, "every lookup failed")
+    assert_true(st.lookups <= 5, "lookups are backed off")
+    assert_true(n > st.lookups, "most calls made no lookup")
+    assert_equal(st.open, 0)
+    assert_equal(st.calls_ok, 0)
+    e.stop()
+
+
+def test_concurrent_new_connections_through_a_name() raises:
+    var e = _Env(M_PLAIN, 4, host="localhost")
+    var cs = List[TcpStream]()
+    for i in range(4):
+        cs.append(_raw(e.port, "sleep-200-" + String(i)))
+    for i in range(4):
+        assert_equal(_raw_reply(cs[i]), "200 " + String(i))
+    var st = _settle(e.base, 4)
+    assert_equal(st.calls_ok, 4)
+    assert_true(st.lookups >= 1, "a lookup ran")
+    assert_true(st.lookups <= st.opened, "at most one per new connection")
+    assert_equal(st.lookups_failed, 0)
+    e.stop()
+
+
+def test_call_dropped_during_a_lookup_leaves_nothing_behind() raises:
+    var e = _Env(M_PLAIN, 1, host="localhost")
+    for i in range(3):
+        # the peer leaves at once: the call ends wherever it is, a
+        # lookup included
+        var c = _raw(e.port, "ok-" + String(i))
+        c.close()
+        _ = _settle(e.base, 1)
+    assert_equal(_get(e.base, "ok-9").text(), "9")
+    var st = _settle(e.base, 1)
+    assert_equal(st.open, 1)
+    assert_equal(st.broken, 0)
+    assert_equal(st.lookups_failed, 0)
+    assert_equal(e.srv.park_stats().parked, 0)
+    e.stop()
+
+
+def test_tls_verifies_the_host_name_by_default() raises:
+    # server_name unset: the certificate (for localhost) is checked
+    # against the configured host
+    var tls = TlsConfig(verify=TlsVerify.REQUIRED, ca_bundle=_CA)
+    var e = _Env(M_TLS, 1, Optional[TlsConfig](tls^), host="localhost")
+    assert_equal(_get(e.base, "ok-1").text(), "1")
+    assert_true(Path(e.marker).exists(), "startup went over TLS")
+    remove(e.marker)
+    e.stop()
 
 
 # ═════════════════════════════════════════════════════════════════════════════

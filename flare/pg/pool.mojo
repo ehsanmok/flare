@@ -23,8 +23,9 @@ from std.memory import Layout, Pointer, alloc
 
 from flare.crypto.base64 import base64_encode
 from flare.crypto.random import random_bytes
+from flare.dns import BackgroundResolver
 from flare.http.deferred import Park, Poll, Waker
-from flare.net import SocketAddr
+from flare.net import IpAddr, SocketAddr
 from flare.runtime import Pool
 from flare.runtime._libc_time import monotonic_now_ms
 from flare.runtime._thread import current_thread_id
@@ -70,14 +71,16 @@ comptime _P_FROZEN = 8  # set by the first copy of the handle, for good
 comptime _P_TRUST = 9  # 1: PgConfig.allow_trust
 comptime _P_IDLE = 10  # PgConfig.idle_timeout_ms
 comptime _P_LIFE = 11  # PgConfig.max_lifetime_ms
-comptime _P_TEXT = 12  # (address, length) pairs, indexed by _T_*
-comptime _T_ADDR = 0
+comptime _P_PORT = 12  # PgConfig.port, with _T_HOST
+comptime _P_TEXT = 13  # (address, length) pairs, indexed by _T_*
+comptime _T_ADDR = 0  # the server's SocketAddr; empty with _T_HOST
 comptime _T_USER = 1
 comptime _T_PASSWORD = 2
 comptime _T_DATABASE = 3
 comptime _T_CA = 4
-comptime _T_NAME = 5
-comptime _T_COUNT = 6
+comptime _T_NAME = 5  # the name TLS verifies and sends as SNI
+comptime _T_HOST = 6  # a host name, looked up on every new connection
+comptime _T_COUNT = 7
 comptime _P_STMTS = _P_TEXT + 2 * _T_COUNT  # (address, length) pairs
 comptime _P_THREADS = _P_STMTS + 2 * MAX_STATEMENTS  # (thread id, sub-pool)
 comptime _P_CELLS = _P_THREADS + 2 * MAX_POOL_THREADS
@@ -159,10 +162,21 @@ struct PgConfig(Copyable):
     ``server_name`` are verified (``verify-full``); with ``verify=NONE``
     the channel is encrypted but the server is not authenticated
     (``require``).
+
+    The server is either ``addr`` (a resolved address) or ``host`` and
+    ``port``. A ``host`` that is an IP literal is used as is. A host
+    name is looked up off the worker thread for every new connection,
+    and the returned addresses are tried in order. With TLS and an
+    empty ``server_name``, the host name is the name verified.
     """
 
     var addr: SocketAddr
-    """A resolved address: no DNS runs on a worker."""
+    """The server, when built with ``addr=``; ignored with ``host=``."""
+    var host: String
+    """A host name or IP literal, when built with ``host=``."""
+    var port: UInt16
+    """The server's port, with ``host``. 1..65535."""
+    var _by_host: Bool
     var user: String
     var password: String
     var database: String
@@ -206,6 +220,9 @@ struct PgConfig(Copyable):
         max_lifetime_ms: Int = 0,
     ):
         self.addr = addr
+        self.host = String()
+        self.port = 0
+        self._by_host = False
         self.user = user
         self.password = password
         self.database = database
@@ -218,8 +235,59 @@ struct PgConfig(Copyable):
         self.idle_timeout_ms = idle_timeout_ms
         self.max_lifetime_ms = max_lifetime_ms
 
+    def __init__(
+        out self,
+        *,
+        host: String,
+        port: UInt16,
+        user: String,
+        password: String,
+        database: String,
+        var tls: Optional[TlsConfig] = None,
+        max_connections: Int = 4,
+        max_result_bytes: Int = 1 << 20,
+        max_wait_ms: Int = 10_000,
+        max_waiters: Int = 1024,
+        allow_trust: Bool = False,
+        idle_timeout_ms: Int = 0,
+        max_lifetime_ms: Int = 0,
+    ):
+        self = Self(
+            addr=SocketAddr.unspecified(port),
+            user=user,
+            password=password,
+            database=database,
+            tls=tls^,
+            max_connections=max_connections,
+            max_result_bytes=max_result_bytes,
+            max_wait_ms=max_wait_ms,
+            max_waiters=max_waiters,
+            allow_trust=allow_trust,
+            idle_timeout_ms=idle_timeout_ms,
+            max_lifetime_ms=max_lifetime_ms,
+        )
+        self.host = host
+        self.port = port
+        self._by_host = True
+
+    def _host_name(self) -> String:
+        """The host to look up: empty for ``addr=`` and for an IP literal."""
+        if not self._by_host:
+            return String()
+        try:
+            _ = IpAddr.parse(self.host)
+            return String()
+        except:
+            return self.host
+
     def check(self) raises:
         """Fail closed at construction, never at first use."""
+        if self._by_host:
+            # resolve() also refuses CR, LF, '@' and over-long labels
+            # when the name is looked up.
+            _check_text("host", self.host, False)
+            if self.port == 0:
+                raise Error("PgConfig: port must be in [1, 65535]")
         _check_text("user", self.user, False)
         _check_text("database", self.database, True)
         _check_text("password", self.password, True)
@@ -244,8 +312,9 @@ struct PgConfig(Copyable):
             if (
                 self.tls.value().verify == TlsVerify.REQUIRED
                 and self.tls.value().server_name.byte_length() == 0
+                and self._host_name().byte_length() == 0
             ):
-                # ``addr`` is an IP literal: there is no name to verify.
+                # An IP address only: there is no name to verify.
                 raise Error("PgConfig: verified TLS needs tls.server_name")
             if (
                 self.tls.value().cert_file.byte_length() > 0
@@ -291,6 +360,10 @@ struct PgPoolStats(Copyable, ImplicitlyCopyable):
     """Closed past ``idle_timeout_ms``; counted in ``closed`` too."""
     var closed_lifetime: Int
     """Closed past ``max_lifetime_ms``; counted in ``closed`` too."""
+    var lookups: Int
+    """Host name lookups started (``PgConfig.host`` a name)."""
+    var lookups_failed: Int
+    """Lookups that failed, timed out or returned no address."""
 
     def __init__(out self):
         self.open = 0
@@ -305,18 +378,22 @@ struct PgPoolStats(Copyable, ImplicitlyCopyable):
         self.broken = 0
         self.closed_idle = 0
         self.closed_lifetime = 0
+        self.lookups = 0
+        self.lookups_failed = 0
 
 
 # ── One connection ──────────────────────────────────────────────────────────
 
 comptime _C_CLOSED = 0
-comptime _C_DIAL = 1
-comptime _C_DIALED = 2
-comptime _C_SSL_WAIT = 3
-comptime _C_TLS_HS = 4
-comptime _C_STARTUP = 5
-comptime _C_READY = 6
-comptime _C_QUERY = 7
+comptime _C_RESOLVE = 1
+comptime _C_DIAL = 2
+comptime _C_DIALED = 3
+comptime _C_SSL_WAIT = 4
+comptime _C_TLS_HS = 5
+comptime _C_STARTUP = 6
+comptime _C_READY = 7
+"""Every stage below this one is a connection attempt."""
+comptime _C_QUERY = 8
 
 
 struct _PgConn(Movable):
@@ -332,6 +409,10 @@ struct _PgConn(Movable):
     var wbuf: List[UInt8]
     var wpos: Int
     var scratch: List[UInt8]
+    var addrs: List[SocketAddr]
+    """Where a new connection may go, in the order tried."""
+    var addr_i: Int
+    """The address being dialed, or the one connected to."""
 
     def __init__(out self):
         self.tcp = Optional[TcpStream]()
@@ -342,6 +423,8 @@ struct _PgConn(Movable):
         self.wbuf = List[UInt8]()
         self.wpos = 0
         self.scratch = List[UInt8]()
+        self.addrs = List[SocketAddr]()
+        self.addr_i = 0
 
     def close(mut self):
         self.tls = Optional[TlsStream]()
@@ -351,6 +434,26 @@ struct _PgConn(Movable):
         self.rbuf = List[UInt8]()
         self.wbuf = List[UInt8]()
         self.wpos = 0
+        self.addrs = List[SocketAddr]()
+        self.addr_i = 0
+
+    # shortcut: no per-address connect timeout; a dial that gets no answer
+    # waits until the request's deadline. Add one if a blackholed address
+    # must fall through to the next.
+    def dial(mut self) raises PgError:
+        """Start a non-blocking connect to the first address, from
+        ``addr_i`` on, that takes one."""
+        self.tcp = Optional[TcpStream]()
+        while self.addr_i < len(self.addrs):
+            try:
+                self.tcp = Optional[TcpStream](
+                    TcpStream.connect_nonblocking(self.addrs[self.addr_i])
+                )
+                self.stage = _C_DIAL
+                return
+            except:
+                self.addr_i += 1
+        raise _unavailable("cannot connect to the database")
 
     def retire(mut self):
         """Close an idle connection, telling the server (best effort)."""
@@ -508,6 +611,17 @@ struct _SubPool(Movable):
     var next_call: Int
     var retired: List[Int]
     """Slots the ledger just retired (scratch, reused)."""
+    var resolver: Optional[BackgroundResolver]
+    """Looks the host name up; at most one lookup in flight."""
+    var lookups_done: Int
+    """Lookups finished (harvested) so far."""
+    var last_addrs: List[IpAddr]
+    """The latest finished lookup's addresses; empty if it failed."""
+    var lookup_waiters: List[Int]
+    """Calls waiting for the lookup in flight; their wakers are in
+    ``wakers``."""
+    var lookups: Int
+    var lookups_failed: Int
 
     def __init__(
         out self,
@@ -525,6 +639,67 @@ struct _SubPool(Movable):
         self.armed = -1
         self.next_call = 1
         self.retired = List[Int](capacity=cap)
+        self.resolver = Optional[BackgroundResolver]()
+        self.lookups_done = 0
+        self.last_addrs = List[IpAddr]()
+        self.lookup_waiters = List[Int]()
+        self.lookups = 0
+        self.lookups_failed = 0
+
+    def lookup(
+        mut self, host: String, call: Int, waker: Waker
+    ) raises PgError -> Int:
+        """Join the lookup in flight, or start one; ``call`` waits for
+        it. Returns the ``lookups_done`` value that answers it."""
+        try:
+            if not self.resolver:
+                self.resolver = Optional[BackgroundResolver](
+                    BackgroundResolver(host)
+                )
+            if not self.resolver.value().busy():
+                self.lookups += 1
+                self.resolver.value().start()
+        except:
+            # No pipe or no thread: a failed lookup (the caller's _fail
+            # starts the backoff).
+            self.lookups_failed += 1
+            raise _unavailable("cannot resolve the database host")
+        self.lookup_waiters.append(call)
+        self.wakers[call] = waker
+        return self.lookups_done + 1
+
+    # shortcut: no lookup timeout of flare's own; a lookup ends when the
+    # system resolver gives up (resolv.conf timeout x attempts). Add one if
+    # that is longer than the request deadline.
+    def harvest(mut self, now: Int, me: Int):
+        """Collect a finished lookup: record it, back off once if it
+        failed and a call waited for it, and wake those calls (``me``,
+        being polled, is not woken)."""
+        if not self.resolver or not self.resolver.value().finished():
+            return
+        self.lookups_done += 1
+        try:
+            self.last_addrs = self.resolver.value().take()
+        except:
+            self.last_addrs = List[IpAddr]()
+            self.lookups_failed += 1
+            if len(self.lookup_waiters) > 0:
+                self.ledger.connect_failed(now)
+        var waiting = self.lookup_waiters^
+        self.lookup_waiters = List[Int]()
+        for i in range(len(waiting)):
+            if waiting[i] == me:
+                self.forget(me)
+            else:
+                self.wake(waiting[i])
+
+    def stop_waiting(mut self, call: Int):
+        """``call`` no longer waits for a lookup (it was dropped)."""
+        for i in range(len(self.lookup_waiters)):
+            if self.lookup_waiters[i] == call:
+                _ = self.lookup_waiters.pop(i)
+                break
+        self.forget(call)
 
     def _close_retired(mut self):
         """Close what the ledger retired: idle, so Terminate is sent."""
@@ -633,7 +808,9 @@ def _abandon(sub: Int, state: Int, slot: Int, call: Int):
     var now = monotonic_now_ms()
     if state == _S_ACTIVE:
         # Mid-flight: the connection's state is unknown, so it is
-        # closed. A statement already sent may still have run.
+        # closed. A statement already sent may still have run. A lookup
+        # it waited for runs on and is collected by a later call.
+        sp[].stop_waiting(call)
         sp[].end(slot, call, False, OUT_FAILED, now)
         return
     var got = sp[].ledger.granted(call)
@@ -690,7 +867,15 @@ struct PgPool(Copyable):
         p[unsafe_offset=_P_TRUST] = 1 if config.allow_trust else 0
         p[unsafe_offset=_P_IDLE] = config.idle_timeout_ms
         p[unsafe_offset=_P_LIFE] = config.max_lifetime_ms
-        _blob(s, _P_TEXT + 2 * _T_ADDR, String(config.addr).as_bytes())
+        var name = config._host_name()
+        if name.byte_length() > 0:
+            _blob(s, _P_TEXT + 2 * _T_HOST, name.as_bytes())
+            p[unsafe_offset=_P_PORT] = Int(config.port)
+        else:
+            var addr = config.addr
+            if config._by_host:
+                addr = SocketAddr(IpAddr.parse(config.host), config.port)
+            _blob(s, _P_TEXT + 2 * _T_ADDR, String(addr).as_bytes())
         _blob(s, _P_TEXT + 2 * _T_USER, config.user.as_bytes())
         _blob(s, _P_TEXT + 2 * _T_PASSWORD, config.password.as_bytes())
         _blob(s, _P_TEXT + 2 * _T_DATABASE, config.database.as_bytes())
@@ -700,11 +885,12 @@ struct PgPool(Copyable):
             _blob(
                 s, _P_TEXT + 2 * _T_CA, config.tls.value().ca_bundle.as_bytes()
             )
-            _blob(
-                s,
-                _P_TEXT + 2 * _T_NAME,
-                config.tls.value().server_name.as_bytes(),
-            )
+            # The configured host name unless server_name is set; never a
+            # name or address the resolver returned.
+            var verified = config.tls.value().server_name
+            if verified.byte_length() == 0:
+                verified = name
+            _blob(s, _P_TEXT + 2 * _T_NAME, verified.as_bytes())
 
     def __init__(out self, *, copy: Self):
         """Share ``copy``'s pool (one more reference)."""
@@ -850,6 +1036,8 @@ struct PgPool(Copyable):
         st.broken = l[].broken
         st.closed_idle = l[].closed_idle
         st.closed_lifetime = l[].closed_lifetime
+        st.lookups = _sub(sub)[].lookups
+        st.lookups_failed = _sub(sub)[].lookups_failed
         return st
 
 
@@ -884,6 +1072,8 @@ struct PgCall(Movable):
     var _wait_fd: c_int
     var _wait_w: Bool
     var _result: PgResult
+    var _want: Int
+    """The ``lookups_done`` value whose lookup this call waits for."""
 
     def __init__(out self, var pool: PgPool, stmt: Int, var params: PgParams):
         self._pool = pool^
@@ -897,6 +1087,7 @@ struct PgCall(Movable):
         self._wait_fd = c_int(-1)
         self._wait_w = False
         self._result = PgResult()
+        self._want = 0
 
     def __deinit__(deinit self):
         if (
@@ -992,7 +1183,7 @@ struct PgCall(Movable):
                 sp[].forget(self._id)
                 self._slot = got
                 self._state = _S_ACTIVE
-                if not self._adopt(now):
+                if not self._adopt(park, now):
                     self._state = _S_NEW
             elif sp[].ledger.is_waiting(self._id):
                 return False  # still parked on the wait timer
@@ -1013,15 +1204,15 @@ struct PgCall(Movable):
                 return False
             self._slot = r
             self._state = _S_ACTIVE
-            if not self._adopt(now):
+            if not self._adopt(park, now):
                 self._state = _S_NEW
         return self._drive(now)
 
-    def _adopt(mut self, now: Int) raises PgError -> Bool:
+    def _adopt(mut self, mut park: Park, now: Int) raises PgError -> Bool:
         """Make the leased slot's connection usable: check a pooled one,
-        or start a new one. False: a dead pooled connection was closed
-        and the lease given up (nothing was sent, so acquiring again is
-        not a retry)."""
+        or start a new one (with a host name, by a lookup first). False:
+        a dead pooled connection was closed and the lease given up
+        (nothing was sent, so acquiring again is not a retry)."""
         var sp = _sub(self._sub)
         while len(sp[].conns) <= self._slot:
             sp[].conns.append(_PgConn())
@@ -1031,6 +1222,8 @@ struct PgCall(Movable):
             sp[].ledger.mark_broken(self._slot, self._id)
             sp[].end(self._slot, self._id, False, OUT_NONE, now)
             return False
+        # A lookup that finished unseen: its failure backs off this call.
+        sp[].harvest(now, self._id)
         if not sp[].ledger.may_connect(now):
             # Inside the backoff window: fail fast, without an attempt
             # and without extending the window.
@@ -1038,18 +1231,14 @@ struct PgCall(Movable):
             self._state = _S_FAILED
             raise _unavailable("database unreachable")
         var shared = self._pool._shared
+        var conn = Pointer(to=sp[].conns[self._slot])
         var nonce: String
         try:
-            sp[].conns[self._slot].tcp = Optional[TcpStream](
-                TcpStream.connect_nonblocking(
-                    SocketAddr.parse(_string(shared, _T_ADDR))
-                )
-            )
             var raw = random_bytes(18)
             nonce = base64_encode(Span[UInt8, _](raw))
         except:
             raise _unavailable("cannot connect to the database")
-        sp[].conns[self._slot].session = Optional[PgSession](
+        conn[].session = Optional[PgSession](
             PgSession(
                 _string(shared, _T_USER),
                 _string(shared, _T_PASSWORD),
@@ -1060,7 +1249,16 @@ struct PgCall(Movable):
                 _cells(shared)[unsafe_offset=_P_TRUST] != 0,
             )
         )
-        sp[].conns[self._slot].stage = _C_DIAL
+        var host = _string(shared, _T_HOST)
+        if host.byte_length() > 0:
+            self._want = sp[].lookup(host, self._id, park.waker())
+            conn[].stage = _C_RESOLVE
+            return True
+        try:
+            conn[].addrs.append(SocketAddr.parse(_string(shared, _T_ADDR)))
+        except:
+            raise _unavailable("cannot connect to the database")
+        conn[].dial()
         return True
 
     def _start_tls(mut self) raises PgError:
@@ -1070,7 +1268,7 @@ struct PgCall(Movable):
         var shared = self._pool._shared
         var conn = Pointer(to=_sub(self._sub)[].conns[self._slot])
         try:
-            var addr = SocketAddr.parse(_string(shared, _T_ADDR))
+            var addr = conn[].addrs[conn[].addr_i]
             var required = _cells(shared)[unsafe_offset=_P_TLS] == 2
             var cfg = TlsConfig(
                 verify=TlsVerify.REQUIRED if required else TlsVerify.NONE,
@@ -1092,6 +1290,25 @@ struct PgCall(Movable):
         var sp = _sub(self._sub)
         var conn = Pointer(to=sp[].conns[self._slot])
         while True:
+            if conn[].stage == _C_RESOLVE:
+                sp[].harvest(now, self._id)
+                if sp[].lookups_done < self._want:
+                    self._wait_fd = sp[].resolver.value().fd()
+                    self._wait_w = False
+                    return False
+                if len(sp[].last_addrs) == 0:
+                    # The harvest already backed off, once for every
+                    # call that waited: end the lease here, not in _fail.
+                    sp[].end(self._slot, self._id, False, OUT_FAILED, now)
+                    self._state = _S_FAILED
+                    raise _unavailable("cannot resolve the database host")
+                var port = UInt16(
+                    _cells(self._pool._shared)[unsafe_offset=_P_PORT]
+                )
+                for i in range(len(sp[].last_addrs)):
+                    conn[].addrs.append(SocketAddr(sp[].last_addrs[i], port))
+                conn[].dial()
+                continue
             if conn[].stage == _C_DIAL:
                 conn[].stage = _C_DIALED
                 return self._park(_WANT_WRITE)
@@ -1099,7 +1316,11 @@ struct PgCall(Movable):
                 try:
                     conn[].tcp.value().finish_connect()
                 except:
-                    raise _unavailable("cannot connect to the database")
+                    # Refused or unreachable: the next address, within
+                    # the same attempt.
+                    conn[].addr_i += 1
+                    conn[].dial()
+                    continue
                 conn[].session.value().start(conn[].wbuf)
                 if _cells(self._pool._shared)[unsafe_offset=_P_TLS] != 0:
                     conn[].stage = _C_SSL_WAIT

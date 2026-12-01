@@ -228,13 +228,13 @@ struct DbGateway(Copyable, Handler):
         return resp^
 
 
-# shortcut: no percent-decoding, query parameters or host names (the host must
-# be an IP literal: no DNS runs on a worker); use a real URL parser and resolve
-# the name at startup when you need them.
+# shortcut: no percent-decoding or query parameters; use a real URL parser
+# when you need them.
 def _config(url: String) raises -> PgConfig:
-    """``postgres://USER:PASSWORD@IP:PORT/DATABASE``. ``flare.pg`` takes
-    no connection strings, so the example splits this one itself. The
-    error never echoes the URL: it holds the password."""
+    """``postgres://USER:PASSWORD@HOST:PORT/DATABASE``, HOST a name, an
+    IPv4 address or a bracketed IPv6 address. ``flare.pg`` takes no
+    connection strings, so the example splits this one itself. The error
+    never echoes the URL: it holds the password."""
     var rest: String
     if url.startswith("postgres://"):
         rest = String(url[byte=11:])
@@ -246,9 +246,32 @@ def _config(url: String) raises -> PgConfig:
     var colon = rest.find(":")
     var slash = rest.find("/", max(at, 0))
     if at < 0 or colon < 0 or colon > at or slash < 0:
-        raise Error("DATABASE_URL must be postgres://USER:PASSWORD@IP:PORT/DB")
+        raise Error(
+            "DATABASE_URL must be postgres://USER:PASSWORD@HOST:PORT/DB"
+        )
+    var hostport = String(rest[byte = at + 1 : slash])
+    var host: String
+    var port_text: String
+    if hostport.startswith("["):
+        var close = hostport.find("]:")
+        if close < 0:
+            raise Error("DATABASE_URL: an IPv6 host is [ADDRESS]:PORT")
+        host = String(hostport[byte=1:close])
+        port_text = String(hostport[byte = close + 2 :])
+    else:
+        var c = hostport.find(":")
+        if c < 0 or hostport.find(":", c + 1) >= 0:
+            raise Error("DATABASE_URL: the host must be HOST:PORT")
+        host = String(hostport[byte=:c])
+        port_text = String(hostport[byte = c + 1 :])
+    var port = _int4(port_text)
+    if not port or port.value() < 1 or port.value() > 65535:
+        raise Error("DATABASE_URL: the port must be in [1, 65535]")
+    # A host name is looked up off the worker for every new connection,
+    # so a database that moves is found again without a restart.
     return PgConfig(
-        addr=SocketAddr.parse(String(rest[byte = at + 1 : slash])),
+        host=host,
+        port=UInt16(port.value()),
         user=String(rest[byte=:colon]),
         password=String(rest[byte = colon + 1 : at]),
         database=String(rest[byte = slash + 1 :]),
