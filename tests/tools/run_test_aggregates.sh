@@ -55,6 +55,7 @@ STANDALONE=(
   tests/runtime/stress_scheduler.mojo
   tests/http/test_deferred_response_scale_acceptance.mojo
   tests/pg/test_pg_driver.mojo
+  tests/pg/test_pg_pool_retire_acceptance.mojo
 )
 
 # EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not

@@ -107,6 +107,9 @@ EXCLUDE = {
     # Forks a scripted Postgres backend per test and serves from an OS
     # thread: it keeps its own process.
     "tests/pg/test_pg_driver.mojo",
+    # G9 acceptance: the same kind of forked scripted backend, for idle
+    # timeout and max lifetime; it keeps its own process.
+    "tests/pg/test_pg_pool_retire_acceptance.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)
