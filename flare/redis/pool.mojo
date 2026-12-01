@@ -375,6 +375,8 @@ struct _RedisConn(Movable):
         """Back to idle: nothing of this call stays, and no more than
         ``_RETAIN_BYTES`` of capacity."""
         self.stage = _C_READY
+        _wipe(self.wbuf)
+        self.wpos = 0
         if self.rbuf.capacity() > _RETAIN_BYTES:
             self.rbuf = List[UInt8]()
         else:
@@ -533,9 +535,13 @@ struct _SubPool(Movable):
         self.rearm(now)
 
     def end(mut self, slot: Int, call: Int, clean: Bool, outcome: Int):
-        """End a lease: keep or close the connection, then hand the
-        connection or the freed slot to the oldest waiter."""
-        if clean:
+        """End the lease ``call`` holds on ``slot``: keep or close the
+        connection exactly as the ledger does, then hand the connection or
+        the freed slot to the oldest waiter. A call that does not hold the
+        lease changes nothing."""
+        if not self.ledger.owns(slot, call):
+            return
+        if clean and not self.ledger.slot_broken[slot]:
             self.conns[slot].release()
         else:
             self.conns[slot].close()

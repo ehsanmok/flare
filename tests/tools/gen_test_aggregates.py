@@ -114,6 +114,9 @@ EXCLUDE = {
     # REDIS_* variables; without them it fails by design (it never
     # skips). Not in the `tests` chain.
     "tests/redis/test_redis_live.mojo",
+    # Forks a scripted Redis per test and serves from an OS thread: it
+    # keeps its own process.
+    "tests/redis/test_redis_driver.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)
