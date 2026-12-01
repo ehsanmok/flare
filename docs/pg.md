@@ -288,7 +288,9 @@ up and behaves exactly like `addr=`.
   fails the calls waiting for it with `UNAVAILABLE` (the message names
   neither the host nor the resolver's reason) and starts the reconnect
   backoff above, once per lookup. Calls inside the window fail at once,
-  with no lookup, so a dead resolver is not hammered.
+  with no lookup, so a dead resolver is not hammered. A call that waited
+  for a lookup checks the window again when it arrives, so if another
+  attempt failed meanwhile it fails at once too, with no dial.
 - **TLS.** With `server_name` empty, the certificate is verified against
   the configured `host`, never against an address or name from the DNS
   answer. A host name is no reason to drop verified TLS: without it, a
