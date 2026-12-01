@@ -59,7 +59,7 @@ basics.
 | [`static_response.mojo`](../examples/intermediate/static_response.mojo) | Pre-encoded `StaticResponse` + `HttpServer.serve_static` fast path |
 | [`cancel.mojo`](../examples/intermediate/cancel.mojo) | `CancelHandler` polling `cancel.cancelled()` between expensive steps |
 | [`drain.mojo`](../examples/intermediate/drain.mojo) | `HttpServer.drain(timeout_ms)` per-worker (caller wires SIGTERM today) |
-| [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) | Deferred response via `defer(p)` + `Pending`: park a request on a slow backend socket, keep serving, answer when it is readable; `release` runs exactly once |
+| [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) | Deferred response via `defer(p)` + `Pending`: park a request on a slow backend socket, keep serving, answer when it is readable; `defer(p, deadline_ms=N)` gives one route a shorter deadline (504); `release` runs exactly once |
 | [`sse.mojo`](../examples/intermediate/sse.mojo) | Streaming response body via `ChunkSource` (Server-Sent Events shape) |
 | [`response_from_body.mojo`](../examples/intermediate/response_from_body.mojo) | Opt-in `Response[B: Body]` ergonomics via `response_from_body` (buffered `InlineBody` + chunk-streamed `ChunkedBody` over a forked server) |
 | [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) | Reading inbound `Cookie:` headers + the `Cookies` extractor |
@@ -145,7 +145,7 @@ natural.
 | Skip the parser entirely | [`static_response.mojo`](../examples/intermediate/static_response.mojo) |
 | Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |
-| Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable |
+| Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable. Give one route a tighter deadline than `handler_timeout_ms` with `defer(p, deadline_ms=N)` |
 | Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
 | Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
 | Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
