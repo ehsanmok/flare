@@ -209,6 +209,7 @@ that every worker can serve. It is the cache-aside pattern:
   reads the new price. If the server rejects the UPDATE (a constraint,
   say), the cache is left alone and the client gets an empty 500. No
   database text reaches the client on any path.
+- The pool config sets `idle_timeout_ms` and `max_lifetime_ms`, so idle backends go back to the server and every connection re-authenticates periodically ([pg.md](pg.md#idle-timeout-and-max-lifetime)).
 - Ids and prices are bound as parameters, never spliced into SQL, and
   are checked to fit a Postgres `integer` first, so an out-of-range
   value is a 400 rather than a database error.
