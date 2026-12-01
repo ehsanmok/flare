@@ -94,6 +94,7 @@ natural.
 | [`work_stealing.mojo`](../examples/advanced/work_stealing.mojo) | `HandoffQueue` + `WorkerHandoffPool` + `FLARE_SOAK_WORKERS` knob |
 | [`uds_sidecar.mojo`](../examples/advanced/uds_sidecar.mojo) | `UnixListener` / `UnixStream` AF_UNIX sidecar IPC |
 | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) | A Postgres-backed API: `defer(p)` handlers running `flare.pg` statements, a `SharedCache` read-through (`X-Cache: HIT` / `MISS`) and invalidate-after-UPDATE, on `WORKERS` workers. Needs a database; see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
+| [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) | A cache shared across instances: `defer(p)` handlers running `flare.redis` GET, SET with a TTL and DEL against one Redis. Needs a Redis; see [Redis](#redis-a-cache-shared-across-instances) |
 | [`streaming_proxy.mojo`](../examples/advanced/streaming_proxy.mojo) | streaming-proxy surface: `StreamHandler` + `attach_upstream(UpstreamChunkSource)` + `relay_upstream()` over `serve_streaming`, relaying a `FrameMux` backend with watermark backpressure, no fd, no `Span`, no per-connection table in front code |
 | [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) | `TlsAcceptor.reload()` for ACME / Let's Encrypt cert rotation without restart |
 | [`mtls.mojo`](../examples/advanced/mtls.mojo) | mTLS configuration + construction-time validation |
@@ -148,6 +149,7 @@ natural.
 | Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable. Give one route a tighter deadline than `handler_timeout_ms` with `defer(p, deadline_ms=N)` |
 | Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
 | Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
+| Share a cache across processes or machines (Redis) | [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) -- `flare.redis` `RedisPool` + `RedisCall` inside a `defer(p)` handler; see [Redis](#redis-a-cache-shared-across-instances) |
 | Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
 | Read inbound cookies | [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) |
 | Parse a form POST | [`forms.mojo`](../examples/intermediate/forms.mojo) |
@@ -355,6 +357,117 @@ commit with no invalidate, since flare sends no cancel request. In both
 cases the old row is served until its TTL (10 s in the example) runs
 out. Keep the TTL as short as the data needs; a stricter scheme needs a
 per-key version check.
+
+## Redis: a cache shared across instances
+
+`SharedCache` is shared by the workers of one process. When several
+flare processes (or machines) must see the same entries, and a delete
+issued by one must be a miss for all, keep them in Redis with
+`flare.redis`. [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo)
+is the whole app: `PUT /cache/{key}?ttl_ms=N`, `GET` and `DELETE`.
+
+```bash
+docker run -d --name flare-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+REDIS_ADDR=127.0.0.1:6379 PORT=8080 pixi run example-redis-cache
+REDIS_ADDR=127.0.0.1:6379 PORT=8081 pixi run example-redis-cache   # a second instance
+curl -i -X PUT -d hello 'http://127.0.0.1:8080/cache/k?ttl_ms=60000'   # 204
+curl -i http://127.0.0.1:8081/cache/k                                   # 200 hello
+curl -i -X DELETE http://127.0.0.1:8080/cache/k                         # 204
+curl -i http://127.0.0.1:8081/cache/k                                   # 404
+```
+
+The shape is the same as a Postgres call: build the pool once, give each
+handler a copy, and return `defer(p)` with a `Pending` that owns the
+call.
+
+```mojo
+from flare.http import HttpServer, Request, Response, Router, not_found, ok
+from flare.http.deferred import Park, Pending, Poll, defer
+from flare.http.handler import Handler
+from flare.net import SocketAddr
+from flare.redis import RedisCall, RedisConfig, RedisErrorKind, RedisPool
+
+
+struct CacheGet(Pending):
+    var call: RedisCall
+
+    def __init__(out self, var call: RedisCall):
+        self.call = call^
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        var done = False
+        var kind = 0
+        try:
+            done = self.call.poll(park)
+        except e:
+            kind = e.kind
+        if kind == RedisErrorKind.PROTOCOL:
+            return Poll.ready(Response(status=502, reason="Bad Gateway"))
+        if kind != 0:
+            return Poll.ready(Response(status=503, reason="Service Unavailable"))
+        if not done:
+            return self.call.wait()
+        var reply = self.call.take_reply()
+        if reply.is_nil():
+            return Poll.ready(not_found())
+        return Poll.ready(ok(String(reply.text())))
+
+    def release(mut self, reason: Int):
+        pass  # dropping `call` returns or closes its connection, once
+
+
+@fieldwise_init
+struct Cache(Copyable, Handler):
+    var pool: RedisPool
+
+    def serve(self, req: Request) raises -> Response:
+        return defer(CacheGet(self.pool.get(req.param("key"))))
+
+
+def main() raises:
+    var pool = RedisPool(RedisConfig(
+        addr=SocketAddr.parse("127.0.0.1:6379"),
+        password="secret",          # empty: no AUTH is sent
+        max_connections=4,          # per worker
+        max_reply_bytes=64 * 1024,  # also caps the value of a SET
+    ))
+    var r = Router()
+    r.get("/cache/:key", Cache(pool^))
+    var srv = HttpServer.bind(SocketAddr.localhost(8080))
+    srv.serve(r^, num_workers=4)
+```
+
+`pool.set(key, value, px_ms=500)` (or `ex_s=60`) and `pool.delete(key)`
+return a `RedisCall` the same way; after `poll` returns True,
+`take_reply()` gives a `RedisReply` with `is_nil()`, `bytes()`, `text()`
+and, for DEL, `deleted()`.
+
+What to know before relying on it:
+
+- **Errors are kinds, not text.** `poll` raises `RedisError`; branch on
+  `kind`. `UNAVAILABLE` (Redis down, pool wait refused or expired) and
+  `LIMIT` are a 503, `PROTOCOL` a 502. `SERVER` (Redis answered the
+  command with an error; `code` holds its first word, such as `OOM`)
+  keeps the connection. An error you let escape `Pending.poll` becomes
+  flare's bodiless 500. `message` is a fixed flare string for logs and
+  never holds a key, a value or the password.
+- **Every reply is bounded.** A value larger than `max_reply_bytes` is
+  refused from its header; a reply that is malformed, cut short or not
+  what the command returns closes the connection instead of returning
+  it to the pool.
+- **A released request releases its call once.** When the peer goes
+  away, the deadline passes or the server drains, dropping the
+  `RedisCall` closes a connection that had a command in flight (a late
+  reply can never answer another request) and gives up a place in the
+  queue. A SET or DEL already sent may still have been applied.
+- **TLS is all or nothing.** `RedisConfig(tls=TlsConfig(ca_bundle=...,
+  server_name="cache.internal"))` verifies the server before AUTH is
+  sent and never falls back to plaintext. Without `tls`, the password,
+  keys and values cross the network in clear: fine on loopback, not
+  across hosts.
+- **Keep `handler_timeout_ms` on.** It is the bound on connect, TLS,
+  AUTH and a slow reply; `max_wait_ms` bounds only the wait for a free
+  connection.
 
 ## Reading data from a `Request`
 

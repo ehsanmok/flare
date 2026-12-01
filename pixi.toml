@@ -754,7 +754,8 @@ example-sse             = "mojo -I . examples/intermediate/sse.mojo"            
 example-response-from-body = "mojo -I . examples/intermediate/response_from_body.mojo"  # opt-in Response[B: Body] bridge (buffered + streamed over a forked server)
 example-deferred-response = "mojo -I . examples/intermediate/deferred_response.mojo"  # defer(p): park a request on a slow backend socket, keep serving, answer later
 example-db-gateway = "mojo -I . examples/advanced/db_gateway.mojo"  # defer(p) + flare.pg + SharedCache: cache-aside GET, UPDATE then invalidate (needs DATABASE_URL; exits 0 without it)
-example-cert-reload     = "mojo -I . examples/advanced/cert_reload.mojo"      # v0.5.0 Step 3 — TLS cert reload trigger pattern
+example-redis-cache = "mojo -I . examples/advanced/redis_cache.mojo"  # defer(p) + flare.redis: GET / SET with a TTL / DEL on a Redis shared across instances (needs REDIS_ADDR; exits 0 without it)
+example-cert-reload     = "mojo -I . examples/advanced/cert_reload.mojo"     # v0.5.0 Step 3 — TLS cert reload trigger pattern
 example-mtls            = "mojo -I . examples/advanced/mtls.mojo"             # v0.5.0 Step 3 — mTLS config + validation
 example-request-cookies = "mojo -I . examples/intermediate/request_cookies.mojo"  # v0.6 Track A — Request/Response cookie ergonomics
 example-forms           = "mojo -I . examples/intermediate/forms.mojo"            # v0.6 Track B — application/x-www-form-urlencoded
@@ -836,6 +837,7 @@ examples = { depends-on = [
     "example-quic-codec-demo",
     "example-quic-handler-dispatch",
     "example-reactor",
+    "example-redis-cache",
     "example-reliability",
     "example-request-cookies",
     "example-response-from-body",

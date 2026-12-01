@@ -28,7 +28,7 @@ Common tasks (run with `pixi run [--environment <env>] <task>`):
 | `conformance` | `default` | h2spec and the Autobahn WebSocket suite, each gated against a documented known-fail list; a leg whose binary is not provisioned skips rather than passing |
 | `formal-check` / `difftest` / `formal-status` / `formal-trust` | `formal` | Build the Lean models and audit their axioms; run them against the Mojo code on generated inputs; show stale anchors, unlocked specs and verified kernels on one screen; list the definitions each audited theorem's statement depends on |
 | `docs` / `docs-build` | `dev` | mojodoc-rendered package docstring (live or static) |
-| `fuzz-all` | `fuzz` | Every harness in [`fuzz/`](../fuzz/) (71 harnesses, 9M+ runs combined) |
+| `fuzz-all` | `fuzz` | Every harness in [`fuzz/`](../fuzz/) (74 harnesses, 9M+ runs combined) |
 | `fuzz-<name>` / `prop-<name>` | `fuzz` | Single harness, built AOT and run by [`fuzz/run.sh`](../fuzz/run.sh) - see [`pixi.toml`](../pixi.toml) for the full list |
 | `bench-vs-baseline-quick` | `bench` | flare vs Go `net/http`, throughput config (~7 min) |
 | `bench-vs-baseline` | `bench` | flare vs all baselines (Go, nginx, hyper, axum, actix_web), all configs |
@@ -42,7 +42,7 @@ Common tasks (run with `pixi run [--environment <env>] <task>`):
 pixi run tests                                          # full suite + every example under examples/
 pixi run tests-gen                                      # regenerate tests/_agg after adding a test file
 pixi run mojo build -I . tests/http/test_router.mojo -o build/test_router && pixi run ./build/test_router   # one test file on its own
-pixi run --environment fuzz fuzz-all                    # 71 harnesses
+pixi run --environment fuzz fuzz-all                    # 74 harnesses
 pixi run --environment bench bench-vs-baseline-quick    # ~7 min
 ```
 

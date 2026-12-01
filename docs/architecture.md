@@ -112,6 +112,17 @@ flare.pg       PostgreSQL client (protocol v3), pure Mojo. Three
                flare.http.deferred, flare.tls, flare.tcp,
                flare.crypto and flare.runtime (TimerFd); nothing
                in the reactor knows about it.
+flare.redis    Redis client for a cache shared across instances:
+               GET, SET with a TTL, DEL and AUTH. Two sans-I/O
+               pieces: the RESP reply decoder and command
+               encoders (`resp`) and the accepted-reply table
+               (`session`). `pool` is the I/O driver: RedisPool
+               (a shared handle, one capped sub-pool per worker
+               thread, accounted by flare.pg's `_pool_ledger`)
+               and RedisCall, one command run from a deferred
+               handler on non-blocking TcpStream / TlsStream.
+               Sits on flare.http.deferred, flare.tls, flare.tcp
+               and flare.runtime (TimerFd).
 flare.quic     Sans-I/O QUIC v1 codec primitives + pure state
                machines: variable-length integer codec
                (RFC 9000 §16); long / short packet header codec
@@ -575,6 +586,8 @@ the reactor thread:
 | `block_in_pool` escape hatch | [`flare/runtime/blocking.mojo`](../flare/runtime/blocking.mojo) |
 | PostgreSQL client: pool and driver ([pg.md](pg.md)) | [`flare/pg/pool.mojo`](../flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](../flare/pg/_pool_ledger.mojo)) |
 | PostgreSQL client: session, wire codec, SCRAM | [`flare/pg/session.mojo`](../flare/pg/session.mojo), [`wire.mojo`](../flare/pg/wire.mojo), [`scram.mojo`](../flare/pg/scram.mojo) |
+| Redis client: pool and driver | [`flare/redis/pool.mojo`](../flare/redis/pool.mojo) |
+| Redis client: RESP codec, accepted-reply table | [`flare/redis/resp.mojo`](../flare/redis/resp.mojo), [`session.mojo`](../flare/redis/session.mojo) |
 | Timer as a pollable fd | [`flare/runtime/timer_fd.mojo`](../flare/runtime/timer_fd.mojo) |
 
 If you want a one-page tour of each, the layered docstrings on the

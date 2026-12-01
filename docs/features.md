@@ -173,6 +173,7 @@ literal `flare/0.1.0` for nine releases.
 | Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, which `defer(p, deadline_ms=N)` can shorten per request; 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
 | PostgreSQL client: `PgPool`, `PgCall`, `PgParams`, `PgResult` (`flare.pg`) | Pure-Mojo protocol v3 client for a deferred handler: prepared statements (extended query, text format), SCRAM-SHA-256 (a passwordless `trust` server only with the explicit `PgConfig.allow_trust` opt-in), optional TLS with no plaintext fallback, one capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`) with optional `idle_timeout_ms` and `max_lifetime_ms` retirement, every server byte bounded by `max_result_bytes`. See [pg.md](pg.md) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) (needs `DATABASE_URL`), [`tests/pg/`](../tests/pg/) |
 | Deferred handler + Postgres + `SharedCache` together | Cache-aside API: a GET serves a `SharedCache` hit at once (`X-Cache: HIT`) or defers a `SELECT` and caches the row for a short TTL (`MISS`); a POST/PUT validates its JSON body (400 first), defers a parameterized `UPDATE` and invalidates the key only after it succeeded, leaving the cache untouched (empty 500) when Postgres rejects it. Runs on N workers that share one cache. Walkthrough, `docker run` line and seed SQL in [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) |
+| Redis client: `RedisPool`, `RedisCall`, `RedisReply` (`flare.redis`) | A cache shared across instances, for a deferred handler: `pool.get(key)`, `pool.set(key, value, px_ms=...)` / `ex_s=...` (a TTL is required) and `pool.delete(key)` return a `RedisCall` to poll from a `Pending`, the same way as `PgCall`. Optional AUTH (`user`, `password`) and optional TLS that is always verified, with no plaintext fallback. One capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`); every reply bounded by `max_reply_bytes`; a malformed, truncated or oversized reply fails closed and its connection is never reused. Walkthrough in [cookbook.md](cookbook.md#redis-a-cache-shared-across-instances) | [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) (needs `REDIS_ADDR`), [`tests/redis/`](../tests/redis/) |
 | `ViewHandler` | Receives `RequestView[origin]` for zero-copy reads (no `String` materialisation) | `flare.http.handler` |
 | `WithCancel[Inner]` | Adapt a `CancelHandler` to fit the `Handler` shape | `flare.http.handler` |
 | `WithViewCancel[Inner]` | Same, for `ViewHandler` + `Cancel` | `flare.http.handler` |
@@ -1004,6 +1005,31 @@ of what you might reasonably assume from the surrounding feature.
   format, pipelining, channel binding, client certificates and cancel
   requests are not supported (full list in [pg.md](pg.md#not-supported)).
 
+**Redis client**
+
+- Commands are GET, SET with `PX` or `EX`, DEL of one key and AUTH.
+  Pipelining, other commands, `SELECT`, `HELLO` / RESP3 negotiation,
+  Cluster, Sentinel and client certificates are not supported; replies
+  other than the scalar ones those commands return are refused.
+- Limits: key 1..1024 bytes; value and reply payload at most
+  `max_reply_bytes` (1 KiB..512 MiB, default 1 MiB); reply line 1024
+  bytes; TTL at most ten years; `max_connections` 1..1024 per worker
+  (default 4); `max_wait_ms` 0..600 000 (default 10 000); `max_waiters`
+  0..1 000 000 (default 1024).
+- Without `RedisConfig.tls` the password, keys and values cross the
+  network in clear. `RedisConfig` takes a resolved address, not a URL.
+- There is no connect timeout of its own: connect, TLS, AUTH and a slow
+  reply are bounded by `ServerConfig.handler_timeout_ms`.
+- A SET or DEL whose request went away mid-command may still have been
+  applied by Redis.
+- [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) needs a
+  Redis (`REDIS_ADDR`); without one it prints a hint and exits, so
+  `pixi run examples` does not exercise the Redis path.
+  [`tests/redis/test_redis_driver.mojo`](../tests/redis/test_redis_driver.mojo)
+  runs it against a scripted server, and
+  [`tests/redis/test_redis_live.mojo`](../tests/redis/test_redis_live.mojo)
+  against `redis:7-alpine`.
+
 **QUIC and HTTP/3**
 
 - Pacing works from whole-millisecond RTTs, so a path under 4 ms RTT is
@@ -1147,7 +1173,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 |---|---|
 | Unit + integration tests | 2499 across `tests/`, run as 20 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 75 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
-| Fuzz harnesses | 71 under [`fuzz/`](../fuzz/) (65 fuzz + 6 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
+| Fuzz harnesses | 74 under [`fuzz/`](../fuzz/) (66 fuzz + 8 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
 | Conformance corpora | RFC 7230 HTTP/1 wire shapes under [`tests/conformance/h1/`](../tests/conformance/h1/) (runner: `test-conformance-h1`); RFC 6455 WebSocket frames under [`tests/conformance/ws/`](../tests/conformance/ws/) (runner: `test-conformance-ws`, 13 fixtures; Autobahn-anchored case ids 1.x / 2.x / 3.x / 5.x / 7.x). External suites run through `pixi run conformance`: h2spec, and since v0.11 the full Autobahn fuzzing client against [`websocket_echo_server.mojo`](../examples/basic/websocket_echo_server.mojo), each gated against a documented known-fail list |
 

@@ -21,6 +21,8 @@ needed.
 | `flare.http` (TLS) | `HttpClient` over `https://` advertises ALPN `["h2", "http/1.1"]` and dispatches internally on what the server selected: `h2` -> drive HTTP/2 over the TLS stream; `http/1.1` (or no ALPN) -> existing HTTP/1.1 wire. The same `flare.http.Response` is returned either way -- the wire choice never leaks into application code. |
 | `flare.pg` | SCRAM-SHA-256 only (cleartext, MD5 and a `-PLUS`-only offer are refused, and so is `trust` unless the pool opts in with `PgConfig.allow_trust`, which leaves the server unauthenticated); once SCRAM starts, the server's signature is verified in constant time before the connection is used. With `PgConfig.tls` set there is no plaintext fallback and nothing identifying is sent before the handshake, CA and host name checks pass. SQL is registered before the pool is shared and parameters are bound, never spliced. See [pg.md](pg.md). |
 | `flare.pg` | Every server byte of one call counts against `max_result_bytes` (default 1 MiB); a message type that is not expected in the current state fails the connection. Connections are capped per worker (`max_connections`), waiting calls by `max_waiters` and `max_wait_ms`. A connection is reused only when the server reports it idle outside a transaction with nothing unread; a request that goes away mid-statement closes its connection. `PgError.message` is log-only and capped at 256 printable bytes. |
+| `flare.redis` | Commands are GET, SET with a TTL, DEL and AUTH, sent as length-prefixed bulk strings, so a key or value cannot start a second command. With `RedisConfig.tls` set, TLS starts at the first byte, the certificate chain and `server_name` are always verified (`verify=NONE` is refused at construction), there is no plaintext fallback, and AUTH is encoded only after the handshake succeeded. With `tls=None` the password, keys and values cross the network in clear: use it only on a loopback or otherwise trusted network. See [threat-model.md](threat-model.md#a5-the-redis-server-flareredis). |
+| `flare.redis` | Every reply is bounded: a bulk payload by `max_reply_bytes` (default 1 MiB, decided from the header before any payload is buffered), a line by 1024 bytes. A malformed, truncated, oversized or unexpected reply is `PROTOCOL` or `LIMIT` and closes the connection. A connection is reused only after its command was written whole, exactly one accepted reply came back and no byte followed it; a request that goes away mid-command closes its connection. Connections are capped per worker (`max_connections`), waiting calls by `max_waiters` and `max_wait_ms`. `RedisError.message` is a fixed flare string: server text never reaches a log line or a response. |
 
 ---
 
@@ -75,7 +77,7 @@ runs at every release tag.
 
 ## Fuzz / property-test budget
 
-71 harnesses today (65 fuzz + 6 property), covering:
+74 harnesses today (66 fuzz + 8 property), covering:
 
 - HTTP parsing (request, response, headers, URL, cookies, auth)
 - WebSocket frames (mask, opcode, close codes)
@@ -97,10 +99,12 @@ runs at every release tag.
   rapid-reset shape of CVE-2023-44487
 - PostgreSQL client: frame splitter and decoders, SCRAM message
   parsing, the session state machine on arbitrary server bytes
+- Redis client: the RESP reply decoder on arbitrary server bytes
 - Property tests on the timer wheel, headers, auth, WebSocket
-  round-trip, PostgreSQL result round-trip and the pool ledger
+  round-trip, PostgreSQL result round-trip, the pool ledger, RESP
+  reply and command round-trip and the Redis sub-pool
 
-71 harnesses, 9M+ runs combined, zero crashes to date.
+74 harnesses, 9M+ runs combined, zero crashes to date.
 
 **All 63 run nightly.** Until v0.11 the scheduled job ran ten of
 them by name, so the entire QUIC, HTTP/3 and QPACK family and both

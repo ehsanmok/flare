@@ -34,6 +34,7 @@ lifecycle invariants.
 | Process / zlib + libdeflate + brotli + FFI shims | The host's libz + libdeflate + libbrotli + the flare-built `libflare_*.so`. | The flare shims are built from `flare/{http,tls}/ffi/*.c` at activation time; they're trivially auditable. |
 | flare / network | Anyone on the public internet (worst case). | Everything below. |
 | flare / database (`flare.pg`) | The PostgreSQL server, and anyone on the path to it when `PgConfig.tls` is `None`. | The server is semi-trusted: every byte it sends is bounded and checked. See A4. |
+| flare / cache (`flare.redis`) | The Redis server, and anyone on the path to it when `RedisConfig.tls` is `None`. | The server is semi-trusted: every reply is bounded and checked against the one reply its command accepts. See A5. |
 
 ## Adversaries
 
@@ -142,6 +143,40 @@ Residual risks:
   `statement_timeout` or `client_connection_check_interval`
   ([pg.md](pg.md#a-request-that-goes-away-mid-statement)).
 
+### A5. The Redis server (`flare.redis`)
+
+The Redis client talks to a server the application chose, so the server
+is semi-trusted. In scope: a compromised or buggy Redis, an attacker on
+the network path when TLS is off, and an HTTP client that uses the
+application's cache calls to exhaust the pool.
+
+| Attack | Mitigation |
+|---|---|
+| Malformed, truncated or oversized replies. | A bounds-checked decoder that accepts scalar replies only (`+`, `-`, `:`, `$n`, `$-1`); aggregates and every other type byte are `PROTOCOL`. Each command accepts one reply shape (AUTH and SET: `+OK`; GET: a bulk string or nil; DEL: `:0` or `:1`); anything else closes the connection. EOF after part of a reply is `PROTOCOL`, not a retryable loss. `fuzz_redis_resp`, `prop_redis_resp`; Lean models `Redis/Resp.lean` and `Kernels/RedisSession.lean`. |
+| Memory or CPU pinning by the server. | A bulk length over `max_reply_bytes` is `LIMIT` from the header alone, before any payload is buffered; a line over 1024 bytes is `LIMIT` while its bytes still arrive. Reading stops at the first whole reply, so a connection buffers at most one reply and one 16 KiB read. The decoder scans the header only, never the payload. An idle connection keeps at most 64 KiB of buffer. |
+| Response desynchronisation or cache poisoning through a reused connection. | One command is in flight per connection. A connection returns to the pool only when its command was written whole, exactly one accepted reply arrived and nothing followed it; bytes that arrive later are caught by the idle check before the next lease. A request released mid-command (peer close, deadline, drain) closes its connection, so a late reply can never answer another request. |
+| Command injection through keys or values. | Arguments travel as length-prefixed bulk strings. A key is 1 to 1024 bytes, a value at most `max_reply_bytes`, a TTL at most ten years; all are checked before any I/O. |
+| TLS stripping or server impersonation. | With `RedisConfig.tls` set, TLS starts at the first byte with the chain and `server_name` verified; `verify=NONE`, a missing `server_name`, client certificates and ALPN are refused at construction. There is no plaintext fallback, and the AUTH command is encoded only after the handshake succeeded. |
+| An HTTP client exhausts the pool or memory. | `max_connections` per worker, `max_waiters` and `max_wait_ms` (both `UNAVAILABLE`, a 503 in the handler), behind them `max_parked_per_worker` and `handler_timeout_ms`, which also bounds connect, TLS, AUTH and a reply that drips in. |
+| A dead Redis is hammered with reconnects. | After a transport failure before a connection is ready, a sub-pool waits 50 ms, doubling to 1 s, before it opens another; calls inside the window fail fast. |
+| Leaked secrets. | The password lives in the pool's config block (zeroed when the pool is freed) and in the connection's AUTH buffer (zeroed once written, and on close). `RedisError.message` is always a fixed flare string and `code` is at most 32 upper-case letters, so neither can echo a key, a value or the password; `flare.redis` never writes into a `Response`. |
+
+Residual risks:
+
+- **`tls=None` is plaintext.** AUTH, keys and values are readable and
+  changeable by anyone on the path. Use it only on loopback or a trusted
+  network; otherwise set `RedisConfig.tls`.
+- **An abandoned SET or DEL may still have been applied.** flare closes
+  the connection of a request that went away mid-command, but Redis may
+  already have run the command.
+- **A refused AUTH does not back off.** Each call opens a connection and
+  fails with `AUTH`; the per-worker cap bounds how many at once.
+- **SET always expires.** There is no SET without a TTL; a shared cache
+  entry cannot be stored forever by mistake.
+- **No connect timeout of its own.** A Redis that accepts and then says
+  nothing holds the call until `handler_timeout_ms`; leave that timeout
+  on.
+
 ## Non-goals
 
 These are real classes of risk; flare does not address them, and
@@ -178,7 +213,7 @@ PR is fixing it), the normal issue tracker is fine.
 | What | When | Where |
 |---|---|---|
 | Sanitiser builds (asan + tsan) | Every cycle, before release. | `pixi run tests-asan` / `pixi run tests-tsan` |
-| Fuzz corpora (71 harnesses, 9M+ runs combined) | Every cycle, >= 200K runs each. | `pixi run fuzz-all` |
+| Fuzz corpora (74 harnesses, 9M+ runs combined) | Every cycle, >= 200K runs each. | `pixi run fuzz-all` |
 | Conformance fixtures (h1 + ws) | Every cycle. | `pixi run test-conformance-h1` + `pixi run test-conformance-ws` |
 | Soak (24 h) | Once per minor release on EPYC 7R32. | `SOAK_DURATION_SECS=86400 pixi run --environment bench bench-soak-mixed` (output under `benchmark/results/`) |
 | Cross-arch soak (Apple Silicon) | Once per minor release. | Same task on the M2 host. |
