@@ -110,6 +110,10 @@ EXCLUDE = {
     # The same kind of forked scripted backend, for idle
     # timeout and max lifetime; it keeps its own process.
     "tests/pg/test_pg_pool_retire_acceptance.mojo",
+    # Needs two live redis:7-alpine instances, a scripted Redis and the
+    # REDIS_* variables; without them it fails by design (it never
+    # skips). Not in the `tests` chain.
+    "tests/redis/test_redis_live.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)
