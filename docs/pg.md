@@ -155,9 +155,11 @@ on NULL or on anything else.
 | `max_wait_ms` | 10 000 | 0..600 000 | Longest a call waits for a connection. 0: never wait. |
 | `max_waiters` | 1024 | 0..1 000 000 | Calls that may wait in one worker's queue. 0: never wait. |
 | `allow_trust` | `False` | | Also accept a server that asks for no password (`trust`). See [Passwordless servers](#passwordless-servers-allow_trust). |
+| `idle_timeout_ms` | 0 | 0..86 400 000 | Close a connection left idle this long. 0 disables it (never). See [Idle timeout and max lifetime](#idle-timeout-and-max-lifetime). |
+| `max_lifetime_ms` | 0 | 0..86 400 000 | Never hand a connection this old to a new call, and close it. 0 disables it (never). |
 
-`max_wait_ms` and `max_waiters` are fields with constructor defaults;
-set them on the config before building the pool. An invalid config
+Every field is also a constructor keyword argument; set them before
+building the pool. An invalid config
 raises in `PgPool(cfg)`, never at first use.
 
 ### TLS
@@ -256,10 +258,39 @@ Calls that would need a new connection inside that window fail with
 TLS and SCRAM redone; nothing needs restarting. A wrong password is not
 a transport failure and does not start the window.
 
+### Idle timeout and max lifetime
+
+Both are off (0) by default.
+
+- **`idle_timeout_ms`**: a connection that has sat idle in the pool this
+  long is closed. It is never handed to another call.
+- **`max_lifetime_ms`**: a connection is never handed to a new call once
+  it is this old, counted from when its slot was reserved, before the
+  connect. A connection that reaches the limit while it runs a statement
+  finishes the statement and is closed when it returns to the pool, never
+  in the middle. A call waiting behind it gets a new connection.
+
+A retired connection gets a Terminate message and is then closed, so the
+server ends its backend at once. The next call opens a new connection,
+with TLS and SCRAM, and does not fail because of the retirement.
+
+There is no reaper thread and no timer per connection. An idle connection
+is checked for both limits when its worker's sub-pool is next touched:
+by a new call or by `pool.stats()` on that worker. So `stats()` can close
+connections. A worker that gets no calls keeps its expired idle
+connections open until its next call, but never uses them. Retiring a
+connection costs one TCP, TLS and SCRAM setup on the next call. Use
+seconds or more, not milliseconds.
+
+### Stats
+
 `pool.stats()` returns the calling worker's counters: `open`, `idle`,
 `leased`, `waiting`, `peak_open`, `opened`, `closed`, `calls_ok`,
-`calls_failed`, `broken`. At any time `open == idle + leased` and
-`opened - closed == open`; `broken` is 0 whenever no call is running.
+`calls_failed`, `broken`, `closed_idle` (closed past
+`idle_timeout_ms`) and `closed_lifetime` (closed past
+`max_lifetime_ms`). At any time `open == idle + leased`,
+`opened - closed == open` and `closed_idle + closed_lifetime <= closed`.
+`broken` is 0 whenever no call is running.
 
 ## Errors
 
@@ -354,7 +385,10 @@ clock read and integer bookkeeping on top of the protocol messages.
 - Fuzz and property harnesses: `fuzz_pg_wire`, `fuzz_pg_scram`,
   `fuzz_pg_session`, `prop_pg_wire_roundtrip`, `prop_pg_pool_ledger`.
 - Lean models in [`formal/`](../formal/README.md): the pool accounting
-  (`Kernels/PgPool.lean`) and the accepted-message table with its
+  (`Kernels/PgPool.lean`, idle timeout and max lifetime included: only
+  idle connections are reaped, an expired one is never leased or kept,
+  and each retirement is counted once in `closed`) and the
+  accepted-message table with its
   `allow_trust` gate (`Kernels/PgSession.lean`: the gate differs from
   the table only at an AuthenticationOk at startup, and only with the
   setting on), both differentially tested against the

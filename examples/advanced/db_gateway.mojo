@@ -256,6 +256,10 @@ def _config(url: String) raises -> PgConfig:
         # A server that asks for no password (pg_hba trust) is refused
         # unless this is set; see docs/pg.md for when that is safe.
         allow_trust=getenv("PG_ALLOW_TRUST") == "1",
+        # Give idle backends back after a minute, and re-authenticate
+        # every connection at least every 30 minutes (0 disables each).
+        idle_timeout_ms=60_000,
+        max_lifetime_ms=1_800_000,
     )
 
 
