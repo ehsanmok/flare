@@ -1244,3 +1244,5 @@ Per-harness breakdown (input → fuzzer):
 | QUIC 0-RTT cross-connection replay strike set | `fuzz-quic-early-data-strike` |
 | QUIC connection migration (CID switch / PATH_CHALLENGE parse) | `fuzz-quic-migration` |
 | QUIC migration anti-amplification byte accounting | `fuzz-quic-migration-amplification` |
+| PostgreSQL frame splitter, SCRAM messages and session state machine on arbitrary server bytes; result and pool-ledger round trips | `fuzz-pg-wire`, `fuzz-pg-scram`, `fuzz-pg-session`, `prop-pg-wire-roundtrip`, `prop-pg-pool-ledger` |
+| Redis RESP reply decoder on arbitrary server bytes; reply and command round trip through arbitrary splits; sub-pool slot / connection agreement | `fuzz-redis-resp`, `prop-redis-resp`, `prop-redis-pool` |
