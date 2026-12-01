@@ -301,7 +301,14 @@ struct _Backend(Movable):
             raise Error("g10 test: fork failed")
         if pid == 0:
             _ = external_call["setpgid", c_int](c_int(0), c_int(0))
-            _ = _close(fds[1])
+            # keep only the listener and this backend's own life pipe: an
+            # inherited write end of another backend's pipe would keep that
+            # backend alive after its stop()
+            var keep_a = Int(listener.as_raw_fd())
+            var keep_b = Int(fds[0])
+            for fd in range(3, 1024):
+                if fd != keep_a and fd != keep_b:
+                    _ = _close(c_int(fd))
             _accept_loop(listener, mode, marker, tag, fds[0])
             exit()
         _ = external_call["setpgid", c_int](c_int(pid), c_int(pid))
