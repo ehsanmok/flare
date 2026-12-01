@@ -65,6 +65,7 @@ SANS_IO_FILES=(
     "flare/qpack/codec.mojo"
     "flare/http/_bufring_ledger.mojo"
     "flare/http/_park_ledger.mojo"
+    "flare/http/_token_bucket.mojo"
     "flare/pg/error.mojo"
     "flare/pg/wire.mojo"
     "flare/pg/scram.mojo"
