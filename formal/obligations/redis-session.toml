@@ -29,6 +29,7 @@ theorems = [
 difftest = ["redis_session.accept"]
 tests = [
     "tests/redis/test_redis_client.mojo",
+    "tests/redis/test_redis_session.mojo",
     "tests/redis/test_redis_driver.mojo",
 ]
 
@@ -37,7 +38,7 @@ status = "draft"
 
 # What the proof does not cover, so nobody reads more into it.
 out_of_scope = [
-    "How RedisCall._drive computes the arguments: is_ok_line and is_auth_code on the reply line, and the remainder as the bytes of the read buffer after the reply (tests/redis/test_redis_driver.mojo).",
+    "How RedisCall._drive computes the arguments: is_ok_line and is_auth_code on the reply line, and the remainder as the bytes of the read buffer after the reply (tests/redis/test_redis_session.mojo, tests/redis/test_redis_driver.mojo).",
     "That _SubPool.end is called with conn_end_clean's answer, and that every other ending (an error leaving _advance, a dropped call) closes the connection (tests/redis/test_redis_driver.mojo, fuzz/prop_redis_pool.mojo).",
     "The reply decoder itself: Flare/L3_Protocol/Redis/Resp.lean models decode_reply (bounds, limits, truncation), with the redis_resp.decode difftest and fuzz/fuzz_redis_resp.mojo.",
     "Bytes that arrive after a call has ended clean: the idle check before the next lease catches them (_RedisConn.is_idle), not this kernel.",
