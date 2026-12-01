@@ -119,6 +119,17 @@ TARGETS = {
         gen="bytes",
         max_len=64,
     ),
+    "rate_table.trace": dict(
+        driver="dt_rate_table",
+        symbols=[
+            "flare/http/_token_bucket.mojo#table_decide+bucket_is_full+bucket_refill+bucket_step",
+            "flare/http/per_client_rate_limit.mojo#_BucketTable.step_at+_BucketTable._find+_BucketTable._evict+_BucketTable._lru_unlink+_BucketTable._lru_push",
+        ],
+        models=["Flare/Kernels/RateTable.lean", "Flare/L4_App/RateLimit.lean"],
+        fuzz=[],
+        gen="bytes",
+        max_len=48,
+    ),
     "cstr.cross": dict(
         driver="dt_cstr",
         symbols=["flare/net/cstr.mojo#c_str_verdict+c_str_addr+CSTR_PASS+CSTR_NULL+CSTR_REJECT"],

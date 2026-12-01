@@ -1,0 +1,45 @@
+# Verified kernel: the bounded bucket table of PerClientRateLimit.
+# Shipped with G7 (per-client rate limit enforced across workers, flare v0.14).
+id = "per-client-rate-table"
+issue = ""
+summary = "The shared table never holds more than max_keys buckets (one per key); a refusal stores and admits nothing and happens only when the table is full of buckets that have not refilled; evicting a refilled bucket is unobservable; every answer is the key's own token-bucket decision."
+
+# Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
+kernel = [
+    "flare/http/_token_bucket.mojo#table_decide+bucket_is_full+bucket_refill+bucket_step",
+    "flare/http/per_client_rate_limit.mojo#_BucketTable.step_at+_BucketTable._find+_BucketTable._evict+_BucketTable._lru_unlink+_BucketTable._lru_push",
+]
+call_sites = [
+    "flare/http/per_client_rate_limit.mojo#_BucketTable.take+PerClientRateLimit.serve",
+    "flare/http/reliability.mojo#RateLimit.serve",
+]
+
+model = "Flare/Kernels/RateTable.lean"
+# No [spec]-tagged definition: the claims are the theorem statements below,
+# locked by the factory after the gates.
+specs = []
+theorems = [
+    "take_spec",
+    "take_refuse",
+    "refuse_only_when_full",
+    "evict_full_unobservable",
+    "take_admit_hit",
+    "take_admit_new",
+]
+difftest = ["rate_table.trace"]
+tests = [
+    "tests/http/test_per_client_rate_limit.mojo",
+    "tests/http/test_per_client_rate_limit_acceptance.mojo",
+    "tests/http/test_reliability.mojo",
+]
+
+# draft | spec-approved | proved. Draft until the owner has approved the spec.
+status = "draft"
+
+# What the proof does not cover, so nobody reads more into it.
+out_of_scope = [
+    "End-to-end refinement over a whole trace against an unbounded per-key table: follows from evict_full_unobservable plus monotonicity of the refill in now, which is difftested (rate_table.trace), not proved.",
+    "The mutex: the model is the sequential step under the lock; that every caller holds the lock is checked by the 8-thread acceptance stress tests under -D ASSERT=all.",
+    "Hash chains, the free list and the intrusive LRU links in the Mojo slab (the model keeps a recency-ordered list); covered by debug_asserts, the difftest and the stress tests.",
+    "Retry-After values (retry_after_s): unit-tested only.",
+]

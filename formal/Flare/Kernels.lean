@@ -4,3 +4,4 @@ import Flare.Kernels.WsProtocol
 import Flare.Kernels.CStr
 import Flare.Kernels.PgPool
 import Flare.Kernels.PgSession
+import Flare.Kernels.RateTable

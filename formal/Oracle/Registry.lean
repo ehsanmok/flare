@@ -6,6 +6,7 @@ import Flare.L1_Encoding.Huffman
 import Flare.Kernels.BufLedger
 import Flare.Kernels.ParkLedger
 import Flare.Kernels.CStr
+import Flare.Kernels.RateTable
 import Flare.L3_Protocol.H1.Chunked
 import Oracle.H2
 import Oracle.Ws
@@ -206,6 +207,33 @@ def parkTrace (check : Bool) : Bytes → String
 
 end Park
 
+section RateTable
+open Flare.Kernels.RateTable
+
+/-- byte 0: `maxKeys = byte0 % 4 + 1`, `burst = byte0 / 4 % 3 + 1`; byte 1:
+`rate = byte1 % 50 + 1`. Each later byte `b` is one request for key
+`b % 6` after the clock (from 10^12 ns) advances `b / 6 * 5 ms`. Output:
+per request `A` (admit), `D` (429) or `R` (503) followed by the bucket
+count. With `check`, a table over `maxKeys` or with a repeated key, or a refusal that
+changed the table turns the answer into `VIOLATION`. -/
+def rateTrace (check : Bool) : Bytes → String
+  | b0 :: b1 :: evs =>
+    let maxKeys : Int := ((b0.toNat % 4 + 1 : Nat) : Int)
+    let burst : Int := ((b0.toNat / 4 % 3 + 1 : Nat) : Int)
+    let rate : Int := ((b1.toNat % 50 + 1 : Nat) : Int)
+    let st := evs.foldl (fun (acc : Table × Int × String × Bool) b =>
+      let now := acc.2.1 + ((b.toNat / 6 : Nat) : Int) * 5000000
+      let r := take rate burst maxKeys acc.1 (b.toNat % 6) now
+      let tok := match r.2 with | .pass => "A" | .deny => "D" | .refuse => "R"
+      let ok := decide ((r.1.length : Int) ≤ maxKeys) && decide ((r.1.map Prod.fst).Nodup)
+        && (r.2 != .refuse || r.1 == acc.1)
+      (r.1, now, acc.2.2.1 ++ tok ++ toString r.1.length, acc.2.2.2 && ok))
+      ([], 1000000000000, "", true)
+    if check && !st.2.2.2 then "VIOLATION" else s!"OK:{st.2.2.1}"
+  | _ => "ERR"
+
+end RateTable
+
 /-- byte 0: bits 0-1 pick what an empty value means, `% 3` (refused, NULL,
 `""`); bits 2-3 only change how the Mojo driver builds the string. The rest
 is the string. Output: what C reads (`PASS:<hex>`), `NULL`, or `REJECT`. The
@@ -242,6 +270,7 @@ def targets : List Target := [
   { name := "bufring_ledger.trace", impl := ledgerTrace false, spec := some (ledgerTrace true) },
   { name := "park_ledger.trace", impl := parkTrace false, spec := some (parkTrace true) },
   { name := "cstr.cross", impl := cstrCross false, spec := some (cstrCross true) },
+  { name := "rate_table.trace", impl := rateTrace false, spec := some (rateTrace true) },
   { name := "h1_chunked.resume", impl := chunkedResume },
   { name := "h2_conn.frames", impl := Oracle.H2.frames },
   { name := "ws_protocol.trace", impl := Oracle.Ws.trace },

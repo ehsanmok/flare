@@ -292,13 +292,22 @@ struct _BucketTable(Copyable):
             bucket is empty, or -1 when the table is full and nothing
             can be evicted.
         """
-        var h = _cells(self._t)
-        var hash = _hash(h[unsafe_offset=_T_SEED], key)
-        var cap = burst * 1000
+        var hash = _hash(_cells(self._t)[unsafe_offset=_T_SEED], key)
         var mu = self._mutex()
         _mutex_lock(mu)
         # Read the clock under the lock so ``last <= now`` always holds.
-        var now = Int(perf_counter_ns())
+        var out = self.step_at(rate, burst, key, hash, Int(perf_counter_ns()))
+        _mutex_unlock(mu)
+        return out
+
+    def step_at(
+        self, rate: Int, burst: Int, key: Span[UInt8, _], hash: Int, now: Int
+    ) -> Int:
+        """The body of ``take`` at clock ``now``; the caller holds the lock
+        (or, in the difftest driver, is the only thread). ``now`` must not
+        go backwards between calls."""
+        var h = _cells(self._t)
+        var cap = burst * 1000
         var e = self._find(hash, key)
         if e != 0:
             self._lru_unlink(e)
@@ -318,7 +327,6 @@ struct _BucketTable(Copyable):
                 head_full,
             )
             if act == TABLE_REFUSE:
-                _mutex_unlock(mu)
                 return -1
             if act == TABLE_EVICT_INSERT:
                 self._evict(head)
@@ -355,9 +363,7 @@ struct _BucketTable(Copyable):
             and h[unsafe_offset=_T_ENTRIES] <= h[unsafe_offset=_T_MAX],
             "rate table: entry count out of range",
         )
-        var out = 0 if r[2] else retry_after_s(rate, r[0], r[1], now)
-        _mutex_unlock(mu)
-        return out
+        return 0 if r[2] else retry_after_s(rate, r[0], r[1], now)
 
 
 def peer_ip_key(req: Request) raises -> String:
