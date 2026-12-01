@@ -922,6 +922,12 @@ from test_deferred_response import (
     test_lower_keeps_the_placeholder as test_deferred_response__test_lower_keeps_the_placeholder,
 )
 from test_deferred_response import (
+    test_park_deadline_ms_only_shortens_the_server_bound as test_deferred_response__test_park_deadline_ms_only_shortens_the_server_bound,
+)
+from test_deferred_response import (
+    test_defer_stores_the_deadline_in_the_box as test_deferred_response__test_defer_stores_the_deadline_in_the_box,
+)
+from test_deferred_response import (
     test_h2c_test_client_answers_a_deferral_500 as test_deferred_response__test_h2c_test_client_answers_a_deferral_500,
 )
 from test_deferred_response_acceptance import (
@@ -5439,6 +5445,12 @@ def main() raises:
         test_deferred_response__test_response_reset_releases_a_placeholder
     ]()
     suite.test[test_deferred_response__test_lower_keeps_the_placeholder]()
+    suite.test[
+        test_deferred_response__test_park_deadline_ms_only_shortens_the_server_bound
+    ]()
+    suite.test[
+        test_deferred_response__test_defer_stores_the_deadline_in_the_box
+    ]()
     suite.test[
         test_deferred_response__test_h2c_test_client_answers_a_deferral_500
     ]()
