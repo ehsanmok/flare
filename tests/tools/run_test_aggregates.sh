@@ -62,7 +62,9 @@ STANDALONE=(
 # EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not
 # run here: tests/h3/test_h3_0rtt_e2e.mojo, which is flaky, and the two pg
 # acceptance tests that need live PostgreSQL instances.
-# Likewise tests/redis/test_redis_live.mojo, which needs live Redis instances.
+# Likewise tests/redis/test_redis_live.mojo, which needs live Redis instances,
+# and tests/pg/test_pg_hostname_acceptance.mojo, which needs `localhost` to
+# resolve to two loopback addresses.
 # See EXCLUDE in tests/tools/gen_test_aggregates.py.
 
 # Prerequisites the per-file chain interleaved into its `&&` sequence.

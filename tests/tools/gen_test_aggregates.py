@@ -118,7 +118,8 @@ EXCLUDE = {
     # keeps its own process.
     "tests/redis/test_redis_driver.mojo",
     # Forks scripted Postgres backends and serves from an OS thread, like
-    # the driver test: it keeps its own process.
+    # the driver test, and needs `localhost` to resolve to two loopback
+    # addresses, which not every host does. Not in the `tests` chain.
     "tests/pg/test_pg_hostname_acceptance.mojo",
 }
 
