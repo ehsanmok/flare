@@ -264,12 +264,21 @@ def _default_reply(cmd: String) -> String:
     return "$-1\r\n"
 
 
-def _answer(mut chan: _Chan, cmd: String, key: String) raises -> Bool:
-    """Reply to one command; False to close the connection."""
+def _answer(
+    mut chan: _Chan, cmd: String, key: String, size: Int
+) raises -> Bool:
+    """Reply to one command (``size``: the bytes of a SET value); False
+    to close the connection."""
     var parts = key.split(".")
     var verb = String(parts[0])
     var arg = String(parts[1]) if len(parts) > 1 else String("")
-    if verb == "hit":
+    if verb == "len":
+        # a SET whose value must have arrived whole
+        if size == atol(arg):
+            chan.say("+OK\r\n")
+        else:
+            chan.say("-ERR wrong value length MOCKTEXT\r\n")
+    elif verb == "hit":
         chan.say("$" + String(arg.byte_length()) + "\r\n" + arg + "\r\n")
     elif verb == "one":
         chan.say(":1\r\n")
@@ -355,7 +364,8 @@ def _serve_conn(var tcp: TcpStream, mode: Int, ev: c_int) raises:
         if not authed:
             chan.say("-NOAUTH Authentication required MOCKTEXT\r\n")
             continue
-        if not _answer(chan, cmd, args[1]):
+        var size = args[2].byte_length() if len(args) > 2 else -1
+        if not _answer(chan, cmd, args[1], size):
             return
 
 
@@ -633,6 +643,7 @@ def _app(
     max_wait_ms: Int = 5_000,
     max_waiters: Int = 64,
     password: String = _PASSWORD,
+    max_reply: Int = _MAX_REPLY,
 ) raises -> App:
     return App(
         RedisPool(
@@ -642,7 +653,7 @@ def _app(
                 password=password,
                 tls=tls.copy(),
                 max_connections=k,
-                max_reply_bytes=_MAX_REPLY,
+                max_reply_bytes=max_reply,
                 max_wait_ms=max_wait_ms,
                 max_waiters=max_waiters,
             )
@@ -846,6 +857,7 @@ struct _Env(Movable):
         max_waiters: Int = 64,
         timeout_ms: Int = 5_000,
         password: String = _PASSWORD,
+        max_reply: Int = _MAX_REPLY,
     ) raises:
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var redis_port = listener.local_addr().port
@@ -858,7 +870,15 @@ struct _Env(Movable):
         )
         self.run = _Run(
             Int(Pointer[HttpServer, _](to=self.srv)),
-            _app(redis_port, k, tls.copy(), max_wait_ms, max_waiters, password),
+            _app(
+                redis_port,
+                k,
+                tls.copy(),
+                max_wait_ms,
+                max_waiters,
+                password,
+                max_reply,
+            ),
         )
         self.th = _start(self.run)
         self.serving = True
@@ -920,6 +940,27 @@ def test_commands_reuse_one_connection_and_auth_once() raises:
     assert_equal(seen.auths, 1, "AUTH once per connection")
     assert_equal(seen.cmds, 8)
     e.stop()
+
+
+def test_large_set_is_written_whole_across_partial_writes() raises:
+    """A value far larger than a socket buffer leaves in several writes,
+    plain and over TLS, and arrives whole; the connection is reused."""
+    comptime N = 6 * 1024 * 1024
+    var value = _rep("0123456789abcdef", N // 16)
+    for m in range(2):
+        var tls = Optional[TlsConfig](_verified()) if m == 1 else None
+        var e = _Env(
+            M_TLS if m == 1 else M_PLAIN, 1, tls.copy(), max_reply=8 << 20
+        )
+        for _ in range(2):
+            assert_equal(
+                _put(e.base, "len." + String(N), value).status, 204, "big SET"
+            )
+        assert_equal(_get(e.base, "hit.after").text(), "after")
+        var st = _settle(e.base, 1)
+        assert_equal(st.opened, 1, "one connection for all three")
+        assert_equal(st.calls_failed, 0)
+        e.stop()
 
 
 def test_wrong_password_is_auth_and_closes() raises:
