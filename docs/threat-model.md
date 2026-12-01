@@ -104,7 +104,7 @@ a malicious origin, a hostile WS client).
 
 ### A4. The database server (`flare.pg`)
 
-The PostgreSQL client ([pg.md](pg.md)) talks to a server the application
+The PostgreSQL client ([features.md](features.md#postgresql-client)) talks to a server the application
 chose, so the server is semi-trusted. In scope: a compromised or buggy
 database, an attacker on the network path when TLS is off or
 unverified, and an HTTP client that uses the application's database
@@ -142,7 +142,7 @@ Residual risks:
   slow statement and disconnects can hold more backends than workers ×
   `max_connections` for a while. Bound it on the server with
   `statement_timeout` or `client_connection_check_interval`
-  ([pg.md](pg.md#a-request-that-goes-away-mid-statement)).
+  ([features.md](features.md#a-request-that-goes-away-mid-statement)).
 
 ### A5. The Redis server (`flare.redis`)
 

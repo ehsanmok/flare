@@ -584,7 +584,7 @@ the reactor thread:
 | Reactor-integrated upstream sources | [`flare/http/async_body.mojo`](../flare/http/async_body.mojo) |
 | Multiplexed framed transport (`FrameMux`) | [`flare/uds/frame_mux.mojo`](../flare/uds/frame_mux.mojo) |
 | `block_in_pool` escape hatch | [`flare/runtime/blocking.mojo`](../flare/runtime/blocking.mojo) |
-| PostgreSQL client: pool and driver ([pg.md](pg.md)) | [`flare/pg/pool.mojo`](../flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](../flare/pg/_pool_ledger.mojo)) |
+| PostgreSQL client: pool and driver ([features.md](features.md#postgresql-client)) | [`flare/pg/pool.mojo`](../flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](../flare/pg/_pool_ledger.mojo)) |
 | PostgreSQL client: session, wire codec, SCRAM | [`flare/pg/session.mojo`](../flare/pg/session.mojo), [`wire.mojo`](../flare/pg/wire.mojo), [`scram.mojo`](../flare/pg/scram.mojo) |
 | Redis client: pool and driver | [`flare/redis/pool.mojo`](../flare/redis/pool.mojo) |
 | Redis client: RESP codec, accepted-reply table | [`flare/redis/resp.mojo`](../flare/redis/resp.mojo), [`session.mojo`](../flare/redis/session.mojo) |

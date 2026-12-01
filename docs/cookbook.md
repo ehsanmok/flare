@@ -147,7 +147,7 @@ natural.
 | Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
 | Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |
 | Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable. Give one route a tighter deadline than `handler_timeout_ms` with `defer(p, deadline_ms=N)` |
-| Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [pg.md](pg.md) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
+| Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [PostgreSQL client](features.md#postgresql-client) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
 | Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
 | Share a cache across processes or machines (Redis) | [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) -- `flare.redis` `RedisPool` + `RedisCall` inside a `defer(p)` handler; see [Redis](#redis-a-cache-shared-across-instances) |
 | Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
@@ -194,9 +194,9 @@ natural.
 ## Postgres gateway: deferred handlers and a shared cache
 
 [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) puts the three
-pieces together: a [deferred response](deferred.md) (`defer(p)` with a
+pieces together: a [deferred response](features.md#deferred-responses) (`defer(p)` with a
 `Pending`) lets a handler wait for Postgres without blocking its worker,
-[`flare.pg`](pg.md) runs the statements, and a `SharedCache` keeps rows
+[`flare.pg`](features.md#postgresql-client) runs the statements, and a `SharedCache` keeps rows
 that every worker can serve. It is the cache-aside pattern:
 
 - `GET /items/{id}`: a cache hit answers at once with `X-Cache: HIT`. A
@@ -211,7 +211,7 @@ that every worker can serve. It is the cache-aside pattern:
   reads the new price. If the server rejects the UPDATE (a constraint,
   say), the cache is left alone and the client gets an empty 500. No
   database text reaches the client on any path.
-- The pool config sets `idle_timeout_ms` and `max_lifetime_ms`, so idle backends go back to the server and every connection re-authenticates periodically ([pg.md](pg.md#idle-timeout-and-max-lifetime)).
+- The pool config sets `idle_timeout_ms` and `max_lifetime_ms`, so idle backends go back to the server and every connection re-authenticates periodically ([features.md](features.md#idle-timeout-and-max-lifetime)).
 - Ids and prices are bound as parameters, never spliced into SQL, and
   are checked to fit a Postgres `integer` first, so an out-of-range
   value is a 400 rather than a database error.
@@ -245,10 +245,10 @@ curl -i http://127.0.0.1:8080/items/1                            # X-Cache: MISS
 is a host name, an IPv4 address or a bracketed IPv6 address
 (`[::1]:5432`); a name is looked up off the worker for every new
 connection, so a database that moves is found again without a restart
-([pg.md](pg.md#host-names)). There is no percent-encoding. `PORT` defaults to 8080 and `WORKERS` to 4.
+([features.md](features.md#host-names)). There is no percent-encoding. `PORT` defaults to 8080 and `WORKERS` to 4.
 `PG_ALLOW_TRUST=1` also accepts a server that asks for no password
 (`trust`), for a local database only; see
-[pg.md](pg.md#passwordless-servers-allow_trust). Without
+[features.md](features.md#passwordless-servers-allow_trust). Without
 `DATABASE_URL` the example prints a hint and exits, which is what
 `pixi run examples` sees. In production connect as a role that has only
 `SELECT, UPDATE` on `items`, not as `postgres`.

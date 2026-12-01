@@ -103,7 +103,8 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
     of sending ``body``. Move-only, so ``Response`` stays move-only."""
     var deferred: PendingBox
     """Empty unless :func:`flare.http.deferred.defer` built this response
-    as the placeholder of a deferred request (see ``docs/deferred.md``)."""
+    as the placeholder of a deferred request (see
+    ``docs/features.md#deferred-responses``)."""
 
     def __init__(
         out self,

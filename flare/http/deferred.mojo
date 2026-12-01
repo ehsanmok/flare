@@ -7,7 +7,8 @@ middleware and extractors compose unchanged. The worker *parks* the
 request and calls ``p.poll`` only when the fd it named is ready or its
 :struct:`Waker` was called; ``poll`` eventually returns the final
 ``Response``. ``p.release(reason)`` is called exactly once on every
-exit. See ``docs/deferred.md`` for the rules and the limits.
+exit. See ``docs/features.md#deferred-responses`` for the rules and the
+limits.
 
 Supported by ``HttpServer.serve`` (h1, h2, h2c, TLS, one or N workers)
 and ``HttpServer.serve_http3``. Every other loop answers 500 and

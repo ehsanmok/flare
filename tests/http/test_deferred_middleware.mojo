@@ -5,7 +5,8 @@ it) must hand the placeholder through untouched: still deferred, its
 ``Pending`` neither polled nor released. Wrappers that replace the
 response drop the placeholder, which releases the ``Pending`` once with
 ``REJECTED``. Driven through ``TestClient``, which returns the placeholder
-itself. ``docs/deferred.md`` documents exactly this table.
+itself. ``docs/features.md#middleware-and-deferred-responses`` documents
+exactly this table.
 """
 
 from std.atomic import Atomic

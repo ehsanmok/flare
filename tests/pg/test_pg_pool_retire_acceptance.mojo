@@ -9,7 +9,8 @@ sketch, so these tests fix the public API:
   0 disables each. The defaults are >= 0 and pass ``PgConfig.check``; a
   negative or absurd (``1 << 62``) value raises in ``PgConfig.check`` and
   so in ``PgPool(cfg)``. The exact defaults and upper bounds are the
-  builder's (documented in docs/pg.md, checked by the E2E).
+  builder's (documented in docs/features.md#postgresql-configuration,
+  checked by the E2E).
 - ``PgPoolStats.closed_idle: Int`` and ``PgPoolStats.closed_lifetime: Int``:
   connections retired for each reason, counted in ``closed`` too, so
   ``open == idle + leased`` and ``opened - closed == open`` keep holding.
