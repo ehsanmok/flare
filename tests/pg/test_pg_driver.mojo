@@ -1107,6 +1107,50 @@ def test_call_dropped_during_a_lookup_leaves_nothing_behind() raises:
     e.stop()
 
 
+def test_lookup_waiter_makes_no_attempt_inside_the_backoff_window() raises:
+    # two calls wait for one lookup; the first fails its connect, so the
+    # second, polled inside the window, fails fast with no attempt
+    var l = TcpListener.bind(SocketAddr.localhost(0))
+    var dead = l.local_addr().port
+    l.close()
+    var pool = PgPool(
+        PgConfig(
+            host="localhost",
+            port=dead,
+            user="app",
+            password="pw",
+            database="appdb",
+            max_connections=2,
+        )
+    )
+    var stmt = pool.prepare("SELECT $1")
+    var park = Park(0, 0, 0, 0)
+    var a = pool.call(stmt, PgParams())
+    var b = pool.call(stmt, PgParams())
+    assert_false(a.poll(park))
+    assert_false(b.poll(park))
+    assert_equal(pool.stats().lookups, 1)
+    _ = libc_nanosleep_ms(300)
+    var a_msg = String()
+    for _ in range(400):
+        var done = False
+        try:
+            done = a.poll(park)
+        except err:
+            a_msg = err.message
+            break
+        assert_false(done, "a closed port never connects")
+        _ = libc_nanosleep_ms(5)
+    assert_equal(a_msg, "cannot connect to the database")
+    var b_msg = String("parked on a connection attempt")
+    try:
+        _ = b.poll(park)
+    except err:
+        b_msg = err.message
+    assert_equal(b_msg, "database unreachable")
+    assert_equal(pool.stats().open, 0)
+
+
 def test_tls_verifies_the_host_name_by_default() raises:
     # server_name unset: the certificate (for localhost) is checked
     # against the configured host

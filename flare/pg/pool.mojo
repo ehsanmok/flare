@@ -1302,6 +1302,12 @@ struct PgCall(Movable):
                     sp[].end(self._slot, self._id, False, OUT_FAILED, now)
                     self._state = _S_FAILED
                     raise _unavailable("cannot resolve the database host")
+                if not sp[].ledger.may_connect(now):
+                    # Another attempt failed while this call waited:
+                    # no dial inside the window it opened.
+                    sp[].end(self._slot, self._id, False, OUT_FAILED, now)
+                    self._state = _S_FAILED
+                    raise _unavailable("database unreachable")
                 var port = UInt16(
                     _cells(self._pool._shared)[unsafe_offset=_P_PORT]
                 )
