@@ -7,7 +7,7 @@ syscall counter does not advance); a zero TTL re-resolves every time;
 never depends on external DNS.
 """
 
-from std.testing import assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_true
 
 from flare.dns import DnsCache
 
@@ -109,14 +109,4 @@ def test_saturated_expiries_are_still_evicted() raises:
 
 
 def main() raises:
-    test_within_ttl_no_second_syscall()
-    test_zero_ttl_always_resolves()
-    test_distinct_hosts_each_resolve()
-    test_invalidate_forces_resolve()
-    test_clear_drops_all()
-    test_names_match_case_insensitively()
-    test_cache_is_bounded()
-    test_int_max_ttl_means_cache_forever()
-    test_ttl_that_overflows_the_expiry_still_caches()
-    test_saturated_expiries_are_still_evicted()
-    print("test_dns_cache: 10 passed")
+    TestSuite.discover_tests[__functions_in_module()]().run()

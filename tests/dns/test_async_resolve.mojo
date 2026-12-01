@@ -7,8 +7,7 @@ into RFC 8305 connection-attempt order. ``DnsCache.resolve_async`` serves
 a within-TTL hit from memory without spawning a thread.
 """
 
-from std.sys.info import CompilationTarget
-from std.testing import assert_equal, assert_true, assert_raises
+from std.testing import TestSuite, assert_equal, assert_true, assert_raises
 
 from flare.dns import DnsCache, order_happy_eyeballs, resolve, resolve_async
 from flare.http import Cancel, CancelCell, CancelReason
@@ -33,17 +32,13 @@ def test_resolve_async_empty_host_raises() raises:
 
 
 def test_resolve_async_preflipped_cancel_raises() raises:
-    # The flipped cell is passed across a function-call boundary into
-    # resolve_async; on Linux x86_64 Mojo does not propagate that
-    # flip through the new Cancel value (documented in
-    # flare/http/cancel.mojo + gated identically in test_block_in_pool).
-    if not CompilationTarget.is_macos():
-        print(" [SKIP] Mojo nightly Cancel-across-boundary anomaly on Linux")
-        return
     var cell = CancelCell()
     cell.flip(CancelReason.TIMEOUT)
     with assert_raises():
         _ = resolve_async("localhost", cell.handle())
+    # A ``Cancel`` borrows the cell's heap word without owning it; keep the
+    # cell alive past the call so the word is not freed under it.
+    _ = cell^
 
 
 def test_happy_eyeballs_interleaves_families() raises:
@@ -126,16 +121,4 @@ def test_cache_async_serves_hit_without_spawn() raises:
 
 
 def main() raises:
-    print("=" * 60)
-    print("test_async_resolve.mojo -- off-reactor DNS + happy-eyeballs")
-    print("=" * 60)
-    test_resolve_async_matches_sync_localhost()
-    test_resolve_async_empty_host_raises()
-    test_resolve_async_preflipped_cancel_raises()
-    test_happy_eyeballs_interleaves_families()
-    test_happy_eyeballs_uneven_families()
-    test_happy_eyeballs_keeps_preferred_ipv4_first()
-    test_happy_eyeballs_ipv4_first_alternates_and_keeps_family_order()
-    test_happy_eyeballs_empty_and_single()
-    test_cache_async_serves_hit_without_spawn()
-    print("test_async_resolve: 6 passed")
+    TestSuite.discover_tests[__functions_in_module()]().run()

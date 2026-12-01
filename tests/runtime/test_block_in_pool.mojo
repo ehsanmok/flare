@@ -25,35 +25,9 @@ from flare.http import Cancel, CancelCell, CancelReason
 from flare.utils import exit, fork
 
 
-# ── Platform gate ──────────────────────────────────────────────────────────
-#
-# The pre-flipped-cancel sub-tests below construct a fresh ``CancelCell``
-# in the test scope, flip it, then hand a ``Cancel`` value across a
-# function-call boundary into ``block_in_pool``. On macOS this round-trips
-# correctly: the heap cell's flipped reason is visible through the new
-# ``Cancel.cancelled()`` call and ``block_in_pool`` short-circuits as
-# documented.
-#
-# On Linux x86_64 (the GH ubuntu-latest runner) the same path stops
-# raising — ``cancel.cancelled()`` returns False inside ``block_in_pool``
-# even though ``cell.flip(...)`` was called in the parent scope. The
-# documented Mojo anomaly — see ``flare/http/cancel.mojo``'s
-# module docstring — is the leading suspect: ``Cancel`` is a single-
-# field ``struct ... { var _addr: Int }`` and ``cell.handle()`` returns
-# a ``Cancel(self._addr)``; one of the steps between the assignment to
-# ``_addr`` in ``handle()``, the value-copy at the call site, and the
-# read in ``Cancel.cancelled()`` is being optimised differently per
-# target. The ``Int``-sized cell + heap-stable
-# address pattern is the workaround that survives macOS; the same
-# pattern is not enough on Linux.
-#
-# We gate the four pre-flip tests on macOS until the underlying Mojo
-# behaviour is reliable cross-platform. The rest of the file (happy
-# path, error propagation, 1000x sequential, constant assertions)
-# does not exercise the cross-function-boundary cancel path and runs
-# on both platforms.
-def _is_macos() -> Bool:
-    return CompilationTarget.is_macos()
+# The pre-flipped-cancel tests end with ``_ = cell^``: a ``Cancel`` holds
+# only the cell's address, and without it the cell would be destroyed right
+# after ``cell.handle()``, freeing the word ``block_in_pool`` then reads.
 
 
 # ── Happy path ─────────────────────────────────────────────────────────────
@@ -93,33 +67,27 @@ def test_work_error_propagates() raises:
 
 
 def test_pre_flipped_cancel_skips_work_peer_closed() raises:
-    if not _is_macos():
-        print(" [SKIP] Mojo nightly Cancel-across-boundary anomaly on Linux")
-        return
     var cell = CancelCell()
     cell.flip(CancelReason.PEER_CLOSED)
     with assert_raises():
         _ = block_in_pool[Int](_return_42, cell.handle())
+    _ = cell^
 
 
 def test_pre_flipped_cancel_skips_work_timeout() raises:
-    if not _is_macos():
-        print(" [SKIP] Mojo nightly Cancel-across-boundary anomaly on Linux")
-        return
     var cell = CancelCell()
     cell.flip(CancelReason.TIMEOUT)
     with assert_raises():
         _ = block_in_pool[Int](_return_42, cell.handle())
+    _ = cell^
 
 
 def test_pre_flipped_cancel_skips_work_shutdown() raises:
-    if not _is_macos():
-        print(" [SKIP] Mojo nightly Cancel-across-boundary anomaly on Linux")
-        return
     var cell = CancelCell()
     cell.flip(CancelReason.SHUTDOWN)
     with assert_raises():
         _ = block_in_pool[Int](_return_42, cell.handle())
+    _ = cell^
 
 
 # ── Constants ──────────────────────────────────────────────────────────────
@@ -179,19 +147,12 @@ def test_post_flight_cancel_with_pre_flipped_cell_raises() raises:
     requires the same cross-thread-pointer-aliasing dance as
     ``test_cancel.mojo``'s integration tests, which are
     deferred per the existing module's documentation.
-
-    macOS-only for the same reason the three pre-flip tests
-    above are macOS-only: Mojo's cross-platform behaviour for
-    ``Cancel`` value-copy across a function-call
-    boundary is not yet reliable on Linux x86_64.
     """
-    if not _is_macos():
-        print(" [SKIP] Mojo nightly Cancel-across-boundary anomaly on Linux")
-        return
     var cell = CancelCell()
     cell.flip(CancelReason.TIMEOUT)
     with assert_raises():
         _ = block_in_pool[Int](_flip_cell_during_work, cell.handle())
+    _ = cell^
 
 
 # ── Runs on a different kernel thread ─────────────────────────────────────
