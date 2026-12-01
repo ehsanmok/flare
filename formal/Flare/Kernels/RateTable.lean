@@ -32,8 +32,10 @@ Results:
   bucket on a hit, a fresh full bucket for a new key.
 
 Not proved here: the end-to-end refinement over a whole trace against an
-unbounded per-key table (it follows from the lemmas above plus
-monotonicity of the refill in `now`, which is difftested, not proved).
+unbounded per-key table that never evicts (it follows from the lemmas above
+plus monotonicity of the refill in `now`). The `rate_table.trace` difftest
+checks it on every generated trace: its spec side compares each answer with
+that unbounded table (`Oracle.rateTrace`).
 -/
 namespace Flare.Kernels.RateTable
 
@@ -46,7 +48,7 @@ def EVICT_INSERT : Int := 2
 def REFUSE : Int := 3
 
 /-- What the table does for one request.
-mirrors flare/http/_token_bucket.mojo#table_decide+TABLE_HIT+TABLE_INSERT+TABLE_EVICT_INSERT+TABLE_REFUSE sha=e271498654e7 at=50821ee7 -/
+mirrors flare/http/_token_bucket.mojo#table_decide+TABLE_HIT+TABLE_INSERT+TABLE_EVICT_INSERT+TABLE_REFUSE sha=e271498654e7 at=facdea69 -/
 def tableDecide (found : Bool) (entries maxKeys : Int) (headFull : Bool) : Int :=
   if found then HIT
   else if entries < maxKeys then INSERT
@@ -63,7 +65,7 @@ def refillTokens (rate burst : Int) (s : State) (now : Int) : Int :=
   if nt0 ≥ cap then cap else nt0
 
 /-- Whether the bucket has fully refilled at `now`.
-mirrors flare/http/_token_bucket.mojo#bucket_is_full+bucket_refill sha=b99aa3b26296 at=50821ee7 -/
+mirrors flare/http/_token_bucket.mojo#bucket_is_full+bucket_refill sha=b99aa3b26296 at=facdea69 -/
 def isFull (rate burst : Int) (s : State) (now : Int) : Bool :=
   decide (refillTokens rate burst s now ≥ w (burst * 1000))
 
@@ -86,7 +88,7 @@ def headFull (rate burst : Int) (t : Table) (now : Int) : Bool :=
   | none => false
 
 /-- One request for key `k` at clock `now`, under the table lock.
-mirrors flare/http/per_client_rate_limit.mojo#_BucketTable.step_at+_BucketTable._find+_BucketTable._evict+_BucketTable._lru_unlink+_BucketTable._lru_push sha=ab1b8595aae3 at=50821ee7 -/
+mirrors flare/http/per_client_rate_limit.mojo#_BucketTable.step_at+_BucketTable._find+_BucketTable._evict+_BucketTable._lru_unlink+_BucketTable._lru_push sha=ab1b8595aae3 at=facdea69 -/
 def take (rate burst maxKeys : Int) (t : Table) (k : Nat) (now : Int) : Table × Answer :=
   match t.find? (fun p => p.1 == k) with
   | some (_, s) =>

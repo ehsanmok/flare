@@ -294,9 +294,8 @@ struct _BucketTable(Copyable):
         """
         var hash = _hash(_cells(self._t)[unsafe_offset=_T_SEED], key)
         var mu = self._mutex()
-        # shortcut: one mutex for the whole table (8 threads: 1.46 M/s vs
-        # RateLimit's 2.25 M/s in-process); shard it if a server bench
-        # shows contention, keeping the max_keys cap exact.
+        # shortcut: one mutex for the whole table; shard it if a server
+        # bench shows contention, keeping the max_keys cap exact.
         _mutex_lock(mu)
         # Read the clock under the lock so ``last <= now`` always holds.
         var out = self.step_at(rate, burst, key, hash, Int(perf_counter_ns()))

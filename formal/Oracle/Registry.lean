@@ -209,27 +209,40 @@ end Park
 
 section RateTable
 open Flare.Kernels.RateTable
+open Flare.L4.RateLimit (step init)
 
 /-- byte 0: `maxKeys = byte0 % 4 + 1`, `burst = byte0 / 4 % 3 + 1`; byte 1:
 `rate = byte1 % 50 + 1`. Each later byte `b` is one request for key
 `b % 6` after the clock (from 10^12 ns) advances `b / 6 * 5 ms`. Output:
 per request `A` (admit), `D` (429) or `R` (503) followed by the bucket
-count. With `check`, a table over `maxKeys` or with a repeated key, or a refusal that
-changed the table turns the answer into `VIOLATION`. -/
+count. With `check`, the answer turns into `VIOLATION` when the table goes
+over `maxKeys` or repeats a key, a refusal changes the table, or a request
+that is not refused gets a different answer from an unbounded table that
+never evicts (each key's own `RateLimit` bucket, fed the same non-refused
+requests): the end-to-end refinement the theorems state per step. -/
 def rateTrace (check : Bool) : Bytes → String
   | b0 :: b1 :: evs =>
     let maxKeys : Int := ((b0.toNat % 4 + 1 : Nat) : Int)
     let burst : Int := ((b0.toNat / 4 % 3 + 1 : Nat) : Int)
     let rate : Int := ((b1.toNat % 50 + 1 : Nat) : Int)
-    let st := evs.foldl (fun (acc : Table × Int × String × Bool) b =>
-      let now := acc.2.1 + ((b.toNat / 6 : Nat) : Int) * 5000000
-      let r := take rate burst maxKeys acc.1 (b.toNat % 6) now
+    let st := evs.foldl (fun (acc : Table × Table × Int × String × Bool) b =>
+      let (t, ideal, now0, out, ok0) := acc
+      let now := now0 + ((b.toNat / 6 : Nat) : Int) * 5000000
+      let k := b.toNat % 6
+      let r := take rate burst maxKeys t k now
       let tok := match r.2 with | .pass => "A" | .deny => "D" | .refuse => "R"
+      let s := match ideal.find? (fun p => p.1 == k) with
+        | some (_, s) => s
+        | none => init burst now
+      let ir := step rate burst s now
+      let ideal' := if r.2 == .refuse then ideal
+        else ideal.filter (fun p => p.1 != k) ++ [(k, ir.1)]
       let ok := decide ((r.1.length : Int) ≤ maxKeys) && decide ((r.1.map Prod.fst).Nodup)
-        && (r.2 != .refuse || r.1 == acc.1)
-      (r.1, now, acc.2.2.1 ++ tok ++ toString r.1.length, acc.2.2.2 && ok))
-      ([], 1000000000000, "", true)
-    if check && !st.2.2.2 then "VIOLATION" else s!"OK:{st.2.2.1}"
+        && (if r.2 == .refuse then r.1 == t else r.2 == answerOf ir.2)
+      (r.1, ideal', now, out ++ tok ++ toString r.1.length, ok0 && ok))
+      ([], [], 1000000000000, "", true)
+    let (_, _, _, out, ok) := st
+    if check && !ok then "VIOLATION" else s!"OK:{out}"
   | _ => "ERR"
 
 end RateTable

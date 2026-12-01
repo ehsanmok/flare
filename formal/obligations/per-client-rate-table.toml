@@ -38,7 +38,7 @@ status = "draft"
 
 # What the proof does not cover, so nobody reads more into it.
 out_of_scope = [
-    "End-to-end refinement over a whole trace against an unbounded per-key table: follows from evict_full_unobservable plus monotonicity of the refill in now, which is difftested (rate_table.trace), not proved.",
+    "End-to-end refinement over a whole trace against an unbounded per-key table: follows from evict_full_unobservable plus monotonicity of the refill in now; not proved, but checked on every rate_table.trace case, whose spec side compares each answer with an unbounded never-evicting per-key table.",
     "The mutex: the model is the sequential step under the lock; that every caller holds the lock is checked by the 8-thread acceptance stress tests under -D ASSERT=all.",
     "Hash chains, the free list and the intrusive LRU links in the Mojo slab (the model keeps a recency-ordered list); covered by debug_asserts, the difftest and the stress tests.",
     "Retry-After values (retry_after_s): unit-tested only.",
