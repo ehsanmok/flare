@@ -8,10 +8,10 @@ path runs: deferred handler, pool, non-blocking connect, TLS, SCRAM,
 statement, return or close.
 
 Covers reuse and Parse-once, statement errors, a connection lost
-mid-statement (S002), release while leased by peer close, deadline and
-drain (S007), the wait limit and the waiter cap (S001), reconnect
-backoff, and TLS: verified, wrong CA, wrong name, unverified, and a
-server that refuses TLS (S008). A host name: looked up again for each new
+mid-statement, release while leased by peer close, deadline and
+drain, the wait limit and the waiter cap, reconnect backoff, and TLS:
+verified, wrong CA, wrong name, unverified, and a server that refuses
+TLS. A host name: looked up again for each new
 connection and never for a literal, a failed lookup backed off, shared
 and abandoned lookups, and TLS verified against the host. Standalone: it
 forks.
@@ -823,7 +823,7 @@ def test_dirty_idle_connection_is_replaced_without_failing() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S007: release while a statement runs
+# Release while a statement runs
 # ═════════════════════════════════════════════════════════════════════════════
 
 
@@ -878,7 +878,7 @@ def test_s007_drain_releases_leased_and_queued() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S001: wait limit, waiter cap, handoff
+# Wait limit, waiter cap, handoff
 # ═════════════════════════════════════════════════════════════════════════════
 
 
@@ -930,7 +930,7 @@ def test_s001_freed_connection_goes_to_the_oldest_live_waiter() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S002: reconnect backoff
+# Reconnect backoff
 # ═════════════════════════════════════════════════════════════════════════════
 
 
@@ -1119,7 +1119,7 @@ def test_tls_verifies_the_host_name_by_default() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S008: TLS to the database
+# TLS to the database
 # ═════════════════════════════════════════════════════════════════════════════
 
 
