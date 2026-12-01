@@ -1,8 +1,8 @@
 # Verified kernel: accounting of one worker's Postgres sub-pool.
-# Shipped with G2 (async Postgres client, flare v0.14).
+# Shipped with the async Postgres client (flare v0.14).
 id = "pg-pool-ledger"
 issue = ""
-summary = "A worker never holds more than its cap of database connections, every lease ends exactly once, a freed connection or slot goes to the oldest waiting call, only a clean unbroken connection is reused, the queue is bounded, and no connection is attempted inside the reconnect backoff window. With an idle timeout or a max lifetime (G9), only idle connections are reaped, an expired connection is never leased or kept, and every retirement is counted once in closed."
+summary = "A worker never holds more than its cap of database connections, every lease ends exactly once, a freed connection or slot goes to the oldest waiting call, only a clean unbroken connection is reused, the queue is bounded, and no connection is attempted inside the reconnect backoff window. With an idle timeout or a max lifetime, only idle connections are reaped, an expired connection is never leased or kept, and every retirement is counted once in closed."
 
 # Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
 kernel = [
@@ -18,9 +18,7 @@ call_sites = [
 
 model = "Flare/Kernels/PgPool.lean"
 # No [spec]-tagged definition yet: the claims are the theorem statements below.
-# The owner reviews them (design section 8.1: the four properties added for
-# stories S001/S002/S007 need approval) and, once approved, runs
-# formal-spec-lock; agents never do.
+# They are added to formal/spec.lock once a maintainer has reviewed them.
 specs = []
 theorems = [
     "run_wf",
@@ -57,14 +55,14 @@ tests = [
     "fuzz/prop_pg_pool_ledger.mojo",
 ]
 
-# draft | spec-approved | proved. Draft until the owner has approved the claims.
+# draft | spec-approved | proved. Draft until the claims have been reviewed.
 status = "draft"
 
 # What the proof does not cover, so nobody reads more into it.
 out_of_scope = [
     "That call ids are never reused (PgCall takes them from a per-sub-pool counter). leave_gone and expire_not_waiting assume the ids in the queue are distinct; that this holds along every trace is not proved.",
     "That the driver calls finish clean only for an established connection at ReadyForQuery 'I' with an empty read buffer (_PgConn.clean), and closes the socket whenever finish does not keep it (_SubPool.end).",
-    "Wakers and the timer fd: that the call finish returns is woken, that a sweep runs when the timer fires, and which parked waiter G1 polls (flare/pg/pool.mojo, tests/pg/test_pg_driver.mojo).",
+    "Wakers and the timer fd: that the call finish returns is woken, that a sweep runs when the timer fires, and which parked waiter is polled first (flare/pg/pool.mojo, tests/pg/test_pg_driver.mojo).",
     "The shared block across threads: slot claiming, refcount and the statement registry.",
     "The backoff schedule beyond acquire_backoff: that the step doubles to the 1 s ceiling and resets on success is unit-tested and difftested, not proved.",
     "Idle timeout and max lifetime: that the driver writes Terminate on every connection the ledger retires (_SubPool.reap/take/end), that it acquires only through take and returns only through give_back, and that something touches the sub-pool (a call or PgPool.stats) for an idle connection to be reaped. Covered by tests/pg/test_pg_pool_retire_acceptance.mojo, not proved.",

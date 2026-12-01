@@ -97,17 +97,17 @@ EXCLUDE = {
     # nondeterministic failure into the gating job. It keeps its own
     # `test-h3-0rtt-e2e` task; a nightly job is the right home for it.
     "tests/h3/test_h3_0rtt_e2e.mojo",
-    # Needs two live postgres:18 instances and the PG_* variables that
-    # acceptance/G2/e2e.sh sets up; without them it fails by design (it
-    # never skips). Not in the `tests` chain: the G2 E2E runs it.
+    # Needs two live postgres:18 instances and the PG_* variables of the
+    # live Postgres end-to-end script; without them it fails by design (it
+    # never skips). Not in the `tests` chain: that script runs it.
     "tests/pg/test_pg_live_acceptance.mojo",
-    # The same, for the S001/S002 story tests (it also imports the live
+    # The same, for the pool and routing tests (it also imports the live
     # module's app, so it builds with `-I tests/pg`).
     "tests/pg/test_pg_stories_acceptance.mojo",
     # Forks a scripted Postgres backend per test and serves from an OS
     # thread: it keeps its own process.
     "tests/pg/test_pg_driver.mojo",
-    # G9 acceptance: the same kind of forked scripted backend, for idle
+    # The same kind of forked scripted backend, for idle
     # timeout and max lifetime; it keeps its own process.
     "tests/pg/test_pg_pool_retire_acceptance.mojo",
 }
