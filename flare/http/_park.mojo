@@ -45,6 +45,7 @@ from .deferred import (
     Poll,
     park_ctl_add,
     park_ctl_get,
+    pending_deadline_ms,
     pending_poll,
 )
 from .headers import HeaderMap
@@ -95,6 +96,15 @@ def park_refusal(code: Int) -> Response:
             pass
         return shed^
     return Response(status=500, reason="Internal Server Error")
+
+
+def park_deadline_ms(route_ms: Int, server_ms: Int) -> Int:
+    """A parked request's deadline: its own ``deadline_ms`` when that is
+    set and shorter than the server bound, else the server bound. A route
+    can only shorten ``handler_timeout_ms``, never extend it."""
+    if route_ms > 0 and route_ms < server_ms:
+        return route_ms
+    return server_ms
 
 
 struct ParkTable(Movable):
@@ -253,7 +263,10 @@ struct ParkTable(Movable):
             return -503
         try:
             self.timer[slot] = self.wheel.schedule(
-                self.timeout_ms, UInt64(slot)
+                park_deadline_ms(
+                    pending_deadline_ms(resp.deferred.addr), self.timeout_ms
+                ),
+                UInt64(slot),
             )
         except:
             # No deadline could be armed: not parked (the caller's drop

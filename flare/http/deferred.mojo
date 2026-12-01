@@ -73,7 +73,8 @@ trait Pending(Deinitable, Movable):
     def release(mut self, reason: Int):
         """Called exactly once, last, on every exit, with a
         ``CancelReason``: ``NONE`` (poll returned ``Poll.ready``),
-        ``PEER_CLOSED``, ``TIMEOUT`` (``handler_timeout_ms``),
+        ``PEER_CLOSED``, ``TIMEOUT`` (the ``defer`` deadline, capped
+        at ``handler_timeout_ms``),
         ``SHUTDOWN`` (drain deadline) or ``REJECTED`` (park limit, a
         raising ``poll``, an invalid fd, or a path that cannot park).
 
@@ -191,11 +192,12 @@ comptime _PollFn = def(Int, mut Park) raises thin -> Poll
 
 
 struct _BoxHead:
-    """The two leading words of every ``_Boxed[P]``, readable without
+    """The three leading words of every ``_Boxed[P]``, readable without
     knowing ``P`` (``_pending_box._PendingHead`` reads the first)."""
 
     var release_fn: _ReleaseFn
     var poll_fn: _PollFn
+    var deadline_ms: Int
 
 
 struct _Boxed[P: Pending](Movable):
@@ -204,11 +206,13 @@ struct _Boxed[P: Pending](Movable):
 
     var release_fn: _ReleaseFn
     var poll_fn: _PollFn
+    var deadline_ms: Int
     var p: Self.P
 
-    def __init__(out self, var p: Self.P):
+    def __init__(out self, var p: Self.P, deadline_ms: Int):
         self.release_fn = _release_thunk[Self.P]
         self.poll_fn = _poll_thunk[Self.P]
+        self.deadline_ms = deadline_ms
         self.p = p^
 
 
@@ -228,7 +232,14 @@ def pending_poll(box: Int, mut park: Park) raises -> Poll:
     )[].poll_fn(box, park)
 
 
-def defer[P: Pending](var pending: P) -> Response:
+def pending_deadline_ms(box: Int) -> Int:
+    """The ``deadline_ms`` given to ``defer`` for the box at ``box``."""
+    return Pointer[_BoxHead, MutUntrackedOrigin](
+        unsafe_from_address=box
+    )[].deadline_ms
+
+
+def defer[P: Pending](var pending: P, deadline_ms: Int = 0) -> Response:
     """Box ``pending`` and return the placeholder ``Response`` (status 0,
     empty body). Return it from the handler; middleware may add headers
     to it, and they are merged into the final response.
@@ -239,6 +250,11 @@ def defer[P: Pending](var pending: P) -> Response:
     Args:
         pending: The continuation; the worker owns it from here and calls
             ``release`` on it exactly once.
+        deadline_ms: This request's deadline in milliseconds, measured
+            from the moment it is parked. It can only shorten the server's
+            ``handler_timeout_ms``: the request expires after
+            ``min(deadline_ms, handler_timeout_ms)``. ``0`` or less keeps
+            ``handler_timeout_ms``.
 
     Returns:
         The placeholder response (``is_deferred()`` is True). If boxing
@@ -247,13 +263,13 @@ def defer[P: Pending](var pending: P) -> Response:
     Example:
         ```mojo
         def serve(self, req: Request) raises -> Response:
-            return defer(LookupPending(req.url))
+            return defer(LookupPending(req.url), deadline_ms=250)
         ```
     """
     var resp = Response(status=0)
     try:
         resp.deferred = PendingBox(
-            Pool[_Boxed[P]].alloc_move(_Boxed[P](pending^))
+            Pool[_Boxed[P]].alloc_move(_Boxed[P](pending^, deadline_ms))
         )
     except:
         # Out of memory: nothing is boxed, so the status-0 placeholder

@@ -21,7 +21,14 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from flare.http import HttpServer, Request, Response, ServerConfig, ok
 from flare.http.cancel import CancelReason
-from flare.http.deferred import Park, Pending, Poll, defer
+from flare.http._park import park_deadline_ms
+from flare.http.deferred import (
+    Park,
+    Pending,
+    Poll,
+    defer,
+    pending_deadline_ms,
+)
 from flare.http.handler import Handler
 from flare.net import SocketAddr
 from flare.runtime._libc_time import libc_nanosleep_ms
@@ -447,6 +454,61 @@ def test_lower_keeps_the_placeholder() raises:
     assert_equal(_ld(ctr, C_REL), 0)
     _ = resp^
     assert_equal(_ld(ctr, C_REL), 1)
+
+
+struct _Wide(Pending):
+    """A ``Pending`` with a different size and a wider alignment than
+    ``_P``, to check the erased head reads the deadline of either."""
+
+    var wide: SIMD[DType.uint64, 4]
+    var ctr: Int
+
+    def __init__(out self, ctr: Int):
+        self.wide = SIMD[DType.uint64, 4](7)
+        self.ctr = ctr
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        return Poll.woken()
+
+    def release(mut self, reason: Int):
+        _ = Atomic[Int64].fetch_add(_cell(self.ctr, C_REL), Int64(1))
+        _st(self.ctr, C_REASON, reason + 1)
+
+
+def test_park_deadline_ms_only_shortens_the_server_bound() raises:
+    var big = Int.MAX
+    assert_equal(park_deadline_ms(0, 30_000), 30_000)
+    assert_equal(park_deadline_ms(-1, 30_000), 30_000)
+    assert_equal(park_deadline_ms(-big, 30_000), 30_000)
+    assert_equal(park_deadline_ms(1, 30_000), 1)
+    assert_equal(park_deadline_ms(29_999, 30_000), 29_999)
+    assert_equal(park_deadline_ms(30_000, 30_000), 30_000)
+    assert_equal(park_deadline_ms(30_001, 30_000), 30_000)
+    assert_equal(park_deadline_ms(big, 30_000), 30_000)
+
+
+def test_defer_stores_the_deadline_in_the_box() raises:
+    var ctr = _cells()
+    var a = defer(_P(ctr, K_READ, -1))
+    var b = defer(_P(ctr, K_READ, -1), deadline_ms=200)
+    var c = defer(_Wide(ctr))
+    var d = defer(_Wide(ctr), deadline_ms=Int.MAX)
+    assert_equal(pending_deadline_ms(a.deferred.addr), 0)
+    assert_equal(pending_deadline_ms(b.deferred.addr), 200)
+    assert_equal(pending_deadline_ms(c.deferred.addr), 0)
+    assert_equal(pending_deadline_ms(d.deferred.addr), Int.MAX)
+    # The deadline travels with the box through ``lower``.
+    var e = defer(_Wide(ctr), deadline_ms=-5).lower()
+    assert_equal(pending_deadline_ms(e.deferred.addr), -5)
+    _ = a^
+    _ = b^
+    _ = c^
+    _ = d^
+    _ = e^
+    # Dropping an unparked placeholder still releases each once.
+    assert_equal(_ld(ctr, C_REL), 5)
+    assert_equal(_ld(ctr, C_REASON) - 1, CancelReason.REJECTED)
+    assert_equal(_ld(ctr, C_POLLS), 0)
 
 
 def test_h2c_test_client_answers_a_deferral_500() raises:
