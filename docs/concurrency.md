@@ -148,6 +148,18 @@ The cross-thread surfaces are an explicit, narrow list:
    the response are built outside it. Example:
    [`examples/intermediate/per_client_rate_limit.mojo`](../examples/intermediate/per_client_rate_limit.mojo).
 
+6. **`BackgroundResolver`** — see
+   [`flare/dns/async_resolve.mojo`](../flare/dns/async_resolve.mojo).
+   One `getaddrinfo` on a detached OS thread, with no user callable.
+   The owner and the helper share one heap block: an atomic reference
+   count (whichever side drops last closes the pipe and frees the
+   block), an immutable copy of the host bytes, and a result slot the
+   helper fills before its release-store of a done flag. The helper
+   then writes one byte to a non-blocking pipe; the owning worker parks
+   on the read end, drains it, then does the acquire load of the flag.
+   `flare.pg` uses it for `PgConfig.host` names; everything else of a
+   sub-pool stays on its worker.
+
 ## The Send-discipline obligation (thread-bound work)
 
 The pinned Mojo release has no compiler-checked notion of state

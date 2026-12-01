@@ -147,7 +147,8 @@ on NULL or on anything else.
 
 | Field | Default | Allowed | Meaning |
 |---|---|---|---|
-| `addr` | required | | A resolved `SocketAddr`. No DNS lookup runs on a worker. |
+| `addr` | `addr` or `host` | | A resolved `SocketAddr`. |
+| `host`, `port` | `host` or `addr` | `host`: 1..1024 bytes, no NUL; `port`: 1..65535 | `PgConfig(host="db.internal", port=5432, ...)`. A host name, looked up again for every new connection (see [Host names](#host-names)), or an IP literal, used as is. |
 | `user`, `password`, `database` | required | at most 1024 bytes, no NUL | Credentials. `user` may not be empty. An empty `database` selects the one named after the user, as PostgreSQL does. |
 | `tls` | `None` | | See below. |
 | `max_connections` | 4 | 1..1024 | Connections **per worker thread**. |
@@ -167,7 +168,7 @@ raises in `PgPool(cfg)`, never at first use.
 | `tls` | libpq equivalent | What you get |
 |---|---|---|
 | `None` | `sslmode=disable` | Plaintext. Use only on a trusted network. |
-| `TlsConfig(ca_bundle=..., server_name=...)` | `verify-full` | Encrypted, and the server's certificate chain and name are verified. `server_name` is required, because `addr` is an IP address. An empty `ca_bundle` uses the default CA bundle. |
+| `TlsConfig(ca_bundle=..., server_name=...)` | `verify-full` | Encrypted, and the server's certificate chain and name are verified. An empty `server_name` means the configured `host` name; it is required with `addr` or an IP literal `host`, which give no name to verify. An empty `ca_bundle` uses the default CA bundle. |
 | `TlsConfig.insecure()` (`verify=NONE`) | `require` | Encrypted, but the server is **not** authenticated: an active attacker can impersonate it. |
 
 With `tls` set there is no fallback to plaintext. If the server answers
@@ -206,7 +207,8 @@ wrong password still fails with `AUTH`.
 
 **The risk.** With `allow_trust` the server is no longer authenticated,
 for every connection of the pool, including when the real server uses
-SCRAM: anyone who can answer on `addr` (a spoofed or hijacked address, a
+SCRAM: anyone who can answer on the server's address (a spoofed DNS
+answer, a hijacked address, a
 process that took the port) can reply AuthenticationOk without a
 password, then see every statement and parameter and forge results.
 Only two things contain this: a network you trust end to end (loopback
@@ -258,6 +260,47 @@ Calls that would need a new connection inside that window fail with
 TLS and SCRAM redone; nothing needs restarting. A wrong password is not
 a transport failure and does not start the window.
 
+### Host names
+
+With `PgConfig(host="db.internal", port=5432, ...)`, every new connection
+starts by looking the name up, so a database that moves to another
+address (a failover, a re-pointed DNS record) is found again by the next
+connection, with no restart. A connection already in the pool is used
+without a lookup. An IP literal (`"10.0.0.5"`, `"::1"`) is never looked
+up and behaves exactly like `addr=`.
+
+- **The worker never blocks.** The lookup (`getaddrinfo`, so
+  `/etc/hosts`, `resolv.conf` and `nsswitch.conf` apply) runs on a
+  short-lived OS thread, through `flare.dns.BackgroundResolver`; the call
+  waits on a pipe like any other parked call while the worker serves
+  other requests. Each worker has at most one lookup in flight per pool,
+  and the new connections that start meanwhile share it.
+- **A lookup is part of the connection attempt.** It runs with a pool
+  slot already reserved, so `max_connections`, `max_wait_ms` and
+  `max_waiters` apply unchanged: calls queued behind it wait at most
+  `max_wait_ms`.
+- **Address order.** The returned addresses are tried in the resolver's
+  order. A refused or unreachable address moves on to the next within
+  the same attempt; when all fail, the call fails with `UNAVAILABLE`.
+  TLS, authentication and startup failures are never retried on another
+  address.
+- **Failures.** A lookup that fails, times out or returns no address
+  fails the calls waiting for it with `UNAVAILABLE` (the message names
+  neither the host nor the resolver's reason) and starts the reconnect
+  backoff above, once per lookup. Calls inside the window fail at once,
+  with no lookup, so a dead resolver is not hammered.
+- **TLS.** With `server_name` empty, the certificate is verified against
+  the configured `host`, never against an address or name from the DNS
+  answer. A host name is no reason to drop verified TLS: without it, a
+  spoofed DNS answer is an address attacker (see the risk above).
+- **Limits.** There is no address cache and no lookup timeout of
+  flare's own: a lookup ends when the system resolver gives up
+  (`resolv.conf` `timeout` × `attempts`). If that is longer than
+  `handler_timeout_ms`, the request ends with the server's 504 first.
+  There is no per-address connect timeout either: an address that never
+  answers holds the attempt until the request's deadline.
+  `PgPool.stats()` counts `lookups` and `lookups_failed`.
+
 ### Idle timeout and max lifetime
 
 Both are off (0) by default.
@@ -288,7 +331,8 @@ seconds or more, not milliseconds.
 `leased`, `waiting`, `peak_open`, `opened`, `closed`, `calls_ok`,
 `calls_failed`, `broken`, `closed_idle` (closed past
 `idle_timeout_ms`) and `closed_lifetime` (closed past
-`max_lifetime_ms`). At any time `open == idle + leased`,
+`max_lifetime_ms`), `lookups` and `lookups_failed` (host name lookups,
+see [Host names](#host-names)). At any time `open == idle + leased`,
 `opened - closed == open` and `closed_idle + closed_lifetime <= closed`.
 `broken` is 0 whenever no call is running.
 

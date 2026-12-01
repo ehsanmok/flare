@@ -241,9 +241,11 @@ curl -i -X POST -d '{"price": 1250}' http://127.0.0.1:8080/items/1   # 204
 curl -i http://127.0.0.1:8080/items/1                            # X-Cache: MISS, "price":1250
 ```
 
-`DATABASE_URL` takes `postgres://USER:PASSWORD@IP:PORT/DATABASE`, with an
-IP address rather than a host name (no DNS runs on a worker) and no
-percent-encoding. `PORT` defaults to 8080 and `WORKERS` to 4.
+`DATABASE_URL` takes `postgres://USER:PASSWORD@HOST:PORT/DATABASE`. HOST
+is a host name, an IPv4 address or a bracketed IPv6 address
+(`[::1]:5432`); a name is looked up off the worker for every new
+connection, so a database that moves is found again without a restart
+([pg.md](pg.md#host-names)). There is no percent-encoding. `PORT` defaults to 8080 and `WORKERS` to 4.
 `PG_ALLOW_TRUST=1` also accepts a server that asks for no password
 (`trust`), for a local database only; see
 [pg.md](pg.md#passwordless-servers-allow_trust). Without

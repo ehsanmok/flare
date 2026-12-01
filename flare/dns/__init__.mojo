@@ -12,6 +12,8 @@ from flare.dns import resolve, resolve_v4, resolve_v6
 - `resolve(host)` — All addresses (IPv4 + IPv6), ordered by OS preference.
 - `resolve_v4(host)` — IPv4-only results (`AF_INET`).
 - `resolve_v6(host)` — IPv6-only results (`AF_INET6`).
+- `BackgroundResolver(host)` — `resolve` on a detached thread; an event
+  loop parks on its `fd()` instead of blocking.
 
 All functions raise `DnsError` (from `flare.net`) on lookup failure.
 
