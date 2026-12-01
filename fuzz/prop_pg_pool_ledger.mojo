@@ -19,7 +19,8 @@ tracks who holds which slot and the FIFO of waiters. After every event:
    ends.
 6. Idle timeout and max lifetime: only IDLE slots are reaped, each one
    closed exactly once (``closed`` and ``closed_idle + closed_lifetime``
-   grow by the number retired, and the slot is FREE after); ``take``
+   grow by the number retired, and the slot is FREE after, or reserved
+   for a fresh connection by the same ``take``); ``take``
    never leases an idle connection past either limit; a connection given
    back past its lifetime is never kept; ``closed_idle +
    closed_lifetime <= closed``.
@@ -89,15 +90,21 @@ def _check_retired(
     retired: List[Int],
     closed: Int,
     counted: Int,
+    taken: Int,
 ) raises:
-    """``before``: slot states before the reap."""
+    """``before``: slot states before the reap; ``taken``: the slot the
+    same ``take`` then leased (it may reserve a slot it just freed), or
+    -1."""
     if l.closed - closed != len(retired):
         raise Error("closed differs from the number retired")
     if l.closed_idle + l.closed_lifetime - counted != len(retired):
         raise Error("a retirement counted twice or not at all")
     for k in range(len(retired)):
         var s = retired[k]
-        if before[s] != 1 or l.slot_state[s] != 0 or l.slot_live[s]:
+        var fresh = l.slot_state[s] == 0 or (
+            s == taken and l.slot_state[s] == 2
+        )
+        if before[s] != 1 or not fresh or l.slot_live[s]:
             raise Error("reaped a slot that was not idle, or kept it")
         for j in range(k):
             if retired[j] == s:
@@ -105,6 +112,15 @@ def _check_retired(
 
 
 def target(data: List[UInt8]) raises:
+    """Every raise here is a broken property: mozz counts it as a crash
+    only with this prefix (anything else would be a rejection)."""
+    try:
+        _run(data)
+    except e:
+        raise Error("assertion failed: " + String(e))
+
+
+def _run(data: List[UInt8]) raises:
     if len(data) < 5:
         return
     var cap = 1 + Int(data[0]) % 4
@@ -136,7 +152,7 @@ def target(data: List[UInt8]) raises:
             var counted = l.closed_idle + l.closed_lifetime
             retired.clear()
             var r = l.take(call, now, retired)
-            _check_retired(l, before, retired, closed, counted)
+            _check_retired(l, before, retired, closed, counted, r)
             if r >= 0 and l.lease_live(r):
                 if _life_due(l, r, now) or _idle_due(l, r, now):
                     raise Error("take leased an expired connection")
@@ -262,7 +278,7 @@ def target(data: List[UInt8]) raises:
             var counted = l.closed_idle + l.closed_lifetime
             retired.clear()
             l.reap(now, retired)
-            _check_retired(l, before, retired, closed, counted)
+            _check_retired(l, before, retired, closed, counted, -1)
             for s in range(l.cap):
                 if l.slot_state[s] == 1 and (
                     _life_due(l, s, now) or _idle_due(l, s, now)
