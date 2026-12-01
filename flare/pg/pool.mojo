@@ -652,12 +652,12 @@ struct _SubPool(Movable):
         """Join the lookup in flight, or start one; ``call`` waits for
         it. Returns the ``lookups_done`` value that answers it."""
         try:
-            if not self.resolver:
-                self.resolver = Optional[BackgroundResolver](
-                    BackgroundResolver(host)
-                )
-            if not self.resolver.value().busy():
+            if not self.resolver or not self.resolver.value().busy():
                 self.lookups += 1
+                if not self.resolver:
+                    self.resolver = Optional[BackgroundResolver](
+                        BackgroundResolver(host)
+                    )
                 self.resolver.value().start()
         except:
             # No pipe or no thread: a failed lookup (the caller's _fail
