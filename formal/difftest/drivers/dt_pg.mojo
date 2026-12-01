@@ -2,16 +2,18 @@
 
 Targets (input layouts as in formal/Oracle/Pg.lean):
   pg_pool.trace     byte 0 -> ``cap = b % 3 + 1``; byte 1 -> ``max_waiters =
-                    b % 4``, ``max_wait_ms = b // 4 % 3 * 40``. Each later
-                    byte is one event, ``op = b % 8``, ``arg = b // 8``, on
-                    call ``c = ids[arg % len(ids)]`` (-1 before the first
-                    acquire): 0, 1 acquire a new call at the current time;
-                    2 ``finish(granted(c), c, clean, OK)``; 3
-                    ``finish(granted(c), c, not clean, FAILED)``; 4
+                    b % 4``, ``max_wait_ms = b // 4 % 3 * 40``; byte 2 ->
+                    ``set_retire(b % 4 * 20, b // 4 % 4 * 30)``. Each later
+                    byte is one event, ``op = b % 10``, ``arg = b // 10``,
+                    on call ``c = ids[arg % len(ids)]`` (-1 before the first
+                    take): 0, 1 take a new call at the current time; 2
+                    ``give_back(granted(c), c, clean, OK, now)``; 3
+                    ``give_back(granted(c), c, not clean, FAILED, now)``; 4
                     ``leave(c)``; 5 advance the clock by ``arg * 5`` and
                     expire; 6 ``mark_broken(granted(c), c)``; 7
                     ``connect_failed`` when ``arg`` is odd, else
-                    ``connect_ok``.
+                    ``connect_ok``; 8 ``reap(now)``; 9 advance the clock by
+                    ``arg * 5``.
   pg_session.trace  byte 0 -> starting node ``b % 17`` and ``allow_trust =
                     b // 17 % 2 == 1``; then pairs of bytes:
                     a tag (index ``b % 16`` into ``S N E R K Z 1 2 T n D C I
@@ -42,23 +44,26 @@ from _dtio import read_cases, write_lines
 
 
 def _pool(data: List[UInt8]) -> String:
-    if len(data) < 2:
+    if len(data) < 3:
         return "ERR"
     var a = Int(data[0])
     var b = Int(data[1])
     var l = PgPoolLedger(a % 3 + 1, b % 4, (b // 4) % 3 * 40)
+    l.set_retire(Int(data[2]) % 4 * 20, Int(data[2]) // 4 % 4 * 30)
     var ids = List[Int]()
+    var retired = List[Int]()
     var next = 1
     var now = 0
     var out = String("OK:")
-    for i in range(2, len(data)):
-        var op = Int(data[i]) % 8
-        var arg = Int(data[i]) // 8
+    for i in range(3, len(data)):
+        var op = Int(data[i]) % 10
+        var arg = Int(data[i]) // 10
         var c = -1
         if len(ids) > 0:
             c = ids[arg % len(ids)]
         if op <= 1:
-            var r = l.acquire(next, now)
+            retired.clear()
+            var r = l.take(next, now, retired)
             ids.append(next)
             next += 1
             if r == ACQ_QUEUED:
@@ -67,10 +72,15 @@ def _pool(data: List[UInt8]) -> String:
                 out += "AR"
             else:
                 out += "A" + String(r)
+            out += "r" + String(len(retired))
         elif op == 2:
-            out += "F" + String(l.finish(l.granted(c), c, True, OUT_OK))
+            out += "F" + String(
+                l.give_back(l.granted(c), c, True, OUT_OK, now)
+            )
         elif op == 3:
-            out += "f" + String(l.finish(l.granted(c), c, False, OUT_FAILED))
+            out += "f" + String(
+                l.give_back(l.granted(c), c, False, OUT_FAILED, now)
+            )
         elif op == 4:
             out += "L1" if l.leave(c) else "L0"
         elif op == 5:
@@ -81,17 +91,26 @@ def _pool(data: List[UInt8]) -> String:
         elif op == 6:
             l.mark_broken(l.granted(c), c)
             out += "B"
-        elif arg % 2 == 1:
-            l.connect_failed(now)
-            out += "X"
+        elif op == 7:
+            if arg % 2 == 1:
+                l.connect_failed(now)
+                out += "X"
+            else:
+                l.connect_ok()
+                out += "O"
+        elif op == 8:
+            retired.clear()
+            l.reap(now, retired)
+            out += "P" + String(len(retired))
         else:
-            l.connect_ok()
-            out += "O"
+            now += arg * 5
+            out += "T"
     out += ";" + String(l.open) + "," + String(l.idle) + "," + String(l.leased)
     out += "," + String(l.waiting()) + "," + String(l.broken)
     out += "," + String(l.peak_open) + "," + String(l.opened)
     out += "," + String(l.closed) + "," + String(l.calls_ok)
     out += "," + String(l.calls_failed) + "," + String(l.retry_at)
+    out += "," + String(l.closed_idle) + "," + String(l.closed_lifetime)
     return out
 
 

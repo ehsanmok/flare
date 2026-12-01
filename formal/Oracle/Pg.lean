@@ -37,6 +37,8 @@ open Flare.Kernels.PgPool in
 def poolOk (l : Ledger) : Bool :=
   decide (l.opn = l.idle + l.leased) && decide (l.opened - l.closed = l.opn)
     && decide (l.opn ≤ l.cap)
+    && decide (0 ≤ l.closedIdle) && decide (0 ≤ l.closedLifetime)
+    && decide (l.closedIdle + l.closedLifetime ≤ l.closed)
     && (l.queue.isEmpty ||
         (decide (l.idle = 0) && decide (l.opn = l.cap)
           && decide ((l.queue.length : Int) ≤ l.maxWaiters)))
@@ -46,19 +48,19 @@ def pick (ids : List Int) (k : Nat) : Int :=
 
 open Flare.Kernels.PgPool in
 def poolStep (st : PoolSt) (b : UInt8) : PoolSt :=
-  let op := b.toNat % 8
-  let arg := b.toNat / 8
+  let op := b.toNat % 10
+  let arg := b.toNat / 10
   let c := pick st.ids arg
   if op ≤ 1 then
-    let r := acquire st.l st.next st.now
-    let tok := if r.2 = -1 then "Q" else if r.2 = -2 then "R" else s!"{r.2}"
+    let r := take st.l st.next st.now
+    let tok := if r.2.1 = -1 then "Q" else if r.2.1 = -2 then "R" else s!"{r.2.1}"
     { st with l := r.1, ids := st.ids ++ [st.next], next := st.next + 1,
-              out := st.out ++ "A" ++ tok, ok := st.ok && poolOk r.1 }
+              out := st.out ++ "A" ++ tok ++ s!"r{r.2.2.length}", ok := st.ok && poolOk r.1 }
   else if op = 2 then
-    let r := finish st.l (granted st.l c) c true 1
+    let r := giveBack st.l (granted st.l c) c true 1 st.now
     { st with l := r.1, out := st.out ++ s!"F{r.2}", ok := st.ok && poolOk r.1 }
   else if op = 3 then
-    let r := finish st.l (granted st.l c) c false 2
+    let r := giveBack st.l (granted st.l c) c false 2 st.now
     { st with l := r.1, out := st.out ++ s!"f{r.2}", ok := st.ok && poolOk r.1 }
   else if op = 4 then
     let r := leave st.l c
@@ -72,34 +74,45 @@ def poolStep (st : PoolSt) (b : UInt8) : PoolSt :=
   else if op = 6 then
     let l := markBroken st.l (granted st.l c) c
     { st with l := l, out := st.out ++ "B", ok := st.ok && poolOk l }
-  else if arg % 2 = 1 then
-    let l := connectFailed st.l st.now
-    { st with l := l, out := st.out ++ "X", ok := st.ok && poolOk l }
+  else if op = 7 then
+    if arg % 2 = 1 then
+      let l := connectFailed st.l st.now
+      { st with l := l, out := st.out ++ "X", ok := st.ok && poolOk l }
+    else
+      let l := connectOk st.l
+      { st with l := l, out := st.out ++ "O", ok := st.ok && poolOk l }
+  else if op = 8 then
+    let r := reap st.l st.now
+    { st with l := r.1, out := st.out ++ s!"P{r.2.length}", ok := st.ok && poolOk r.1 }
   else
-    let l := connectOk st.l
-    { st with l := l, out := st.out ++ "O", ok := st.ok && poolOk l }
+    { st with now := st.now + ((arg * 5 : Nat) : Int), out := st.out ++ "T" }
 
 open Flare.Kernels.PgPool in
 /-- byte 0: `cap = b % 3 + 1`. byte 1: `max_waiters = b % 4`, `max_wait_ms =
-b / 4 % 3 * 40`. Each later byte is one event, `op = b % 8`, `arg = b / 8`,
-on call `c = ids[arg % len(ids)]` (-1 before the first acquire), where `ids`
-are the calls acquired so far: 0, 1 acquire a new call at the current time;
-2 `finish(granted(c), c, clean, OK)`; 3 `finish(granted(c), c, not clean,
-FAILED)`; 4 `leave(c)`; 5 advance the clock by `arg * 5` and expire; 6
-`mark_broken(granted(c), c)`; 7 `connect_failed` when `arg` is odd, else
-`connect_ok`. Output: one token per event, then
-`;open,idle,leased,waiting,broken,peak,opened,closed,ok,failed,retry_at`.
+b / 4 % 3 * 40`. byte 2: `idle_timeout_ms = b % 4 * 20`, `max_lifetime_ms =
+b / 4 % 4 * 30` (`set_retire`). Each later byte is one event, `op = b % 10`,
+`arg = b / 10`, on call `c = ids[arg % len(ids)]` (-1 before the first
+take), where `ids` are the calls taken so far: 0, 1 `take` a new call at
+the current time; 2 `give_back(granted(c), c, clean, OK, now)`; 3
+`give_back(granted(c), c, not clean, FAILED, now)`; 4 `leave(c)`; 5 advance
+the clock by `arg * 5` and expire; 6 `mark_broken(granted(c), c)`; 7
+`connect_failed` when `arg` is odd, else `connect_ok`; 8 `reap(now)`; 9
+advance the clock by `arg * 5`. Output: one token per event (a take is
+`A<slot|Q|R>r<retired>`, a reap `P<retired>`), then
+`;open,idle,leased,waiting,broken,peak,opened,closed,ok,failed,retry_at,closed_idle,closed_lifetime`.
 With `check`, a step that breaks `poolOk` turns the answer into
 `VIOLATION`. -/
 def poolTrace (check : Bool) : Bytes → String
-  | a :: b :: evs =>
+  | a :: b :: r :: evs =>
     let cap : Int := ((a.toNat % 3 + 1 : Nat) : Int)
     let mw : Int := ((b.toNat % 4 : Nat) : Int)
     let mt : Int := ((b.toNat / 4 % 3 * 40 : Nat) : Int)
-    let st := evs.foldl poolStep ⟨init cap mw mt, [], 1, 0, "", true⟩
+    let it : Int := ((r.toNat % 4 * 20 : Nat) : Int)
+    let ml : Int := ((r.toNat / 4 % 4 * 30 : Nat) : Int)
+    let st := evs.foldl poolStep ⟨setRetire (init cap mw mt) it ml, [], 1, 0, "", true⟩
     let l := st.l
     if check && !st.ok then "VIOLATION"
-    else s!"OK:{st.out};{l.opn},{l.idle},{l.leased},{l.queue.length},{l.broken},{l.peakOpen},{l.opened},{l.closed},{l.callsOk},{l.callsFailed},{l.retryAt}"
+    else s!"OK:{st.out};{l.opn},{l.idle},{l.leased},{l.queue.length},{l.broken},{l.peakOpen},{l.opened},{l.closed},{l.callsOk},{l.callsFailed},{l.retryAt},{l.closedIdle},{l.closedLifetime}"
   | _ => "ERR"
 
 /-! ## pg_session.trace -/

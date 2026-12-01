@@ -256,5 +256,99 @@ def test_cancels_are_counted_exactly_once() raises:
     assert_true(refused > 0 and l.closed > 0 and l.calls_ok > 0)
 
 
+def _retire_inv(l: PgPoolLedger, what: String) raises:
+    _inv(l, what)
+    assert_true(
+        l.closed_idle + l.closed_lifetime <= l.closed, what + ": retired"
+    )
+
+
+def test_reap_idle_timeout_boundary_and_disable() raises:
+    var l = PgPoolLedger(2, 8, 1000)
+    var out = List[Int]()
+    var a = l.take(1, 0, out)
+    _ = l.give_back(a, 1, True, OUT_OK, 100)
+    l.reap(10_000, out)
+    assert_equal(len(out), 0, "both limits 0: nothing expires")
+    l.set_retire(500, 0)
+    l.reap(599, out)
+    assert_equal(len(out), 0, "idle 499 ms")
+    l.reap(600, out)
+    assert_equal(len(out), 1, "idle 500 ms: due (>=)")
+    assert_equal(out[0], a)
+    assert_equal(l.closed_idle, 1)
+    assert_equal(l.closed_lifetime, 0)
+    assert_equal(l.open, 0)
+    assert_false(l.lease_live(a))
+    _retire_inv(l, "idle reap")
+
+
+def test_reap_lifetime_wins_and_leased_untouched() raises:
+    var l = PgPoolLedger(2, 8, 1000)
+    l.set_retire(100, 300)
+    var out = List[Int]()
+    var a = l.take(1, 0, out)
+    var b = l.take(2, 0, out)
+    _ = l.give_back(a, 1, True, OUT_OK, 250)
+    l.reap(400, out)
+    assert_equal(len(out), 1, "the leased slot is never reaped")
+    assert_equal(out[0], a)
+    assert_equal(l.closed_lifetime, 1, "both due: lifetime wins")
+    assert_equal(l.closed_idle, 0)
+    assert_true(l.owns(b, 2))
+    _retire_inv(l, "lifetime reap")
+
+
+def test_take_never_leases_expired() raises:
+    var l = PgPoolLedger(1, 8, 1000)
+    l.set_retire(200, 0)
+    var out = List[Int]()
+    var a = l.take(1, 0, out)
+    _ = l.give_back(a, 1, True, OUT_OK, 10)
+    var b = l.take(2, 100, out)
+    assert_true(l.lease_live(b), "inside the timeout: reused")
+    _ = l.give_back(b, 2, True, OUT_OK, 120)
+    var c = l.take(3, 320, out)
+    assert_equal(len(out), 1, "expired at take")
+    assert_false(l.lease_live(c), "a fresh connection instead")
+    assert_equal(l.opened, 2)
+    assert_equal(l.slot_born[c], 320)
+    _retire_inv(l, "take")
+
+
+def test_give_back_past_lifetime() raises:
+    var l = PgPoolLedger(1, 8, 1000)
+    l.set_retire(0, 500)
+    var out = List[Int]()
+    var a = l.take(1, 0, out)
+    assert_equal(l.take(2, 100, out), ACQ_QUEUED)
+    # past the lifetime with a waiter: it gets a fresh slot, born now
+    assert_equal(l.give_back(a, 1, True, OUT_OK, 600), 2)
+    assert_false(l.lease_live(a))
+    assert_equal(l.slot_born[a], 600)
+    assert_equal(l.closed_lifetime, 1)
+    # inside the lifetime, nobody waiting: idle, stamped
+    assert_equal(l.give_back(a, 2, True, OUT_OK, 700), -1)
+    assert_equal(l.idle, 1)
+    assert_equal(l.slot_idle_at[a], 700)
+    # unclean or broken past the lifetime: closed, not a retirement
+    var b = l.take(3, 1200, out)
+    assert_equal(len(out), 1, "idle past lifetime: reaped at take")
+    l.mark_broken(b, 3)
+    _ = l.give_back(b, 3, True, OUT_FAILED, 1800)
+    assert_equal(l.closed_lifetime, 2)
+    assert_equal(l.open, 0)
+    _retire_inv(l, "give_back")
+    # a call that does not own the slot changes nothing
+    var c = l.take(4, 1800, out)
+    var before = l.closed + l.closed_lifetime + l.calls_ok + l.calls_failed
+    assert_equal(l.give_back(c, 99, True, OUT_OK, 9999), -1)
+    assert_equal(l.give_back(-1, 4, True, OUT_OK, 9999), -1)
+    assert_true(l.owns(c, 4))
+    assert_equal(
+        l.closed + l.closed_lifetime + l.calls_ok + l.calls_failed, before
+    )
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -17,7 +17,11 @@ after every method:
   nothing;
 - a slot goes IDLE only from a ``finish`` its owner called clean, and
   never when it was marked broken;
-- a freed slot or connection goes to the oldest call still waiting.
+- a freed slot or connection goes to the oldest call still waiting;
+- ``closed_idle + closed_lifetime <= closed``; ``take`` never leases an
+  idle connection past ``idle_timeout_ms`` or ``max_lifetime_ms``, and
+  after ``give_back`` a slot holds a reusable connection only if it was
+  returned clean, unbroken and inside ``max_lifetime_ms``.
 """
 
 comptime ACQ_QUEUED = -1
@@ -69,6 +73,17 @@ struct PgPoolLedger(Movable):
     var calls_ok: Int
     var calls_failed: Int
 
+    var idle_timeout_ms: Int
+    """0: idle connections never expire."""
+    var max_lifetime_ms: Int
+    """0: connections never expire by age."""
+    var slot_born: List[Int]
+    """When the slot was reserved for its connection."""
+    var slot_idle_at: List[Int]
+    """When the slot last went IDLE through ``give_back``."""
+    var closed_idle: Int
+    var closed_lifetime: Int
+
     def __init__(out self, cap: Int, max_waiters: Int, max_wait_ms: Int):
         self.cap = cap
         self.max_waiters = max_waiters
@@ -90,6 +105,12 @@ struct PgPoolLedger(Movable):
         self.closed = 0
         self.calls_ok = 0
         self.calls_failed = 0
+        self.idle_timeout_ms = 0
+        self.max_lifetime_ms = 0
+        self.slot_born = List[Int](length=cap, fill=0)
+        self.slot_idle_at = List[Int](length=cap, fill=0)
+        self.closed_idle = 0
+        self.closed_lifetime = 0
 
     def waiting(self) -> Int:
         return len(self.wait_call)
@@ -253,3 +274,74 @@ struct PgPoolLedger(Movable):
     def connect_ok(mut self):
         self.backoff_ms = 0
         self.retry_at = 0
+
+    # ── Idle timeout and max lifetime ──────────────────────────────────────
+
+    def set_retire(mut self, idle_timeout_ms: Int, max_lifetime_ms: Int):
+        self.idle_timeout_ms = idle_timeout_ms
+        self.max_lifetime_ms = max_lifetime_ms
+
+    def _life_due(self, slot: Int, now: Int) -> Bool:
+        return (
+            self.max_lifetime_ms > 0
+            and now - self.slot_born[slot] >= self.max_lifetime_ms
+        )
+
+    def reap(mut self, now: Int, mut retired: List[Int]):
+        """Free every IDLE slot past ``max_lifetime_ms`` (counted in
+        ``closed_lifetime``) or else past ``idle_timeout_ms``
+        (``closed_idle``) and append it to ``retired``: the caller closes
+        those connections. A LEASED slot is never touched."""
+        if self.idle == 0 or (
+            self.idle_timeout_ms <= 0 and self.max_lifetime_ms <= 0
+        ):
+            return
+        for s in range(self.cap):
+            if self.slot_state[s] != SLOT_IDLE:
+                continue
+            if self._life_due(s, now):
+                self.closed_lifetime += 1
+            elif (
+                self.idle_timeout_ms > 0
+                and now - self.slot_idle_at[s] >= self.idle_timeout_ms
+            ):
+                self.closed_idle += 1
+            else:
+                continue
+            self.slot_state[s] = SLOT_FREE
+            self.slot_live[s] = False
+            self.idle -= 1
+            self.open -= 1
+            self.closed += 1
+            retired.append(s)
+
+    def take(mut self, call: Int, now: Int, mut retired: List[Int]) -> Int:
+        """``reap``, then ``acquire``: an expired idle connection is never
+        leased. A freshly reserved slot is stamped born at ``now``."""
+        self.reap(now, retired)
+        var r = self.acquire(call, now)
+        if r >= 0 and not self.slot_live[r]:
+            self.slot_born[r] = now
+        return r
+
+    def give_back(
+        mut self, slot: Int, call: Int, clean: Bool, outcome: Int, now: Int
+    ) -> Int:
+        """``finish``, but a clean connection past ``max_lifetime_ms`` is
+        not kept (counted in ``closed_lifetime``; the caller closes it
+        with Terminate). Afterwards ``lease_live(slot)`` says whether the
+        connection was kept. A call that does not own the slot changes
+        nothing and gets -1."""
+        if not self.owns(slot, call):
+            return -1
+        var retire = (
+            clean and not self.slot_broken[slot] and self._life_due(slot, now)
+        )
+        if retire:
+            self.closed_lifetime += 1
+        var next = self.finish(slot, call, clean and not retire, outcome)
+        if self.slot_state[slot] == SLOT_IDLE:
+            self.slot_idle_at[slot] = now
+        elif self.slot_state[slot] == SLOT_LEASED and not self.slot_live[slot]:
+            self.slot_born[slot] = now
+        return next

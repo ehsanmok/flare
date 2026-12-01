@@ -154,6 +154,7 @@ TARGETS = {
             "flare/pg/_pool_ledger.mojo#PgPoolLedger.__init__+PgPoolLedger._find+PgPoolLedger._lease+PgPoolLedger._reserve+PgPoolLedger.acquire+PgPoolLedger.owns",
             "flare/pg/_pool_ledger.mojo#PgPoolLedger.granted+PgPoolLedger.mark_broken+PgPoolLedger.finish+PgPoolLedger.leave+PgPoolLedger.expire",
             "flare/pg/_pool_ledger.mojo#PgPoolLedger.connect_failed+PgPoolLedger.connect_ok+PgPoolLedger.waiting",
+            "flare/pg/_pool_ledger.mojo#PgPoolLedger.set_retire+PgPoolLedger._life_due+PgPoolLedger.reap+PgPoolLedger.take+PgPoolLedger.give_back",
         ],
         models=["Flare/Kernels/PgPool.lean"],
         fuzz=[],

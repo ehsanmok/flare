@@ -2,16 +2,18 @@
 # Shipped with G2 (async Postgres client, flare v0.14).
 id = "pg-pool-ledger"
 issue = ""
-summary = "A worker never holds more than its cap of database connections, every lease ends exactly once, a freed connection or slot goes to the oldest waiting call, only a clean unbroken connection is reused, the queue is bounded, and no connection is attempted inside the reconnect backoff window."
+summary = "A worker never holds more than its cap of database connections, every lease ends exactly once, a freed connection or slot goes to the oldest waiting call, only a clean unbroken connection is reused, the queue is bounded, and no connection is attempted inside the reconnect backoff window. With an idle timeout or a max lifetime (G9), only idle connections are reaped, an expired connection is never leased or kept, and every retirement is counted once in closed."
 
 # Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
 kernel = [
     "flare/pg/_pool_ledger.mojo#PgPoolLedger.__init__+PgPoolLedger._find+PgPoolLedger._lease+PgPoolLedger._reserve+PgPoolLedger.acquire+PgPoolLedger.owns",
     "flare/pg/_pool_ledger.mojo#PgPoolLedger.mark_broken+PgPoolLedger.finish+PgPoolLedger.leave+PgPoolLedger.expire+PgPoolLedger.connect_failed+PgPoolLedger.connect_ok",
+    "flare/pg/_pool_ledger.mojo#PgPoolLedger.set_retire+PgPoolLedger._life_due+PgPoolLedger.reap+PgPoolLedger.take+PgPoolLedger.give_back",
 ]
 call_sites = [
-    "flare/pg/pool.mojo#_SubPool.sweep+_SubPool.end+_abandon",
+    "flare/pg/pool.mojo#_SubPool.sweep+_SubPool.end+_SubPool.reap+_SubPool.take+_abandon",
     "flare/pg/pool.mojo#PgCall._fail+PgCall._advance+PgCall._adopt+PgCall._drive",
+    "flare/pg/pool.mojo#PgPool.stats",
 ]
 
 model = "Flare/Kernels/PgPool.lean"
@@ -39,12 +41,19 @@ theorems = [
     "expire_not_waiting",
     "expire_head",
     "acquire_backoff",
+    "reap_only_idle",
+    "reap_counts",
+    "take_not_due",
+    "giveBack_live_fresh",
+    "giveBack_handoff_expired",
+    "run_retired_le",
 ]
 difftest = ["pg_pool.trace"]
 tests = [
     "tests/pg/test_pg_pool_ledger.mojo",
     "tests/pg/test_pg_driver.mojo",
     "tests/pg/test_pg_stories_acceptance.mojo",
+    "tests/pg/test_pg_pool_retire_acceptance.mojo",
     "fuzz/prop_pg_pool_ledger.mojo",
 ]
 
@@ -58,4 +67,6 @@ out_of_scope = [
     "Wakers and the timer fd: that the call finish returns is woken, that a sweep runs when the timer fires, and which parked waiter G1 polls (flare/pg/pool.mojo, tests/pg/test_pg_driver.mojo).",
     "The shared block across threads: slot claiming, refcount and the statement registry.",
     "The backoff schedule beyond acquire_backoff: that the step doubles to the 1 s ceiling and resets on success is unit-tested and difftested, not proved.",
+    "Idle timeout and max lifetime: that the driver writes Terminate on every connection the ledger retires (_SubPool.reap/take/end), that it acquires only through take and returns only through give_back, and that something touches the sub-pool (a call or PgPool.stats) for an idle connection to be reaped. Covered by tests/pg/test_pg_pool_retire_acceptance.mojo, not proved.",
+    "The clock: born and idle stamps come from monotonic_now_ms in the driver; that the clock is monotonic is assumed.",
 ]
