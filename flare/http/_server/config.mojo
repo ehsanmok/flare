@@ -146,7 +146,9 @@ struct ServerConfig(Copyable):
         handler_timeout_ms: Deadline of a deferred response (default
             30_000): a request parked by ``defer(...)`` longer than this
             is answered 504 and its ``Pending`` released with
-            ``CancelReason.TIMEOUT``. With 0 every deferral is refused
+            ``CancelReason.TIMEOUT``. A route may shorten it per request
+            with ``defer(p, deadline_ms=...)`` but never extend it. With
+            0 every deferral is refused
             (500), because a park would be unbounded. It does not
             interrupt a synchronous ``Handler.serve``, which runs on the
             worker thread to completion.

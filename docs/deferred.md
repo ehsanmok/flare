@@ -35,6 +35,7 @@ park.cancel()         # Cancel token: SHUTDOWN once a drain has started
 park.waker()          # Waker: wake() resumes this request (same worker)
 
 defer(p) -> Response  # box p, return the placeholder
+defer(p, deadline_ms=200)  # same, expiring after min(200, handler_timeout_ms)
 ```
 
 Rules for a `Pending`:
@@ -57,7 +58,7 @@ Rules for a `Pending`:
   |---|---|
   | `NONE` | `poll` returned `Poll.ready` |
   | `PEER_CLOSED` | peer FIN or reset, h2 `RST_STREAM`, h3 `RESET_STREAM` / `STOP_SENDING`, connection closed |
-  | `TIMEOUT` | parked longer than `handler_timeout_ms` |
+  | `TIMEOUT` | parked longer than its deadline (`min(deadline_ms, handler_timeout_ms)`) |
   | `SHUTDOWN` | still parked when the drain window ended |
   | `REJECTED` | a park limit, a raising `poll`, an invalid fd, or a path that cannot park |
 
@@ -85,12 +86,12 @@ Everything fails closed. No text from a `Pending` reaches the peer.
 | more than `max_parked_per_worker` or `max_parked_per_conn` parked | `503`, `Retry-After: 1`, empty body; never polled | `REJECTED` |
 | `poll` raises | sanitized `500` (the message only with `expose_error_messages`) | `REJECTED` |
 | `poll` names a negative fd or one the loop owns, or returns another deferral | `500` | `REJECTED` |
-| parked longer than `handler_timeout_ms` | `504`; on h1 with `Connection: close` | `TIMEOUT` |
+| parked longer than its deadline (`min(deadline_ms, handler_timeout_ms)`) | `504`, empty body; on h1 with `Connection: close` | `TIMEOUT` |
 | peer closes or resets | nothing | `PEER_CLOSED` |
 | h1: the peer's FIN was read together with the request (`nc -N`, `shutdown(SHUT_WR)` right after sending) | the response, with `Connection: close` | `NONE` if it completes |
 | `drain(t)` | the cancel token turns `SHUTDOWN` at once; the request may still complete until `t` | `NONE` if it completes |
 | still parked at the end of the drain window | `503`, best effort | `SHUTDOWN` |
-| `handler_timeout_ms == 0` | every deferral is refused with `500` (a park would be unbounded) | `REJECTED` |
+| `handler_timeout_ms == 0` | every deferral is refused with `500` (a park would be unbounded), with or without `deadline_ms` | `REJECTED` |
 | middleware wrote a body into the placeholder | `500` | `REJECTED` |
 
 `ServerConfig` fields:
@@ -100,6 +101,10 @@ Everything fails closed. No text from a `Pending` reaches the peer.
 - `max_parked_per_worker` (default 16_384): per worker.
 - `handler_timeout_ms` (default 30_000): the parked deadline. It is
   absolute from the moment of parking and is not re-armed by a re-park.
+  A route can shorten it for one request with `defer(p, deadline_ms=N)`:
+  that request expires after `min(N, handler_timeout_ms)`, measured from
+  the same moment. A route can never extend the server bound, and
+  `deadline_ms <= 0` (the default) keeps `handler_timeout_ms`.
 
 Requests that answer without deferring never touch the park table, so a
 full table does not affect plain routes.

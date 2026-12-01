@@ -9,7 +9,8 @@ deadline, shutdown) and is where the backend socket is closed.
 
 This runs a backend that takes 300 ms per lookup, a flare server in
 front of it, and shows that `/health` answers while `/kv/alpha` is
-still parked.
+still parked. `/quick/beta` sets `defer(p, deadline_ms=100)`, so it
+answers 504 before the backend replies.
 
 Run:
     pixi run example-deferred-response
@@ -75,15 +76,18 @@ struct KvApp(Copyable, Handler):
     def serve(self, req: Request) raises -> Response:
         if req.url == "/health":
             return ok("up")  # never defers: the ordinary path
-        if req.url.startswith("/kv/"):
-            var key = String(req.url[byte=4:])
+        var quick = req.url.startswith("/quick/")
+        if quick or req.url.startswith("/kv/"):
+            var key = String(req.url[byte= 7 if quick else 4:])
             if key.byte_length() == 0 or key.byte_length() > 128:
                 return Response(status=400)
             var conn = TcpStream.connect(
                 SocketAddr.localhost(UInt16(self.backend_port))
             )
             conn.write_all((key + "\n").as_bytes())
-            return defer(UpstreamGet(conn^))
+            # /quick/ gives up after 100 ms (504), well inside the
+            # server-wide handler_timeout_ms; /kv/ keeps that bound.
+            return defer(UpstreamGet(conn^), deadline_ms=100 if quick else 0)
         return Response(status=404)
 
 
@@ -157,6 +161,11 @@ def main() raises:
     slow.close()
     var at = reply.find("\r\n\r\n")
     print("GET /kv/alpha ->", String(reply[byte = at + 4 :]))
+
+    # A route deadline shorter than the backend's 300 ms: 504 at 100 ms.
+    with HttpClient(base_url="http://127.0.0.1:" + String(addr.port)) as c:
+        var q = c.get("/quick/beta")
+        print("GET /quick/beta (deadline_ms=100) ->", q.status)
 
     kill_forked_server(pid)
     kill_forked_server(backend_pid)

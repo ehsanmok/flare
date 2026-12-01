@@ -170,7 +170,7 @@ literal `flare/0.1.0` for nine releases.
 |---|---|---|
 | `Handler` | `serve(req: Request) raises -> Response` | `flare.http.handler` |
 | `CancelHandler` | `serve(req: Request, cancel: Cancel) raises -> Response`; `cancel.cancelled()` flips on peer FIN, deadline elapse, or graceful drain | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
-| Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
+| Deferred response: `defer(p)` with `Pending`, `Poll`, `Park`, `Waker` | A `Handler` returns `defer(p)` to park the request on an fd or a same-worker `Waker` and answer later without blocking the worker; works on h1, h2 and h3 (`serve`, `serve_http3`). `release` runs exactly once on completion, peer close, deadline (`handler_timeout_ms`, which `defer(p, deadline_ms=N)` can shorten per request; 504), drain or limit (`max_parked_per_conn` / `max_parked_per_worker`, 503 + `Retry-After`). See [deferred.md](deferred.md) | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo), [`test_deferred_response.mojo`](../tests/http/test_deferred_response.mojo) |
 | PostgreSQL client: `PgPool`, `PgCall`, `PgParams`, `PgResult` (`flare.pg`) | Pure-Mojo protocol v3 client for a deferred handler: prepared statements (extended query, text format), SCRAM-SHA-256 (a passwordless `trust` server only with the explicit `PgConfig.allow_trust` opt-in), optional TLS with no plaintext fallback, one capped pool per worker (`max_connections`, `max_wait_ms`, `max_waiters`), every server byte bounded by `max_result_bytes`. See [pg.md](pg.md) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) (needs `DATABASE_URL`), [`tests/pg/`](../tests/pg/) |
 | Deferred handler + Postgres + `SharedCache` together | Cache-aside API: a GET serves a `SharedCache` hit at once (`X-Cache: HIT`) or defers a `SELECT` and caches the row for a short TTL (`MISS`); a POST/PUT validates its JSON body (400 first), defers a parameterized `UPDATE` and invalidates the key only after it succeeded, leaving the cache untouched (empty 500) when Postgres rejects it. Runs on N workers that share one cache. Walkthrough, `docker run` line and seed SQL in [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache) | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) |
 | `ViewHandler` | Receives `RequestView[origin]` for zero-copy reads (no `String` materialisation) | `flare.http.handler` |
@@ -840,7 +840,8 @@ their `libflare_tls.so`. A bare checkout run outside pixi now needs
 `ServerConfig` defaults (override per-server): `max_header_size` (8192 B),
 `max_body_size` (10 MiB), `max_keepalive_requests` (1000), `idle_timeout_ms`
 (500), `read_body_timeout_ms` (30_000), `request_timeout_ms` (60_000),
-`handler_timeout_ms` (30_000, the deadline of a [deferred response](deferred.md)),
+`handler_timeout_ms` (30_000, the deadline of a [deferred response](deferred.md);
+`defer(p, deadline_ms=N)` can only shorten it),
 `max_parked_per_conn` (100) and `max_parked_per_worker` (16_384).
 
 `max_body_size` may be as large as `Int.MAX` (effectively unlimited): the read-buffer
