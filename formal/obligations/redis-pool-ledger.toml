@@ -1,0 +1,56 @@
+# Verified kernel: accounting of one worker's Redis sub-pool. The ledger is
+# the one the Postgres pool uses (obligation pg-pool-ledger); this record
+# lists the Redis driver's call sites.
+id = "redis-pool-ledger"
+issue = ""
+summary = "A worker never holds more than its cap of Redis connections, every lease ends exactly once, a freed connection or slot goes to the oldest waiting call, only a clean unbroken connection is reused, the queue is bounded, and no connection is attempted inside the reconnect backoff window."
+
+# Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
+kernel = [
+    "flare/pg/_pool_ledger.mojo#PgPoolLedger.__init__+PgPoolLedger._find+PgPoolLedger._lease+PgPoolLedger._reserve+PgPoolLedger.acquire+PgPoolLedger.owns",
+    "flare/pg/_pool_ledger.mojo#PgPoolLedger.mark_broken+PgPoolLedger.finish+PgPoolLedger.leave+PgPoolLedger.expire+PgPoolLedger.connect_failed+PgPoolLedger.connect_ok",
+]
+call_sites = [
+    "flare/redis/pool.mojo#_SubPool.sweep+_SubPool.end+_abandon",
+    "flare/redis/pool.mojo#RedisCall._fail+RedisCall._advance+RedisCall._adopt+RedisCall._drive",
+]
+
+model = "Flare/Kernels/PgPool.lean"
+specs = []
+theorems = [
+    "run_wf",
+    "run_bounded",
+    "run_conserves",
+    "run_no_idle_while_waiting",
+    "run_waiters_bounded",
+    "finish_not_owner",
+    "finish_ends_lease",
+    "finish_handoff",
+    "finish_fifo",
+    "finish_no_waiter",
+    "finish_live_only_clean",
+    "finish_idle_only_clean",
+    "finish_broken_not_live",
+    "leave_gone",
+    "expire_gone",
+    "expire_not_waiting",
+    "expire_head",
+    "acquire_backoff",
+]
+difftest = ["pg_pool.trace"]
+tests = [
+    "tests/redis/test_redis_driver.mojo",
+    "fuzz/prop_redis_pool.mojo",
+]
+
+# draft | spec-approved | proved.
+status = "draft"
+
+# What the proof does not cover, so nobody reads more into it.
+out_of_scope = [
+    "That call ids are never reused (RedisCall takes them from a per-sub-pool counter). leave_gone and expire_not_waiting assume the ids in the queue are distinct; that this holds along every trace is not proved.",
+    "That the driver calls finish clean only when conn_end_clean says so (obligation redis-session), and that _SubPool.end keeps the socket exactly when the ledger keeps the slot (fuzz/prop_redis_pool.mojo checks slot and connection agree after every event).",
+    "Wakers and the timer fd: that the call finish returns is woken, that a sweep runs when the timer fires, and which parked waiter is polled (tests/redis/test_redis_driver.mojo).",
+    "The shared block across threads: slot claiming and the reference count.",
+    "The backoff schedule beyond acquire_backoff: that the step doubles to the 1 s ceiling and resets on success is unit-tested and difftested, not proved.",
+]

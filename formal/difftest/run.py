@@ -404,8 +404,55 @@ def g_pg_frame(r, m):
     return bytes(out[:m])
 
 
+def g_redis_session(r, m):
+    """Five selector bytes (command, reply kind, flags, integer, ending),
+    now and then one short."""
+    return bytes(r.randrange(256) for _ in range(5 if r.random() < 0.97 else r.randrange(5)))
+
+
+def g_redis_resp(r, m):
+    """byte 0: mode and offset, byte 1: max_payload selector, then filler up
+    to the offset and one RESP reply: usually legal, often with a bad
+    integer, a wrong line ending, an over-long line or bulk length, a RESP3
+    or aggregate type, or cut short."""
+    pos = r.choice([0, 0, 0, 1, 2, 3])
+    head = r.randrange(2) | (pos << 1) | (r.randrange(32) << 3)
+    num = r.choice([b"0", b"1", b"-1", b"7", b"31", b"32", b"-2", b"01", b"-0", b"+1", b"", b"-",
+                    b"1a", b"9223372036854775807", b"9223372036854775808",
+                    b"-9223372036854775807", b"12345678901234567890", str(r.randrange(40)).encode()])
+    word = bytes(r.choice(b"OKERabz 019:-$") for _ in range(r.randrange(8)))
+    kind = r.choice(b"++--::$$$$$_!!*%~#,(=?")
+    if kind in b"+-":
+        line = word
+        if r.random() < 0.04:
+            line = b"a" * r.choice([1000, 1023, 1024, 1025, 1090])
+        body = bytes([kind]) + line + b"\r\n"
+    elif kind == ord(":"):
+        body = b":" + num + b"\r\n"
+    elif kind == ord("_"):
+        body = b"_" + r.choice([b"", b"", b"x"]) + b"\r\n"
+    elif kind in b"$!":
+        n = r.choice([0, 1, 2, 5, 31, 32, 33])
+        ln = r.choice([str(n).encode(), str(n).encode(), str(n).encode(), num])
+        body = bytes([kind]) + ln + b"\r\n" + bytes(_byte(r) for _ in range(n)) + b"\r\n"
+    else:
+        body = bytes([kind]) + num + b"\r\n" + word
+    x = r.random()
+    if x < 0.08:
+        body = body.replace(b"\r\n", r.choice([b"\n", b"\r", b"\r\r\n", b"\rx"]), 1)
+    elif x < 0.14 and len(body) > 2:
+        i = r.randrange(len(body))
+        body = body[:i] + bytes([_byte(r)]) + body[i + 1:]
+    if r.random() < 0.25:
+        body = body[: r.randrange(len(body) + 1)]
+    elif r.random() < 0.2:
+        body += r.choice([b"+OK\r\n", b"x", b"\r\n"])
+    out = bytes([head, r.choice([32, 32, 31, 5, 0, r.randrange(256)])]) + bytes(_byte(r) for _ in range(pos)) + body
+    return out[:m]
+
+
 GENERATORS = {"cstr": g_cstr, "bytes": g_bytes, "text": g_text, "hpack_int_decode": g_hpack_int_decode,
-              "pg_frame": g_pg_frame,
+              "pg_frame": g_pg_frame, "redis_session": g_redis_session, "redis_resp": g_redis_resp,
               "hpack_int_encode": g_hpack_int_encode, "quic_decode": g_quic_decode,
               "quic_encode": g_quic_encode, "utf8": g_utf8, "chunked": g_chunked, "h2": g_h2}
 

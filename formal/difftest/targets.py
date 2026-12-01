@@ -177,6 +177,22 @@ TARGETS = {
         gen="pg_frame",
         max_len=40,
     ),
+    "redis_session.accept": dict(
+        driver="dt_redis",
+        symbols=["flare/redis/session.mojo#reply_accept+conn_end_clean"],
+        models=["Flare/Kernels/RedisSession.lean"],
+        fuzz=[],
+        gen="redis_session",
+        max_len=5,
+    ),
+    "redis_resp.decode": dict(
+        driver="dt_redis",
+        symbols=["flare/redis/resp.mojo#decode_reply+_parse_int"],
+        models=["Flare/L3_Protocol/Redis/Resp.lean"],
+        fuzz=[],
+        gen="redis_resp",
+        max_len=1100,
+    ),
     "h1_chunked.resume": dict(
         driver="dt_h1",
         symbols=["flare/http/proto/chunked.mojo#scan_chunked_resume+_hex_val+_has_lf+CHUNK_LINE_MAX"],

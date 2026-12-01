@@ -11,6 +11,7 @@ import Flare.L3_Protocol.H1.Chunked
 import Oracle.H2
 import Oracle.Ws
 import Oracle.Pg
+import Oracle.Redis
 /-!
 # Oracle targets
 
@@ -290,7 +291,9 @@ def targets : List Target := [
   { name := "pg_pool.trace", impl := Oracle.Pg.poolTrace false,
     spec := some (Oracle.Pg.poolTrace true) },
   { name := "pg_session.trace", impl := Oracle.Pg.sessionTrace },
-  { name := "pg_frame.decode", impl := Oracle.Pg.frameDecode }
+  { name := "pg_frame.decode", impl := Oracle.Pg.frameDecode },
+  { name := "redis_session.accept", impl := Oracle.Redis.sessionAccept },
+  { name := "redis_resp.decode", impl := Oracle.Redis.respDecode }
 ]
 
 def find? (name : String) : Option Target := targets.find? (·.name == name)

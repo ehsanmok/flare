@@ -5,6 +5,7 @@ import Flare.L3_Protocol.H1Ws
 import Flare.L3_Protocol.H2
 import Flare.L3_Protocol.QuicH3
 import Flare.L3_Protocol.Pg
+import Flare.L3_Protocol.Redis
 import Flare.L4_App
 import Flare.L5_Concurrency
 import Flare.Kernels
