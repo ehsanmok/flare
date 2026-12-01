@@ -294,6 +294,9 @@ struct _BucketTable(Copyable):
         """
         var hash = _hash(_cells(self._t)[unsafe_offset=_T_SEED], key)
         var mu = self._mutex()
+        # shortcut: one mutex for the whole table (8 threads: 1.46 M/s vs
+        # RateLimit's 2.25 M/s in-process); shard it if a server bench
+        # shows contention, keeping the max_keys cap exact.
         _mutex_lock(mu)
         # Read the clock under the lock so ``last <= now`` always holds.
         var out = self.step_at(rate, burst, key, hash, Int(perf_counter_ns()))
@@ -369,6 +372,9 @@ struct _BucketTable(Copyable):
 def peer_ip_key(req: Request) raises -> String:
     """The default ``PerClientRateLimit`` key: the peer IP as text, without
     the port (``"203.0.113.7"`` for a peer ``203.0.113.7:5555``)."""
+    # shortcut: HTTP/3 and the io_uring buffer-ring loop leave req.peer at
+    # 127.0.0.1:0, so their clients share one bucket; fix when those paths
+    # populate the real peer address.
     return String(req.peer.ip)
 
 
