@@ -1,9 +1,11 @@
 """Property test: ``PgPoolLedger`` under random event sequences.
 
-Each input byte pair is one event: acquire, finish (clean or not), a
-stale finish, leave, a clock advance with expiry, mark-broken, or a
-connect failure / success. A small model in the harness tracks who holds
-which slot and the FIFO of waiters. After every event:
+The header picks the cap, the waiter cap, the wait, the idle timeout and
+the max lifetime (0 disables each). Each input byte pair is one event:
+take (reap, then acquire), give_back (clean or not), a stale give_back,
+leave, a clock advance with expiry, mark-broken, a connect failure /
+success, a reap, or a bare clock advance. A small model in the harness
+tracks who holds which slot and the FIFO of waiters. After every event:
 
 1. ``open == idle + leased``, ``opened - closed == open``, ``open <=
    cap``, ``waiting <= max_waiters``, and with waiters there is no idle
@@ -15,6 +17,12 @@ which slot and the FIFO of waiters. After every event:
    reserves nothing.
 5. Every acquire is counted once in ``calls_ok + calls_failed`` when it
    ends.
+6. Idle timeout and max lifetime: only IDLE slots are reaped, each one
+   closed exactly once (``closed`` and ``closed_idle + closed_lifetime``
+   grow by the number retired, and the slot is FREE after); ``take``
+   never leases an idle connection past either limit; a connection given
+   back past its lifetime is never kept; ``closed_idle +
+   closed_lifetime <= closed``.
 
 Run:
     pixi run -e fuzz prop-pg-pool-ledger
@@ -54,15 +62,57 @@ def _check(
         raise Error("a call was counted twice or not at all")
     if l.broken < 0 or l.broken > l.leased:
         raise Error("broken gauge")
+    if (
+        l.closed_idle < 0
+        or l.closed_lifetime < 0
+        or l.closed_idle + l.closed_lifetime > l.closed
+    ):
+        raise Error("retirements not counted in closed")
+
+
+def _life_due(l: PgPoolLedger, slot: Int, now: Int) -> Bool:
+    return (
+        l.max_lifetime_ms > 0 and now - l.slot_born[slot] >= l.max_lifetime_ms
+    )
+
+
+def _idle_due(l: PgPoolLedger, slot: Int, now: Int) -> Bool:
+    return (
+        l.idle_timeout_ms > 0
+        and now - l.slot_idle_at[slot] >= l.idle_timeout_ms
+    )
+
+
+def _check_retired(
+    l: PgPoolLedger,
+    before: List[Int],
+    retired: List[Int],
+    closed: Int,
+    counted: Int,
+) raises:
+    """``before``: slot states before the reap."""
+    if l.closed - closed != len(retired):
+        raise Error("closed differs from the number retired")
+    if l.closed_idle + l.closed_lifetime - counted != len(retired):
+        raise Error("a retirement counted twice or not at all")
+    for k in range(len(retired)):
+        var s = retired[k]
+        if before[s] != 1 or l.slot_state[s] != 0 or l.slot_live[s]:
+            raise Error("reaped a slot that was not idle, or kept it")
+        for j in range(k):
+            if retired[j] == s:
+                raise Error("a slot retired twice")
 
 
 def target(data: List[UInt8]) raises:
-    if len(data) < 4:
+    if len(data) < 5:
         return
     var cap = 1 + Int(data[0]) % 4
     var max_waiters = Int(data[1]) % 5
     var max_wait = Int(data[2]) % 3 * 40
     var l = PgPoolLedger(cap, max_waiters, max_wait)
+    # idle timeout 0 / 30 / 60 / 90, max lifetime 0 / 50 / 100 / 150
+    l.set_retire(Int(data[3]) % 4 * 30, Int(data[3]) // 4 % 4 * 50)
     var held = List[Int]()  # (call, slot) pairs
     var queue = List[Int]()  # waiting calls, oldest first
     var deadline = List[Int]()
@@ -70,9 +120,10 @@ def target(data: List[UInt8]) raises:
     var now = 0
     var next_call = 1
     var ended = 0
-    var i = 3
+    var i = 4
+    var retired = List[Int]()
     while i + 1 < len(data):
-        var op = Int(data[i]) % 8
+        var op = Int(data[i]) % 10
         var arg = Int(data[i + 1])
         i += 2
         if op <= 1:
@@ -80,7 +131,15 @@ def target(data: List[UInt8]) raises:
             next_call += 1
             var full = l.open == l.cap and l.idle == 0
             var opened = l.opened
-            var r = l.acquire(call, now)
+            var before = l.slot_state.copy()
+            var closed = l.closed
+            var counted = l.closed_idle + l.closed_lifetime
+            retired.clear()
+            var r = l.take(call, now, retired)
+            _check_retired(l, before, retired, closed, counted)
+            if r >= 0 and l.lease_live(r):
+                if _life_due(l, r, now) or _idle_due(l, r, now):
+                    raise Error("take leased an expired connection")
             if r == ACQ_REFUSED:
                 ended += 1
                 if l.opened != opened:
@@ -105,9 +164,15 @@ def target(data: List[UInt8]) raises:
             var clean = op == 2 and l.lease_live(slot) or (arg & 64) != 0
             var was_broken = call in broken
             var idle = l.idle
-            var woken = l.finish(
-                slot, call, clean, OUT_OK if clean else OUT_FAILED
+            var expired = _life_due(l, slot, now)
+            var life = l.closed_lifetime
+            var woken = l.give_back(
+                slot, call, clean, OUT_OK if clean else OUT_FAILED, now
             )
+            var retire = clean and not was_broken and expired
+            if (l.closed_lifetime == life + 1) != retire:
+                raise Error("closed_lifetime differs from the retirement")
+            var keep = clean and not was_broken and not expired
             ended += 1
             _ = held.pop(k + 1)
             _ = held.pop(k)
@@ -118,20 +183,40 @@ def target(data: List[UInt8]) raises:
                 _ = deadline.pop(0)
                 held.append(woken)
                 held.append(slot)
-                if l.lease_live(slot) != (clean and not was_broken):
+                if l.lease_live(slot) != keep:
                     raise Error("wrong connection state handed off")
+                if not keep and l.slot_born[slot] != now:
+                    raise Error("a fresh handoff was not stamped born")
             else:
                 if woken != -1:
                     raise Error("handoff with nobody waiting")
-                if (l.idle == idle + 1) != (clean and not was_broken):
-                    raise Error("idle only from a clean, unbroken finish")
+                if (l.idle == idle + 1) != keep:
+                    raise Error(
+                        "idle only from a clean, unbroken finish inside the"
+                        " lifetime"
+                    )
+                if keep and l.slot_idle_at[slot] != now:
+                    raise Error("an idle slot was not stamped")
             # exactly once: neither the old owner nor a stranger can end it
-            var before = l.closed + l.idle + l.calls_ok + l.calls_failed
-            if l.finish(slot, call, False, OUT_FAILED) != -1:
+            var before = (
+                l.closed
+                + l.idle
+                + l.calls_ok
+                + l.calls_failed
+                + l.closed_lifetime
+            )
+            if l.give_back(slot, call, False, OUT_FAILED, now) != -1:
                 raise Error("second finish handed off")
-            if l.finish(slot, next_call + 1000, True, OUT_OK) != -1:
+            if l.give_back(slot, next_call + 1000, True, OUT_OK, now) != -1:
                 raise Error("foreign finish handed off")
-            if l.closed + l.idle + l.calls_ok + l.calls_failed != before:
+            if (
+                l.closed
+                + l.idle
+                + l.calls_ok
+                + l.calls_failed
+                + l.closed_lifetime
+                != before
+            ):
                 raise Error("a lease ended twice")
         elif op == 4 and len(queue) > 0:
             var k = arg % len(queue)
@@ -170,6 +255,21 @@ def target(data: List[UInt8]) raises:
                 l.connect_ok()
                 if not l.may_connect(now):
                     raise Error("backoff not reset")
+        elif op == 8:
+            now += arg % 64
+            var before = l.slot_state.copy()
+            var closed = l.closed
+            var counted = l.closed_idle + l.closed_lifetime
+            retired.clear()
+            l.reap(now, retired)
+            _check_retired(l, before, retired, closed, counted)
+            for s in range(l.cap):
+                if l.slot_state[s] == 1 and (
+                    _life_due(l, s, now) or _idle_due(l, s, now)
+                ):
+                    raise Error("an expired idle slot survived reap")
+        elif op == 9:
+            now += arg
         _check(l, held, queue, ended)
 
 
