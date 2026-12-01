@@ -138,6 +138,16 @@ The cross-thread surfaces are an explicit, narrow list:
    `MAX_KEY_BYTES`. Example:
    [`examples/intermediate/shared_cache.mojo`](../examples/intermediate/shared_cache.mojo).
 
+5. **`PerClientRateLimit[Inner]`** — see
+   [`flare/http/per_client_rate_limit.mojo`](../flare/http/per_client_rate_limit.mojo).
+   The bucket table is a refcounted handle like `SharedCache`, so every
+   worker's copy of the handler shares it. It holds only integers and
+   copied key bytes in blocks allocated once by the constructor. One
+   `pthread_mutex_t` guards it, held for one chain walk, one clock read
+   and a few integer updates; the key function, the inner handler and
+   the response are built outside it. Example:
+   [`examples/intermediate/per_client_rate_limit.mojo`](../examples/intermediate/per_client_rate_limit.mojo).
+
 ## The Send-discipline obligation (thread-bound work)
 
 The pinned Mojo release has no compiler-checked notion of state
@@ -206,6 +216,7 @@ trips the test instead of silently changing behaviour.
 | Background work outside the reactor | `block_in_pool[T](work, cancel)` with `work: def() raises thin -> T`. Capture-by-reference is impossible because the type is `thin`; data shared with the worker travels via heap-allocated structs whose addresses are read on the worker side. |
 | Cross-worker connection migration | `WorkerHandoffPool[N]` — push the fd as an `Int` token, the receiving worker pops and adopts. |
 | Data cached once and read by every worker (rows, rendered fragments, tokens) | A `SharedCache` field on the handler: `get(key, out)`, `put(key, value, ttl_ms)`, `invalidate(key)`. |
+| A per-client request rate enforced across every worker | Wrap the handler in `PerClientRateLimit(inner, rate_per_sec=, burst=, max_keys=, key=)`; copies share one bounded bucket table. |
 | Cooperative cancellation across threads | `Cancel.cancelled()` — the cell is multi-thread safe. |
 
 ## When the closure story changes

@@ -55,6 +55,7 @@ basics.
 | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) | `Logger` + `RequestId` + `Compress` + `CatchPanic` chain |
 | [`multicore.mojo`](../examples/intermediate/multicore.mojo) | `HttpServer.serve(..., num_workers=default_worker_count())` |
 | [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) | `SharedCache`: a TTL cache every worker shares (`put` / `get` / `invalidate`) |
+| [`per_client_rate_limit.mojo`](../examples/intermediate/per_client_rate_limit.mojo) | `PerClientRateLimit`: a token bucket per client IP (or custom key), shared by every worker; `429` + `Retry-After` over the limit |
 | [`static_response.mojo`](../examples/intermediate/static_response.mojo) | Pre-encoded `StaticResponse` + `HttpServer.serve_static` fast path |
 | [`cancel.mojo`](../examples/intermediate/cancel.mojo) | `CancelHandler` polling `cancel.cancelled()` between expensive steps |
 | [`drain.mojo`](../examples/intermediate/drain.mojo) | `HttpServer.drain(timeout_ms)` per-worker (caller wires SIGTERM today) |

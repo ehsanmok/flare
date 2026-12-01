@@ -739,6 +739,7 @@ example-router      = "mojo -I . examples/basic/router.mojo"        # v0.4.0 —
 example-state       = "mojo -I . examples/intermediate/state.mojo"         # shared state via captured handler
 example-multicore   = "mojo -I . examples/intermediate/multicore.mojo"     # v0.4.0 — Multicore primitives
 example-shared-cache = "mojo -I . examples/intermediate/shared_cache.mojo" # SharedCache: cross-worker TTL cache
+example-per-client-rate-limit = "mojo -I . examples/intermediate/per_client_rate_limit.mojo" # PerClientRateLimit: per-client buckets shared by all workers
 example-middleware  = "mojo -I . examples/intermediate/middleware.mojo"    # v0.4.0 — Middleware composition (Logger + Auth + Router)
 example-extractors  = "mojo -I . examples/intermediate/extractors.mojo"    # v0.4.1 — Typed extractors + Extracted[H]
 example-typed-extractors = "mojo -I . examples/intermediate/typed_extractors.mojo"  # v0.9 — OptionalPath* + JsonAs[T]
@@ -827,6 +828,7 @@ examples = { depends-on = [
     "example-ok-json-typed",
     "example-openai-sse-front",
     "example-openapi",
+    "example-per-client-rate-limit",
     "example-production-setup",
     "example-quic-codec-demo",
     "example-quic-handler-dispatch",

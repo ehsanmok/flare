@@ -12,6 +12,7 @@ needed.
 | `flare.http` | RFC 7230 token validation on header names and values; CR / LF / `\0` rejected at parse time. A chunk-size line with whitespace before `;` is refused, although RFC 9112 §7.1.1 allows it (fail closed; see `formal/report/L3_h1_ws.md`). |
 | `flare.http` | Configurable limits on headers (8 KB), body (10 MB), URI (8 KB). |
 | `flare.http` | **Sanitised error responses**: 4xx bodies do not echo extractor `raise Error(...)` messages by default. Logs carry the full message + request id; the client gets a fixed status reason. |
+| `flare.http` (rate limit, opt-in) | `PerClientRateLimit` enforces one token bucket per client across all workers: the excess gets `429` with `Retry-After` and an empty body (the key is never echoed or logged), the bucket table never exceeds `max_keys` and its memory is fixed at construction, a key over 128 bytes is `400`, and a full table that cannot evict a refilled bucket refuses with `503` instead of admitting (fail closed). |
 | `flare.http` (sessions) | Signed session cookies (HMAC-SHA256) **expire server-side**: `CookieSessionStore` signs an absolute expiry into the cookie and refuses an expired one or one without; `InMemorySessionStore` and `BackedSessionStore` expire the stored entry. Default lifetime one day (`DEFAULT_SESSION_TTL_S`), `ttl_s=0` opts out. |
 | `flare.ws` | Client frames masked per RFC 6455, `Sec-WebSocket-Accept` verified. |
 | `flare.ws` | CSPRNG nonce for handshake key, UTF-8 validation on TEXT frames (`WsConnection.recv`: CLOSE 1007 on an invalid final TEXT frame). |
