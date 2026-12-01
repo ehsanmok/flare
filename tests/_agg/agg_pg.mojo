@@ -165,6 +165,18 @@ from test_pg_pool_ledger import (
 from test_pg_pool_ledger import (
     test_cancels_are_counted_exactly_once as test_pg_pool_ledger__test_cancels_are_counted_exactly_once,
 )
+from test_pg_pool_ledger import (
+    test_reap_idle_timeout_boundary_and_disable as test_pg_pool_ledger__test_reap_idle_timeout_boundary_and_disable,
+)
+from test_pg_pool_ledger import (
+    test_reap_lifetime_wins_and_leased_untouched as test_pg_pool_ledger__test_reap_lifetime_wins_and_leased_untouched,
+)
+from test_pg_pool_ledger import (
+    test_take_never_leases_expired as test_pg_pool_ledger__test_take_never_leases_expired,
+)
+from test_pg_pool_ledger import (
+    test_give_back_past_lifetime as test_pg_pool_ledger__test_give_back_past_lifetime,
+)
 from test_pg_scram import (
     test_rfc7677_exchange as test_pg_scram__test_rfc7677_exchange,
 )
@@ -392,6 +404,14 @@ def main() raises:
     suite.test[test_pg_pool_ledger__test_backoff_blocks_new_connections_only]()
     suite.test[test_pg_pool_ledger__test_broken_connection_is_never_returned]()
     suite.test[test_pg_pool_ledger__test_cancels_are_counted_exactly_once]()
+    suite.test[
+        test_pg_pool_ledger__test_reap_idle_timeout_boundary_and_disable
+    ]()
+    suite.test[
+        test_pg_pool_ledger__test_reap_lifetime_wins_and_leased_untouched
+    ]()
+    suite.test[test_pg_pool_ledger__test_take_never_leases_expired]()
+    suite.test[test_pg_pool_ledger__test_give_back_past_lifetime]()
     # tests/pg/test_pg_scram.mojo
     suite.test[test_pg_scram__test_rfc7677_exchange]()
     suite.test[test_pg_scram__test_server_final_rejections]()
