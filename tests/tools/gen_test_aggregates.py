@@ -117,6 +117,9 @@ EXCLUDE = {
     # Forks a scripted Redis per test and serves from an OS thread: it
     # keeps its own process.
     "tests/redis/test_redis_driver.mojo",
+    # Forks scripted Postgres backends and serves from an OS thread, like
+    # the driver test: it keeps its own process.
+    "tests/pg/test_pg_hostname_acceptance.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)
