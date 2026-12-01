@@ -432,7 +432,7 @@ def g_redis_resp(r, m):
     elif kind == ord("_"):
         body = b"_" + r.choice([b"", b"", b"x"]) + b"\r\n"
     elif kind in b"$!":
-        n = r.choice([0, 1, 2, 5, 31, 32, 33])
+        n = r.choice([0, 1, 2, 5, 30, 31, 32])
         ln = r.choice([str(n).encode(), str(n).encode(), str(n).encode(), num])
         body = bytes([kind]) + ln + b"\r\n" + bytes(_byte(r) for _ in range(n)) + b"\r\n"
     else:
@@ -447,7 +447,7 @@ def g_redis_resp(r, m):
         body = body[: r.randrange(len(body) + 1)]
     elif r.random() < 0.2:
         body += r.choice([b"+OK\r\n", b"x", b"\r\n"])
-    out = bytes([head, r.choice([32, 32, 31, 5, 0, r.randrange(256)])]) + bytes(_byte(r) for _ in range(pos)) + body
+    out = bytes([head, r.choice([31, 31, 30, 5, 0, r.randrange(256)])]) + bytes(_byte(r) for _ in range(pos)) + body
     return out[:m]
 
 

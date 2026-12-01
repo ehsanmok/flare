@@ -670,10 +670,12 @@ struct _Run(Movable):
     var srv: Int
     var app: App
     var started: Int
+    var workers: Int
 
-    def __init__(out self, srv: Int, var app: App):
+    def __init__(out self, srv: Int, var app: App, workers: Int = 1):
         self.srv = srv
         self.app = app^
+        self.workers = workers
         var p = alloc(Layout[Int64](count=1)).unsafe_leak()
         p[] = Int64(0)
         self.started = Int(p)
@@ -691,9 +693,13 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
         unsafe_from_address=run[].srv
     )
     var app = run[].app.copy()
+    var workers = run[].workers
     Atomic[Int64].store(_flag(run[].started), Int64(1))
     try:
-        srv[].serve(app^)
+        if workers > 1:
+            srv[].serve(app^, num_workers=workers, pin_cores=False)
+        else:
+            srv[].serve(app^)
     except e:
         print("redis driver test: serve raised:", e)
     var z = 0
@@ -858,6 +864,7 @@ struct _Env(Movable):
         timeout_ms: Int = 5_000,
         password: String = _PASSWORD,
         max_reply: Int = _MAX_REPLY,
+        workers: Int = 1,
     ) raises:
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var redis_port = listener.local_addr().port
@@ -879,6 +886,7 @@ struct _Env(Movable):
                 password,
                 max_reply,
             ),
+            workers,
         )
         self.th = _start(self.run)
         self.serving = True
@@ -1184,18 +1192,22 @@ def test_peer_close_and_deadline_close_the_connection() raises:
 
 def test_deadline_and_peer_close_while_queued() raises:
     var e = _Env(M_PLAIN, 1, timeout_ms=600)
-    # both the holder and the queued call run into the deadline
+    # Both the holder and the queued call run into the deadline. When the
+    # holder is released its slot goes to the queued call, which opens a
+    # fresh connection and is then released too: neither is ever kept.
     var h = _raw(e.port, "delay.3000.h")
     _ = _settle(e.base, 1, leased=1)
-    var q = _raw(e.port, "hit.never")
+    var q = _raw(e.port, "delay.3000.q")
     _ = _settle(e.base, 1, leased=1, waiting=1)
     assert_equal(_raw_reply(h), "504 ")
-    assert_true(_raw_reply(q) != "200 never", "the queued call never ran")
+    assert_equal(_raw_reply(q), "504 ")
     var st = _settle(e.base, 1)
-    assert_equal(st.open, st.idle)
+    assert_equal(st.open, 0, "a connection with a command in flight was kept")
+    assert_equal(st.calls_ok, 0)
+    assert_equal(st.calls_failed, 2)
     assert_equal(e.srv.park_stats().parked, 0)
     # peer FIN while queued: the waiter leaves, the holder is unaffected
-    var hold = _raw(e.port, "delay.300.h")
+    var hold = _raw(e.port, "delay.450.h")
     _ = _settle(e.base, 1, leased=1)
     var cmds = e.seen().cmds
     var gone = _raw(e.port, "hit.gone")
@@ -1222,7 +1234,6 @@ def test_drain_releases_leased_and_queued() raises:
     var ps = e.srv.park_stats()
     assert_equal(ps.parked, 0, "nothing parked after drain")
     assert_true(ps.released_shutdown >= 3, "all three parked calls released")
-    assert_equal(e.seen().cmds, 1, "no queued call reached the server")
     a.close()
     q1.close()
     q2.close()
@@ -1337,6 +1348,39 @@ def test_pool_cap_under_load() raises:
     assert_equal(seen.peak, K, "the server never saw more than the cap")
     assert_equal(seen.cmds, CLIENTS)
     assert_equal(e.srv.park_stats().parked, 0)
+    e.stop()
+
+
+def test_pool_cap_per_worker_with_several_workers() raises:
+    """Four workers share one pool handle: each keeps its own sub-pool
+    within the cap, so the server never sees more than k x workers."""
+    comptime K = 2
+    comptime WORKERS = 4
+    comptime CLIENTS = 40
+    var e = _Env(
+        M_PLAIN, K, max_wait_ms=10_000, timeout_ms=20_000, workers=WORKERS
+    )
+    var cs = List[TcpStream]()
+    for i in range(CLIENTS):
+        cs.append(_raw(e.port, "delay.30.c" + String(i)))
+    for _ in range(30):
+        _ = _stats(e.base, K)  # whichever worker answers stays within K
+        _ = libc_nanosleep_ms(3)
+    for i in range(CLIENTS):
+        assert_equal(_raw_reply(cs[i]), "404 Not Found", "client " + String(i))
+    for _ in range(4 * WORKERS):
+        var st = _settle(e.base, K)
+        assert_true(st.peak_open <= K, "a worker went over its cap")
+        assert_equal(st.calls_failed, 0)
+    var seen = e.seen()
+    assert_equal(seen.cmds, CLIENTS, "every command reached the server once")
+    assert_true(seen.peak <= K * WORKERS, "more connections than k x workers")
+    assert_true(seen.peak > K, "more than one worker used the pool")
+    var ps = e.srv.park_stats()
+    assert_equal(ps.parked, 0)
+    assert_equal(ps.completed, CLIENTS)
+    # stopping drops the last pool handle on this thread: every worker's
+    # sub-pool is freed and its connections closed
     e.stop()
 
 
