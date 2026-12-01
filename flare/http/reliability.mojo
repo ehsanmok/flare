@@ -44,7 +44,6 @@ from std.time import perf_counter_ns
 from std.random import random_ui64
 
 from ..runtime._libc_time import libc_nanosleep_ms
-from ._token_bucket import bucket_step
 from .handler import Handler
 from .request import Request
 from .response import Response
@@ -376,16 +375,38 @@ struct RateLimit[Inner: Handler & Copyable](Copyable, Handler):
         # lock; separate atomic loads and stores let two workers spend
         # the same token.
         _cell_lock(self._cell, 2)
-        var r = bucket_step(
-            self.rate_per_sec,
-            self.burst,
-            Int(_cell_get(self._cell, 0)),
-            Int(_cell_get(self._cell, 1)),
-            Int(perf_counter_ns()),
-        )
-        var allow = r[2]
-        _cell_set(self._cell, 0, Int64(r[0]))
-        _cell_set(self._cell, 1, Int64(r[1]))
+        var now = Int64(perf_counter_ns())
+        var last = _cell_get(self._cell, 1)
+        var tokens = _cell_get(self._cell, 0)
+        var elapsed = now - last
+        if elapsed < 0:
+            elapsed = 0
+        # milli-tokens accrued: elapsed_ns * rate / 1e6 (1 token = 1000 milli).
+        var rate = Int64(self.rate_per_sec)
+        # An empty bucket is full after ``burst * 1e9 / rate`` ns, so any
+        # longer idle time credits the same. Clamp before multiplying:
+        # ``elapsed * rate`` wrapped Int64 after 9223 s idle at 1e6/s and
+        # stored a negative token count that never recovered.
+        var max_elapsed = (Int64(self.burst) * 1000 * 1_000_000) // rate + 1
+        if elapsed > max_elapsed:
+            elapsed = max_elapsed
+        var refill = (elapsed * rate) // 1_000_000
+        # Advance the clock only by the time those whole milli-tokens
+        # took. Setting it to ``now`` threw away the remainder, so with
+        # requests arriving faster than one milli-token accrues (under
+        # load, at low rates) the bucket never refilled at all.
+        if refill > 0:
+            last += (refill * 1_000_000) // rate
+        var cap = Int64(self.burst) * 1000
+        var new_tokens = tokens + refill
+        if new_tokens >= cap:
+            new_tokens = cap
+            last = now
+        var allow = new_tokens >= 1000
+        if allow:
+            new_tokens -= 1000
+        _cell_set(self._cell, 0, new_tokens)
+        _cell_set(self._cell, 1, last)
         _cell_unlock(self._cell, 2)
         if not allow:
             return Response(status=429, reason=String("Too Many Requests"))

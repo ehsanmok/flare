@@ -1,5 +1,6 @@
-"""Token-bucket decision kernel shared by ``RateLimit`` and
-``PerClientRateLimit`` (pure, sans-I/O; plain ``Int`` in and out).
+"""Token-bucket decision kernel of ``PerClientRateLimit`` (pure, sans-I/O;
+plain ``Int`` in and out). The refill arithmetic is the same as
+``RateLimit.serve``.
 
 A bucket is ``(tokens, last)``: milli-tokens (one token = 1000) and the
 instant, in ns, up to which refill has been credited. The capacity is

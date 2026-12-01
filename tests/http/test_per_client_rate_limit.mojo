@@ -1,5 +1,5 @@
-"""Edge cases for ``PerClientRateLimit`` and its token-bucket kernel that
-the locked acceptance file does not cover."""
+"""Edge cases for ``PerClientRateLimit`` and its token-bucket kernel:
+constructor rejections, key limits, eviction and the kernel functions."""
 
 from std.testing import assert_equal, assert_false, assert_true
 from std.testing import TestSuite

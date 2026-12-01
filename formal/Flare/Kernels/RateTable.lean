@@ -9,8 +9,8 @@ request runs `_BucketTable.step_at` under the lock: find the key's bucket;
 on a miss ask `table_decide` whether to insert into a free slot, replace
 the least recently used bucket (only if it has fully refilled,
 `bucket_is_full`), or refuse; then step the bucket with the
-`RateLimit` arithmetic (`Flare.L4.RateLimit.step`, which mirrors
-`bucket_step`).
+`RateLimit` arithmetic (`Flare.L4.RateLimit.step`; `bucket_step` is the
+same refill, clock carry, clamp and spend as `RateLimit.serve`).
 
 The model keeps the table as a list in recency order (head = least
 recently used) of `(key, bucket)` pairs. Keys are abstract naturals; the
