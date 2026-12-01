@@ -51,6 +51,8 @@ comptime MAX_POOL_THREADS = 256
 comptime _RETAIN_BYTES = 64 * 1024
 """Buffer capacity one connection keeps between calls."""
 comptime _CHUNK = 16 * 1024
+comptime _MAX_RETIRE_MS = 86_400_000
+"""Upper bound of ``idle_timeout_ms`` and ``max_lifetime_ms`` (24 h)."""
 
 comptime _WANT_READ = -1
 comptime _WANT_WRITE = -2
@@ -66,7 +68,9 @@ comptime _P_TLS = 6  # 0: none, 1: verify NONE, 2: verify REQUIRED
 comptime _P_NSTMT = 7
 comptime _P_FROZEN = 8  # set by the first copy of the handle, for good
 comptime _P_TRUST = 9  # 1: PgConfig.allow_trust
-comptime _P_TEXT = 10  # (address, length) pairs, indexed by _T_*
+comptime _P_IDLE = 10  # PgConfig.idle_timeout_ms
+comptime _P_LIFE = 11  # PgConfig.max_lifetime_ms
+comptime _P_TEXT = 12  # (address, length) pairs, indexed by _T_*
 comptime _T_ADDR = 0
 comptime _T_USER = 1
 comptime _T_PASSWORD = 2
@@ -177,6 +181,13 @@ struct PgConfig(Copyable):
     and MD5 stay refused either way, and so does AuthenticationOk once
     SCRAM has started. On, the server is not authenticated: use it only
     on a local or otherwise trusted network, or with verified TLS."""
+    var idle_timeout_ms: Int
+    """An idle connection unused this long is closed (with Terminate) at
+    the sub-pool's next call or ``stats()``; 0: never. 0..86_400_000."""
+    var max_lifetime_ms: Int
+    """A connection this old is never handed to a new call and is closed
+    (with Terminate) when it is idle or returns, never mid-statement; 0:
+    never. 0..86_400_000."""
 
     def __init__(
         out self,
@@ -191,6 +202,8 @@ struct PgConfig(Copyable):
         max_wait_ms: Int = 10_000,
         max_waiters: Int = 1024,
         allow_trust: Bool = False,
+        idle_timeout_ms: Int = 0,
+        max_lifetime_ms: Int = 0,
     ):
         self.addr = addr
         self.user = user
@@ -202,6 +215,8 @@ struct PgConfig(Copyable):
         self.max_wait_ms = max_wait_ms
         self.max_waiters = max_waiters
         self.allow_trust = allow_trust
+        self.idle_timeout_ms = idle_timeout_ms
+        self.max_lifetime_ms = max_lifetime_ms
 
     def check(self) raises:
         """Fail closed at construction, never at first use."""
@@ -219,6 +234,10 @@ struct PgConfig(Copyable):
             raise Error("PgConfig: max_wait_ms must be in [0, 600000]")
         if self.max_waiters < 0 or self.max_waiters > 1_000_000:
             raise Error("PgConfig: max_waiters must be in [0, 1000000]")
+        if self.idle_timeout_ms < 0 or self.idle_timeout_ms > _MAX_RETIRE_MS:
+            raise Error("PgConfig: idle_timeout_ms must be in [0, 86400000]")
+        if self.max_lifetime_ms < 0 or self.max_lifetime_ms > _MAX_RETIRE_MS:
+            raise Error("PgConfig: max_lifetime_ms must be in [0, 86400000]")
         if self.tls:
             _check_text("tls.server_name", self.tls.value().server_name, True)
             _check_text("tls.ca_bundle", self.tls.value().ca_bundle, True)
@@ -268,6 +287,10 @@ struct PgPoolStats(Copyable, ImplicitlyCopyable):
     var calls_failed: Int
     var broken: Int
     """Connections seen to break and not yet closed; 0 at rest."""
+    var closed_idle: Int
+    """Closed past ``idle_timeout_ms``; counted in ``closed`` too."""
+    var closed_lifetime: Int
+    """Closed past ``max_lifetime_ms``; counted in ``closed`` too."""
 
     def __init__(out self):
         self.open = 0
@@ -280,6 +303,8 @@ struct PgPoolStats(Copyable, ImplicitlyCopyable):
         self.calls_ok = 0
         self.calls_failed = 0
         self.broken = 0
+        self.closed_idle = 0
+        self.closed_lifetime = 0
 
 
 # ── One connection ──────────────────────────────────────────────────────────
@@ -481,14 +506,44 @@ struct _SubPool(Movable):
     var armed: Int
     """The deadline the timer is armed for, or -1."""
     var next_call: Int
+    var retired: List[Int]
+    """Slots the ledger just retired (scratch, reused)."""
 
-    def __init__(out self, cap: Int, max_waiters: Int, max_wait_ms: Int):
+    def __init__(
+        out self,
+        cap: Int,
+        max_waiters: Int,
+        max_wait_ms: Int,
+        idle_timeout_ms: Int,
+        max_lifetime_ms: Int,
+    ):
         self.ledger = PgPoolLedger(cap, max_waiters, max_wait_ms)
+        self.ledger.set_retire(idle_timeout_ms, max_lifetime_ms)
         self.conns = List[_PgConn]()
         self.wakers = Dict[Int, Waker]()
         self.timer = Optional[TimerFd]()
         self.armed = -1
         self.next_call = 1
+        self.retired = List[Int](capacity=cap)
+
+    def _close_retired(mut self):
+        """Close what the ledger retired: idle, so Terminate is sent."""
+        for i in range(len(self.retired)):
+            self.conns[self.retired[i]].retire()
+
+    def reap(mut self, now: Int):
+        """Close every idle connection past a limit."""
+        self.retired.clear()
+        self.ledger.reap(now, self.retired)
+        self._close_retired()
+
+    def take(mut self, call: Int, now: Int) -> Int:
+        """``ledger.take``; what it retired is closed before anything
+        else, whatever the result."""
+        self.retired.clear()
+        var r = self.ledger.take(call, now, self.retired)
+        self._close_retired()
+        return r
 
     def wake(mut self, call: Int):
         """Resume a waiting call that got a lease or expired."""
@@ -531,14 +586,24 @@ struct _SubPool(Movable):
                 self.wake(expired[i])
         self.rearm(now)
 
-    def end(mut self, slot: Int, call: Int, clean: Bool, outcome: Int):
+    def end(
+        mut self, slot: Int, call: Int, clean: Bool, outcome: Int, now: Int
+    ):
         """End a lease: keep or close the connection, then hand the
-        connection or the freed slot to the oldest waiter."""
-        if clean:
+        connection or the freed slot to the oldest waiter. A clean
+        connection past its lifetime is closed with Terminate."""
+        if not self.ledger.owns(slot, call):
+            return
+        var life = self.ledger.closed_lifetime
+        var next = self.ledger.give_back(slot, call, clean, outcome, now)
+        if self.ledger.lease_live(slot):
             self.conns[slot].release()
+        elif self.ledger.closed_lifetime != life:
+            self.conns[slot].release()  # back to _C_READY for Terminate
+            self.conns[slot].retire()
         else:
             self.conns[slot].close()
-        self.wake(self.ledger.finish(slot, call, clean, outcome))
+        self.wake(next)
 
 
 @always_inline
@@ -565,16 +630,17 @@ def _abandon(sub: Int, state: Int, slot: Int, call: Int):
     """A call was dropped before it ended (the request was released):
     end its lease or its place in the queue, exactly once."""
     var sp = _sub(sub)
+    var now = monotonic_now_ms()
     if state == _S_ACTIVE:
         # Mid-flight: the connection's state is unknown, so it is
         # closed. A statement already sent may still have run.
-        sp[].end(slot, call, False, OUT_FAILED)
+        sp[].end(slot, call, False, OUT_FAILED, now)
         return
     var got = sp[].ledger.granted(call)
     if got >= 0:
         # Handed off but never polled: nothing was written, so a live
         # connection goes straight to the next waiter or back to idle.
-        sp[].end(got, call, sp[].ledger.lease_live(got), OUT_FAILED)
+        sp[].end(got, call, sp[].ledger.lease_live(got), OUT_FAILED, now)
     else:
         _ = sp[].ledger.leave(call)
     sp[].forget(call)
@@ -622,6 +688,8 @@ struct PgPool(Copyable):
         p[unsafe_offset=_P_MAX_WAIT] = config.max_wait_ms
         p[unsafe_offset=_P_MAX_WAITERS] = config.max_waiters
         p[unsafe_offset=_P_TRUST] = 1 if config.allow_trust else 0
+        p[unsafe_offset=_P_IDLE] = config.idle_timeout_ms
+        p[unsafe_offset=_P_LIFE] = config.max_lifetime_ms
         _blob(s, _P_TEXT + 2 * _T_ADDR, String(config.addr).as_bytes())
         _blob(s, _P_TEXT + 2 * _T_USER, config.user.as_bytes())
         _blob(s, _P_TEXT + 2 * _T_PASSWORD, config.password.as_bytes())
@@ -745,6 +813,8 @@ struct PgPool(Copyable):
                                 c[unsafe_offset=_P_CAP],
                                 c[unsafe_offset=_P_MAX_WAITERS],
                                 c[unsafe_offset=_P_MAX_WAIT],
+                                c[unsafe_offset=_P_IDLE],
+                                c[unsafe_offset=_P_LIFE],
                             )
                         )
                     except:
@@ -756,7 +826,8 @@ struct PgPool(Copyable):
         )
 
     def stats(self) -> PgPoolStats:
-        """The calling thread's sub-pool; zeros before its first call."""
+        """The calling thread's sub-pool; zeros before its first call.
+        Idle connections past a limit are closed first."""
         var st = PgPoolStats()
         var sub = 0
         try:
@@ -765,6 +836,7 @@ struct PgPool(Copyable):
             pass
         if sub == 0:
             return st
+        _sub(sub)[].reap(monotonic_now_ms())
         var l = Pointer(to=_sub(sub)[].ledger)
         st.open = l[].open
         st.idle = l[].idle
@@ -776,6 +848,8 @@ struct PgPool(Copyable):
         st.calls_ok = l[].calls_ok
         st.calls_failed = l[].calls_failed
         st.broken = l[].broken
+        st.closed_idle = l[].closed_idle
+        st.closed_lifetime = l[].closed_lifetime
         return st
 
 
@@ -895,7 +969,7 @@ struct PgCall(Movable):
                     sp[].ledger.connect_failed(now)
                 else:
                     sp[].ledger.mark_broken(self._slot, self._id)
-            sp[].end(self._slot, self._id, False, OUT_FAILED)
+            sp[].end(self._slot, self._id, False, OUT_FAILED, now)
         elif self._state == _S_QUEUED:
             _abandon(self._sub, self._state, self._slot, self._id)
         self._state = _S_FAILED
@@ -926,7 +1000,7 @@ struct PgCall(Movable):
                 self._state = _S_FAILED
                 raise _unavailable("no connection within max_wait_ms")
         while self._state != _S_ACTIVE:
-            var r = sp[].ledger.acquire(self._id, now)
+            var r = sp[].take(self._id, now)
             if r == ACQ_REFUSED:
                 self._state = _S_FAILED
                 raise _unavailable("no connection available")
@@ -941,7 +1015,7 @@ struct PgCall(Movable):
             self._state = _S_ACTIVE
             if not self._adopt(now):
                 self._state = _S_NEW
-        return self._drive()
+        return self._drive(now)
 
     def _adopt(mut self, now: Int) raises PgError -> Bool:
         """Make the leased slot's connection usable: check a pooled one,
@@ -955,12 +1029,12 @@ struct PgCall(Movable):
             if sp[].conns[self._slot].is_idle():
                 return True
             sp[].ledger.mark_broken(self._slot, self._id)
-            sp[].end(self._slot, self._id, False, OUT_NONE)
+            sp[].end(self._slot, self._id, False, OUT_NONE, now)
             return False
         if not sp[].ledger.may_connect(now):
             # Inside the backoff window: fail fast, without an attempt
             # and without extending the window.
-            sp[].end(self._slot, self._id, False, OUT_FAILED)
+            sp[].end(self._slot, self._id, False, OUT_FAILED, now)
             self._state = _S_FAILED
             raise _unavailable("database unreachable")
         var shared = self._pool._shared
@@ -1013,7 +1087,7 @@ struct PgCall(Movable):
             raise _unavailable("TLS to the database failed")
         conn[].stage = _C_TLS_HS
 
-    def _drive(mut self) raises PgError -> Bool:
+    def _drive(mut self, now: Int) raises PgError -> Bool:
         """Run the leased connection as far as it goes without blocking."""
         var sp = _sub(self._sub)
         var conn = Pointer(to=sp[].conns[self._slot])
@@ -1081,7 +1155,9 @@ struct PgCall(Movable):
                     and e.kind == PgErrorKind.SERVER
                     and self._state == _S_ACTIVE
                 ):
-                    sp[].end(self._slot, self._id, conn[].clean(), OUT_FAILED)
+                    sp[].end(
+                        self._slot, self._id, conn[].clean(), OUT_FAILED, now
+                    )
                     self._state = _S_FAILED
                 raise e^
             if want != 0:
@@ -1091,7 +1167,7 @@ struct PgCall(Movable):
                 conn[].stage = _C_READY
                 continue
             self._result = conn[].session.value().take_result()
-            sp[].end(self._slot, self._id, conn[].clean(), OUT_OK)
+            sp[].end(self._slot, self._id, conn[].clean(), OUT_OK, now)
             self._state = _S_DONE
             return True
 
