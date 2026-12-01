@@ -146,6 +146,17 @@ f644a1f43b02 thm Flare/Kernels/PgSession.lean::no_ok_without_proof
 135f014151fd thm Flare/Kernels/PgSession.lean::rows_only_busy
 058e0c927c82 thm Flare/Kernels/PgSession.lean::sasl_in_order
 ca1acc0dd677 thm Flare/Kernels/PgSession.lean::ssl_wait_only_s
+b629d79ab03c thm Flare/Kernels/RateTable.lean::answerOf_ne_refuse
+f97e70a1e626 thm Flare/Kernels/RateTable.lean::decide_miss
+5a865999f8de thm Flare/Kernels/RateTable.lean::evict_full_unobservable
+2a06ac095260 thm Flare/Kernels/RateTable.lean::nodup_filter_snoc
+73ffd98e573c thm Flare/Kernels/RateTable.lean::nodup_snoc_new
+7c1e46cc73e4 thm Flare/Kernels/RateTable.lean::not_mem_of_find_none
+ec0a50c83000 thm Flare/Kernels/RateTable.lean::refuse_only_when_full
+5826a4d08753 thm Flare/Kernels/RateTable.lean::take_admit_hit
+24a5ad258a09 thm Flare/Kernels/RateTable.lean::take_admit_new
+bdb9d8891418 thm Flare/Kernels/RateTable.lean::take_refuse
+84ef5e8ae709 thm Flare/Kernels/RateTable.lean::take_spec
 bcbe7320e2e4 spec Flare/Kernels/WsProtocol.lean::CapRule
 0424e68bdf9a spec Flare/Kernels/WsProtocol.lean::CloseReplyRule
 d9fa47dbb5bd spec Flare/Kernels/WsProtocol.lean::Inv
