@@ -1,7 +1,6 @@
-"""G10 acceptance: Postgres by host name, re-resolved on reconnect.
+"""Postgres by host name, re-resolved on reconnect.
 
-Locked acceptance tests, written before the feature (story S024). There is
-no API sketch, so these tests fix only this much API:
+The API these tests pin:
 
 - ``PgConfig(host=String, port=UInt16, user=..., ...)``: keyword arguments
   accepted as an alternative to ``addr=SocketAddr``. ``port`` is a
@@ -25,13 +24,14 @@ end). What it checks:
   calls reach B within the backoff window, with no restart. This shows
   the address list is walked again on reconnect; it does not show that
   the name is looked up again (a resolve-once driver also passes). The re-resolution itself, the lookup
-  failures, the non-blocking lookup and a certificate for another name are
-  proved by ``acceptance/G10/e2e.sh`` with a stub DNS server;
+  failures, the non-blocking lookup and a certificate for another name need
+  a stub DNS server and are not checked here;
 - verified TLS with ``host="localhost"`` and ``server_name`` unset runs
   statements over TLS (the certificate is for ``localhost``).
 
 Excluded from the aggregates: it forks per test and serves from an OS
-thread. ``acceptance/G10/e2e.sh`` builds and runs it.
+thread, and needs ``localhost`` to resolve to two loopback addresses.
+Build and run it on its own.
 """
 
 from std.atomic import Atomic
@@ -84,7 +84,7 @@ from flare.tls._server_ffi import _do_ssl_read_ex, _do_ssl_write_ex
 from flare.tls.acceptor import TlsAcceptor, TlsServerConfig
 from flare.utils import SIGKILL, exit, fork, getpid, kill, usleep
 
-comptime _PASSWORD = "g10-test-pw"
+comptime _PASSWORD = "hostname-test-pw"
 comptime _CA = "tests/certs/ca.crt"
 comptime _CERT = "tests/certs/server.crt"  # SAN: localhost
 comptime _KEY = "tests/certs/server.key"
@@ -293,12 +293,12 @@ struct _Backend(Movable):
     ) raises:
         var fds = List[c_int](length=2, fill=c_int(-1))
         if _pipe(fds.unsafe_ptr()) != 0:
-            raise Error("g10 test: pipe failed")
+            raise Error("pg hostname test:pipe failed")
         var pid = fork()
         if pid < 0:
             _ = _close(fds[0])
             _ = _close(fds[1])
-            raise Error("g10 test: fork failed")
+            raise Error("pg hostname test:fork failed")
         if pid == 0:
             _ = external_call["setpgid", c_int](c_int(0), c_int(0))
             # keep only the listener and this backend's own life pipe: an
@@ -331,10 +331,10 @@ struct _Backend(Movable):
         if reaped == 0:
             _ = _signal_group(pid, SIGKILL)
             _ = _wait(pid, 0)
-            raise Error("g10 test: the backend did not end when stopped")
+            raise Error("pg hostname test:the backend did not end when stopped")
         if _signal_group(pid, 0) == 0:
             _ = _signal_group(pid, SIGKILL)
-            raise Error("g10 test: a backend process outlived its test")
+            raise Error("pg hostname test:a backend process outlived its test")
 
     def __deinit__(deinit self):
         try:
@@ -468,7 +468,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
     try:
         srv[].serve(app^)
     except e:
-        print("g10 test: serve raised:", e)
+        print("pg hostname test:serve raised:", e)
     var z = 0
     return _Opaque(unsafe_from_address=z)
 
@@ -520,7 +520,7 @@ def _now_ms() -> Int:
 
 
 def _marker(port: UInt16) -> String:
-    return "/tmp/flare_pg_g10_" + String(getpid()) + "_" + String(port)
+    return "/tmp/flare_pg_hostname_" + String(getpid()) + "_" + String(port)
 
 
 def _free_port(ip: IpAddr) raises -> UInt16:

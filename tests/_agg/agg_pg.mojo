@@ -9,134 +9,134 @@ file is out of date with the tree.
 """
 
 from std.testing import TestSuite
-from test_pg_client_acceptance import (
-    test_sha256_fips_180_2_vectors as test_pg_client_acceptance__test_sha256_fips_180_2_vectors,
+from test_pg_client import (
+    test_sha256_fips_180_2_vectors as test_pg_client__test_sha256_fips_180_2_vectors,
 )
-from test_pg_client_acceptance import (
-    test_pbkdf2_hmac_sha256_rfc7914_vectors as test_pg_client_acceptance__test_pbkdf2_hmac_sha256_rfc7914_vectors,
+from test_pg_client import (
+    test_pbkdf2_hmac_sha256_rfc7914_vectors as test_pg_client__test_pbkdf2_hmac_sha256_rfc7914_vectors,
 )
-from test_pg_client_acceptance import (
-    test_scram_rfc7677_vector as test_pg_client_acceptance__test_scram_rfc7677_vector,
+from test_pg_client import (
+    test_scram_rfc7677_vector as test_pg_client__test_scram_rfc7677_vector,
 )
-from test_pg_client_acceptance import (
-    test_scram_server_final_bit_flip_rejected as test_pg_client_acceptance__test_scram_server_final_bit_flip_rejected,
+from test_pg_client import (
+    test_scram_server_final_bit_flip_rejected as test_pg_client__test_scram_server_final_bit_flip_rejected,
 )
-from test_pg_client_acceptance import (
-    test_scram_server_first_rejections as test_pg_client_acceptance__test_scram_server_first_rejections,
+from test_pg_client import (
+    test_scram_server_first_rejections as test_pg_client__test_scram_server_first_rejections,
 )
-from test_pg_client_acceptance import (
-    test_scram_iteration_upper_bound_accepted as test_pg_client_acceptance__test_scram_iteration_upper_bound_accepted,
+from test_pg_client import (
+    test_scram_iteration_upper_bound_accepted as test_pg_client__test_scram_iteration_upper_bound_accepted,
 )
-from test_pg_client_acceptance import (
-    test_wire_fixed_encoders_golden as test_pg_client_acceptance__test_wire_fixed_encoders_golden,
+from test_pg_client import (
+    test_wire_fixed_encoders_golden as test_pg_client__test_wire_fixed_encoders_golden,
 )
-from test_pg_client_acceptance import (
-    test_split_message_bounds as test_pg_client_acceptance__test_split_message_bounds,
+from test_pg_client import (
+    test_split_message_bounds as test_pg_client__test_split_message_bounds,
 )
-from test_pg_client_acceptance import (
-    test_decode_data_row_strict as test_pg_client_acceptance__test_decode_data_row_strict,
+from test_pg_client import (
+    test_decode_data_row_strict as test_pg_client__test_decode_data_row_strict,
 )
-from test_pg_client_acceptance import (
-    test_decode_command_complete_grammar as test_pg_client_acceptance__test_decode_command_complete_grammar,
+from test_pg_client import (
+    test_decode_command_complete_grammar as test_pg_client__test_decode_command_complete_grammar,
 )
-from test_pg_client_acceptance import (
-    test_config_check_fail_closed as test_pg_client_acceptance__test_config_check_fail_closed,
+from test_pg_client import (
+    test_config_check_fail_closed as test_pg_client__test_config_check_fail_closed,
 )
-from test_pg_client_acceptance import (
-    test_pool_prepare_rules as test_pg_client_acceptance__test_pool_prepare_rules,
+from test_pg_client import (
+    test_pool_prepare_rules as test_pg_client__test_pool_prepare_rules,
 )
-from test_pg_client_acceptance import (
-    test_pool_call_is_lazy_and_scoped_to_its_pool as test_pg_client_acceptance__test_pool_call_is_lazy_and_scoped_to_its_pool,
+from test_pg_client import (
+    test_pool_call_is_lazy_and_scoped_to_its_pool as test_pg_client__test_pool_call_is_lazy_and_scoped_to_its_pool,
 )
-from test_pg_client_acceptance import (
-    test_params_limit as test_pg_client_acceptance__test_params_limit,
+from test_pg_client import (
+    test_params_limit as test_pg_client__test_params_limit,
 )
-from test_pg_client_acceptance import (
-    test_session_startup_message as test_pg_client_acceptance__test_session_startup_message,
+from test_pg_client import (
+    test_session_startup_message as test_pg_client__test_session_startup_message,
 )
-from test_pg_client_acceptance import (
-    test_session_ssl_request_paths as test_pg_client_acceptance__test_session_ssl_request_paths,
+from test_pg_client import (
+    test_session_ssl_request_paths as test_pg_client__test_session_ssl_request_paths,
 )
-from test_pg_client_acceptance import (
-    test_session_full_handshake_is_quiet_and_idle as test_pg_client_acceptance__test_session_full_handshake_is_quiet_and_idle,
+from test_pg_client import (
+    test_session_full_handshake_is_quiet_and_idle as test_pg_client__test_session_full_handshake_is_quiet_and_idle,
 )
-from test_pg_client_acceptance import (
-    test_session_auth_downgrade_refused as test_pg_client_acceptance__test_session_auth_downgrade_refused,
+from test_pg_client import (
+    test_session_auth_downgrade_refused as test_pg_client__test_session_auth_downgrade_refused,
 )
-from test_pg_client_acceptance import (
-    test_session_both_mechanisms_offered_picks_scram_sha_256 as test_pg_client_acceptance__test_session_both_mechanisms_offered_picks_scram_sha_256,
+from test_pg_client import (
+    test_session_both_mechanisms_offered_picks_scram_sha_256 as test_pg_client__test_session_both_mechanisms_offered_picks_scram_sha_256,
 )
-from test_pg_client_acceptance import (
-    test_session_wrong_password_fails_auth as test_pg_client_acceptance__test_session_wrong_password_fails_auth,
+from test_pg_client import (
+    test_session_wrong_password_fails_auth as test_pg_client__test_session_wrong_password_fails_auth,
 )
-from test_pg_client_acceptance import (
-    test_session_errors_before_ready as test_pg_client_acceptance__test_session_errors_before_ready,
+from test_pg_client import (
+    test_session_errors_before_ready as test_pg_client__test_session_errors_before_ready,
 )
-from test_pg_client_acceptance import (
-    test_session_await_ready_checks as test_pg_client_acceptance__test_session_await_ready_checks,
+from test_pg_client import (
+    test_session_await_ready_checks as test_pg_client__test_session_await_ready_checks,
 )
-from test_pg_client_acceptance import (
-    test_session_select_extended_query as test_pg_client_acceptance__test_session_select_extended_query,
+from test_pg_client import (
+    test_session_select_extended_query as test_pg_client__test_session_select_extended_query,
 )
-from test_pg_client_acceptance import (
-    test_session_parse_once_per_connection_and_update as test_pg_client_acceptance__test_session_parse_once_per_connection_and_update,
+from test_pg_client import (
+    test_session_parse_once_per_connection_and_update as test_pg_client__test_session_parse_once_per_connection_and_update,
 )
-from test_pg_client_acceptance import (
-    test_result_int_and_text_strict as test_pg_client_acceptance__test_result_int_and_text_strict,
+from test_pg_client import (
+    test_result_int_and_text_strict as test_pg_client__test_result_int_and_text_strict,
 )
-from test_pg_client_acceptance import (
-    test_session_server_error_after_ready_and_reusable as test_pg_client_acceptance__test_session_server_error_after_ready_and_reusable,
+from test_pg_client import (
+    test_session_server_error_after_ready_and_reusable as test_pg_client__test_session_server_error_after_ready_and_reusable,
 )
-from test_pg_client_acceptance import (
-    test_session_error_text_sanitized as test_pg_client_acceptance__test_session_error_text_sanitized,
+from test_pg_client import (
+    test_session_error_text_sanitized as test_pg_client__test_session_error_text_sanitized,
 )
-from test_pg_client_acceptance import (
-    test_session_fatal_during_statement as test_pg_client_acceptance__test_session_fatal_during_statement,
+from test_pg_client import (
+    test_session_fatal_during_statement as test_pg_client__test_session_fatal_during_statement,
 )
-from test_pg_client_acceptance import (
-    test_state_table_auth_states as test_pg_client_acceptance__test_state_table_auth_states,
+from test_pg_client import (
+    test_state_table_auth_states as test_pg_client__test_state_table_auth_states,
 )
-from test_pg_client_acceptance import (
-    test_state_table_await_ready as test_pg_client_acceptance__test_state_table_await_ready,
+from test_pg_client import (
+    test_state_table_await_ready as test_pg_client__test_state_table_await_ready,
 )
-from test_pg_client_acceptance import (
-    test_state_table_idle as test_pg_client_acceptance__test_state_table_idle,
+from test_pg_client import (
+    test_state_table_idle as test_pg_client__test_state_table_idle,
 )
-from test_pg_client_acceptance import (
-    test_state_table_busy_first_message as test_pg_client_acceptance__test_state_table_busy_first_message,
+from test_pg_client import (
+    test_state_table_busy_first_message as test_pg_client__test_state_table_busy_first_message,
 )
-from test_pg_client_acceptance import (
-    test_state_table_busy_order as test_pg_client_acceptance__test_state_table_busy_order,
+from test_pg_client import (
+    test_state_table_busy_order as test_pg_client__test_state_table_busy_order,
 )
-from test_pg_client_acceptance import (
-    test_failed_is_absorbing as test_pg_client_acceptance__test_failed_is_absorbing,
+from test_pg_client import (
+    test_failed_is_absorbing as test_pg_client__test_failed_is_absorbing,
 )
-from test_pg_client_acceptance import (
-    test_limit_message_length_checked_at_header as test_pg_client_acceptance__test_limit_message_length_checked_at_header,
+from test_pg_client import (
+    test_limit_message_length_checked_at_header as test_pg_client__test_limit_message_length_checked_at_header,
 )
-from test_pg_client_acceptance import (
-    test_limit_columns as test_pg_client_acceptance__test_limit_columns,
+from test_pg_client import (
+    test_limit_columns as test_pg_client__test_limit_columns,
 )
-from test_pg_client_acceptance import (
-    test_limit_accumulated_result as test_pg_client_acceptance__test_limit_accumulated_result,
+from test_pg_client import (
+    test_limit_accumulated_result as test_pg_client__test_limit_accumulated_result,
 )
-from test_pg_client_acceptance import (
-    test_truncation_every_offset_handshake as test_pg_client_acceptance__test_truncation_every_offset_handshake,
+from test_pg_client import (
+    test_truncation_every_offset_handshake as test_pg_client__test_truncation_every_offset_handshake,
 )
-from test_pg_client_acceptance import (
-    test_truncation_every_offset_query as test_pg_client_acceptance__test_truncation_every_offset_query,
+from test_pg_client import (
+    test_truncation_every_offset_query as test_pg_client__test_truncation_every_offset_query,
 )
-from test_pg_client_acceptance import (
-    test_prop_result_roundtrip_random_splits as test_pg_client_acceptance__test_prop_result_roundtrip_random_splits,
+from test_pg_client import (
+    test_prop_result_roundtrip_random_splits as test_pg_client__test_prop_result_roundtrip_random_splits,
 )
-from test_pg_client_acceptance import (
-    test_prop_arbitrary_server_bytes_fail_closed as test_pg_client_acceptance__test_prop_arbitrary_server_bytes_fail_closed,
+from test_pg_client import (
+    test_prop_arbitrary_server_bytes_fail_closed as test_pg_client__test_prop_arbitrary_server_bytes_fail_closed,
 )
-from test_pg_client_acceptance import (
-    test_prop_split_message_random_streams as test_pg_client_acceptance__test_prop_split_message_random_streams,
+from test_pg_client import (
+    test_prop_split_message_random_streams as test_pg_client__test_prop_split_message_random_streams,
 )
-from test_pg_client_acceptance import (
-    test_prop_result_bound as test_pg_client_acceptance__test_prop_result_bound,
+from test_pg_client import (
+    test_prop_result_bound as test_pg_client__test_prop_result_bound,
 )
 from test_pg_pool_ledger import (
     test_cap_and_reuse as test_pg_pool_ledger__test_cap_and_reuse,
@@ -237,53 +237,53 @@ from test_pg_session import (
 from test_pg_session import (
     test_trust_wipes_the_unused_password as test_pg_session__test_trust_wipes_the_unused_password,
 )
-from test_pg_trust_acceptance import (
-    test_default_refuses_trust as test_pg_trust_acceptance__test_default_refuses_trust,
+from test_pg_trust import (
+    test_default_refuses_trust as test_pg_trust__test_default_refuses_trust,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_trust_select_and_update as test_pg_trust_acceptance__test_opt_in_trust_select_and_update,
+from test_pg_trust import (
+    test_opt_in_trust_select_and_update as test_pg_trust__test_opt_in_trust_select_and_update,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_trust_with_empty_password as test_pg_trust_acceptance__test_opt_in_trust_with_empty_password,
+from test_pg_trust import (
+    test_opt_in_trust_with_empty_password as test_pg_trust__test_opt_in_trust_with_empty_password,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_trust_split_at_every_byte as test_pg_trust_acceptance__test_opt_in_trust_split_at_every_byte,
+from test_pg_trust import (
+    test_opt_in_trust_split_at_every_byte as test_pg_trust__test_opt_in_trust_split_at_every_byte,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_still_refuses_cleartext_and_md5 as test_pg_trust_acceptance__test_opt_in_still_refuses_cleartext_and_md5,
+from test_pg_trust import (
+    test_opt_in_still_refuses_cleartext_and_md5 as test_pg_trust__test_opt_in_still_refuses_cleartext_and_md5,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_still_refuses_other_methods as test_pg_trust_acceptance__test_opt_in_still_refuses_other_methods,
+from test_pg_trust import (
+    test_opt_in_still_refuses_other_methods as test_pg_trust__test_opt_in_still_refuses_other_methods,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_refuses_sasl_without_scram as test_pg_trust_acceptance__test_opt_in_refuses_sasl_without_scram,
+from test_pg_trust import (
+    test_opt_in_refuses_sasl_without_scram as test_pg_trust__test_opt_in_refuses_sasl_without_scram,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_scram_still_works as test_pg_trust_acceptance__test_opt_in_scram_still_works,
+from test_pg_trust import (
+    test_opt_in_scram_still_works as test_pg_trust__test_opt_in_scram_still_works,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_ok_mid_scram_is_refused as test_pg_trust_acceptance__test_opt_in_ok_mid_scram_is_refused,
+from test_pg_trust import (
+    test_opt_in_ok_mid_scram_is_refused as test_pg_trust__test_opt_in_ok_mid_scram_is_refused,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_bad_server_signature_is_refused as test_pg_trust_acceptance__test_opt_in_bad_server_signature_is_refused,
+from test_pg_trust import (
+    test_opt_in_bad_server_signature_is_refused as test_pg_trust__test_opt_in_bad_server_signature_is_refused,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_wrong_password_scram_fails as test_pg_trust_acceptance__test_opt_in_wrong_password_scram_fails,
+from test_pg_trust import (
+    test_opt_in_wrong_password_scram_fails as test_pg_trust__test_opt_in_wrong_password_scram_fails,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_malformed_or_repeated_ok_is_refused as test_pg_trust_acceptance__test_opt_in_malformed_or_repeated_ok_is_refused,
+from test_pg_trust import (
+    test_opt_in_malformed_or_repeated_ok_is_refused as test_pg_trust__test_opt_in_malformed_or_repeated_ok_is_refused,
 )
-from test_pg_trust_acceptance import (
-    test_opt_in_trust_over_tls_only_after_handshake as test_pg_trust_acceptance__test_opt_in_trust_over_tls_only_after_handshake,
+from test_pg_trust import (
+    test_opt_in_trust_over_tls_only_after_handshake as test_pg_trust__test_opt_in_trust_over_tls_only_after_handshake,
 )
-from test_pg_trust_acceptance import (
-    test_pgconfig_allow_trust as test_pg_trust_acceptance__test_pgconfig_allow_trust,
+from test_pg_trust import (
+    test_pgconfig_allow_trust as test_pg_trust__test_pgconfig_allow_trust,
 )
-from test_pg_trust_acceptance import (
-    test_prop_auth_code_table as test_pg_trust_acceptance__test_prop_auth_code_table,
+from test_pg_trust import (
+    test_prop_auth_code_table as test_pg_trust__test_prop_auth_code_table,
 )
-from test_pg_trust_acceptance import (
-    test_prop_random_streams_fail_closed as test_pg_trust_acceptance__test_prop_random_streams_fail_closed,
+from test_pg_trust import (
+    test_prop_random_streams_fail_closed as test_pg_trust__test_prop_random_streams_fail_closed,
 )
 from test_pg_wire import (
     test_startup_golden as test_pg_wire__test_startup_golden,
@@ -314,80 +314,56 @@ from test_pg_wire import (
 
 def main() raises:
     var suite = TestSuite()
-    # tests/pg/test_pg_client_acceptance.mojo
-    suite.test[test_pg_client_acceptance__test_sha256_fips_180_2_vectors]()
+    # tests/pg/test_pg_client.mojo
+    suite.test[test_pg_client__test_sha256_fips_180_2_vectors]()
+    suite.test[test_pg_client__test_pbkdf2_hmac_sha256_rfc7914_vectors]()
+    suite.test[test_pg_client__test_scram_rfc7677_vector]()
+    suite.test[test_pg_client__test_scram_server_final_bit_flip_rejected]()
+    suite.test[test_pg_client__test_scram_server_first_rejections]()
+    suite.test[test_pg_client__test_scram_iteration_upper_bound_accepted]()
+    suite.test[test_pg_client__test_wire_fixed_encoders_golden]()
+    suite.test[test_pg_client__test_split_message_bounds]()
+    suite.test[test_pg_client__test_decode_data_row_strict]()
+    suite.test[test_pg_client__test_decode_command_complete_grammar]()
+    suite.test[test_pg_client__test_config_check_fail_closed]()
+    suite.test[test_pg_client__test_pool_prepare_rules]()
+    suite.test[test_pg_client__test_pool_call_is_lazy_and_scoped_to_its_pool]()
+    suite.test[test_pg_client__test_params_limit]()
+    suite.test[test_pg_client__test_session_startup_message]()
+    suite.test[test_pg_client__test_session_ssl_request_paths]()
+    suite.test[test_pg_client__test_session_full_handshake_is_quiet_and_idle]()
+    suite.test[test_pg_client__test_session_auth_downgrade_refused]()
     suite.test[
-        test_pg_client_acceptance__test_pbkdf2_hmac_sha256_rfc7914_vectors
+        test_pg_client__test_session_both_mechanisms_offered_picks_scram_sha_256
     ]()
-    suite.test[test_pg_client_acceptance__test_scram_rfc7677_vector]()
+    suite.test[test_pg_client__test_session_wrong_password_fails_auth]()
+    suite.test[test_pg_client__test_session_errors_before_ready]()
+    suite.test[test_pg_client__test_session_await_ready_checks]()
+    suite.test[test_pg_client__test_session_select_extended_query]()
     suite.test[
-        test_pg_client_acceptance__test_scram_server_final_bit_flip_rejected
+        test_pg_client__test_session_parse_once_per_connection_and_update
     ]()
-    suite.test[test_pg_client_acceptance__test_scram_server_first_rejections]()
+    suite.test[test_pg_client__test_result_int_and_text_strict]()
     suite.test[
-        test_pg_client_acceptance__test_scram_iteration_upper_bound_accepted
+        test_pg_client__test_session_server_error_after_ready_and_reusable
     ]()
-    suite.test[test_pg_client_acceptance__test_wire_fixed_encoders_golden]()
-    suite.test[test_pg_client_acceptance__test_split_message_bounds]()
-    suite.test[test_pg_client_acceptance__test_decode_data_row_strict]()
-    suite.test[
-        test_pg_client_acceptance__test_decode_command_complete_grammar
-    ]()
-    suite.test[test_pg_client_acceptance__test_config_check_fail_closed]()
-    suite.test[test_pg_client_acceptance__test_pool_prepare_rules]()
-    suite.test[
-        test_pg_client_acceptance__test_pool_call_is_lazy_and_scoped_to_its_pool
-    ]()
-    suite.test[test_pg_client_acceptance__test_params_limit]()
-    suite.test[test_pg_client_acceptance__test_session_startup_message]()
-    suite.test[test_pg_client_acceptance__test_session_ssl_request_paths]()
-    suite.test[
-        test_pg_client_acceptance__test_session_full_handshake_is_quiet_and_idle
-    ]()
-    suite.test[test_pg_client_acceptance__test_session_auth_downgrade_refused]()
-    suite.test[
-        test_pg_client_acceptance__test_session_both_mechanisms_offered_picks_scram_sha_256
-    ]()
-    suite.test[
-        test_pg_client_acceptance__test_session_wrong_password_fails_auth
-    ]()
-    suite.test[test_pg_client_acceptance__test_session_errors_before_ready]()
-    suite.test[test_pg_client_acceptance__test_session_await_ready_checks]()
-    suite.test[test_pg_client_acceptance__test_session_select_extended_query]()
-    suite.test[
-        test_pg_client_acceptance__test_session_parse_once_per_connection_and_update
-    ]()
-    suite.test[test_pg_client_acceptance__test_result_int_and_text_strict]()
-    suite.test[
-        test_pg_client_acceptance__test_session_server_error_after_ready_and_reusable
-    ]()
-    suite.test[test_pg_client_acceptance__test_session_error_text_sanitized]()
-    suite.test[test_pg_client_acceptance__test_session_fatal_during_statement]()
-    suite.test[test_pg_client_acceptance__test_state_table_auth_states]()
-    suite.test[test_pg_client_acceptance__test_state_table_await_ready]()
-    suite.test[test_pg_client_acceptance__test_state_table_idle]()
-    suite.test[test_pg_client_acceptance__test_state_table_busy_first_message]()
-    suite.test[test_pg_client_acceptance__test_state_table_busy_order]()
-    suite.test[test_pg_client_acceptance__test_failed_is_absorbing]()
-    suite.test[
-        test_pg_client_acceptance__test_limit_message_length_checked_at_header
-    ]()
-    suite.test[test_pg_client_acceptance__test_limit_columns]()
-    suite.test[test_pg_client_acceptance__test_limit_accumulated_result]()
-    suite.test[
-        test_pg_client_acceptance__test_truncation_every_offset_handshake
-    ]()
-    suite.test[test_pg_client_acceptance__test_truncation_every_offset_query]()
-    suite.test[
-        test_pg_client_acceptance__test_prop_result_roundtrip_random_splits
-    ]()
-    suite.test[
-        test_pg_client_acceptance__test_prop_arbitrary_server_bytes_fail_closed
-    ]()
-    suite.test[
-        test_pg_client_acceptance__test_prop_split_message_random_streams
-    ]()
-    suite.test[test_pg_client_acceptance__test_prop_result_bound]()
+    suite.test[test_pg_client__test_session_error_text_sanitized]()
+    suite.test[test_pg_client__test_session_fatal_during_statement]()
+    suite.test[test_pg_client__test_state_table_auth_states]()
+    suite.test[test_pg_client__test_state_table_await_ready]()
+    suite.test[test_pg_client__test_state_table_idle]()
+    suite.test[test_pg_client__test_state_table_busy_first_message]()
+    suite.test[test_pg_client__test_state_table_busy_order]()
+    suite.test[test_pg_client__test_failed_is_absorbing]()
+    suite.test[test_pg_client__test_limit_message_length_checked_at_header]()
+    suite.test[test_pg_client__test_limit_columns]()
+    suite.test[test_pg_client__test_limit_accumulated_result]()
+    suite.test[test_pg_client__test_truncation_every_offset_handshake]()
+    suite.test[test_pg_client__test_truncation_every_offset_query]()
+    suite.test[test_pg_client__test_prop_result_roundtrip_random_splits]()
+    suite.test[test_pg_client__test_prop_arbitrary_server_bytes_fail_closed]()
+    suite.test[test_pg_client__test_prop_split_message_random_streams]()
+    suite.test[test_pg_client__test_prop_result_bound]()
     # tests/pg/test_pg_pool_ledger.mojo
     suite.test[test_pg_pool_ledger__test_cap_and_reuse]()
     suite.test[test_pg_pool_ledger__test_fifo_and_stale_waiters]()
@@ -442,41 +418,23 @@ def main() raises:
         test_pg_session__test_trust_gate_differs_from_the_table_at_one_triple
     ]()
     suite.test[test_pg_session__test_trust_wipes_the_unused_password]()
-    # tests/pg/test_pg_trust_acceptance.mojo
-    suite.test[test_pg_trust_acceptance__test_default_refuses_trust]()
-    suite.test[test_pg_trust_acceptance__test_opt_in_trust_select_and_update]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_trust_with_empty_password
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_trust_split_at_every_byte
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_still_refuses_cleartext_and_md5
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_still_refuses_other_methods
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_refuses_sasl_without_scram
-    ]()
-    suite.test[test_pg_trust_acceptance__test_opt_in_scram_still_works]()
-    suite.test[test_pg_trust_acceptance__test_opt_in_ok_mid_scram_is_refused]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_bad_server_signature_is_refused
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_wrong_password_scram_fails
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_malformed_or_repeated_ok_is_refused
-    ]()
-    suite.test[
-        test_pg_trust_acceptance__test_opt_in_trust_over_tls_only_after_handshake
-    ]()
-    suite.test[test_pg_trust_acceptance__test_pgconfig_allow_trust]()
-    suite.test[test_pg_trust_acceptance__test_prop_auth_code_table]()
-    suite.test[test_pg_trust_acceptance__test_prop_random_streams_fail_closed]()
+    # tests/pg/test_pg_trust.mojo
+    suite.test[test_pg_trust__test_default_refuses_trust]()
+    suite.test[test_pg_trust__test_opt_in_trust_select_and_update]()
+    suite.test[test_pg_trust__test_opt_in_trust_with_empty_password]()
+    suite.test[test_pg_trust__test_opt_in_trust_split_at_every_byte]()
+    suite.test[test_pg_trust__test_opt_in_still_refuses_cleartext_and_md5]()
+    suite.test[test_pg_trust__test_opt_in_still_refuses_other_methods]()
+    suite.test[test_pg_trust__test_opt_in_refuses_sasl_without_scram]()
+    suite.test[test_pg_trust__test_opt_in_scram_still_works]()
+    suite.test[test_pg_trust__test_opt_in_ok_mid_scram_is_refused]()
+    suite.test[test_pg_trust__test_opt_in_bad_server_signature_is_refused]()
+    suite.test[test_pg_trust__test_opt_in_wrong_password_scram_fails]()
+    suite.test[test_pg_trust__test_opt_in_malformed_or_repeated_ok_is_refused]()
+    suite.test[test_pg_trust__test_opt_in_trust_over_tls_only_after_handshake]()
+    suite.test[test_pg_trust__test_pgconfig_allow_trust]()
+    suite.test[test_pg_trust__test_prop_auth_code_table]()
+    suite.test[test_pg_trust__test_prop_random_streams_fail_closed]()
     # tests/pg/test_pg_wire.mojo
     suite.test[test_pg_wire__test_startup_golden]()
     suite.test[test_pg_wire__test_parse_bind_golden]()

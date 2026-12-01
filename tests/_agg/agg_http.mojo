@@ -834,29 +834,29 @@ from test_cross_wire_streaming import (
 from test_cross_wire_streaming import (
     test_all_wires_reassemble_identically as test_cross_wire_streaming__test_all_wires_reassemble_identically,
 )
-from test_db_gateway_docs_acceptance import (
-    test_example_exists_and_is_runnable as test_db_gateway_docs_acceptance__test_example_exists_and_is_runnable,
+from test_db_gateway_docs import (
+    test_example_exists_and_is_runnable as test_db_gateway_docs__test_example_exists_and_is_runnable,
 )
-from test_db_gateway_docs_acceptance import (
-    test_example_defers_the_handler as test_db_gateway_docs_acceptance__test_example_defers_the_handler,
+from test_db_gateway_docs import (
+    test_example_defers_the_handler as test_db_gateway_docs__test_example_defers_the_handler,
 )
-from test_db_gateway_docs_acceptance import (
-    test_example_is_cache_aside_with_invalidation as test_db_gateway_docs_acceptance__test_example_is_cache_aside_with_invalidation,
+from test_db_gateway_docs import (
+    test_example_is_cache_aside_with_invalidation as test_db_gateway_docs__test_example_is_cache_aside_with_invalidation,
 )
-from test_db_gateway_docs_acceptance import (
-    test_example_queries_postgres_from_the_environment as test_db_gateway_docs_acceptance__test_example_queries_postgres_from_the_environment,
+from test_db_gateway_docs import (
+    test_example_queries_postgres_from_the_environment as test_db_gateway_docs__test_example_queries_postgres_from_the_environment,
 )
-from test_db_gateway_docs_acceptance import (
-    test_example_has_a_pixi_task as test_db_gateway_docs_acceptance__test_example_has_a_pixi_task,
+from test_db_gateway_docs import (
+    test_example_has_a_pixi_task as test_db_gateway_docs__test_example_has_a_pixi_task,
 )
-from test_db_gateway_docs_acceptance import (
-    test_features_doc_covers_the_three_features as test_db_gateway_docs_acceptance__test_features_doc_covers_the_three_features,
+from test_db_gateway_docs import (
+    test_features_doc_covers_the_three_features as test_db_gateway_docs__test_features_doc_covers_the_three_features,
 )
-from test_db_gateway_docs_acceptance import (
-    test_cookbook_covers_the_three_features_and_the_example as test_db_gateway_docs_acceptance__test_cookbook_covers_the_three_features_and_the_example,
+from test_db_gateway_docs import (
+    test_cookbook_covers_the_three_features_and_the_example as test_db_gateway_docs__test_cookbook_covers_the_three_features_and_the_example,
 )
-from test_db_gateway_docs_acceptance import (
-    test_cookbook_gives_the_postgres_command_and_seed_sql as test_db_gateway_docs_acceptance__test_cookbook_gives_the_postgres_command_and_seed_sql,
+from test_db_gateway_docs import (
+    test_cookbook_gives_the_postgres_command_and_seed_sql as test_db_gateway_docs__test_cookbook_gives_the_postgres_command_and_seed_sql,
 )
 from test_deferred_middleware import (
     test_logger_passes_the_placeholder as test_deferred_middleware__test_logger_passes_the_placeholder,
@@ -930,95 +930,95 @@ from test_deferred_response import (
 from test_deferred_response import (
     test_h2c_test_client_answers_a_deferral_500 as test_deferred_response__test_h2c_test_client_answers_a_deferral_500,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_placeholder_in_test_client as test_deferred_response_acceptance__test_deferred_placeholder_in_test_client,
+from test_deferred_response_server import (
+    test_deferred_placeholder_in_test_client as test_deferred_response_server__test_deferred_placeholder_in_test_client,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_config_defaults as test_deferred_response_acceptance__test_deferred_config_defaults,
+from test_deferred_response_server import (
+    test_deferred_config_defaults as test_deferred_response_server__test_deferred_config_defaults,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h1_completes_out_of_order_with_correct_bodies as test_deferred_response_acceptance__test_deferred_h1_completes_out_of_order_with_correct_bodies,
+from test_deferred_response_server import (
+    test_deferred_h1_completes_out_of_order_with_correct_bodies as test_deferred_response_server__test_deferred_h1_completes_out_of_order_with_correct_bodies,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_completes_on_first_poll as test_deferred_response_acceptance__test_deferred_completes_on_first_poll,
+from test_deferred_response_server import (
+    test_deferred_completes_on_first_poll as test_deferred_response_server__test_deferred_completes_on_first_poll,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h1_pipelined_request_waits_for_deferred_response as test_deferred_response_acceptance__test_deferred_h1_pipelined_request_waits_for_deferred_response,
+from test_deferred_response_server import (
+    test_deferred_h1_pipelined_request_waits_for_deferred_response as test_deferred_response_server__test_deferred_h1_pipelined_request_waits_for_deferred_response,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h1_peer_fin_releases_once as test_deferred_response_acceptance__test_deferred_h1_peer_fin_releases_once,
+from test_deferred_response_server import (
+    test_deferred_h1_peer_fin_releases_once as test_deferred_response_server__test_deferred_h1_peer_fin_releases_once,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h1_deadline_releases_once as test_deferred_response_acceptance__test_deferred_h1_deadline_releases_once,
+from test_deferred_response_server import (
+    test_deferred_h1_deadline_releases_once as test_deferred_response_server__test_deferred_h1_deadline_releases_once,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_drain_lets_a_parked_request_complete as test_deferred_response_acceptance__test_deferred_drain_lets_a_parked_request_complete,
+from test_deferred_response_server import (
+    test_deferred_drain_lets_a_parked_request_complete as test_deferred_response_server__test_deferred_drain_lets_a_parked_request_complete,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_drain_deadline_releases_once as test_deferred_response_acceptance__test_deferred_drain_deadline_releases_once,
+from test_deferred_response_server import (
+    test_deferred_drain_deadline_releases_once as test_deferred_response_server__test_deferred_drain_deadline_releases_once,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_per_worker_limit_returns_503 as test_deferred_response_acceptance__test_deferred_per_worker_limit_returns_503,
+from test_deferred_response_server import (
+    test_deferred_per_worker_limit_returns_503 as test_deferred_response_server__test_deferred_per_worker_limit_returns_503,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_waker_completes_in_shuffled_order as test_deferred_response_acceptance__test_deferred_waker_completes_in_shuffled_order,
+from test_deferred_response_server import (
+    test_deferred_waker_completes_in_shuffled_order as test_deferred_response_server__test_deferred_waker_completes_in_shuffled_order,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_waker_from_another_thread_raises as test_deferred_response_acceptance__test_deferred_waker_from_another_thread_raises,
+from test_deferred_response_server import (
+    test_deferred_waker_from_another_thread_raises as test_deferred_response_server__test_deferred_waker_from_another_thread_raises,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_multiplexed_upstream_out_of_order as test_deferred_response_acceptance__test_deferred_multiplexed_upstream_out_of_order,
+from test_deferred_response_server import (
+    test_deferred_multiplexed_upstream_out_of_order as test_deferred_response_server__test_deferred_multiplexed_upstream_out_of_order,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_raising_poll_is_a_sanitized_500 as test_deferred_response_acceptance__test_deferred_raising_poll_is_a_sanitized_500,
+from test_deferred_response_server import (
+    test_deferred_raising_poll_is_a_sanitized_500 as test_deferred_response_server__test_deferred_raising_poll_is_a_sanitized_500,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_invalid_wait_fd_is_500 as test_deferred_response_acceptance__test_deferred_invalid_wait_fd_is_500,
+from test_deferred_response_server import (
+    test_deferred_invalid_wait_fd_is_500 as test_deferred_response_server__test_deferred_invalid_wait_fd_is_500,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_disabled_handler_timeout_refuses_deferral as test_deferred_response_acceptance__test_deferred_disabled_handler_timeout_refuses_deferral,
+from test_deferred_response_server import (
+    test_deferred_disabled_handler_timeout_refuses_deferral as test_deferred_response_server__test_deferred_disabled_handler_timeout_refuses_deferral,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_serve_cancellable_fails_closed as test_deferred_response_acceptance__test_deferred_serve_cancellable_fails_closed,
+from test_deferred_response_server import (
+    test_deferred_serve_cancellable_fails_closed as test_deferred_response_server__test_deferred_serve_cancellable_fails_closed,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_middleware_headers_merge_into_final_response as test_deferred_response_acceptance__test_deferred_middleware_headers_merge_into_final_response,
+from test_deferred_response_server import (
+    test_deferred_middleware_headers_merge_into_final_response as test_deferred_response_server__test_deferred_middleware_headers_merge_into_final_response,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_placeholder_body_set_by_middleware_is_500 as test_deferred_response_acceptance__test_deferred_placeholder_body_set_by_middleware_is_500,
+from test_deferred_response_server import (
+    test_deferred_placeholder_body_set_by_middleware_is_500 as test_deferred_response_server__test_deferred_placeholder_body_set_by_middleware_is_500,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_multiworker_stats_sum_over_workers as test_deferred_response_acceptance__test_deferred_multiworker_stats_sum_over_workers,
+from test_deferred_response_server import (
+    test_deferred_multiworker_stats_sum_over_workers as test_deferred_response_server__test_deferred_multiworker_stats_sum_over_workers,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_random_completion_and_fin_orders_release_once as test_deferred_response_acceptance__test_deferred_random_completion_and_fin_orders_release_once,
+from test_deferred_response_server import (
+    test_deferred_random_completion_and_fin_orders_release_once as test_deferred_response_server__test_deferred_random_completion_and_fin_orders_release_once,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h2_rst_stream_releases_one_stream as test_deferred_response_acceptance__test_deferred_h2_rst_stream_releases_one_stream,
+from test_deferred_response_server import (
+    test_deferred_h2_rst_stream_releases_one_stream as test_deferred_response_server__test_deferred_h2_rst_stream_releases_one_stream,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h2_per_connection_limit_503_siblings_unaffected as test_deferred_response_acceptance__test_deferred_h2_per_connection_limit_503_siblings_unaffected,
+from test_deferred_response_server import (
+    test_deferred_h2_per_connection_limit_503_siblings_unaffected as test_deferred_response_server__test_deferred_h2_per_connection_limit_503_siblings_unaffected,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_h2_connection_close_releases_every_parked_stream as test_deferred_response_acceptance__test_deferred_h2_connection_close_releases_every_parked_stream,
+from test_deferred_response_server import (
+    test_deferred_h2_connection_close_releases_every_parked_stream as test_deferred_response_server__test_deferred_h2_connection_close_releases_every_parked_stream,
 )
-from test_deferred_response_acceptance import (
-    test_deferred_tls_h2_completes as test_deferred_response_acceptance__test_deferred_tls_h2_completes,
+from test_deferred_response_server import (
+    test_deferred_tls_h2_completes as test_deferred_response_server__test_deferred_tls_h2_completes,
 )
-from test_docs_fold_acceptance import (
-    test_removed_pages_are_gone as test_docs_fold_acceptance__test_removed_pages_are_gone,
+from test_docs_layout import (
+    test_removed_pages_are_gone as test_docs_layout__test_removed_pages_are_gone,
 )
-from test_docs_fold_acceptance import (
-    test_no_page_or_source_names_the_removed_pages as test_docs_fold_acceptance__test_no_page_or_source_names_the_removed_pages,
+from test_docs_layout import (
+    test_no_page_or_source_names_the_removed_pages as test_docs_layout__test_no_page_or_source_names_the_removed_pages,
 )
-from test_docs_fold_acceptance import (
-    test_deferred_limits_and_rules_are_kept as test_docs_fold_acceptance__test_deferred_limits_and_rules_are_kept,
+from test_docs_layout import (
+    test_deferred_limits_and_rules_are_kept as test_docs_layout__test_deferred_limits_and_rules_are_kept,
 )
-from test_docs_fold_acceptance import (
-    test_pg_configuration_and_limits_are_kept as test_docs_fold_acceptance__test_pg_configuration_and_limits_are_kept,
+from test_docs_layout import (
+    test_pg_configuration_and_limits_are_kept as test_docs_layout__test_pg_configuration_and_limits_are_kept,
 )
-from test_docs_fold_acceptance import (
-    test_pg_example_program_is_kept as test_docs_fold_acceptance__test_pg_example_program_is_kept,
+from test_docs_layout import (
+    test_pg_example_program_is_kept as test_docs_layout__test_pg_example_program_is_kept,
 )
 from test_download_decoder import (
     test_h1_informationals_duplicates_and_trailers as test_download_decoder__test_h1_informationals_duplicates_and_trailers,
@@ -2654,74 +2654,74 @@ from test_per_client_rate_limit import (
 from test_per_client_rate_limit import (
     test_kernel_table_decide as test_per_client_rate_limit__test_kernel_table_decide,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_burst_then_429_without_running_inner as test_per_client_rate_limit_acceptance__test_burst_then_429_without_running_inner,
+from test_per_client_rate_limit_workers import (
+    test_burst_then_429_without_running_inner as test_per_client_rate_limit_workers__test_burst_then_429_without_running_inner,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_retry_after_is_honoured as test_per_client_rate_limit_acceptance__test_retry_after_is_honoured,
+from test_per_client_rate_limit_workers import (
+    test_retry_after_is_honoured as test_per_client_rate_limit_workers__test_retry_after_is_honoured,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_copies_share_buckets as test_per_client_rate_limit_acceptance__test_copies_share_buckets,
+from test_per_client_rate_limit_workers import (
+    test_copies_share_buckets as test_per_client_rate_limit_workers__test_copies_share_buckets,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_default_key_is_peer_ip_text as test_per_client_rate_limit_acceptance__test_default_key_is_peer_ip_text,
+from test_per_client_rate_limit_workers import (
+    test_default_key_is_peer_ip_text as test_per_client_rate_limit_workers__test_default_key_is_peer_ip_text,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_two_peers_each_get_their_own_budget as test_per_client_rate_limit_acceptance__test_two_peers_each_get_their_own_budget,
+from test_per_client_rate_limit_workers import (
+    test_two_peers_each_get_their_own_budget as test_per_client_rate_limit_workers__test_two_peers_each_get_their_own_budget,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_default_key_ignores_peer_port as test_per_client_rate_limit_acceptance__test_default_key_ignores_peer_port,
+from test_per_client_rate_limit_workers import (
+    test_default_key_ignores_peer_port as test_per_client_rate_limit_workers__test_default_key_ignores_peer_port,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_custom_key_function as test_per_client_rate_limit_acceptance__test_custom_key_function,
+from test_per_client_rate_limit_workers import (
+    test_custom_key_function as test_per_client_rate_limit_workers__test_custom_key_function,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_max_keys_zero_fails_closed as test_per_client_rate_limit_acceptance__test_max_keys_zero_fails_closed,
+from test_per_client_rate_limit_workers import (
+    test_max_keys_zero_fails_closed as test_per_client_rate_limit_workers__test_max_keys_zero_fails_closed,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_prop_key_count_never_exceeds_max_keys as test_per_client_rate_limit_acceptance__test_prop_key_count_never_exceeds_max_keys,
+from test_per_client_rate_limit_workers import (
+    test_prop_key_count_never_exceeds_max_keys as test_per_client_rate_limit_workers__test_prop_key_count_never_exceeds_max_keys,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_full_table_admits_new_keys_once_buckets_refill as test_per_client_rate_limit_acceptance__test_full_table_admits_new_keys_once_buckets_refill,
+from test_per_client_rate_limit_workers import (
+    test_full_table_admits_new_keys_once_buckets_refill as test_per_client_rate_limit_workers__test_full_table_admits_new_keys_once_buckets_refill,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_full_table_of_drained_buckets_never_over_admits as test_per_client_rate_limit_acceptance__test_full_table_of_drained_buckets_never_over_admits,
+from test_per_client_rate_limit_workers import (
+    test_full_table_of_drained_buckets_never_over_admits as test_per_client_rate_limit_workers__test_full_table_of_drained_buckets_never_over_admits,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_stress_key_churn_cap_holds_no_corruption as test_per_client_rate_limit_acceptance__test_stress_key_churn_cap_holds_no_corruption,
+from test_per_client_rate_limit_workers import (
+    test_stress_key_churn_cap_holds_no_corruption as test_per_client_rate_limit_workers__test_stress_key_churn_cap_holds_no_corruption,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_stress_hot_keys_no_double_spend as test_per_client_rate_limit_acceptance__test_stress_hot_keys_no_double_spend,
+from test_per_client_rate_limit_workers import (
+    test_stress_hot_keys_no_double_spend as test_per_client_rate_limit_workers__test_stress_hot_keys_no_double_spend,
 )
-from test_per_client_rate_limit_acceptance import (
-    test_multi_worker_one_client_16_connections_shares_one_budget as test_per_client_rate_limit_acceptance__test_multi_worker_one_client_16_connections_shares_one_budget,
+from test_per_client_rate_limit_workers import (
+    test_multi_worker_one_client_16_connections_shares_one_budget as test_per_client_rate_limit_workers__test_multi_worker_one_client_16_connections_shares_one_budget,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h1_answers_504_at_its_deadline as test_per_route_deadline_acceptance__test_route_deadline_h1_answers_504_at_its_deadline,
+from test_per_route_deadline import (
+    test_route_deadline_h1_answers_504_at_its_deadline as test_per_route_deadline__test_route_deadline_h1_answers_504_at_its_deadline,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h1_is_clamped_to_handler_timeout as test_per_route_deadline_acceptance__test_route_deadline_h1_is_clamped_to_handler_timeout,
+from test_per_route_deadline import (
+    test_route_deadline_h1_is_clamped_to_handler_timeout as test_per_route_deadline__test_route_deadline_h1_is_clamped_to_handler_timeout,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h1_completion_before_deadline_wins as test_per_route_deadline_acceptance__test_route_deadline_h1_completion_before_deadline_wins,
+from test_per_route_deadline import (
+    test_route_deadline_h1_completion_before_deadline_wins as test_per_route_deadline__test_route_deadline_h1_completion_before_deadline_wins,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h1_runs_from_park_not_from_last_poll as test_per_route_deadline_acceptance__test_route_deadline_h1_runs_from_park_not_from_last_poll,
+from test_per_route_deadline import (
+    test_route_deadline_h1_runs_from_park_not_from_last_poll as test_per_route_deadline__test_route_deadline_h1_runs_from_park_not_from_last_poll,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h1_does_not_touch_default_neighbour as test_per_route_deadline_acceptance__test_route_deadline_h1_does_not_touch_default_neighbour,
+from test_per_route_deadline import (
+    test_route_deadline_h1_does_not_touch_default_neighbour as test_per_route_deadline__test_route_deadline_h1_does_not_touch_default_neighbour,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_mixed_run_conserves_park_stats as test_per_route_deadline_acceptance__test_route_deadline_mixed_run_conserves_park_stats,
+from test_per_route_deadline import (
+    test_route_deadline_mixed_run_conserves_park_stats as test_per_route_deadline__test_route_deadline_mixed_run_conserves_park_stats,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h2_stream_504_siblings_continue as test_per_route_deadline_acceptance__test_route_deadline_h2_stream_504_siblings_continue,
+from test_per_route_deadline import (
+    test_route_deadline_h2_stream_504_siblings_continue as test_per_route_deadline__test_route_deadline_h2_stream_504_siblings_continue,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h2_is_clamped_to_handler_timeout as test_per_route_deadline_acceptance__test_route_deadline_h2_is_clamped_to_handler_timeout,
+from test_per_route_deadline import (
+    test_route_deadline_h2_is_clamped_to_handler_timeout as test_per_route_deadline__test_route_deadline_h2_is_clamped_to_handler_timeout,
 )
-from test_per_route_deadline_acceptance import (
-    test_route_deadline_h2_completion_before_deadline_wins as test_per_route_deadline_acceptance__test_route_deadline_h2_completion_before_deadline_wins,
+from test_per_route_deadline import (
+    test_route_deadline_h2_completion_before_deadline_wins as test_per_route_deadline__test_route_deadline_h2_completion_before_deadline_wins,
 )
 from test_proto_reexports import (
     test_cookie_roundtrip as test_proto_reexports__test_cookie_roundtrip,
@@ -5386,28 +5386,24 @@ def main() raises:
     suite.test[
         test_cross_wire_streaming__test_all_wires_reassemble_identically
     ]()
-    # tests/http/test_db_gateway_docs_acceptance.mojo
+    # tests/http/test_db_gateway_docs.mojo
+    suite.test[test_db_gateway_docs__test_example_exists_and_is_runnable]()
+    suite.test[test_db_gateway_docs__test_example_defers_the_handler]()
     suite.test[
-        test_db_gateway_docs_acceptance__test_example_exists_and_is_runnable
+        test_db_gateway_docs__test_example_is_cache_aside_with_invalidation
     ]()
     suite.test[
-        test_db_gateway_docs_acceptance__test_example_defers_the_handler
+        test_db_gateway_docs__test_example_queries_postgres_from_the_environment
+    ]()
+    suite.test[test_db_gateway_docs__test_example_has_a_pixi_task]()
+    suite.test[
+        test_db_gateway_docs__test_features_doc_covers_the_three_features
     ]()
     suite.test[
-        test_db_gateway_docs_acceptance__test_example_is_cache_aside_with_invalidation
+        test_db_gateway_docs__test_cookbook_covers_the_three_features_and_the_example
     ]()
     suite.test[
-        test_db_gateway_docs_acceptance__test_example_queries_postgres_from_the_environment
-    ]()
-    suite.test[test_db_gateway_docs_acceptance__test_example_has_a_pixi_task]()
-    suite.test[
-        test_db_gateway_docs_acceptance__test_features_doc_covers_the_three_features
-    ]()
-    suite.test[
-        test_db_gateway_docs_acceptance__test_cookbook_covers_the_three_features_and_the_example
-    ]()
-    suite.test[
-        test_db_gateway_docs_acceptance__test_cookbook_gives_the_postgres_command_and_seed_sql
+        test_db_gateway_docs__test_cookbook_gives_the_postgres_command_and_seed_sql
     ]()
     # tests/http/test_deferred_middleware.mojo
     suite.test[test_deferred_middleware__test_logger_passes_the_placeholder]()
@@ -5469,94 +5465,86 @@ def main() raises:
     suite.test[
         test_deferred_response__test_h2c_test_client_answers_a_deferral_500
     ]()
-    # tests/http/test_deferred_response_acceptance.mojo
+    # tests/http/test_deferred_response_server.mojo
     suite.test[
-        test_deferred_response_acceptance__test_deferred_placeholder_in_test_client
+        test_deferred_response_server__test_deferred_placeholder_in_test_client
+    ]()
+    suite.test[test_deferred_response_server__test_deferred_config_defaults]()
+    suite.test[
+        test_deferred_response_server__test_deferred_h1_completes_out_of_order_with_correct_bodies
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_config_defaults
+        test_deferred_response_server__test_deferred_completes_on_first_poll
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h1_completes_out_of_order_with_correct_bodies
+        test_deferred_response_server__test_deferred_h1_pipelined_request_waits_for_deferred_response
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_completes_on_first_poll
+        test_deferred_response_server__test_deferred_h1_peer_fin_releases_once
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h1_pipelined_request_waits_for_deferred_response
+        test_deferred_response_server__test_deferred_h1_deadline_releases_once
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h1_peer_fin_releases_once
+        test_deferred_response_server__test_deferred_drain_lets_a_parked_request_complete
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h1_deadline_releases_once
+        test_deferred_response_server__test_deferred_drain_deadline_releases_once
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_drain_lets_a_parked_request_complete
+        test_deferred_response_server__test_deferred_per_worker_limit_returns_503
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_drain_deadline_releases_once
+        test_deferred_response_server__test_deferred_waker_completes_in_shuffled_order
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_per_worker_limit_returns_503
+        test_deferred_response_server__test_deferred_waker_from_another_thread_raises
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_waker_completes_in_shuffled_order
+        test_deferred_response_server__test_deferred_multiplexed_upstream_out_of_order
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_waker_from_another_thread_raises
+        test_deferred_response_server__test_deferred_raising_poll_is_a_sanitized_500
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_multiplexed_upstream_out_of_order
+        test_deferred_response_server__test_deferred_invalid_wait_fd_is_500
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_raising_poll_is_a_sanitized_500
+        test_deferred_response_server__test_deferred_disabled_handler_timeout_refuses_deferral
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_invalid_wait_fd_is_500
+        test_deferred_response_server__test_deferred_serve_cancellable_fails_closed
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_disabled_handler_timeout_refuses_deferral
+        test_deferred_response_server__test_deferred_middleware_headers_merge_into_final_response
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_serve_cancellable_fails_closed
+        test_deferred_response_server__test_deferred_placeholder_body_set_by_middleware_is_500
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_middleware_headers_merge_into_final_response
+        test_deferred_response_server__test_deferred_multiworker_stats_sum_over_workers
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_placeholder_body_set_by_middleware_is_500
+        test_deferred_response_server__test_deferred_random_completion_and_fin_orders_release_once
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_multiworker_stats_sum_over_workers
+        test_deferred_response_server__test_deferred_h2_rst_stream_releases_one_stream
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_random_completion_and_fin_orders_release_once
+        test_deferred_response_server__test_deferred_h2_per_connection_limit_503_siblings_unaffected
     ]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h2_rst_stream_releases_one_stream
+        test_deferred_response_server__test_deferred_h2_connection_close_releases_every_parked_stream
     ]()
+    suite.test[test_deferred_response_server__test_deferred_tls_h2_completes]()
+    # tests/http/test_docs_layout.mojo
+    suite.test[test_docs_layout__test_removed_pages_are_gone]()
     suite.test[
-        test_deferred_response_acceptance__test_deferred_h2_per_connection_limit_503_siblings_unaffected
+        test_docs_layout__test_no_page_or_source_names_the_removed_pages
     ]()
-    suite.test[
-        test_deferred_response_acceptance__test_deferred_h2_connection_close_releases_every_parked_stream
-    ]()
-    suite.test[
-        test_deferred_response_acceptance__test_deferred_tls_h2_completes
-    ]()
-    # tests/http/test_docs_fold_acceptance.mojo
-    suite.test[test_docs_fold_acceptance__test_removed_pages_are_gone]()
-    suite.test[
-        test_docs_fold_acceptance__test_no_page_or_source_names_the_removed_pages
-    ]()
-    suite.test[
-        test_docs_fold_acceptance__test_deferred_limits_and_rules_are_kept
-    ]()
-    suite.test[
-        test_docs_fold_acceptance__test_pg_configuration_and_limits_are_kept
-    ]()
-    suite.test[test_docs_fold_acceptance__test_pg_example_program_is_kept]()
+    suite.test[test_docs_layout__test_deferred_limits_and_rules_are_kept]()
+    suite.test[test_docs_layout__test_pg_configuration_and_limits_are_kept]()
+    suite.test[test_docs_layout__test_pg_example_program_is_kept]()
     # tests/http/test_download_decoder.mojo
     suite.test[
         test_download_decoder__test_h1_informationals_duplicates_and_trailers
@@ -6421,76 +6409,72 @@ def main() raises:
     ]()
     suite.test[test_per_client_rate_limit__test_kernel_retry_after]()
     suite.test[test_per_client_rate_limit__test_kernel_table_decide]()
-    # tests/http/test_per_client_rate_limit_acceptance.mojo
+    # tests/http/test_per_client_rate_limit_workers.mojo
     suite.test[
-        test_per_client_rate_limit_acceptance__test_burst_then_429_without_running_inner
+        test_per_client_rate_limit_workers__test_burst_then_429_without_running_inner
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_retry_after_is_honoured
+        test_per_client_rate_limit_workers__test_retry_after_is_honoured
+    ]()
+    suite.test[test_per_client_rate_limit_workers__test_copies_share_buckets]()
+    suite.test[
+        test_per_client_rate_limit_workers__test_default_key_is_peer_ip_text
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_copies_share_buckets
+        test_per_client_rate_limit_workers__test_two_peers_each_get_their_own_budget
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_default_key_is_peer_ip_text
+        test_per_client_rate_limit_workers__test_default_key_ignores_peer_port
+    ]()
+    suite.test[test_per_client_rate_limit_workers__test_custom_key_function]()
+    suite.test[
+        test_per_client_rate_limit_workers__test_max_keys_zero_fails_closed
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_two_peers_each_get_their_own_budget
+        test_per_client_rate_limit_workers__test_prop_key_count_never_exceeds_max_keys
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_default_key_ignores_peer_port
+        test_per_client_rate_limit_workers__test_full_table_admits_new_keys_once_buckets_refill
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_custom_key_function
+        test_per_client_rate_limit_workers__test_full_table_of_drained_buckets_never_over_admits
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_max_keys_zero_fails_closed
+        test_per_client_rate_limit_workers__test_stress_key_churn_cap_holds_no_corruption
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_prop_key_count_never_exceeds_max_keys
+        test_per_client_rate_limit_workers__test_stress_hot_keys_no_double_spend
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_full_table_admits_new_keys_once_buckets_refill
+        test_per_client_rate_limit_workers__test_multi_worker_one_client_16_connections_shares_one_budget
+    ]()
+    # tests/http/test_per_route_deadline.mojo
+    suite.test[
+        test_per_route_deadline__test_route_deadline_h1_answers_504_at_its_deadline
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_full_table_of_drained_buckets_never_over_admits
+        test_per_route_deadline__test_route_deadline_h1_is_clamped_to_handler_timeout
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_stress_key_churn_cap_holds_no_corruption
+        test_per_route_deadline__test_route_deadline_h1_completion_before_deadline_wins
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_stress_hot_keys_no_double_spend
+        test_per_route_deadline__test_route_deadline_h1_runs_from_park_not_from_last_poll
     ]()
     suite.test[
-        test_per_client_rate_limit_acceptance__test_multi_worker_one_client_16_connections_shares_one_budget
-    ]()
-    # tests/http/test_per_route_deadline_acceptance.mojo
-    suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h1_answers_504_at_its_deadline
+        test_per_route_deadline__test_route_deadline_h1_does_not_touch_default_neighbour
     ]()
     suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h1_is_clamped_to_handler_timeout
+        test_per_route_deadline__test_route_deadline_mixed_run_conserves_park_stats
     ]()
     suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h1_completion_before_deadline_wins
+        test_per_route_deadline__test_route_deadline_h2_stream_504_siblings_continue
     ]()
     suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h1_runs_from_park_not_from_last_poll
+        test_per_route_deadline__test_route_deadline_h2_is_clamped_to_handler_timeout
     ]()
     suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h1_does_not_touch_default_neighbour
-    ]()
-    suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_mixed_run_conserves_park_stats
-    ]()
-    suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h2_stream_504_siblings_continue
-    ]()
-    suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h2_is_clamped_to_handler_timeout
-    ]()
-    suite.test[
-        test_per_route_deadline_acceptance__test_route_deadline_h2_completion_before_deadline_wins
+        test_per_route_deadline__test_route_deadline_h2_completion_before_deadline_wins
     ]()
     # tests/http/test_proto_reexports.mojo
     suite.test[test_proto_reexports__test_cookie_roundtrip]()

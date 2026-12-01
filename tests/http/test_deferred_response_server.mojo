@@ -1,7 +1,6 @@
-"""G1 acceptance: deferred responses for ``Handler`` (h1 + h2 + TLS h2).
+"""Deferred responses for ``Handler`` (h1 + h2 + TLS h2).
 
-Locked acceptance tests, written against the G1 API sketch before the
-feature exists. A handler returns ``defer(p)`` with a user ``Pending``;
+A handler returns ``defer(p)`` with a user ``Pending``;
 the worker parks the request on an fd or on its ``Waker`` and finishes
 it later without blocking. These tests drive a real ``HttpServer`` that
 runs in-process on an OS thread, so both the server's ``park_stats()``
@@ -30,9 +29,8 @@ What is checked:
 - conservation of ``ParkStats`` at rest, N workers summed;
 - a seeded random mix of completions and peer FINs (property style).
 
-Owner decisions (sketch section 10): the parked deadline answers 504
-(locked here); the shared-fd FIFO-head contract is accepted, but the
-shared-fd tests assert outcomes, never which waiter was polled first.
+The parked deadline answers 504. The shared-fd tests assert outcomes,
+never which waiter was polled first.
 """
 
 from std.atomic import Atomic
@@ -554,7 +552,7 @@ def _serve_entry[H: Handler & Copyable](arg: _Opaque) -> _Opaque:
         else:
             srv[].serve(handler^)
     except e:
-        print("deferred acceptance: serve raised:", e)
+        print("deferred test: serve raised:", e)
     return _null()
 
 
@@ -956,7 +954,7 @@ def test_deferred_h1_deadline_releases_once() raises:
     _stop(srv, th)
     _fd_close(p[1])
     var st = srv.park_stats()
-    # Owner decision 10.1: the parked deadline answers 504 Gateway Timeout.
+    # The parked deadline answers 504 Gateway Timeout.
     assert_equal(r.status, 504, "deadline answered " + String(r.status))
     assert_equal(r.header("connection").lower(), "close")
     assert_true(closed, "connection kept open after the deadline response")
@@ -1234,7 +1232,7 @@ struct _MuxGet(Pending):
         if self.tag in m.replies:
             return Poll.ready(ok(m.replies[self.tag]))
         # Not woken for our own reply, so this poll follows readiness:
-        # one read cannot block. File every reply, wake its owner.
+        # one read cannot block. File every reply, wake its request.
         var buf = List[UInt8](length=4096, fill=0)
         var n = m.conn.value().read(buf.unsafe_ptr(), 4096)
         if n <= 0:
@@ -1373,7 +1371,7 @@ def test_deferred_multiplexed_upstream_out_of_order() raises:
         mock.conn.value().close()
     var st = srv.park_stats()
     assert_equal(good, N, "a multiplexed reply reached the wrong request")
-    assert_equal(mp[].stray_false, 0, "a wake on a live owner returned False")
+    assert_equal(mp[].stray_false, 0, "a wake on a live request returned False")
     assert_equal(_ld(ctr, C_REL_NONE), N)
     assert_equal(_ld(ctr, C_VIOL), 0)
     assert_equal(st.completed, N)

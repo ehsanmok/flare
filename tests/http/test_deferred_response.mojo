@@ -1,4 +1,4 @@
-"""Deferred responses: behaviour the acceptance suite does not pin.
+"""Deferred responses: behaviour ``test_deferred_response_server.mojo`` does not pin.
 
 - a pipelined batch whose later request parks still flushes the earlier
   responses at once, and the request behind the parked one waits;

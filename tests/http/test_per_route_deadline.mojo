@@ -1,6 +1,5 @@
-"""G8 acceptance: a per-route deadline for deferred requests (h1 + h2).
+"""A per-route deadline for deferred requests (h1 + h2).
 
-Locked acceptance tests, written before the feature exists (story S022).
 A handler returns ``defer(p, deadline_ms=N)``; the deadline runs from the
 moment the request is parked, and the effective bound is
 ``min(N, handler_timeout_ms)``. On expiry the request answers 504 with an
@@ -9,7 +8,7 @@ with ``TIMEOUT`` and ``ParkStats.released_timeout`` counts it. A plain
 ``defer(p)`` keeps the server-wide ``handler_timeout_ms`` bound.
 
 The only use of the new keyword is the single ``defer(..., deadline_ms=)``
-call in ``_App.serve``; every other part of this file compiles today.
+call in ``_App.serve``.
 
 Timing windows: a deadline of ``D`` must answer no earlier than ``D``
 (measured from before the request is sent, so the park happens later) and
@@ -21,7 +20,7 @@ request is parked the epoll/kqueue loop wakes at the next parked deadline
 The handler bound in the per-route tests is 30 s, so a build that ignores
 ``deadline_ms`` fails on a 3 s client read rather than hanging.
 
-h3 is covered by ``tests/h3/test_per_route_deadline_h3_acceptance.mojo``.
+h3 is covered by ``tests/h3/test_per_route_deadline_h3.mojo``.
 """
 
 from std.atomic import Atomic
@@ -362,7 +361,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
         else:
             srv[].serve(app^)
     except e:
-        print("per-route deadline acceptance: serve raised:", e)
+        print("per-route deadline test: serve raised:", e)
     return _null()
 
 

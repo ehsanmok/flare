@@ -1,6 +1,6 @@
-"""G8 acceptance: a per-route deadline for deferred requests over HTTP/3.
+"""A per-route deadline for deferred requests over HTTP/3.
 
-The h3 twin of ``tests/http/test_per_route_deadline_acceptance.mojo``:
+The h3 twin of ``tests/http/test_per_route_deadline.mojo``:
 ``defer(p, deadline_ms=N)`` under ``serve_http3``, driven by flare's own
 QUIC + HTTP/3 client over loopback. The effective deadline is
 ``min(N, handler_timeout_ms)``, measured from the park; on expiry that
@@ -284,7 +284,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
     try:
         srv[].serve_http3[_App](app^)
     except e:
-        print("per-route deadline h3 acceptance: serve_http3 raised:", e)
+        print("per-route deadline h3 test: serve_http3 raised:", e)
     return _null()
 
 

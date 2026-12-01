@@ -1,6 +1,6 @@
-"""``flare.pg.session``: what the locked acceptance test leaves open.
+"""``flare.pg.session``: what ``test_pg_client.mojo`` leaves open.
 
-The SSLRequest reply byte sweep (S008), the contract of ``feed`` around a
+The SSLRequest reply byte sweep, the contract of ``feed`` around a
 statement error, statement and transaction state across reuse, the
 exchange byte cap, and the accepted-message table at its absorbing nodes.
 """

@@ -22,7 +22,7 @@ raises at the first failure; every failure is the same `AUTH` error, so the
 model states the accepted set as one conjunction over the parsed parts.
 
 The RFC 7677 test vector and the server-signature check are Mojo tests
-(`tests/pg/test_pg_scram.mojo`, `tests/pg/test_pg_client_acceptance.mojo`).
+(`tests/pg/test_pg_scram.mojo`, `tests/pg/test_pg_client.mojo`).
 -/
 namespace Flare.L3.Pg.Scram
 open Flare

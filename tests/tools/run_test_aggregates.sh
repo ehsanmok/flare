@@ -53,17 +53,17 @@ STANDALONE=(
   tests/http/test_uring_bufring_buffers.mojo
   tests/http/test_uring_bufring_partial.mojo
   tests/runtime/stress_scheduler.mojo
-  tests/http/test_deferred_response_scale_acceptance.mojo
+  tests/http/test_deferred_response_scale.mojo
   tests/pg/test_pg_driver.mojo
-  tests/pg/test_pg_pool_retire_acceptance.mojo
+  tests/pg/test_pg_pool_retire.mojo
   tests/redis/test_redis_driver.mojo
 )
 
 # EXCLUDE entries not in STANDALONE are excluded from the aggregates *and* not
 # run here: tests/h3/test_h3_0rtt_e2e.mojo, which is flaky, and the two pg
-# acceptance tests that need live PostgreSQL instances.
+# tests that need live PostgreSQL instances.
 # Likewise tests/redis/test_redis_live.mojo, which needs live Redis instances,
-# and tests/pg/test_pg_hostname_acceptance.mojo, which needs `localhost` to
+# and tests/pg/test_pg_hostname.mojo, which needs `localhost` to
 # resolve to two loopback addresses.
 # See EXCLUDE in tests/tools/gen_test_aggregates.py.
 

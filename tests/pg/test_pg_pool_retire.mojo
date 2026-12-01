@@ -1,30 +1,27 @@
-"""G9 acceptance: idle timeout and max lifetime for pooled Postgres
-connections (story S023).
+"""Idle timeout and max lifetime for pooled Postgres connections.
 
-Locked acceptance tests, written before the feature. There is no API
-sketch, so these tests fix the public API:
+The public API these tests pin:
 
 - ``PgConfig.idle_timeout_ms: Int`` and ``PgConfig.max_lifetime_ms: Int``:
   keyword arguments of ``PgConfig.__init__`` and fields of the same name.
   0 disables each. The defaults are >= 0 and pass ``PgConfig.check``; a
   negative or absurd (``1 << 62``) value raises in ``PgConfig.check`` and
-  so in ``PgPool(cfg)``. The exact defaults and upper bounds are the
-  builder's (documented in docs/features.md#postgresql-configuration,
-  checked by the E2E).
+  so in ``PgPool(cfg)``. The exact defaults and upper bounds are
+  documented in docs/features.md#postgresql-configuration.
 - ``PgPoolStats.closed_idle: Int`` and ``PgPoolStats.closed_lifetime: Int``:
   connections retired for each reason, counted in ``closed`` too, so
   ``open == idle + leased`` and ``opened - closed == open`` keep holding.
 
 The pool ledger's API is deliberately not pinned: how the retirements go
-through ``PgPoolLedger`` is the builder's choice. The ledger property test
-of the outcome runs here through the real pool (``test_prop_*``) and, in
-the E2E, as ``fuzz/prop_pg_pool_ledger.mojo``, which must change and stay
-clean.
+through ``PgPoolLedger`` is left to the implementation. The ledger
+property test of the outcome runs here through the real pool
+(``test_prop_*``) and, on the ledger alone, as
+``fuzz/prop_pg_pool_ledger.mojo``.
 
 A forked child plays the PostgreSQL server (SCRAM, then statements chosen
 by the statement's one text parameter), as in ``test_pg_driver.mojo``, but
-self-contained here so the locked file does not depend on a file the
-builder may edit. Every backend connection leaves a witness file: ``open``
+self-contained here so this file does not depend on the driver test's
+helpers. Every backend connection leaves a witness file: ``open``
 while it lives, then ``X`` (the client sent Terminate), ``EOF`` (the
 client closed without Terminate) or ``SRV`` (the backend closed it). The
 ``pid`` verb answers ``<backend pid>:<ms since this connection sent
@@ -79,7 +76,7 @@ from flare.testing.pg_backend import (
 )
 from flare.utils import SIGKILL, exit, fork, getpid, kill, usleep
 
-comptime _PASSWORD = "g9-retire-pw"
+comptime _PASSWORD = "retire-test-pw"
 comptime _SLACK_MS = 150
 """Allowed between the pool's handout and the statement reaching the
 backend, on a loaded CI host."""
@@ -284,12 +281,12 @@ struct _Backend(Movable):
     def __init__(out self, listener: TcpListener, dir: String) raises:
         var fds = List[c_int](length=2, fill=c_int(-1))
         if _pipe(fds.unsafe_ptr()) != 0:
-            raise Error("g9 test: pipe failed")
+            raise Error("pg retire test:pipe failed")
         var pid = fork()
         if pid < 0:
             _ = _close(fds[0])
             _ = _close(fds[1])
-            raise Error("g9 test: fork failed")
+            raise Error("pg retire test:fork failed")
         if pid == 0:
             _ = external_call["setpgid", c_int](c_int(0), c_int(0))
             _ = _close(fds[1])
@@ -315,10 +312,10 @@ struct _Backend(Movable):
         if reaped == 0:
             _ = _signal_group(pid, SIGKILL)
             _ = _wait(pid, 0)
-            raise Error("g9 test: the backend did not end when stopped")
+            raise Error("pg retire test:the backend did not end when stopped")
         if _signal_group(pid, 0) == 0:
             _ = _signal_group(pid, SIGKILL)
-            raise Error("g9 test: a backend process outlived its test")
+            raise Error("pg retire test:a backend process outlived its test")
 
     def __deinit__(deinit self):
         try:
@@ -497,7 +494,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
     try:
         srv[].serve(app^)
     except e:
-        print("g9 test: serve raised:", e)
+        print("pg retire test:serve raised:", e)
     var z = 0
     return _Opaque(unsafe_from_address=z)
 
@@ -633,7 +630,7 @@ struct _Env(Movable):
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var db_port = listener.local_addr().port
         self.dir = (
-            "/tmp/flare_pg_g9_" + String(getpid()) + "_" + String(db_port)
+            "/tmp/flare_pg_retire_" + String(getpid()) + "_" + String(db_port)
         )
         mkdir(self.dir)
         # fork before any thread exists in this test
@@ -762,7 +759,7 @@ def test_config_fields_defaults_and_bounds() raises:
 
 
 def test_idle_timeout_closes_with_terminate_after_quiet_second() raises:
-    """The acceptance criterion as written: idle_timeout_ms=500, one call,
+    """The documented behaviour end to end: idle_timeout_ms=500, one call,
     1 s with no traffic at all, then stats show open == 0 and the server
     saw a Terminate."""
     var e = _Env(1, 500, 0)

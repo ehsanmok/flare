@@ -1,4 +1,4 @@
-"""G1 acceptance: deferred responses over HTTP/3 (``serve_http3``).
+"""Deferred responses over HTTP/3 (``serve_http3``).
 
 The same ``defer(p)`` handler shape as on h1/h2, served by
 ``HttpServer.serve_http3`` running in-process on an OS thread, driven by
@@ -16,7 +16,7 @@ Checked:
   answered, while a sibling stream still completes;
 - closing the QUIC connection releases every parked stream once;
 - ``handler_timeout_ms`` releases a parked stream once with ``TIMEOUT``
-  and answers 504 on that stream (owner decision 10.1);
+  and answers 504 on that stream;
 - the per-worker limit answers 503 with ``Retry-After`` on that stream
   and never polls the refused ``Pending``;
 - ``ParkStats`` conservation at rest.
@@ -273,7 +273,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
     try:
         srv[].serve_http3[_App](app^)
     except e:
-        print("deferred h3 acceptance: serve_http3 raised:", e)
+        print("deferred h3 test: serve_http3 raised:", e)
     return _null()
 
 

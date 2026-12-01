@@ -90,7 +90,7 @@ EXCLUDE = {
     "tests/runtime/stress_scheduler.mojo",
     # Raises RLIMIT_NOFILE (process-global) and parks 10k requests (~20k
     # fds): a soak, runtime-bound, so it keeps its own process.
-    "tests/http/test_deferred_response_scale_acceptance.mojo",
+    "tests/http/test_deferred_response_scale.mojo",
     # Flaky and not in the `tests` chain today: fails roughly 2 runs in 5
     # from `fetch_0rtt(max_polls=200)` timing out over loopback h3, and
     # costs ~20s when it does. Aggregating it would newly introduce a
@@ -100,16 +100,16 @@ EXCLUDE = {
     # Needs two live postgres:18 instances and the PG_* variables of the
     # live Postgres end-to-end script; without them it fails by design (it
     # never skips). Not in the `tests` chain: that script runs it.
-    "tests/pg/test_pg_live_acceptance.mojo",
+    "tests/pg/test_pg_live.mojo",
     # The same, for the pool and routing tests (it also imports the live
     # module's app, so it builds with `-I tests/pg`).
-    "tests/pg/test_pg_stories_acceptance.mojo",
+    "tests/pg/test_pg_live_pool_wait.mojo",
     # Forks a scripted Postgres backend per test and serves from an OS
     # thread: it keeps its own process.
     "tests/pg/test_pg_driver.mojo",
     # The same kind of forked scripted backend, for idle
     # timeout and max lifetime; it keeps its own process.
-    "tests/pg/test_pg_pool_retire_acceptance.mojo",
+    "tests/pg/test_pg_pool_retire.mojo",
     # Needs two live redis:7-alpine instances, a scripted Redis and the
     # REDIS_* variables; without them it fails by design (it never
     # skips). Not in the `tests` chain.
@@ -120,7 +120,7 @@ EXCLUDE = {
     # Forks scripted Postgres backends and serves from an OS thread, like
     # the driver test, and needs `localhost` to resolve to two loopback
     # addresses, which not every host does. Not in the `tests` chain.
-    "tests/pg/test_pg_hostname_acceptance.mojo",
+    "tests/pg/test_pg_hostname.mojo",
 }
 
 TEST_DEF = re.compile(r"^def (test_[A-Za-z0-9_]*)\s*\(", re.M)

@@ -151,7 +151,7 @@ The cross-thread surfaces are an explicit, narrow list:
 6. **`BackgroundResolver`** — see
    [`flare/dns/async_resolve.mojo`](../flare/dns/async_resolve.mojo).
    One `getaddrinfo` on a detached OS thread, with no user callable.
-   The owner and the helper share one heap block: an atomic reference
+   The worker and the helper share one heap block: an atomic reference
    count (whichever side drops last closes the pipe and frees the
    block), an immutable copy of the host bytes, and a result slot the
    helper fills before its release-store of a done flag. The helper

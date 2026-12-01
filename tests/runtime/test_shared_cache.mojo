@@ -1,5 +1,5 @@
-"""Edge cases of ``flare.runtime.SharedCache`` that the acceptance file
-(``test_cross_worker_ttl_cache_acceptance.mojo``) leaves open: the key
+"""Edge cases of ``flare.runtime.SharedCache`` that the contract tests
+(``test_cross_worker_ttl_cache.mojo``) leave open: the key
 length limit, the per-put value limit, tiny configurations, TTL
 saturation, eviction order and the ``Span`` overload.
 """

@@ -9,6 +9,33 @@ file is out of date with the tree.
 """
 
 from std.testing import TestSuite
+from test_aot_runner import (
+    test_jit_detector_self_check as test_aot_runner__test_jit_detector_self_check,
+)
+from test_aot_runner import (
+    test_runner_never_jits as test_aot_runner__test_runner_never_jits,
+)
+from test_aot_runner import (
+    test_standalone_list_parseable_and_in_exclude as test_aot_runner__test_standalone_list_parseable_and_in_exclude,
+)
+from test_aot_runner import (
+    test_fuzz_and_prop_tasks_build_then_run as test_aot_runner__test_fuzz_and_prop_tasks_build_then_run,
+)
+from test_aot_runner import (
+    test_build_md_single_file_is_aot as test_aot_runner__test_build_md_single_file_is_aot,
+)
+from test_aot_runner import (
+    test_development_md_single_file_is_aot as test_aot_runner__test_development_md_single_file_is_aot,
+)
+from test_aot_runner import (
+    test_agent_md_single_file_is_aot as test_aot_runner__test_agent_md_single_file_is_aot,
+)
+from test_aot_runner import (
+    test_fuzz_harness_counts_in_docs as test_aot_runner__test_fuzz_harness_counts_in_docs,
+)
+from test_aot_runner import (
+    test_build_md_describes_standalone_and_exclude as test_aot_runner__test_build_md_describes_standalone_and_exclude,
+)
 from test_fork_server import (
     test_fork_server_bare_function_overload as test_fork_server__test_fork_server_bare_function_overload,
 )
@@ -20,33 +47,6 @@ from test_fork_server import (
 )
 from test_fork_server import (
     test_kill_refuses_group_and_broadcast_pids as test_fork_server__test_kill_refuses_group_and_broadcast_pids,
-)
-from test_g1_aot_runner_acceptance import (
-    test_jit_detector_self_check as test_g1_aot_runner_acceptance__test_jit_detector_self_check,
-)
-from test_g1_aot_runner_acceptance import (
-    test_runner_never_jits as test_g1_aot_runner_acceptance__test_runner_never_jits,
-)
-from test_g1_aot_runner_acceptance import (
-    test_standalone_list_parseable_and_in_exclude as test_g1_aot_runner_acceptance__test_standalone_list_parseable_and_in_exclude,
-)
-from test_g1_aot_runner_acceptance import (
-    test_fuzz_and_prop_tasks_build_then_run as test_g1_aot_runner_acceptance__test_fuzz_and_prop_tasks_build_then_run,
-)
-from test_g1_aot_runner_acceptance import (
-    test_build_md_single_file_is_aot as test_g1_aot_runner_acceptance__test_build_md_single_file_is_aot,
-)
-from test_g1_aot_runner_acceptance import (
-    test_development_md_single_file_is_aot as test_g1_aot_runner_acceptance__test_development_md_single_file_is_aot,
-)
-from test_g1_aot_runner_acceptance import (
-    test_agent_md_single_file_is_aot as test_g1_aot_runner_acceptance__test_agent_md_single_file_is_aot,
-)
-from test_g1_aot_runner_acceptance import (
-    test_fuzz_harness_counts_in_docs as test_g1_aot_runner_acceptance__test_fuzz_harness_counts_in_docs,
-)
-from test_g1_aot_runner_acceptance import (
-    test_build_md_describes_standalone_and_exclude as test_g1_aot_runner_acceptance__test_build_md_describes_standalone_and_exclude,
 )
 from test_h2c_test_client import (
     test_get_round_trips_over_h2 as test_h2c_test_client__test_get_round_trips_over_h2,
@@ -79,35 +79,23 @@ from test_test_client import (
 
 def main() raises:
     var suite = TestSuite()
+    # tests/testing/test_aot_runner.mojo
+    suite.test[test_aot_runner__test_jit_detector_self_check]()
+    suite.test[test_aot_runner__test_runner_never_jits]()
+    suite.test[test_aot_runner__test_standalone_list_parseable_and_in_exclude]()
+    suite.test[test_aot_runner__test_fuzz_and_prop_tasks_build_then_run]()
+    suite.test[test_aot_runner__test_build_md_single_file_is_aot]()
+    suite.test[test_aot_runner__test_development_md_single_file_is_aot]()
+    suite.test[test_aot_runner__test_agent_md_single_file_is_aot]()
+    suite.test[test_aot_runner__test_fuzz_harness_counts_in_docs]()
+    suite.test[
+        test_aot_runner__test_build_md_describes_standalone_and_exclude
+    ]()
     # tests/testing/test_fork_server.mojo
     suite.test[test_fork_server__test_fork_server_bare_function_overload]()
     suite.test[test_fork_server__test_fork_server_handler_struct_overload]()
     suite.test[test_fork_server__test_fork_server_router_handler_only]()
     suite.test[test_fork_server__test_kill_refuses_group_and_broadcast_pids]()
-    # tests/testing/test_g1_aot_runner_acceptance.mojo
-    suite.test[test_g1_aot_runner_acceptance__test_jit_detector_self_check]()
-    suite.test[test_g1_aot_runner_acceptance__test_runner_never_jits]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_standalone_list_parseable_and_in_exclude
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_fuzz_and_prop_tasks_build_then_run
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_build_md_single_file_is_aot
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_development_md_single_file_is_aot
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_agent_md_single_file_is_aot
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_fuzz_harness_counts_in_docs
-    ]()
-    suite.test[
-        test_g1_aot_runner_acceptance__test_build_md_describes_standalone_and_exclude
-    ]()
     # tests/testing/test_h2c_test_client.mojo
     suite.test[test_h2c_test_client__test_get_round_trips_over_h2]()
     suite.test[test_h2c_test_client__test_post_body_flows_over_h2]()

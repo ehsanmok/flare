@@ -766,7 +766,7 @@ def test_statement_error_is_500_and_keeps_the_connection() raises:
     e.stop()
 
 
-def test_s002_connection_lost_mid_statement_is_discarded() raises:
+def test_connection_lost_mid_statement_is_discarded() raises:
     var e = _Env(M_PLAIN, 1)
     assert_equal(_get(e.base, "ok-1").text(), "1")
     var st0 = _settle(e.base, 1)
@@ -827,7 +827,7 @@ def test_dirty_idle_connection_is_replaced_without_failing() raises:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_s007_peer_close_and_deadline_close_the_connection() raises:
+def test_peer_close_and_deadline_close_the_connection() raises:
     var e = _Env(M_PLAIN, 1, timeout_ms=400)
     comptime N = 4
     for i in range(N):
@@ -860,7 +860,7 @@ def test_s007_peer_close_and_deadline_close_the_connection() raises:
     e.stop()
 
 
-def test_s007_drain_releases_leased_and_queued() raises:
+def test_drain_releases_leased_and_queued() raises:
     var e = _Env(M_PLAIN, 1, timeout_ms=20_000)
     var a = _raw(e.port, "sleep-3000-1")
     _ = _settle(e.base, 1, leased=1)
@@ -882,7 +882,7 @@ def test_s007_drain_releases_leased_and_queued() raises:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_s001_wait_limit_and_waiter_cap() raises:
+def test_wait_limit_and_waiter_cap() raises:
     var e = _Env(M_PLAIN, 1, max_wait_ms=150, max_waiters=1)
     var hold = _raw(e.port, "sleep-900-1")
     _ = _settle(e.base, 1, leased=1)
@@ -906,7 +906,7 @@ def test_s001_wait_limit_and_waiter_cap() raises:
     e.stop()
 
 
-def test_s001_freed_connection_goes_to_the_oldest_live_waiter() raises:
+def test_freed_connection_goes_to_the_oldest_live_waiter() raises:
     var e = _Env(M_PLAIN, 1, max_wait_ms=10_000)
     var hold = _raw(e.port, "sleep-500-1")
     _ = _settle(e.base, 1, leased=1)
@@ -934,7 +934,7 @@ def test_s001_freed_connection_goes_to_the_oldest_live_waiter() raises:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_s002_backoff_then_reconnect_on_demand() raises:
+def test_backoff_then_reconnect_on_demand() raises:
     var e = _Env(M_FIRST_EOF, 2)
     # the database drops the first connection during setup
     assert_equal(_get(e.base, "ok-1").status, 503)
@@ -1171,7 +1171,7 @@ def _verified(name: String = "localhost") -> TlsConfig:
     return TlsConfig(verify=TlsVerify.REQUIRED, ca_bundle=_CA, server_name=name)
 
 
-def test_s008_verified_tls_runs_statements_and_reuses() raises:
+def test_verified_tls_runs_statements_and_reuses() raises:
     var e = _Env(M_TLS, 1, Optional[TlsConfig](_verified()))
     assert_equal(_get(e.base, "ok-1").text(), "1")
     assert_equal(_get(e.base, "ok-2").text(), "2")
@@ -1182,7 +1182,7 @@ def test_s008_verified_tls_runs_statements_and_reuses() raises:
     e.stop()
 
 
-def test_s008_wrong_ca_or_name_fails_before_any_startup() raises:
+def test_wrong_ca_or_name_fails_before_any_startup() raises:
     # the default bundle does not hold the test CA
     var bad_ca = TlsConfig(verify=TlsVerify.REQUIRED, server_name="localhost")
     var bad_name = _verified("not-the-db.example")
@@ -1204,7 +1204,7 @@ def test_s008_wrong_ca_or_name_fails_before_any_startup() raises:
         e.stop()
 
 
-def test_s008_unverified_tls_connects() raises:
+def test_unverified_tls_connects() raises:
     var e = _Env(M_TLS, 1, Optional[TlsConfig](TlsConfig.insecure()))
     assert_equal(_get(e.base, "ok-1").text(), "1")
     assert_true(Path(e.marker).exists(), "startup went over TLS")
@@ -1212,7 +1212,7 @@ def test_s008_unverified_tls_connects() raises:
     e.stop()
 
 
-def test_s008_tls_refused_sends_no_plaintext_startup() raises:
+def test_tls_refused_sends_no_plaintext_startup() raises:
     var e = _Env(M_REFUSE_TLS, 1, Optional[TlsConfig](_verified()))
     var r = _get(e.base, "ok-1")
     assert_equal(r.status, 503, "'N' with TLS required: no fallback")

@@ -1,5 +1,5 @@
 """Tests for ``BackgroundResolver``: a lookup on a detached thread that
-signals its owner through a pipe.
+signals its caller through a pipe.
 
 ``start`` returns at once and the fd turns readable when the lookup ends;
 ``take`` gives the same addresses as ``resolve``. A name ``resolve``

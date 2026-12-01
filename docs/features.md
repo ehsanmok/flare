@@ -366,7 +366,7 @@ multiplexed upstream socket:
 - every request with an outstanding reply parks on the shared fd;
 - a readiness event polls the request that has waited longest;
 - that request reads every reply available, files each one under its
-  tag, calls `wake()` for the owners, and returns `Poll.ready` if its
+  tag, calls `wake()` for the requests they belong to, and returns `Poll.ready` if its
   own reply is in, else `Poll.readable(fd)` again;
 - the fd stays registered while any request waits on it.
 
@@ -520,7 +520,7 @@ invalidates it, is [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo);
 [cookbook.md](cookbook.md#postgres-gateway-deferred-handlers-and-a-shared-cache)
 has the `docker run` line and the seed SQL. The same shape runs against
 a real server in
-[`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
+[`tests/pg/test_pg_live.mojo`](../tests/pg/test_pg_live.mojo).
 
 ### PostgreSQL API
 
@@ -1630,7 +1630,7 @@ of what you might reasonably assume from the surrounding feature.
   database (`DATABASE_URL`); without one it prints a hint and exits, so
   `pixi run examples` does not exercise the Postgres path. That runs
   against a real server in
-  [`tests/pg/test_pg_live_acceptance.mojo`](../tests/pg/test_pg_live_acceptance.mojo).
+  [`tests/pg/test_pg_live.mojo`](../tests/pg/test_pg_live.mojo).
 - `PgConfig.allow_trust` leaves the server unauthenticated, so use it only for a local database ([Passwordless servers](#passwordless-servers-allow_trust)).
 - `idle_timeout_ms` and `max_lifetime_ms` are checked when a worker's pool is next used (a call or `stats()`), not by a timer, so an idle worker keeps expired connections open, unused, until then ([Idle timeout and max lifetime](#idle-timeout-and-max-lifetime)).
 - `PgConfig` takes an address or a host name and port, not a connection

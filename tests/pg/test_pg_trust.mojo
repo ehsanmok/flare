@@ -1,8 +1,6 @@
-"""G2b acceptance: opt-in acceptance of passwordless (``trust``) servers.
+"""Opt-in support for passwordless (``trust``) servers.
 
-Locked acceptance tests, written before the fix. There is no API sketch,
-so these tests fix the API (owner decision 2026-11-29, in the spirit of
-libpq's ``require_auth``):
+The API these tests pin (in the spirit of libpq's ``require_auth``):
 
 - ``PgConfig(..., allow_trust: Bool = False)``: a keyword argument and a
   field of the same name.
@@ -13,8 +11,8 @@ libpq's ``require_auth``):
 Everything is driven through ``start`` / ``on_tls_ready`` / ``feed`` /
 ``state`` / ``reusable`` / ``begin`` with scripted server bytes and the real
 SCRAM server of ``flare.testing.pg_backend``. ``session_step`` and the
-``ST_*`` node numbers are deliberately not used: how the fix routes the
-trust path through the table is the builder's choice.
+``ST_*`` node numbers are deliberately not used: how the session routes the
+trust path through the table is left to the implementation.
 
 What is checked:
 

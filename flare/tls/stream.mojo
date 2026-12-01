@@ -558,7 +558,7 @@ struct TlsStream(Movable, Readable):
     close_notify; see :meth:`eof_was_unclean`."""
     var _sni: String
     """The name :meth:`handshake_step` sends and verifies; empty on a
-    stream whose handshake finished in its factory."""
+    stream whose handshake finished in its constructor."""
     var _lib: OwnedDLHandle
     """Cached handle to the OpenSSL FFI wrapper, opened once per
     connection instead of per ``read`` / ``write`` (the per-write

@@ -15,7 +15,7 @@ a broken connection. After every event:
    with empty buffers, a free slot holds none, and a connection that was
    in flight when its call was dropped is closed, never kept.
 3. A lease ends once: ending or dropping the same call again changes
-   nothing, and never touches the connection of the next owner.
+   nothing, and never touches the connection of the next call.
 4. Every call is counted once in ``calls_ok + calls_failed``.
 
 Run:

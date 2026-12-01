@@ -1,7 +1,7 @@
-"""Acceptance tests for G3: a cross-worker TTL cache (``SharedCache``).
+"""Tests for a cross-worker TTL cache (``SharedCache``).
 
-Contract these tests lock (the builder implements it verbatim)
----------------------------------------------------------------
+Contract these tests pin
+------------------------
 
 Import path: ``from flare.runtime import SharedCache``.
 
@@ -36,17 +36,16 @@ Bounds: at every instant the number of retrievable entries is
 ``<= max_entries`` and the sum of their value lengths is
 ``<= max_bytes``. A put that fits evicts as needed and is then a hit
 for the same thread (the newest entry is never the one dropped). How
-the store is sharded, and whether caps are split per shard, is the
-builder's choice: tests only use ``max_entries >= 16`` and values no
+the store is sharded, and whether caps are split per shard, is left
+to the implementation: tests only use ``max_entries >= 16`` and values no
 larger than ``max_bytes / 16``.
 
 TTL is in milliseconds against a monotonic clock: once ``ttl_ms`` (plus
 a 2 ms clock-granularity allowance) has elapsed since ``put`` returned,
 ``get`` misses.
 
-What each test proves is in its docstring; the e2e script
-``acceptance/G3/e2e.sh`` builds this file with ``-D ASSERT=all`` and
-runs it, so the stress test runs under full assertions.
+What each test proves is in its docstring. Build it with
+``-D ASSERT=all`` so the stress test runs under full assertions.
 """
 
 from std.atomic import Atomic
@@ -370,7 +369,7 @@ def test_prop_get_after_invalidate_misses() raises:
     assert_true(c.get("i0", out))
 
 
-# ── Concurrent stress (run under -D ASSERT=all by e2e.sh) ────────────────────
+# ── Concurrent stress (meant for -D ASSERT=all) ─────────────────────────────
 
 comptime _S_THREADS = 8
 comptime _S_OPS = 20_000

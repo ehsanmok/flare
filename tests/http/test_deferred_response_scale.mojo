@@ -1,4 +1,4 @@
-"""G1 acceptance: 10_000 parked requests on a mock fd server.
+"""Deferred responses at scale: 10_000 parked requests on a mock fd server.
 
 Each request's handler opens its own TCP connection to a mock upstream
 (a forked child process), sends the key and returns ``defer(...)`` with a
@@ -247,7 +247,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
     try:
         srv[].serve(app^)
     except e:
-        print("deferred scale acceptance: serve raised:", e)
+        print("deferred scale test: serve raised:", e)
     return _null()
 
 
@@ -331,7 +331,7 @@ def test_deferred_10k_parked_complete_in_any_order() raises:
                 " RLIMIT_NOFILE hard limit"
             ),
             hard,
-            "< 65536; raise it (ulimit -Hn) to run the 10k acceptance check",
+            "< 65536; raise it (ulimit -Hn) to run the 10k parked check",
         )
         return
     if soft < UInt64(_NOFILE):

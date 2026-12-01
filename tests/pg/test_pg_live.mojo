@@ -1,16 +1,14 @@
-"""G2 acceptance: the Postgres client against a real postgres:18.
+"""The Postgres client against a real postgres:18.
 
-Locked acceptance tests, written against the G2 API sketch before
-``flare.pg`` (and G1, which it builds on) exists. Run by
-``acceptance/G2/e2e.sh``, which starts two ``postgres:18`` containers
-(plaintext and ``ssl=on``, both ``scram-sha-256`` only, with
-``client_connection_check_interval`` set so a backend notices a closed
-client), seeds ``items`` and exports the ``PG_*`` variables read below.
+Needs two ``postgres:18`` servers (plaintext and ``ssl=on``, both
+``scram-sha-256`` only, with ``client_connection_check_interval`` set so a
+backend notices a closed client), a seeded ``items`` table and the
+``PG_*`` variables read below.
 A missing variable is a failure, never a skip. This file is excluded from
 the aggregates (``tests/tools/gen_test_aggregates.py``) because it needs
 the database.
 
-Each test serves the sketch section 6 app (``defer`` + ``PgCall``) from an
+Each test serves the deferred Postgres app (``defer`` + ``PgCall``) from an
 in-process ``HttpServer`` on an OS thread and drives it with real clients:
 
 - SELECT and UPDATE with parameters return the right rows over h1, h2c,
@@ -23,7 +21,7 @@ in-process ``HttpServer`` on an OS thread and drives it with real clients:
 - the pool cap under load: k per worker, N workers, many more concurrent
   clients, the same pool mounted on two routes and in an ``Extracted``
   handler via ``State``: every response is its own echo value, every
-  ``/stats`` sample satisfies the section 2 invariants with
+  ``/stats`` sample satisfies the pool invariants with
   ``peak_open <= k``, and the server never had more than k x N backends
   (checked by the observer server reading ``pg_stat_activity``);
 - reuse: one connection serves sequential calls; a backend the server
@@ -36,7 +34,7 @@ in-process ``HttpServer`` on an OS thread and drives it with real clients:
   ``pg_stat_activity`` shows no lingering active backend.
 
 The ``Extracted`` mount uses ``State[_PoolBox]`` (a test struct holding
-``Optional[PgPool]``): ``State[T]`` needs ``T: Defaultable`` and the sketch
+``Optional[PgPool]``): ``State[T]`` needs ``T: Defaultable`` and the API
 gives ``PgPool`` no default constructor, so the test does not require one.
 """
 
@@ -91,16 +89,16 @@ comptime K_COUNT = 4
 comptime K_PLAIN = 5  # any statement: 200 "done"
 
 
-# ── Environment (set by acceptance/G2/e2e.sh) ───────────────────────────────
+# ── Environment (the PG_* variables) ────────────────────────────────────────
 
 
 def _env(name: String) raises -> String:
     var v = getenv(name, "")
     if v.byte_length() == 0:
         raise Error(
-            "G2 live acceptance needs $"
+            "the live Postgres tests need $"
             + name
-            + " (run acceptance/G2/e2e.sh); refusing to skip"
+            + " (start the servers first); refusing to skip"
         )
     return v
 
@@ -160,7 +158,7 @@ def _null() -> _Opaque:
     return _Opaque(unsafe_from_address=z)
 
 
-# ── The section 6 app ───────────────────────────────────────────────────────
+# ── The app ─────────────────────────────────────────────────────────────────
 
 
 def _strict_int(s: String) -> Optional[Int]:
@@ -222,7 +220,7 @@ struct DbQuery(Pending):
         if ek == PgErrorKind.PROTOCOL:
             return Poll.ready(Response(status=502, reason="Bad Gateway"))
         if ek != 0:
-            # SERVER / AUTH: G1 maps the raise to a sanitized 500; the
+            # SERVER / AUTH: the server maps the raise to a sanitized 500; the
             # server text inside must never reach the peer.
             raise Error("pg failed: " + etext)
         if not done:
@@ -425,7 +423,7 @@ def _serve_entry[H: Handler & Copyable](arg: _Opaque) -> _Opaque:
         else:
             srv[].serve(handler^)
     except e:
-        print("pg live acceptance: serve raised:", e)
+        print("pg live test: serve raised:", e)
     return _null()
 
 
@@ -983,7 +981,7 @@ def test_live_release_deadline_while_leased() raises:
     var ob = _base(osrv)
     var c = HttpClient()
     var b = _base(srv)
-    # deadline while leased: G1 answers 504; the lease is closed
+    # deadline while leased: the server answers 504; the lease is closed
     var r = c.get(b + "/sleep/3000")
     assert_equal(r.status, 504, "parked deadline")
     var st = _settle(c, b, 1)

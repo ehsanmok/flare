@@ -1,10 +1,10 @@
-"""G6 acceptance: docs and example for deferred responses, Postgres and the cache.
+"""Docs and example for deferred responses, Postgres and the cache.
 
-Locked, hermetic structure checks (no database needed, so this runs in the
-CI aggregate). The behaviour of the example against a real postgres:18
-(cache-aside with invalidate-on-write, story S013) and the AOT build of
-every ``def main`` doc snippet are checked by the G6 e2e script; this file
-pins what must exist for that run to mean anything:
+Hermetic structure checks (no database needed, so this runs in the CI
+aggregate). The behaviour of the example against a real postgres:18
+(cache-aside with invalidate-on-write) and the AOT build of every
+``def main`` doc snippet need a database and a compiler run; this file
+pins what must exist for those runs to mean anything:
 
 - ``examples/advanced/db_gateway.mojo`` exists, is a runnable example with a
   ``main``, defers its handlers (``defer(``), caches through ``SharedCache``
@@ -19,7 +19,7 @@ pins what must exist for that run to mean anything:
   SQL (``CREATE TABLE items``).
 
 Paths are relative to the repository root, which is where the test
-runner and the e2e script run the binary from.
+runner runs the binary from.
 """
 
 from std.os.path import exists

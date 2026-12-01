@@ -22,9 +22,9 @@ the submitter waits for the result anyway), so a flipped ``cancel`` is
 honored at the pre-flight and post-flight boundaries, the same contract
 as ``block_in_pool``.
 
-:class:`BackgroundResolver` is the lookup that does not block its owner:
+:class:`BackgroundResolver` is the lookup that does not block its caller:
 ``start`` hands the name to a detached OS thread and returns, and the
-owner's event loop waits on ``fd()`` (readable once the lookup has
+caller's event loop waits on ``fd()`` (readable once the lookup has
 finished), then collects the addresses with ``take``.
 """
 
@@ -195,10 +195,10 @@ def order_happy_eyeballs(addrs: List[IpAddr]) -> List[IpAddr]:
     return out^
 
 
-# ── A lookup that does not block its owner ──────────────────────────────────
+# ── A lookup that does not block its caller ─────────────────────────────────
 
 # Cells of the block a resolver shares with its running helper thread.
-comptime _R_REFS = 0  # atomic: the owner's reference + one per running helper
+comptime _R_REFS = 0  # atomic: the resolver's reference + one per running helper
 comptime _R_DONE = 1  # atomic: 1 once the helper has stored the result
 comptime _R_RFD = 2
 comptime _R_WFD = 3
@@ -283,7 +283,7 @@ struct BackgroundResolver(Movable):
     time, and signals completion through a pipe.
 
     ``start`` runs :func:`resolve` (its validation and ``getaddrinfo``)
-    on a detached OS thread and returns at once. The owner waits for
+    on a detached OS thread and returns at once. The caller waits for
     ``fd()`` to be readable (a reactor or ``Poll.readable``), checks
     ``finished()``, then collects the addresses with ``take()``. All
     methods are for the owning thread. ``fd()`` stays the same for the

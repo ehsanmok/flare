@@ -1,11 +1,11 @@
-"""G-1 acceptance: flare's own runner, fuzz tasks and docs never JIT.
+"""flare's own runner, fuzz tasks and docs never JIT.
 
 Static checks over the tree (run from the repo root, as every test
 binary is):
 
 * ``tests/tools/run_test_aggregates.sh`` -- no executable line invokes
   ``mojo`` on a source file without ``build``; the STANDALONE array is
-  still a parseable list (``fbuild`` reads it).
+  still a parseable list (other tools read it).
 * ``pixi.toml`` -- no ``fuzz-*`` / ``prop-*`` task (nor a ``bash *.sh``
   it delegates to) JIT-runs a harness; every harness in ``fuzz/`` has a
   task.
@@ -16,8 +16,8 @@ binary is):
 * ``docs/build.md`` states the real STANDALONE count and names the
   EXCLUDE-only (excluded and not run) tests.
 
-The live truth (execve trace, equal test counts with ``fbuild suite``)
-is in the G-1 e2e script.
+What the runner actually executes (an execve trace, equal test counts) is
+checked outside this file, by running the suite.
 """
 
 from std.pathlib import Path

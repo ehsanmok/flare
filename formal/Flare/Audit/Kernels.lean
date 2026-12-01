@@ -8,7 +8,7 @@ theorems. Expected: `propext`, `Quot.sound`, `Classical.choice` or none. -/
 #print axioms Flare.Kernels.BufLedger.run_inRing_le
 #print axioms Flare.Kernels.BufLedger.run_drained
 
--- Park ledger for deferred responses (G1)
+-- Park ledger for deferred responses
 #print axioms Flare.Kernels.ParkLedger.run_wf
 #print axioms Flare.Kernels.ParkLedger.run_conserved
 #print axioms Flare.Kernels.ParkLedger.run_parked_le

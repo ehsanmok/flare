@@ -1,7 +1,6 @@
-"""G2 acceptance, user stories S001 and S002, against a real postgres:18.
+"""Pool waits and broken connections, against a real postgres:18.
 
-Locked acceptance tests for the two owner-accepted stories, on top of the
-sketch. They pin three additions the sketch does not have yet:
+They pin three parts of the pool API:
 
 - ``PgConfig.max_wait_ms: Int``: the longest a ``PgCall`` waits in its
   sub-pool's queue for a connection. It has a finite default
@@ -16,15 +15,15 @@ sketch. They pin three additions the sketch does not have yet:
   connection is never handed out, so it is 0 at rest.
 
 Pool-wait expiry and waiter-cap overflow raise a retryable ``PgError``
-(``UNAVAILABLE`` or ``LIMIT``), which the section 6 handler maps to a
+(``UNAVAILABLE`` or ``LIMIT``), which the app's handler maps to a
 sanitized 503. A connection lost mid-statement is ``UNAVAILABLE`` (503),
 distinct from a statement error, ``SERVER`` (500, connection kept).
 
-Run by ``acceptance/G2/e2e.sh`` (built with ``-I tests/pg``: it reuses the
-section 6 app and helpers of ``test_pg_live_acceptance``), which also covers
-the parts that need the whole database to go away: ``docker restart`` under
-load and the 10k-request cap check. Excluded from the aggregates because it
-needs the database; a missing ``PG_*`` variable fails, never skips.
+Build with ``-I tests/pg``: it reuses the app and helpers of
+``test_pg_live``. The parts that need the whole database to go away
+(``docker restart`` under load, the 10k-request cap check) are not here.
+Excluded from the aggregates because it needs the database; a missing
+``PG_*`` variable fails, never skips.
 """
 
 from std.os import getenv
@@ -45,7 +44,7 @@ from flare.pg import PgConfig, PgParams, PgPool
 from flare.runtime._libc_time import libc_nanosleep_ms
 from flare.tcp import TcpStream
 
-from test_pg_live_acceptance import (
+from test_pg_live import (
     App,
     _Run,
     _app,
@@ -62,11 +61,11 @@ from test_pg_live_acceptance import (
 )
 
 
-# ── The app: section 6 plus a /broken gauge ─────────────────────────────────
+# ── The app plus a /broken gauge ────────────────────────────────────────────
 
 
 @fieldwise_init
-struct StoryApp(Copyable, Handler):
+struct GaugeApp(Copyable, Handler):
     """``App`` plus ``/broken``: this worker's ``PgPoolStats.broken``."""
 
     var app: App
@@ -77,8 +76,8 @@ struct StoryApp(Copyable, Handler):
         return self.app.serve(req)
 
 
-def _story(var cfg: PgConfig) raises -> StoryApp:
-    return StoryApp(_app(cfg^))
+def _gauge_app(var cfg: PgConfig) raises -> GaugeApp:
+    return GaugeApp(_app(cfg^))
 
 
 def _now_ms() -> Int:
@@ -174,7 +173,7 @@ def _park_conserved(srv: HttpServer, what: String) raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S001: configuration
+# Configuration
 # ═════════════════════════════════════════════════════════════════════════════
 
 
@@ -190,9 +189,9 @@ def _plain_cfg() raises -> PgConfig:
     )
 
 
-def test_s001_wait_limits_have_finite_defaults_and_fail_closed() raises:
+def test_pool_wait_limits_have_finite_defaults_and_fail_closed() raises:
     var cfg = _plain_cfg()
-    # Floors: the locked live/E2E load and release tests queue behind 2 s
+    # Floors: the live load and release tests queue behind 2 s
     # holders and run up to 256 concurrent streams with default settings
     # and expect no 503.
     assert_true(
@@ -231,18 +230,20 @@ def test_s001_wait_limits_have_finite_defaults_and_fail_closed() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S001: max wait, waiter cap, cancel while waiting, FIFO
+# Max wait, waiter cap, cancel while waiting, FIFO
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_s001_max_wait_expires_with_sanitized_503() raises:
+def test_pool_max_wait_expires_with_sanitized_503() raises:
     var cfg = _cfg(2)
     cfg.max_wait_ms = 100
     cfg.max_waiters = 16
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=10_000)
     )
-    var run = _Run[StoryApp](Int(Pointer[HttpServer, _](to=srv)), _story(cfg^))
+    var run = _Run[GaugeApp](
+        Int(Pointer[HttpServer, _](to=srv)), _gauge_app(cfg^)
+    )
     var th = _start(run)
     var c = HttpClient()
     var b = _base(srv)
@@ -278,7 +279,7 @@ def test_s001_max_wait_expires_with_sanitized_503() raises:
     _stop(srv, th)
 
 
-def test_s001_waiter_cap_rejects_immediately() raises:
+def test_pool_waiter_cap_rejects_immediately() raises:
     comptime W = 2
     var cfg = _cfg(1)
     cfg.max_wait_ms = 10_000
@@ -286,7 +287,9 @@ def test_s001_waiter_cap_rejects_immediately() raises:
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=20_000)
     )
-    var run = _Run[StoryApp](Int(Pointer[HttpServer, _](to=srv)), _story(cfg^))
+    var run = _Run[GaugeApp](
+        Int(Pointer[HttpServer, _](to=srv)), _gauge_app(cfg^)
+    )
     var th = _start(run)
     var c = HttpClient()
     var b = _base(srv)
@@ -321,14 +324,16 @@ def test_s001_waiter_cap_rejects_immediately() raises:
     _stop(srv, th)
 
 
-def test_s001_cancelled_waiter_released_once_never_leases() raises:
+def test_pool_cancelled_waiter_released_once_never_leases() raises:
     var cfg = _cfg(1)
     cfg.max_wait_ms = 10_000
     cfg.max_waiters = 8
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=20_000)
     )
-    var run = _Run[StoryApp](Int(Pointer[HttpServer, _](to=srv)), _story(cfg^))
+    var run = _Run[GaugeApp](
+        Int(Pointer[HttpServer, _](to=srv)), _gauge_app(cfg^)
+    )
     var th = _start(run)
     var c = HttpClient()
     var b = _base(srv)
@@ -365,14 +370,16 @@ def test_s001_cancelled_waiter_released_once_never_leases() raises:
     _stop(srv, th)
 
 
-def test_s001_freed_connection_goes_to_oldest_live_waiter() raises:
+def test_pool_freed_connection_goes_to_oldest_live_waiter() raises:
     var cfg = _cfg(1)
     cfg.max_wait_ms = 20_000
     cfg.max_waiters = 8
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=30_000)
     )
-    var run = _Run[StoryApp](Int(Pointer[HttpServer, _](to=srv)), _story(cfg^))
+    var run = _Run[GaugeApp](
+        Int(Pointer[HttpServer, _](to=srv)), _gauge_app(cfg^)
+    )
     var th = _start(run)
     var c = HttpClient()
     var b = _base(srv)
@@ -409,16 +416,16 @@ def test_s001_freed_connection_goes_to_oldest_live_waiter() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# S002: a connection broken mid-statement
+# A connection broken mid-statement
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_s002_connection_lost_mid_query_is_503_and_replaced() raises:
+def test_pool_connection_lost_mid_query_is_503_and_replaced() raises:
     var srv = HttpServer.bind(
         SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=10_000)
     )
-    var run = _Run[StoryApp](
-        Int(Pointer[HttpServer, _](to=srv)), _story(_cfg(1))
+    var run = _Run[GaugeApp](
+        Int(Pointer[HttpServer, _](to=srv)), _gauge_app(_cfg(1))
     )
     var th = _start(run)
     var osrv = _observer_bind()

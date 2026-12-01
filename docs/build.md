@@ -118,10 +118,10 @@ in the generator is a superset of `STANDALONE`: every
 standalone test must be in it. Five extra entries are excluded
 and not run by `pixi run tests` at all; build and run them on
 their own. `test_h3_0rtt_e2e.mojo` is flaky.
-`test_pg_hostname_acceptance.mojo` needs `localhost` to resolve
+`test_pg_hostname.mojo` needs `localhost` to resolve
 to two loopback addresses, which not every host does.
-`test_pg_live_acceptance.mojo` and
-`test_pg_stories_acceptance.mojo` need live PostgreSQL instances
+`test_pg_live.mojo` and
+`test_pg_live_pool_wait.mojo` need live PostgreSQL instances
 and the `PG_*` variables named in their headers.
 `test_redis_live.mojo` needs two `redis:7-alpine` instances
 (plaintext and TLS), a scripted Redis and the `REDIS_*` variables

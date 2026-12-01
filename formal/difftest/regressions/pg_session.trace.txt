@@ -1,10 +1,10 @@
-140300000004000500  # G2b: allow_trust, R(0) at STARTUP, then S, K(8), Z(I): idle
-030300000004000500  # G2b: same bytes without the opt-in: AUTH
-140304  # G2b: allow_trust, cleartext R(3): AUTH
-140305  # G2b: allow_trust, MD5 R(5): AUTH
-1403010300  # G2b: allow_trust, R(10) then R(0) mid-SASL: AUTH
-1403000300  # G2b: allow_trust, a second R(0): PROTOCOL
-150300  # G2b: allow_trust, R(0) at SASL_CONT: AUTH
-160300  # G2b: allow_trust, R(0) at SASL_FINAL: AUTH
-170300  # G2b: allow_trust, R(0) at AWAIT_OK (after a verified R(12)): accepted
-130300  # G2b: allow_trust, R(0) at TLS_HS (before the handshake): PROTOCOL
+140300000004000500  # allow_trust, R(0) at STARTUP, then S, K(8), Z(I): idle
+030300000004000500  # same bytes without the opt-in: AUTH
+140304  # allow_trust, cleartext R(3): AUTH
+140305  # allow_trust, MD5 R(5): AUTH
+1403010300  # allow_trust, R(10) then R(0) mid-SASL: AUTH
+1403000300  # allow_trust, a second R(0): PROTOCOL
+150300  # allow_trust, R(0) at SASL_CONT: AUTH
+160300  # allow_trust, R(0) at SASL_FINAL: AUTH
+170300  # allow_trust, R(0) at AWAIT_OK (after a verified R(12)): accepted
+130300  # allow_trust, R(0) at TLS_HS (before the handshake): PROTOCOL

@@ -1,8 +1,7 @@
-"""G2 acceptance: the pure-Mojo PostgreSQL client, hermetic part.
+"""The pure-Mojo PostgreSQL client, hermetic part.
 
-Locked acceptance tests, written against the G2 API sketch
-(``acceptance/G2/api.md``) before ``flare.pg`` exists. Nothing here needs
-a database, a socket or G1: every check drives the sans-I/O pieces
+Nothing here needs a database, a socket or a running server: every check
+drives the sans-I/O pieces
 (``flare.pg.wire``, ``flare.pg.scram``, ``flare.pg.session``) and the
 no-I/O parts of the public surface (``PgConfig``, ``PgPool.prepare``,
 ``PgPool.call``, ``PgParams``, ``PgResult``) with scripted server bytes.
@@ -21,7 +20,7 @@ What is checked:
 - crypto vectors: SHA-256 (FIPS 180-2), PBKDF2-HMAC-SHA256 (RFC 7914
   section 11), the RFC 7677 SCRAM-SHA-256 exchange (client proof and server
   signature) and a one-bit flip of ``v=`` rejected;
-- every server-first / server-final rejection row of sketch section 4;
+- every server-first / server-final rejection case of the SCRAM client;
 - wire: golden bytes of the fixed encoders, ``split_message`` bounds
   (need-more at every prefix, L < 4, sign bit, L > max), the DataRow and
   CommandComplete decoders' strictness;
@@ -34,7 +33,7 @@ What is checked:
   check, bounds), ServerErrors raised after ReadyForQuery with the
   connection reusable, sanitized messages, FATAL and auth-class errors,
   auth downgrades (cleartext, MD5, GSS, SSPI, trust), every disallowed tag
-  of every state of the section 2 table, the BUSY message order, every
+  of every session state, the BUSY message order, every
   limit (message length, 1664 columns, accumulated result), FAILED
   absorbing;
 - truncation at every byte offset of a recorded valid exchange: the
@@ -44,8 +43,7 @@ What is checked:
   crash and leave the session in a legal state, ``split_message`` over
   random frame streams, the result bound.
 
-Sketch gaps (recorded so the builder is not surprised): ``PgSession.state``
-has no named constants, so states are compared to each other (the idle
+``PgSession.state`` has no named constants, so states are compared to each other (the idle
 value, the busy value, the single FAILED value); ``feed`` may consume one
 or several messages per call, and the test loops like the driver does.
 """
@@ -485,8 +483,8 @@ def _begin_kind(
 
 
 def _sha(data: List[UInt8]) raises -> List[UInt8]:
-    # The digest type is not named here (the sketch says InlineArray,
-    # which this Mojo calls Array): any 32-element indexable type passes.
+    # The digest type is not named here: any 32-element indexable type
+    # passes.
     var d = sha256(Span[UInt8, _](data))
     var o = List[UInt8](capacity=32)
     for i in range(32):
@@ -1829,7 +1827,7 @@ def test_session_fatal_during_statement() raises:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# PgSession: the section 2 state table
+# PgSession: the state table
 # ═════════════════════════════════════════════════════════════════════════════
 
 
@@ -1853,12 +1851,12 @@ def _expect_tags_refused(stage: Int, skip: String, what: String) raises:
 
 def test_state_table_auth_states() raises:
     # Each auth state accepts only its R(n) and E. NoticeResponse and
-    # ParameterStatus are not tested here (the sketch tables disagree).
+    # ParameterStatus are not tested here.
     _expect_tags_refused(_ST_STARTUP, "ENS", "STARTUP")
     _expect_tags_refused(_ST_SASL_CONT, "ENS", "SASL_CONTINUE")
     _expect_tags_refused(_ST_SASL_FINAL, "ENS", "SASL_FINAL")
     _expect_tags_refused(_ST_AWAIT_OK, "ENS", "AWAIT_OK")
-    # out-of-order SASL steps: AUTH or PROTOCOL (the sketch allows both)
+    # out-of-order SASL steps: AUTH or PROTOCOL (either is fail-closed)
     var failed = _failed_state()
     var steps = List[List[UInt8]]()
     steps.append(_auth_cont("r=x"))

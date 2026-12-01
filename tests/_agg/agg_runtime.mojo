@@ -135,47 +135,47 @@ from test_compact_read_buf import (
 from test_compact_read_buf import (
     test_drop_long_buffer_preserves_byte_order as test_compact_read_buf__test_drop_long_buffer_preserves_byte_order,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_put_then_get_hits_with_exact_value as test_cross_worker_ttl_cache_acceptance__test_put_then_get_hits_with_exact_value,
+from test_cross_worker_ttl_cache import (
+    test_put_then_get_hits_with_exact_value as test_cross_worker_ttl_cache__test_put_then_get_hits_with_exact_value,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_get_replaces_out_buffer_contents as test_cross_worker_ttl_cache_acceptance__test_get_replaces_out_buffer_contents,
+from test_cross_worker_ttl_cache import (
+    test_get_replaces_out_buffer_contents as test_cross_worker_ttl_cache__test_get_replaces_out_buffer_contents,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_put_replaces_previous_value as test_cross_worker_ttl_cache_acceptance__test_put_replaces_previous_value,
+from test_cross_worker_ttl_cache import (
+    test_put_replaces_previous_value as test_cross_worker_ttl_cache__test_put_replaces_previous_value,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_empty_value_is_a_hit as test_cross_worker_ttl_cache_acceptance__test_empty_value_is_a_hit,
+from test_cross_worker_ttl_cache import (
+    test_empty_value_is_a_hit as test_cross_worker_ttl_cache__test_empty_value_is_a_hit,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_invalid_config_is_rejected as test_cross_worker_ttl_cache_acceptance__test_invalid_config_is_rejected,
+from test_cross_worker_ttl_cache import (
+    test_invalid_config_is_rejected as test_cross_worker_ttl_cache__test_invalid_config_is_rejected,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_nonpositive_ttl_is_rejected as test_cross_worker_ttl_cache_acceptance__test_nonpositive_ttl_is_rejected,
+from test_cross_worker_ttl_cache import (
+    test_nonpositive_ttl_is_rejected as test_cross_worker_ttl_cache__test_nonpositive_ttl_is_rejected,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_oversized_value_is_rejected as test_cross_worker_ttl_cache_acceptance__test_oversized_value_is_rejected,
+from test_cross_worker_ttl_cache import (
+    test_oversized_value_is_rejected as test_cross_worker_ttl_cache__test_oversized_value_is_rejected,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_copies_share_one_store_and_outlive_original as test_cross_worker_ttl_cache_acceptance__test_copies_share_one_store_and_outlive_original,
+from test_cross_worker_ttl_cache import (
+    test_copies_share_one_store_and_outlive_original as test_cross_worker_ttl_cache__test_copies_share_one_store_and_outlive_original,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_prop_entry_never_returned_after_ttl as test_cross_worker_ttl_cache_acceptance__test_prop_entry_never_returned_after_ttl,
+from test_cross_worker_ttl_cache import (
+    test_prop_entry_never_returned_after_ttl as test_cross_worker_ttl_cache__test_prop_entry_never_returned_after_ttl,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_ttl_expiry_then_put_again_hits as test_cross_worker_ttl_cache_acceptance__test_ttl_expiry_then_put_again_hits,
+from test_cross_worker_ttl_cache import (
+    test_ttl_expiry_then_put_again_hits as test_cross_worker_ttl_cache__test_ttl_expiry_then_put_again_hits,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_prop_entry_and_byte_caps_never_exceeded as test_cross_worker_ttl_cache_acceptance__test_prop_entry_and_byte_caps_never_exceeded,
+from test_cross_worker_ttl_cache import (
+    test_prop_entry_and_byte_caps_never_exceeded as test_cross_worker_ttl_cache__test_prop_entry_and_byte_caps_never_exceeded,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_prop_get_after_invalidate_misses as test_cross_worker_ttl_cache_acceptance__test_prop_get_after_invalidate_misses,
+from test_cross_worker_ttl_cache import (
+    test_prop_get_after_invalidate_misses as test_cross_worker_ttl_cache__test_prop_get_after_invalidate_misses,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_stress_concurrent_put_get_invalidate_no_corruption as test_cross_worker_ttl_cache_acceptance__test_stress_concurrent_put_get_invalidate_no_corruption,
+from test_cross_worker_ttl_cache import (
+    test_stress_concurrent_put_get_invalidate_no_corruption as test_cross_worker_ttl_cache__test_stress_concurrent_put_get_invalidate_no_corruption,
 )
-from test_cross_worker_ttl_cache_acceptance import (
-    test_multi_worker_miss_then_hit_across_workers as test_cross_worker_ttl_cache_acceptance__test_multi_worker_miss_then_hit_across_workers,
+from test_cross_worker_ttl_cache import (
+    test_multi_worker_miss_then_hit_across_workers as test_cross_worker_ttl_cache__test_multi_worker_miss_then_hit_across_workers,
 )
 from test_date_cache import (
     test_cache_primes_on_construction as test_date_cache__test_cache_primes_on_construction,
@@ -956,48 +956,38 @@ def main() raises:
     suite.test[
         test_compact_read_buf__test_drop_long_buffer_preserves_byte_order
     ]()
-    # tests/runtime/test_cross_worker_ttl_cache_acceptance.mojo
+    # tests/runtime/test_cross_worker_ttl_cache.mojo
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_put_then_get_hits_with_exact_value
+        test_cross_worker_ttl_cache__test_put_then_get_hits_with_exact_value
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_get_replaces_out_buffer_contents
+        test_cross_worker_ttl_cache__test_get_replaces_out_buffer_contents
+    ]()
+    suite.test[test_cross_worker_ttl_cache__test_put_replaces_previous_value]()
+    suite.test[test_cross_worker_ttl_cache__test_empty_value_is_a_hit]()
+    suite.test[test_cross_worker_ttl_cache__test_invalid_config_is_rejected]()
+    suite.test[test_cross_worker_ttl_cache__test_nonpositive_ttl_is_rejected]()
+    suite.test[test_cross_worker_ttl_cache__test_oversized_value_is_rejected]()
+    suite.test[
+        test_cross_worker_ttl_cache__test_copies_share_one_store_and_outlive_original
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_put_replaces_previous_value
+        test_cross_worker_ttl_cache__test_prop_entry_never_returned_after_ttl
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_empty_value_is_a_hit
+        test_cross_worker_ttl_cache__test_ttl_expiry_then_put_again_hits
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_invalid_config_is_rejected
+        test_cross_worker_ttl_cache__test_prop_entry_and_byte_caps_never_exceeded
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_nonpositive_ttl_is_rejected
+        test_cross_worker_ttl_cache__test_prop_get_after_invalidate_misses
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_oversized_value_is_rejected
+        test_cross_worker_ttl_cache__test_stress_concurrent_put_get_invalidate_no_corruption
     ]()
     suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_copies_share_one_store_and_outlive_original
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_prop_entry_never_returned_after_ttl
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_ttl_expiry_then_put_again_hits
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_prop_entry_and_byte_caps_never_exceeded
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_prop_get_after_invalidate_misses
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_stress_concurrent_put_get_invalidate_no_corruption
-    ]()
-    suite.test[
-        test_cross_worker_ttl_cache_acceptance__test_multi_worker_miss_then_hit_across_workers
+        test_cross_worker_ttl_cache__test_multi_worker_miss_then_hit_across_workers
     ]()
     # tests/runtime/test_date_cache.mojo
     suite.test[test_date_cache__test_cache_primes_on_construction]()

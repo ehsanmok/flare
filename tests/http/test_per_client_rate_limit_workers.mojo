@@ -1,7 +1,7 @@
-"""Acceptance tests for G7: a per-client rate limit enforced across workers.
+"""Tests for a per-client rate limit enforced across workers.
 
-Contract these tests lock (the builder implements it verbatim)
----------------------------------------------------------------
+Contract these tests pin
+------------------------
 
 Import path: ``from flare.http import PerClientRateLimit, peer_ip_key``.
 
@@ -43,7 +43,7 @@ Semantics:
   refilled a new key is admitted. When nothing can be evicted the
   request fails closed with ``429`` or ``503`` (empty body) and is
   never admitted. Which buckets count as evictable beyond that, sharding,
-  and 429-vs-503 on that path are the builder's choice.
+  and 429-vs-503 on that path are left to the implementation.
 - ``max_keys <= 0`` fails closed: either the constructor raises, or no
   request is ever admitted.
 
@@ -51,8 +51,7 @@ Timing bounds use measured elapsed time: a key never gets more than
 ``burst + ceil(rate * elapsed) + SKEW`` admissions, ``SKEW = 2`` (one
 token of clock rounding plus one in flight across workers).
 
-The e2e script ``acceptance/G7/e2e.sh`` builds this file with
-``-D ASSERT=all`` and runs it, so the stress tests run under full
+Build it with ``-D ASSERT=all`` so the stress tests run under full
 assertions.
 """
 

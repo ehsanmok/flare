@@ -1,18 +1,17 @@
-"""G12 acceptance: the deferred-response and PostgreSQL pages live in the existing docs.
+"""The deferred-response and PostgreSQL material lives in the existing docs.
 
-Locked, hermetic structure checks. The two pages added this release are
+Hermetic structure checks. The two pages added this release are
 folded into the existing pages under ``docs/`` and deleted, and nothing in
 the docs or the code that pointed at them names them any more. Their
 content (limits, configuration, failure tables, the pg example) is found in
 the remaining ``docs/*.md`` pages, read without the removed two.
 
 The removed page names are built by concatenation so this file does not
-itself reference them. Link and anchor resolution, the full no-content-lost
-diff, the commit-message heading list, the snippet build and docs-build are
-checked by the G12 e2e script.
+itself reference them. Link and anchor resolution, the snippet build and
+docs-build are checked by the docs build, not here.
 
 Paths are relative to the repository root, which is where the test runner
-and the e2e script run the binary from.
+runs the binary from.
 """
 
 from std.os import listdir

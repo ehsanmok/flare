@@ -50,8 +50,8 @@ difftest = ["pg_pool.trace"]
 tests = [
     "tests/pg/test_pg_pool_ledger.mojo",
     "tests/pg/test_pg_driver.mojo",
-    "tests/pg/test_pg_stories_acceptance.mojo",
-    "tests/pg/test_pg_pool_retire_acceptance.mojo",
+    "tests/pg/test_pg_live_pool_wait.mojo",
+    "tests/pg/test_pg_pool_retire.mojo",
     "fuzz/prop_pg_pool_ledger.mojo",
 ]
 
@@ -65,6 +65,6 @@ out_of_scope = [
     "Wakers and the timer fd: that the call finish returns is woken, that a sweep runs when the timer fires, and which parked waiter is polled first (flare/pg/pool.mojo, tests/pg/test_pg_driver.mojo).",
     "The shared block across threads: slot claiming, refcount and the statement registry.",
     "The backoff schedule beyond acquire_backoff: that the step doubles to the 1 s ceiling and resets on success is unit-tested and difftested, not proved.",
-    "Idle timeout and max lifetime: that the driver writes Terminate on every connection the ledger retires (_SubPool.reap/take/end), that it acquires only through take and returns only through give_back, and that something touches the sub-pool (a call or PgPool.stats) for an idle connection to be reaped. Covered by tests/pg/test_pg_pool_retire_acceptance.mojo, not proved.",
+    "Idle timeout and max lifetime: that the driver writes Terminate on every connection the ledger retires (_SubPool.reap/take/end), that it acquires only through take and returns only through give_back, and that something touches the sub-pool (a call or PgPool.stats) for an idle connection to be reaped. Covered by tests/pg/test_pg_pool_retire.mojo, not proved.",
     "The clock: born and idle stamps come from monotonic_now_ms in the driver; that the clock is monotonic is assumed.",
 ]

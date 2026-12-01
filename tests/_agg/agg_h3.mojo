@@ -9,20 +9,20 @@ file is out of date with the tree.
 """
 
 from std.testing import TestSuite
-from test_deferred_response_h3_acceptance import (
-    test_deferred_h3_streams_complete_out_of_order as test_deferred_response_h3_acceptance__test_deferred_h3_streams_complete_out_of_order,
+from test_deferred_response_h3 import (
+    test_deferred_h3_streams_complete_out_of_order as test_deferred_response_h3__test_deferred_h3_streams_complete_out_of_order,
 )
-from test_deferred_response_h3_acceptance import (
-    test_deferred_h3_reset_stream_releases_one_stream as test_deferred_response_h3_acceptance__test_deferred_h3_reset_stream_releases_one_stream,
+from test_deferred_response_h3 import (
+    test_deferred_h3_reset_stream_releases_one_stream as test_deferred_response_h3__test_deferred_h3_reset_stream_releases_one_stream,
 )
-from test_deferred_response_h3_acceptance import (
-    test_deferred_h3_connection_close_releases_parked_streams as test_deferred_response_h3_acceptance__test_deferred_h3_connection_close_releases_parked_streams,
+from test_deferred_response_h3 import (
+    test_deferred_h3_connection_close_releases_parked_streams as test_deferred_response_h3__test_deferred_h3_connection_close_releases_parked_streams,
 )
-from test_deferred_response_h3_acceptance import (
-    test_deferred_h3_deadline_releases_once as test_deferred_response_h3_acceptance__test_deferred_h3_deadline_releases_once,
+from test_deferred_response_h3 import (
+    test_deferred_h3_deadline_releases_once as test_deferred_response_h3__test_deferred_h3_deadline_releases_once,
 )
-from test_deferred_response_h3_acceptance import (
-    test_deferred_h3_per_worker_limit_returns_503 as test_deferred_response_h3_acceptance__test_deferred_h3_per_worker_limit_returns_503,
+from test_deferred_response_h3 import (
+    test_deferred_h3_per_worker_limit_returns_503 as test_deferred_response_h3__test_deferred_h3_per_worker_limit_returns_503,
 )
 from test_frame import (
     test_data_frame_round_trip as test_frame__test_data_frame_round_trip,
@@ -382,14 +382,14 @@ from test_h3_websocket import (
 from test_h3_websocket import (
     test_stale_tunnel_handle_is_refused as test_h3_websocket__test_stale_tunnel_handle_is_refused,
 )
-from test_per_route_deadline_h3_acceptance import (
-    test_route_deadline_h3_stream_504_siblings_continue as test_per_route_deadline_h3_acceptance__test_route_deadline_h3_stream_504_siblings_continue,
+from test_per_route_deadline_h3 import (
+    test_route_deadline_h3_stream_504_siblings_continue as test_per_route_deadline_h3__test_route_deadline_h3_stream_504_siblings_continue,
 )
-from test_per_route_deadline_h3_acceptance import (
-    test_route_deadline_h3_is_clamped_to_handler_timeout as test_per_route_deadline_h3_acceptance__test_route_deadline_h3_is_clamped_to_handler_timeout,
+from test_per_route_deadline_h3 import (
+    test_route_deadline_h3_is_clamped_to_handler_timeout as test_per_route_deadline_h3__test_route_deadline_h3_is_clamped_to_handler_timeout,
 )
-from test_per_route_deadline_h3_acceptance import (
-    test_route_deadline_h3_completion_before_deadline_wins as test_per_route_deadline_h3_acceptance__test_route_deadline_h3_completion_before_deadline_wins,
+from test_per_route_deadline_h3 import (
+    test_route_deadline_h3_completion_before_deadline_wins as test_per_route_deadline_h3__test_route_deadline_h3_completion_before_deadline_wins,
 )
 from test_request_reader import (
     test_initial_state as test_request_reader__test_initial_state,
@@ -491,21 +491,21 @@ from test_server_scaffold import (
 
 def main() raises:
     var suite = TestSuite()
-    # tests/h3/test_deferred_response_h3_acceptance.mojo
+    # tests/h3/test_deferred_response_h3.mojo
     suite.test[
-        test_deferred_response_h3_acceptance__test_deferred_h3_streams_complete_out_of_order
+        test_deferred_response_h3__test_deferred_h3_streams_complete_out_of_order
     ]()
     suite.test[
-        test_deferred_response_h3_acceptance__test_deferred_h3_reset_stream_releases_one_stream
+        test_deferred_response_h3__test_deferred_h3_reset_stream_releases_one_stream
     ]()
     suite.test[
-        test_deferred_response_h3_acceptance__test_deferred_h3_connection_close_releases_parked_streams
+        test_deferred_response_h3__test_deferred_h3_connection_close_releases_parked_streams
     ]()
     suite.test[
-        test_deferred_response_h3_acceptance__test_deferred_h3_deadline_releases_once
+        test_deferred_response_h3__test_deferred_h3_deadline_releases_once
     ]()
     suite.test[
-        test_deferred_response_h3_acceptance__test_deferred_h3_per_worker_limit_returns_503
+        test_deferred_response_h3__test_deferred_h3_per_worker_limit_returns_503
     ]()
     # tests/h3/test_frame.mojo
     suite.test[test_frame__test_data_frame_round_trip]()
@@ -762,15 +762,15 @@ def main() raises:
     suite.test[test_h3_websocket__test_the_client_side_echoes_and_closes]()
     suite.test[test_h3_websocket__test_another_protocol_gets_501]()
     suite.test[test_h3_websocket__test_stale_tunnel_handle_is_refused]()
-    # tests/h3/test_per_route_deadline_h3_acceptance.mojo
+    # tests/h3/test_per_route_deadline_h3.mojo
     suite.test[
-        test_per_route_deadline_h3_acceptance__test_route_deadline_h3_stream_504_siblings_continue
+        test_per_route_deadline_h3__test_route_deadline_h3_stream_504_siblings_continue
     ]()
     suite.test[
-        test_per_route_deadline_h3_acceptance__test_route_deadline_h3_is_clamped_to_handler_timeout
+        test_per_route_deadline_h3__test_route_deadline_h3_is_clamped_to_handler_timeout
     ]()
     suite.test[
-        test_per_route_deadline_h3_acceptance__test_route_deadline_h3_completion_before_deadline_wins
+        test_per_route_deadline_h3__test_route_deadline_h3_completion_before_deadline_wins
     ]()
     # tests/h3/test_request_reader.mojo
     suite.test[test_request_reader__test_initial_state]()
