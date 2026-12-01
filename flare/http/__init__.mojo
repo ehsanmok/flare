@@ -318,6 +318,11 @@ from .sse import (
     sse_response,
     stream_sse_response,
 )
+from .per_client_rate_limit import (
+    MAX_RATE_KEY_BYTES,
+    PerClientRateLimit,
+    peer_ip_key,
+)
 from .redirect_policy import (
     RedirectAction,
     RedirectDecision,

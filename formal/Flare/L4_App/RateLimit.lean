@@ -63,7 +63,7 @@ def init (burst t0 : Int) : State := { tokens := w (burst * 1000), last := t0 }
 /-- The body of `serve` after the clamped `elapsed` has been computed
 (`bucket_refill` after the clamp, then `bucket_step`): refill, clock carry,
 capacity clamp, admit.
-mirrors flare/http/_token_bucket.mojo#bucket_refill+bucket_step sha=345bfbcf28d0 at=f0b7bff1 (fixed, APP-40) -/
+mirrors flare/http/_token_bucket.mojo#bucket_refill+bucket_step sha=345bfbcf28d0 at=e98c4ec5 (fixed, APP-40) -/
 def core (rate burst : Int) (s : State) (now elapsed : Int) : State × Bool :=
   let refill := fdivM (w (elapsed * rate)) 1000000
   let last1 := if refill > 0 then w (s.last + fdivM (w (refill * 1000000)) rate) else s.last
@@ -76,7 +76,7 @@ def core (rate burst : Int) (s : State) (now elapsed : Int) : State × Bool :=
   ({ tokens := nt2, last := last2 }, allow)
 
 /-- Clamped elapsed time (the head of `bucket_refill`).
-mirrors flare/http/_token_bucket.mojo#bucket_refill sha=fab8b00dcced at=f0b7bff1 (fixed, APP-40) -/
+mirrors flare/http/_token_bucket.mojo#bucket_refill sha=fab8b00dcced at=e98c4ec5 (fixed, APP-40) -/
 def elapsedOf (s : State) (now : Int) : Int :=
   let elapsed0 := w (now - s.last)
   if elapsed0 < 0 then 0 else elapsed0
@@ -91,14 +91,14 @@ def stepUnclamped (rate burst : Int) (s : State) (now : Int) : State × Bool :=
 /-- The longest idle time that still matters: an empty bucket is full after
 `⌊burst·10⁹/rate⌋ + 1` ns, so a longer `elapsed` is clamped to this before
 the refill product is formed (`max_elapsed`).
-mirrors flare/http/_token_bucket.mojo#bucket_refill sha=fab8b00dcced at=f0b7bff1 (fixed, APP-40) -/
+mirrors flare/http/_token_bucket.mojo#bucket_refill sha=fab8b00dcced at=e98c4ec5 (fixed, APP-40) -/
 def maxElapsed (rate burst : Int) : Int :=
   w (fdivM (w (w (burst * 1000) * 1000000)) rate + 1)
 
 /-- One shipped `serve` call with `rate_per_sec > 0`: returns the new cell
 and whether the request is admitted (`bucket_step`, which `RateLimit.serve`
 calls under its cell lock).
-mirrors flare/http/_token_bucket.mojo#bucket_refill+bucket_step sha=345bfbcf28d0 at=f0b7bff1 (fixed, APP-40) -/
+mirrors flare/http/_token_bucket.mojo#bucket_refill+bucket_step sha=345bfbcf28d0 at=e98c4ec5 (fixed, APP-40) -/
 def step (rate burst : Int) (s : State) (now : Int) : State × Bool :=
   let e := elapsedOf s now
   core rate burst s now (if e > maxElapsed rate burst then maxElapsed rate burst else e)

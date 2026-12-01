@@ -491,6 +491,7 @@ test-openapi         = "mojo -I . tests/openapi/test_openapi.mojo"       # OpenA
 test-test-client     = "mojo -I . tests/testing/test_test_client.mojo"   # in-process TestClient[H] handler tester (~5 cases)
 test-h2c-test-client = "mojo -I . tests/testing/test_h2c_test_client.mojo"   # in-process H2cTestClient[H] over real h2 client+server drivers (~4 cases)
 test-reliability     = "mojo -I . tests/http/test_reliability.mojo"      # Retry[Inner] + PostHocDeadline[Inner] middleware (~10 cases)
+test-per-client-rate-limit = "mojo -I . tests/http/test_per_client_rate_limit.mojo"  # PerClientRateLimit edge cases + token-bucket kernel
 test-conformance-ws  = "mojo -I . tests/conformance/test_conformance_ws.mojo"  # RFC 6455 §5 wire-shape fixture runner (~13 fixtures)
 test-byte-cursor = "mojo -I . tests/io/test_byte_cursor.mojo"   # v0.9 A3 — ByteReader/ByteWriter bounds-checked cursors (~12 cases)
 test-net         = "mojo -I . tests/net/test_net.mojo"          # Phase 1 — 57 tests
