@@ -9,7 +9,8 @@ name = "server"
 path = "src/main.rs"
 
 [dependencies]
-actix-web = "4.9"
+# default features minus "cookies": the server sets no cookies, and the cookie crate is not needed
+actix-web = { version = "4.9", default-features = false, features = ["macros", "compress-brotli", "compress-gzip", "compress-zstd", "http2", "unicode", "compat", "ws"] }
 bytes     = "1"
 
 [profile.release]
