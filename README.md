@@ -13,7 +13,7 @@
   <a href="https://mojourney.dev/repos/ehsanmok/flare"><img src="https://mojourney.dev/badge/ehsanmok/flare/mojo.svg" alt="Mojo version"></a>
 </p>
 
-**Full networking stack for Mojo** 🔥 HTTP/1.1, HTTP/2, and HTTP/3 server and client (HTTP/3 over QUIC), WebSocket, TLS, TCP, UDP, Unix sockets, DNS, all in one library on top of one non-blocking reactor. Drop to raw sockets when HTTP isn't the right shape. The codecs and protocol state machines are [proved against the RFCs in Lean 4](#formal-verification).
+**Full networking stack for Mojo** 🔥 HTTP/1.1, HTTP/2, and HTTP/3 server and client (HTTP/3 over QUIC), WebSocket, TLS, TCP, UDP, Unix sockets, DNS, plus pure-Mojo async PostgreSQL and Redis clients, all in one library on top of one non-blocking reactor. Drop to raw sockets when HTTP isn't the right shape. The codecs and protocol state machines are [proved against the RFCs in Lean 4](#formal-verification).
 
 ```mojo
 from flare.prelude import *
@@ -41,11 +41,11 @@ def main() raises:
 
 ## Why flare
 
-- **Batteries included:** HTTP/1.1, HTTP/2 and HTTP/3 (server and client), WebSocket (also over HTTP/2 and HTTP/3), gRPC, TLS and mTLS with SNI certificates, streaming, sessions, compression, CORS, static files, SSE, templates, caching and an OpenAPI emitter. Full inventory in [`docs/features.md`](docs/features.md).
+- **Batteries included:** HTTP/1.1, HTTP/2 and HTTP/3 (server and client), WebSocket (also over HTTP/2 and HTTP/3), gRPC, TLS and mTLS with SNI certificates, streaming, sessions, compression, CORS, static files, SSE, templates, caching and an OpenAPI emitter. Deferred (non-blocking) responses for handlers that wait on a database or upstream, pooled PostgreSQL (SCRAM, TLS) and Redis clients, a cross-worker TTL cache, and per-client rate limiting shared across workers. Full inventory in [`docs/features.md`](docs/features.md).
 - **Composable by types, not callbacks:** `Handler` is a trait; `Router`, middleware and typed extractors compose by nesting structs, monomorphised into one direct call sequence per request type.
 - **Hard to misuse under load:** per-request `Cancel` tokens, graceful drain, sanitized 4xx/5xx, TLS cert hot reload, structured logging, Prometheus metrics and an in-process `TestClient[H]`.
 - **Fast, with a tight tail:** thread-per-core reactor (`kqueue` / `epoll`, opt-in `io_uring`). At 4 workers the handler path reaches `0.96-1.00x` of `actix_web` and the static path `1.08-1.16x`, with p99 about 3 ms at the peak; see [Performance](#performance).
-- **Fuzzed and formally modelled:** 63 fuzz harnesses (9M+ runs, zero known crashes) and Lean 4 models of the codecs, state machines and scheduler, proved against the RFCs; see [Formal verification](#formal-verification).
+- **Fuzzed and formally modelled:** 74 fuzz harnesses (9M+ runs, zero known crashes) and Lean 4 models of the codecs, state machines and scheduler, proved against the RFCs; see [Formal verification](#formal-verification).
 
 ## Install
 
@@ -170,6 +170,7 @@ Every tier has runnable, tested equivalents:
 | Start with routing, JSON, a client, raw TCP/UDP/TLS/WebSocket | [`examples/basic/`](examples/basic/) |
 | Add middleware, state, sessions, forms, SSE, caching, CORS, static files | [`examples/intermediate/`](examples/intermediate/) |
 | Go to HTTP/2, HTTP/3, gRPC, mTLS, compile-time routing, streaming proxies, the raw reactor | [`examples/advanced/`](examples/advanced/) |
+| Wait on a database or another service without blocking a worker | [`examples/intermediate/deferred_response.mojo`](examples/intermediate/deferred_response.mojo), [`examples/advanced/db_gateway.mojo`](examples/advanced/db_gateway.mojo) |
 | Find the example for a use case | [`docs/cookbook.md`](docs/cookbook.md) |
 | Browse the API | <https://ehsanmok.github.io/flare/> |
 
@@ -202,7 +203,8 @@ flare.quic                   QUIC v1 (sans-I/O codec + live UDP reactor, ECN, PM
 flare.tls  crypto            TLS 1.2/1.3 (OpenSSL, rustls for QUIC), HMAC, base64url
 flare.tcp  udp  uds  dns     sockets
 flare.net  io                addresses, buffered readers
-flare.runtime                reactor (kqueue / epoll / io_uring), scheduler, timers
+flare.pg  redis              PostgreSQL and Redis clients (pure Mojo, pooled, non-blocking)
+flare.runtime                reactor (kqueue / epoll / io_uring), scheduler, timers, shared cache
 ```
 
 Each layer imports only from layers below it. The per-module inventory, the request lifecycle and the per-connection state machine are in [`docs/architecture.md`](docs/architecture.md).
