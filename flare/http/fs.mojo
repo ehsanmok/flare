@@ -17,6 +17,10 @@ Features:
   the common web shapes: HTML/CSS/JS/JSON/PNG/JPG/SVG/WOFF/TXT).
 - Sets ``Last-Modified`` from the file's mtime so caches /
   conditional GET (``If-Modified-Since``) work correctly.
+- Opt-in precompressed siblings (``precompressed=True``): a GET or
+  HEAD without ``Range`` is answered from ``<file>.br`` or
+  ``<file>.gz`` when the client accepts that coding, as nginx
+  ``gzip_static`` does.
 
 The handler is a plain ``Handler`` so it composes with the rest of
 flare's middleware. Configure via ``FileServer.new(root)``.
@@ -27,6 +31,7 @@ from std.ffi import OwnedDLHandle, c_int
 from std.os import getenv
 
 from .handler import Handler
+from .middleware import negotiate_encoding
 from .request import Request
 from .response import Response
 from ..utils.dylib import dl_sym, pinned_flare_lib
@@ -300,20 +305,36 @@ struct FileServer(Copyable, Defaultable, Handler):
     or is not a regular file. ``HEAD`` returns the response with an
     empty body. ``Range: bytes=...`` returns 206 with the requested
     slice; other methods return 405.
+
+    With ``precompressed=True`` a GET or HEAD without ``Range`` whose
+    ``Accept-Encoding`` prefers ``br`` (or ``gzip``) is served from
+    ``<file>.br`` (or ``<file>.gz``) when that sibling is a regular file
+    under ``root``, with ``Content-Encoding`` set and ``Content-Type``
+    taken from ``<file>``. The identity file must exist; a sibling never
+    stands in for it. Every response then carries
+    ``Vary: Accept-Encoding``. Off by default, so stale ``.gz`` files in
+    an existing tree are never served by surprise.
     """
 
     var root: String
     var index_file: String
+    var precompressed: Bool
 
     def __init__(out self):
         self.root = "."
         self.index_file = "index.html"
+        self.precompressed = False
 
     @staticmethod
-    def new(root: String, index_file: String = "index.html") -> FileServer:
+    def new(
+        root: String,
+        index_file: String = "index.html",
+        precompressed: Bool = False,
+    ) -> FileServer:
         var fs = FileServer()
         fs.root = root
         fs.index_file = index_file
+        fs.precompressed = precompressed
         return fs^
 
     def _resolve(self, url: String) -> String:
@@ -342,7 +363,37 @@ struct FileServer(Copyable, Defaultable, Handler):
             return path + self.index_file
         return path^
 
+    def _open_sibling(
+        self, lib: OwnedDLHandle, path: String, accept: String
+    ) raises -> Tuple[Int, Int, Int, String]:
+        """Open the best accepted ``.br``/``.gz`` sibling of ``path``.
+
+        ``(fd, size, mtime, coding)``; fd -1 when no accepted sibling is
+        a regular file under root. The suffix is fixed, never taken from
+        the request, and the open applies the same realpath-under-root
+        check as the identity file.
+        """
+        # The bytes are already encoded, so brotli need not be linkable.
+        var pick = negotiate_encoding(accept, True)
+        if pick.quality > 0 and pick.encoding == "br":
+            var o = _fs_open_regular(lib, path + ".br", self.root)
+            if o[0] >= 0:
+                return (o[0], o[1], o[2], String("br"))
+            # No .br: the best of gzip and identity.
+            pick = negotiate_encoding(accept, False)
+        if pick.quality > 0 and pick.encoding == "gzip":
+            var o = _fs_open_regular(lib, path + ".gz", self.root)
+            if o[0] >= 0:
+                return (o[0], o[1], o[2], String("gzip"))
+        return (-1, 0, 0, String(""))
+
     def serve(self, req: Request) raises -> Response:
+        var resp = self._serve(req)
+        if self.precompressed:
+            resp.headers.append("Vary", "Accept-Encoding")
+        return resp^
+
+    def _serve(self, req: Request) raises -> Response:
         if req.method != "GET" and req.method != "HEAD":
             var resp = Response(status=405)
             resp.headers.set("Allow", "GET, HEAD")
@@ -362,8 +413,19 @@ struct FileServer(Copyable, Defaultable, Handler):
         var size = opened[1]
         var mtime = opened[2]
 
-        # Range handling.
+        # Range handling. A range always refers to the identity file.
         var range_value = req.headers.get("range")
+        var coding = String("")
+        if self.precompressed and range_value.byte_length() == 0:
+            var sib = self._open_sibling(
+                lib, path, req.headers.get("accept-encoding")
+            )
+            if sib[0] >= 0:
+                _fs_close(lib, fd)
+                fd = sib[0]
+                size = sib[1]
+                mtime = sib[2]
+                coding = sib[3]
         var maybe_range: Optional[ByteRange]
         try:
             maybe_range = parse_range(range_value, size)
@@ -412,6 +474,8 @@ struct FileServer(Copyable, Defaultable, Handler):
         resp.headers.set("Accept-Ranges", "bytes")
         resp.headers.set("Content-Length", String(body_len))
         resp.headers.set("Last-Modified", _http_date(mtime))
+        if coding.byte_length() > 0:
+            resp.headers.set("Content-Encoding", coding)
         if partial:
             var hdr = String("bytes ")
             hdr += String(start)

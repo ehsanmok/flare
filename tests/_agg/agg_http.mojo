@@ -1490,6 +1490,30 @@ from test_fs import (
 from test_fs import (
     test_fileserver_sets_last_modified as test_fs__test_fileserver_sets_last_modified,
 )
+from test_fs import (
+    test_precompressed_serves_br_when_preferred as test_fs__test_precompressed_serves_br_when_preferred,
+)
+from test_fs import (
+    test_precompressed_gzip_when_br_missing_or_less_preferred as test_fs__test_precompressed_gzip_when_br_missing_or_less_preferred,
+)
+from test_fs import (
+    test_precompressed_refused_codings_serve_identity as test_fs__test_precompressed_refused_codings_serve_identity,
+)
+from test_fs import (
+    test_precompressed_identity_q0_picks_a_sibling as test_fs__test_precompressed_identity_q0_picks_a_sibling,
+)
+from test_fs import (
+    test_precompressed_range_slices_identity as test_fs__test_precompressed_range_slices_identity,
+)
+from test_fs import (
+    test_precompressed_head_reports_sibling_length as test_fs__test_precompressed_head_reports_sibling_length,
+)
+from test_fs import (
+    test_precompressed_sibling_symlink_out_of_root_serves_identity as test_fs__test_precompressed_sibling_symlink_out_of_root_serves_identity,
+)
+from test_fs import (
+    test_precompressed_sibling_never_replaces_missing_file as test_fs__test_precompressed_sibling_never_replaces_missing_file,
+)
 from test_fs_encoded_siblings import (
     test_get_with_br_and_gzip_accepted_serves_identity as test_fs_encoded_siblings__test_get_with_br_and_gzip_accepted_serves_identity,
 )
@@ -6349,6 +6373,20 @@ def main() raises:
     suite.test[test_fs__test_fileserver_symlink_out_of_root_is_404]()
     suite.test[test_fs__test_fileserver_empty_root_serves_nothing]()
     suite.test[test_fs__test_fileserver_sets_last_modified]()
+    suite.test[test_fs__test_precompressed_serves_br_when_preferred]()
+    suite.test[
+        test_fs__test_precompressed_gzip_when_br_missing_or_less_preferred
+    ]()
+    suite.test[test_fs__test_precompressed_refused_codings_serve_identity]()
+    suite.test[test_fs__test_precompressed_identity_q0_picks_a_sibling]()
+    suite.test[test_fs__test_precompressed_range_slices_identity]()
+    suite.test[test_fs__test_precompressed_head_reports_sibling_length]()
+    suite.test[
+        test_fs__test_precompressed_sibling_symlink_out_of_root_serves_identity
+    ]()
+    suite.test[
+        test_fs__test_precompressed_sibling_never_replaces_missing_file
+    ]()
     # tests/http/test_fs_encoded_siblings.mojo
     suite.test[
         test_fs_encoded_siblings__test_get_with_br_and_gzip_accepted_serves_identity
