@@ -164,14 +164,17 @@ def _is_field_value_char(c: UInt8) -> Bool:
 
 def _read_line_buf_lenient(
     data: Span[UInt8, _], mut pos: Int, allow_lf_only: Bool
-) raises -> String:
-    """Read one line, enforcing CRLF in strict mode.
+) raises -> Int:
+    """Find one line, enforcing CRLF in strict mode.
 
     Strict (``allow_lf_only=False``) rejects bare LF terminators
-    per RFC 9112 §2.2; lenient accepts both CRLF and LF. Bytes
-    are passed through verbatim so the parser's per-byte
-    validators can inspect them (NUL / control / obs-text
-    handling lives at the parser).
+    per RFC 9112 §2.2; lenient accepts both CRLF and LF. No bytes
+    are copied: the line is ``data[pos_before_call : returned]``,
+    verbatim, so the parser's per-byte validators can inspect it
+    (NUL / control / obs-text handling lives at the parser).
+
+    Returns:
+        The exclusive end of the line, terminator and one CR excluded.
     """
     var n = len(data)
     var start = pos
@@ -201,11 +204,7 @@ def _read_line_buf_lenient(
     var stop = end
     if stop > start and data[stop - 1] == 13:
         stop -= 1
-
-    if stop <= start:
-        return String("")
-
-    return _ascii_unchecked_string(data[start:stop])
+    return stop
 
 
 def _read_line_buf(data: Span[UInt8, _], mut pos: Int) -> String:

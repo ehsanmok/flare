@@ -85,38 +85,38 @@ def reactorFraming (allowCL : Bool) (maxBody : Nat) (lines : List Bytes) : Frami
 
 /-- Field-name slice: `line[:colon]`, with trailing SP/HTAB removed under
 `allow_ows_around_colon`.
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def nameOf (ows : Bool) (t : Bytes) : Bytes :=
   if ows then (t.reverse.dropWhile isWS).reverse else t
 
 /-- The line is a field line the parser accepts: a colon, and a nonempty
 all-tchar name.
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def wfB (ows : Bool) (L : Bytes) : Bool :=
   match findB 58 L with
   | none => false
   | some k => let nm := nameOf ows (L.take k); !nm.isEmpty && nm.all isTchar
 
 /-- `(k, v)`: the name, and the stripped bytes after the first colon.
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def field (ows : Bool) (L : Bytes) : Bytes × Bytes :=
   match findB 58 L with
   | none => ([], [])
   | some k => (nameOf ows (L.take k), strip (L.drop (k + 1)))
 
 /-- The value when the name equals `lit` (ASCII case-insensitive).
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def parserField (ows : Bool) (lit L : Bytes) : Option Bytes :=
   if ieq (field ows L).1 lit = true then some (field ows L).2 else none
 
 /-- `te_joined`: a comma before every value but the first.
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def joinP : List Bytes → Bytes
   | [] => []
   | v :: vs => vs.foldl (fun j w => j ++ 44 :: w) v
 
 /-- The parser's framing decision.
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=2ee83b6c49a1 at=e767e34c -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=92addfb89274 at=90061dd0 -/
 def parserFraming (ows allowCL : Bool) (maxBody : Nat) (lines : List Bytes) : Framing :=
   if lines.all (wfB ows) = false then .reject else
   let S := lines.filterMap (parserField ows TEn)
@@ -366,7 +366,7 @@ theorem no_smuggling_strict (allowCL : Bool) (maxBody : Nat) (lines : List Bytes
 /-! ## Line splitting (for `H1-04`) -/
 
 /-- Split on a byte (the line loop of `_read_line_buf_lenient`).
-mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=96de904254b7 at=59bda50f -/
+mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=2a3e3134508d at=90061dd0 -/
 def splitOn (c : UInt8) : Bytes → List Bytes
   | [] => [[]]
   | x :: xs =>
@@ -376,7 +376,7 @@ def splitOn (c : UInt8) : Bytes → List Bytes
       | y :: ys => (x :: y) :: ys
 
 /-- Drop one trailing CR.
-mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=96de904254b7 at=59bda50f -/
+mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=2a3e3134508d at=90061dd0 -/
 def dropCR (l : Bytes) : Bytes :=
   match l.getLast? with
   | some 13 => l.dropLast
@@ -384,7 +384,7 @@ def dropCR (l : Bytes) : Bytes :=
 
 /-- `_read_line_buf_lenient` with `allow_lf_only_line_endings`: split on LF,
 drop a trailing CR.
-mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=96de904254b7 at=59bda50f -/
+mirrors flare/http/_server/parse_util.mojo#_read_line_buf_lenient sha=2a3e3134508d at=90061dd0 -/
 def linesLF (b : Bytes) : List Bytes := (splitOn 10 b).map dropCR
 
 /-- The shipped reactor's line split of a header block: on LF, dropping one

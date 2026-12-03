@@ -125,31 +125,35 @@ def _parse_http_request_bytes(
                 break
 
     # 1. Request line: METHOD SP URI SP VERSION CRLF
-    var req_line = _read_line_buf_lenient(
-        data, pos, leniency.allow_lf_only_line_endings
-    )
-    if req_line.byte_length() == 0:
+    # Lines are sub-spans of ``data``; only stored fields become Strings.
+    var ls = pos
+    var req_line = data[
+        ls : _read_line_buf_lenient(
+            data, pos, leniency.allow_lf_only_line_endings
+        )
+    ]
+    if len(req_line) == 0:
         raise Error("empty request line")
 
     var sp1 = -1
-    for i in range(req_line.byte_length()):
-        if req_line.unsafe_ptr()[unsafe_offset=i] == 32:
+    for i in range(len(req_line)):
+        if req_line[i] == 32:
             sp1 = i
             break
     if sp1 <= 0:
-        raise Error("malformed request line: " + _ascii_safe(req_line))
+        raise Error(
+            "malformed request line: "
+            + _ascii_safe(_ascii_unchecked_string(req_line))
+        )
     # RFC 9110 sec 9.1: a method is a token. Without this a request
     # line such as ``TRANSFER-ENCODING:CHUNKED / HTTP/1.1`` or one with
     # control bytes in the method reached routing and the handler.
     for i in range(sp1):
-        if not _is_token_char(req_line.unsafe_ptr()[unsafe_offset=i]):
+        if not _is_token_char(req_line[i]):
             raise Error("invalid character in request method")
-    # B3: try the StaticString intern table first — covers the 9
-    # RFC 7231 method names (~99 % of real-world traffic is GET /
-    # POST). On a hit, the returned String's backing comes from
-    # a process-lifetime constant rather than from per-request
-    # request buffer bytes, so the second String wrap is elided.
-    var method_bytes = req_line.as_bytes()[:sp1]
+    # The intern table covers the RFC 9110 method names, so the common
+    # case builds no String for the method.
+    var method_bytes = req_line[:sp1]
     var interned = intern_method_bytes(method_bytes)
     var method: String
     if interned:
@@ -188,18 +192,18 @@ def _parse_http_request_bytes(
             method = method.upper()
 
     var sp2 = -1
-    for i in range(sp1 + 1, req_line.byte_length()):
-        if req_line.unsafe_ptr()[unsafe_offset=i] == 32:
+    for i in range(sp1 + 1, len(req_line)):
+        if req_line[i] == 32:
             sp2 = i
             break
     var path: String
     var version: String
     if sp2 < 0:
-        path = _ascii_unchecked_string(req_line.as_bytes()[sp1 + 1 :])
+        path = _ascii_unchecked_string(req_line[sp1 + 1 :])
         version = "HTTP/1.1"
     else:
-        path = _ascii_unchecked_string(req_line.as_bytes()[sp1 + 1 : sp2])
-        version = _ascii_unchecked_string(req_line.as_bytes()[sp2 + 1 :])
+        path = _ascii_unchecked_string(req_line[sp1 + 1 : sp2])
+        version = _ascii_unchecked_string(req_line[sp2 + 1 :])
 
     if not _is_valid_http_version(version):
         raise Error("malformed HTTP version in request line: " + version)
@@ -234,10 +238,13 @@ def _parse_http_request_bytes(
     var te_seen = False
 
     while True:
-        var line = _read_line_buf_lenient(
-            data, pos, leniency.allow_lf_only_line_endings
-        )
-        header_bytes += line.byte_length()
+        ls = pos
+        var line = data[
+            ls : _read_line_buf_lenient(
+                data, pos, leniency.allow_lf_only_line_endings
+            )
+        ]
+        header_bytes += len(line)
         if (
             not leniency.allow_oversized_header_list
             and header_bytes > max_header_size
@@ -247,7 +254,7 @@ def _parse_http_request_bytes(
                 + String(max_header_size)
                 + " bytes"
             )
-        if line.byte_length() == 0:
+        if len(line) == 0:
             if have_prev:
                 headers.append(prev_header_name, prev_header_value)
             break
@@ -256,11 +263,11 @@ def _parse_http_request_bytes(
         # SP / HTAB and folds into the previous header value.
         # Strict rejects (smuggling primitive); the leniency flag
         # appends the trimmed continuation to the prior value.
-        var first = line.unsafe_ptr()[unsafe_offset=0]
+        var first = line[0]
         if first == 32 or first == 9:
             if not leniency.allow_obs_fold or not have_prev:
                 raise Error("obs-fold rejected (request smuggling vector)")
-            var folded = _ascii_strip_slice(line.as_bytes())
+            var folded = _ascii_strip_slice(line)
             # A continuation is field content like any other line's value
             # (RFC 9112 sec 5.2): it gets the same byte checks.
             _check_field_value(folded, leniency.accept_obs_text_in_field_value)
@@ -268,8 +275,8 @@ def _parse_http_request_bytes(
             continue
 
         var colon = -1
-        for i in range(line.byte_length()):
-            if line.unsafe_ptr()[unsafe_offset=i] == 58:
+        for i in range(len(line)):
+            if line[i] == 58:
                 colon = i
                 break
         if colon < 0:
@@ -284,7 +291,7 @@ def _parse_http_request_bytes(
         var name_end = colon
         if leniency.allow_ows_around_colon:
             while name_end > 0:
-                var nc = line.unsafe_ptr()[unsafe_offset=name_end - 1]
+                var nc = line[name_end - 1]
                 if nc == 32 or nc == 9:
                     name_end -= 1
                 else:
@@ -294,14 +301,14 @@ def _parse_http_request_bytes(
             raise Error("empty header field name")
         var name_valid = True
         for i in range(name_end):
-            if not _is_token_char(line.unsafe_ptr()[unsafe_offset=i]):
+            if not _is_token_char(line[i]):
                 name_valid = False
                 break
         if not name_valid:
             raise Error("invalid character in header name")
 
-        var k = _ascii_strip_slice(line.as_bytes()[:name_end])
-        var v = _ascii_strip_slice(line.as_bytes()[colon + 1 :])
+        var k = _ascii_strip_slice(line[:name_end])
+        var v = _ascii_strip_slice(line[colon + 1 :])
 
         _check_field_value(v, leniency.accept_obs_text_in_field_value)
 
@@ -347,18 +354,10 @@ def _parse_http_request_bytes(
     if len(headers.get_all("host")) > 1:
         raise Error("more than one Host header")
 
-    # RFC 9112 §6.3: ``Transfer-Encoding`` + ``Content-Length`` is
-    # ambiguous. Strict rejects (smuggling-safe); the leniency
-    # flag prefers the chunked framing per the RFC and discards
-    # the Content-Length value. The server today does not decode
-    # chunked request bodies, so the lenient path produces a
-    # zero-body request; the flag still has parser-time effect
-    # because it controls whether the request is rejected at all.
-    #
-    # Every Transfer-Encoding line counts (RFC 9110 sec 5.3), not the
-    # last one ``headers.set`` happened to keep: the reactor frames on
-    # the same joined list, and a parser that saw only the last line
-    # could be talked into CL.TE with ``TE: chunked`` + ``TE: identity``.
+    # RFC 9112 §6.3: TE + CL is ambiguous. Strict rejects; the leniency
+    # flag keeps the chunked framing and drops Content-Length. Every TE
+    # line counts (RFC 9110 sec 5.3): the reactor frames on the same
+    # joined list, so ``TE: chunked`` + ``TE: identity`` cannot split them.
     if te_seen:
         var framing = classify_transfer_coding(te_joined)
         if framing != TE_CHUNKED:
