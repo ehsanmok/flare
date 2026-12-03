@@ -1782,6 +1782,9 @@ from test_h1_smuggling import (
     test_target_must_be_visible_ascii as test_h1_smuggling__test_target_must_be_visible_ascii,
 )
 from test_h1_smuggling import (
+    test_malformed_version_error_holds_no_raw_bytes as test_h1_smuggling__test_malformed_version_error_holds_no_raw_bytes,
+)
+from test_h1_smuggling import (
     test_default_config_rejects_lowercase_method as test_h1_smuggling__test_default_config_rejects_lowercase_method,
 )
 from test_h1_smuggling import (
@@ -6133,6 +6136,9 @@ def main() raises:
     ]()
     suite.test[test_h1_smuggling__test_method_must_be_a_token]()
     suite.test[test_h1_smuggling__test_target_must_be_visible_ascii]()
+    suite.test[
+        test_h1_smuggling__test_malformed_version_error_holds_no_raw_bytes
+    ]()
     suite.test[
         test_h1_smuggling__test_default_config_rejects_lowercase_method
     ]()
