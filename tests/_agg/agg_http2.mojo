@@ -610,6 +610,21 @@ from test_stream_slab import (
     test_stress_roundtrip as test_stream_slab__test_stress_roundtrip,
 )
 from test_stream_slab import (
+    test_long_lived_window_stays_in_fast_tier as test_stream_slab__test_long_lived_window_stays_in_fast_tier,
+)
+from test_stream_slab import (
+    test_spilled_entry_stays_in_overflow_after_slot_frees as test_stream_slab__test_spilled_entry_stays_in_overflow_after_slot_frees,
+)
+from test_stream_slab import (
+    test_pop_leaves_no_old_value_in_the_slot as test_stream_slab__test_pop_leaves_no_old_value_in_the_slot,
+)
+from test_stream_slab import (
+    test_negative_id_is_never_in_an_empty_slot as test_stream_slab__test_negative_id_is_never_in_an_empty_slot,
+)
+from test_stream_slab import (
+    test_odd_and_even_ids_sharing_a_slot_stay_distinct as test_stream_slab__test_odd_and_even_ids_sharing_a_slot_stay_distinct,
+)
+from test_stream_slab import (
     test_active_and_ready_track_every_write as test_stream_slab__test_active_and_ready_track_every_write,
 )
 from test_stream_slab_model import (
@@ -1057,6 +1072,15 @@ def main() raises:
     suite.test[test_stream_slab__test_items_lists_everything]()
     suite.test[test_stream_slab__test_ids_lists_both_tiers]()
     suite.test[test_stream_slab__test_stress_roundtrip]()
+    suite.test[test_stream_slab__test_long_lived_window_stays_in_fast_tier]()
+    suite.test[
+        test_stream_slab__test_spilled_entry_stays_in_overflow_after_slot_frees
+    ]()
+    suite.test[test_stream_slab__test_pop_leaves_no_old_value_in_the_slot]()
+    suite.test[test_stream_slab__test_negative_id_is_never_in_an_empty_slot]()
+    suite.test[
+        test_stream_slab__test_odd_and_even_ids_sharing_a_slot_stay_distinct
+    ]()
     suite.test[test_stream_slab__test_active_and_ready_track_every_write]()
     # tests/http2/test_stream_slab_model.mojo
     suite.test[
