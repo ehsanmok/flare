@@ -3,15 +3,10 @@
 The per-connection :class:`flare.http2.state.Connection` keeps a
 table of every open / half-closed / recently-closed stream so the
 state machine can resolve incoming frames against the right stream
-in O(1). Stream IDs are dense small integers per RFC 9113 §5.1.1
-(client streams 1, 3, 5, ..., server streams 2, 4, 6, ...) and
-``SETTINGS_MAX_CONCURRENT_STREAMS`` is typically a few hundred --
-the working set of "open" stream IDs at any instant is small.
-
-An earlier implementation stored streams in a generic
-``Dict[StreamId, Stream]``. The hash + Robin-Hood eviction is
-overhead the dense-small-int key shape doesn't need, which is
-why this slab replaces it.
+in O(1). Stream IDs only increase and are never reused on a
+connection (RFC 9113 §5.1.1), but the ids present at any instant
+span a narrow recent window: ``SETTINGS_MAX_CONCURRENT_STREAMS`` is
+typically 100 and closed streams are pruned once the table grows.
 
 ## Design
 
@@ -21,23 +16,20 @@ state machine module can depend on the slab without forcing the
 slab to know the concrete ``Stream`` shape (which would create a
 ``state <-> stream_slab`` cycle).
 
-For stream IDs in the hot range ``[0, FAST_CAPACITY)`` (256 by
-default; covers every typical browser-driven h2 connection because
-the default ``SETTINGS_MAX_CONCURRENT_STREAMS`` is 100, and IDs
-are recycled as streams close) the slab routes accesses through
-a flat ``List[Optional[S]]`` indexed by the stream ID directly.
-No hashing, no probing, no eviction -- just an array lookup and
-an ``Optional`` discriminator. The fast path is the entire body
-of every method when the ID fits, which matches the plaintext
-fast path's "do the cheapest thing if you can" principle.
+The fast tier is a ring of ``FAST_CAPACITY`` slots. An id maps to
+slot ``(sid >> 1) & (FAST_CAPACITY - 1)`` (halving first, so the
+single parity a server or a client opens uses every slot), and
+each slot records the id that owns it. A slot is read only when
+its owner tag equals the requested id, so a reused slot never
+returns another stream's state. As old streams are popped their
+slots free up for the ids one lap later, so a long-lived
+connection stays on the array path for its whole life.
 
-When a stream ID exceeds ``FAST_CAPACITY`` (long-running h2
-connections that have churned through enough streams to overflow
-the dense range, or peers that send unusually high client-chosen
-IDs) the slab falls through to a chained ``Dict[Int, S]`` with
-the same semantics as the fast path. The overflow
-Dict only allocates on first use, so connections that never
-exceed the fast range pay zero extra cost over the prior code.
+An id whose slot is held by a different id, or a negative id,
+goes to an overflow ``Dict[Int, S]`` with the same semantics. An
+id never moves between tiers while present, and the overflow Dict
+is consulted only while it holds entries, so the steady state
+never hashes.
 
 ## API
 
@@ -45,32 +37,23 @@ Drop-in replacement for ``Dict[Int, S]`` at every call site in
 :mod:`flare.http2.state` and the surrounding ``server`` /
 ``client`` modules. Specifically:
 
-- ``slab[sid]`` -- copy out the value at ``sid``. Raises if
-  absent (matches ``Dict.__getitem__``).
+- ``slab[sid]`` -- read-only view of the value at ``sid``. Raises
+  if absent (matches ``Dict.__getitem__``).
 - ``slab[sid] = value`` -- insert or overwrite.
 - ``sid in slab`` -- O(1) membership check.
 - ``slab.get(sid)`` -> ``Optional[S]`` -- non-raising read.
 - ``len(slab)`` -- total count across both tiers.
-- ``slab.items()`` -- eager copy out a list of ``(sid, value)``
-  tuples for callers that need to scan the table
-  (``Http2Connection.take_completed_streams`` is the only caller).
-
-Nothing about the API is hidden inside the Dict-or-slab choice:
-both tiers see the same operations, and the slab boundary is the
-type whose internals can swap in future perf-gated commits without
-touching call sites.
+- ``slab.ids()`` / ``slab.items()`` -- eager copies for callers
+  that scan the table; the order is unspecified.
 """
 
 from std.collections import Dict, Optional
 
 
-# Hot range for the dense flat-array fast path. 256 covers every
-# typical browser-driven h2 connection: client and server streams
-# share the same address space modulo parity, so 256 raw IDs map
-# to 128 client streams + 128 server streams -- well above the
-# default ``SETTINGS_MAX_CONCURRENT_STREAMS = 100`` the driver
-# advertises. Bumping the capacity has a fixed memory cost
-# (``Optional[S]`` is small) and no per-access cost.
+# Slots in the ring-indexed fast tier; a power of two. 256 slots
+# cover 256 consecutive same-parity ids, which is the whole retained
+# window at the default ``SETTINGS_MAX_CONCURRENT_STREAMS = 100``
+# (closed streams are pruned once the table reaches 256 entries).
 comptime FAST_CAPACITY: Int = 256
 
 
@@ -89,38 +72,46 @@ trait SlabEntry:
 struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
     Copyable, Defaultable, Sized
 ):
-    """Dense small-int stream table parametric over the value
-    type ``S``.
+    """Stream table parametric over the value type ``S``.
 
     Owns every per-stream ``S`` value the HTTP/2 connection has
     open. See module docstring for the design rationale.
     """
 
     var fast: List[Optional[Self.S]]
-    """``FAST_CAPACITY`` slots indexed by stream ID. ``None`` for
-    empty slots, ``Some(value)`` for occupied ones. Allocated
-    once at construction; never resized."""
+    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`.
+    ``None`` for empty slots. Allocated once at construction;
+    never resized."""
+
+    var fast_sid: List[Int]
+    """Owner id of each slot in :attr:`fast`, ``-1`` exactly when
+    the slot is empty."""
 
     var fast_count: Int
     """Number of occupied slots in :attr:`fast`. Maintained on
-    every ``__setitem__`` so :meth:`__len__` is O(1)."""
+    every write so :meth:`__len__` is O(1)."""
 
     var overflow: Dict[Int, Self.S]
-    """Spillover for stream IDs >= ``FAST_CAPACITY``. Lazily
-    populated; empty on most connections."""
+    """Ids whose slot was held by another id when they were
+    inserted, plus negative ids. Empty on most connections."""
 
     var overflow_count: Int
-    """Count of entries in :attr:`overflow`. Avoids a
-    ``len(self.overflow)`` walk on every ``__len__`` call."""
+    """Count of entries in :attr:`overflow`. Lets lookups skip the
+    Dict entirely while it is empty."""
     var active: Int
     """Entries whose ``slab_active()`` holds, kept exact by every write."""
     var ready: List[Int]
     """Ids whose ``slab_ready()`` holds, ascending."""
 
     def __init__(out self):
-        self.fast = List[Optional[Self.S]]()
+        comptime assert (
+            FAST_CAPACITY > 0 and FAST_CAPACITY & (FAST_CAPACITY - 1) == 0
+        ), "FAST_CAPACITY must be a power of two"
+        self.fast = List[Optional[Self.S]](capacity=FAST_CAPACITY)
+        self.fast_sid = List[Int](capacity=FAST_CAPACITY)
         for _ in range(FAST_CAPACITY):
             self.fast.append(Optional[Self.S](None))
+            self.fast_sid.append(-1)
         self.fast_count = 0
         self.overflow = Dict[Int, Self.S]()
         self.overflow_count = 0
@@ -129,13 +120,20 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
 
     @staticmethod
     @always_inline
-    def _fits_fast(sid: Int) -> Bool:
-        return sid >= 0 and sid < FAST_CAPACITY
+    def _slot(sid: Int) -> Int:
+        return (sid >> 1) & (FAST_CAPACITY - 1)
+
+    @always_inline
+    def _in_fast(self, sid: Int) -> Bool:
+        # ``sid >= 0`` keeps a negative id from matching the empty tag.
+        return sid >= 0 and self.fast_sid[Self._slot(sid)] == sid
+
+    @always_inline
+    def _in_overflow(self, sid: Int) -> Bool:
+        return self.overflow_count > 0 and sid in self.overflow
 
     def __contains__(self, sid: Int) -> Bool:
-        if Self._fits_fast(sid):
-            return Bool(self.fast[sid])
-        return sid in self.overflow
+        return self._in_fast(sid) or self._in_overflow(sid)
 
     def __getitem__(self, sid: Int) raises -> ref[self] Self.S:
         """Read-only view of the value at ``sid``.
@@ -148,11 +146,11 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         """
         # Both tiers are fields of ``self``, and any write needs ``mut
         # self``, so tying the view to ``self`` is what keeps it valid.
-        if Self._fits_fast(sid):
-            if self.fast[sid]:
-                return Pointer(to=self.fast[sid].value()).unsafe_origin_cast[
-                    origin_of(self)
-                ]()[]
+        if self._in_fast(sid):
+            return Pointer(
+                to=self.fast[Self._slot(sid)].value()
+            ).unsafe_origin_cast[origin_of(self)]()[]
+        if self.overflow_count == 0:
             raise Error("StreamSlab: unknown stream id")
         return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
             origin_of(self)
@@ -160,13 +158,11 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
 
     def _flags(self, sid: Int) -> Tuple[Bool, Bool]:
         """``(active, ready)`` of the entry at ``sid``, read in place."""
-        if Self._fits_fast(sid):
-            if self.fast[sid]:
-                ref v = self.fast[sid].value()
-                return (v.slab_active(), v.slab_ready())
-            return (False, False)
+        if self._in_fast(sid):
+            ref v = self.fast[Self._slot(sid)].value()
+            return (v.slab_active(), v.slab_ready())
         try:
-            if sid in self.overflow:
+            if self._in_overflow(sid):
                 ref v = self.overflow[sid]
                 return (v.slab_active(), v.slab_ready())
         except:
@@ -195,12 +191,21 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         var prior = self._flags(sid)
         self._forget(sid, prior[0], prior[1])
         self._remember(sid, value)
-        if Self._fits_fast(sid):
-            if not self.fast[sid]:
-                self.fast_count += 1
-            self.fast[sid] = value^
+        if self._in_fast(sid):
+            self.fast[Self._slot(sid)] = value^
             return
-        if sid not in self.overflow:
+        # An id already in the overflow tier stays there even if its
+        # slot has since freed, so it is never present in both tiers.
+        if not self._in_overflow(sid):
+            var slot = Self._slot(sid)
+            if sid >= 0 and self.fast_sid[slot] == -1:
+                debug_assert(
+                    not self.fast[slot], "StreamSlab: untagged slot in use"
+                )
+                self.fast_sid[slot] = sid
+                self.fast[slot] = value^
+                self.fast_count += 1
+                return
             self.overflow_count += 1
         self.overflow[sid] = value^
 
@@ -208,15 +213,18 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         """Remove and return the value at ``sid``.
 
         Raises if absent, matching ``Dict.pop`` semantics. The
-        slot is cleared so a subsequent ``__setitem__`` at the
-        same ``sid`` overwrites without leaking the prior value.
+        slot and its owner tag are cleared so the id is gone and a
+        later id that maps to the slot cannot see the old value.
         """
-        if Self._fits_fast(sid):
-            if self.fast[sid]:
-                self.fast_count -= 1
-                var v = self.fast[sid].take()
-                self._forget(sid, v.slab_active(), v.slab_ready())
-                return v^
+        if self._in_fast(sid):
+            var slot = Self._slot(sid)
+            debug_assert(Bool(self.fast[slot]), "StreamSlab: tagged slot empty")
+            var v = self.fast[slot].take()
+            self.fast_sid[slot] = -1
+            self.fast_count -= 1
+            self._forget(sid, v.slab_active(), v.slab_ready())
+            return v^
+        if self.overflow_count == 0:
             raise Error("StreamSlab: pop on unknown stream id")
         var out = self.overflow.pop(sid)
         self.overflow_count -= 1
@@ -230,9 +238,9 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         copy; we return ``Optional[Self.S]`` so the slab keeps
         ownership of the slot.
         """
-        if Self._fits_fast(sid):
-            if self.fast[sid]:
-                return Optional[Self.S](self.fast[sid].value().copy())
+        if self._in_fast(sid):
+            return Optional[Self.S](self.fast[Self._slot(sid)].value().copy())
+        if self.overflow_count == 0:
             return Optional[Self.S](None)
         return self.overflow.get(sid)
 
@@ -248,29 +256,24 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         return self.ready.copy()
 
     def ids(self) -> List[Int]:
-        """Every id present, fast tier ascending, then the overflow tier."""
+        """Every id present, in unspecified order."""
         var out = List[Int](capacity=len(self))
-        for sid in range(FAST_CAPACITY):
-            if self.fast[sid]:
-                out.append(sid)
+        for slot in range(FAST_CAPACITY):
+            if self.fast_sid[slot] != -1:
+                out.append(self.fast_sid[slot])
         for entry in self.overflow.items():
             out.append(entry.key)
         return out^
 
     def items(self) -> List[Tuple[Int, Self.S]]:
-        """Eager copy of every ``(sid, value)`` pair.
-
-        Used by :meth:`flare.http2.server.Http2Connection.take_completed_streams`
-        to scan the table for streams whose request is fully
-        buffered. The call already copies every entry, so the
-        eager-copy semantics here add no real cost over the prior
-        Dict iteration. Future bench-gated commit may expand this
-        to a true iterator if a hot-path use materializes.
-        """
-        var out = List[Tuple[Int, Self.S]]()
-        for sid in range(FAST_CAPACITY):
-            if self.fast[sid]:
-                out.append((sid, self.fast[sid].value().copy()))
+        """Eager copy of every ``(sid, value)`` pair, in unspecified
+        order."""
+        var out = List[Tuple[Int, Self.S]](capacity=len(self))
+        for slot in range(FAST_CAPACITY):
+            if self.fast_sid[slot] != -1:
+                out.append(
+                    (self.fast_sid[slot], self.fast[slot].value().copy())
+                )
         for entry in self.overflow.items():
             out.append((entry.key, entry.value.copy()))
         return out^

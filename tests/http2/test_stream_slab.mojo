@@ -1,25 +1,26 @@
-"""Tests for :class:`flare.http2.stream_slab.StreamSlab` (Track O).
+"""Tests for :class:`flare.http2.stream_slab.StreamSlab`.
 
-The slab replaces the previous ``Dict[StreamId, Stream]`` storage in
-:class:`flare.http2.state.Connection`. It exposes the same surface but
-routes dense small-int keys (``[0, FAST_CAPACITY)``) through a flat
-``List[Optional[S]]`` for the typical h2 working set, falling
-through to a Dict only when a stream id exceeds the hot range.
+The slab stores the streams of :class:`flare.http2.state.Connection`
+with ``Dict`` semantics. Ids go to a ring of ``FAST_CAPACITY`` tagged
+slots; an id whose slot is held by another id goes to an overflow
+Dict. The tests force that second tier with colliding ids
+(``sid`` and ``sid + 2 * FAST_CAPACITY`` share a slot).
 
 Test coverage:
 
 - Empty-state contract (``len`` / ``__contains__`` / ``get``).
 - Insert into the fast tier; read it back.
-- Insert into the overflow tier (id >= ``FAST_CAPACITY``); read it
+- Insert into the overflow tier through a slot collision; read it
   back.
-- ``__contains__`` distinguishes between the two tiers.
-- ``__setitem__`` overwrites without double-counting.
+- ``__setitem__`` overwrites without double-counting in both tiers.
 - ``pop`` clears the slot and returns the value; second ``pop`` on
   the same id raises.
-- ``items`` returns every entry across both tiers; eager-copies
-  preserve the values.
-- Round-trip stress: insert 200 ids straddling both tiers, then
-  pop them and confirm the slab is empty again.
+- ``items`` / ``ids`` return every entry across both tiers.
+- A long run of sequential ids with a sliding window stays in the
+  fast tier.
+- An overflow entry whose slot later frees is still overwritten and
+  popped in the overflow tier.
+- Negative ids and odd/even ids sharing a slot stay distinct.
 
 Uses a trivial value struct ``StreamLike`` to exercise the
 parametric ``S`` boundary without depending on the heavy
@@ -59,9 +60,9 @@ def test_empty_slab_is_empty() raises:
     assert_equal(len(slab), 0)
     assert_true(not (0 in slab))
     assert_true(not (1 in slab))
-    assert_true(not (FAST_CAPACITY + 1 in slab))
+    assert_true(not (1 + LAP in slab))
     assert_true(not Bool(slab.get(0)))
-    assert_true(not Bool(slab.get(FAST_CAPACITY + 1)))
+    assert_true(not Bool(slab.get(1 + LAP)))
 
 
 def test_fast_tier_roundtrip() raises:
@@ -84,29 +85,40 @@ def test_fast_tier_roundtrip() raises:
     assert_equal(s3.payload, 43)
 
 
+comptime LAP = 2 * FAST_CAPACITY
+"""Id distance at which two ids of the same parity share a slot."""
+
+
 def test_overflow_tier_roundtrip() raises:
     var slab = StreamSlab[StreamLike]()
-    var big = FAST_CAPACITY + 100
+    var big = 101 + LAP
+    slab[101] = StreamLike(id=101, payload=1)
     slab[big] = StreamLike(id=big, payload=99)
 
-    assert_equal(len(slab), 1)
+    assert_equal(len(slab), 2)
+    assert_equal(slab.overflow_count, 1)
     assert_true(big in slab)
-    assert_true(not (big - 1 in slab))
+    assert_true(not (big - 2 in slab))
+    assert_true(not (101 + 2 * LAP in slab))
 
     ref got = slab[big]
     assert_equal(got.id, big)
     assert_equal(got.payload, 99)
+    ref owner = slab[101]
+    assert_equal(owner.payload, 1)
 
 
 def test_both_tiers_coexist() raises:
     var slab = StreamSlab[StreamLike]()
     slab[1] = StreamLike(id=1, payload=10)
-    slab[FAST_CAPACITY + 7] = StreamLike(id=FAST_CAPACITY + 7, payload=20)
+    slab[1 + LAP] = StreamLike(id=1 + LAP, payload=20)
 
     assert_equal(len(slab), 2)
+    assert_equal(slab.fast_count, 1)
+    assert_equal(slab.overflow_count, 1)
     ref fast = slab[1]
     assert_equal(fast.payload, 10)
-    ref slow = slab[FAST_CAPACITY + 7]
+    ref slow = slab[1 + LAP]
     assert_equal(slow.payload, 20)
 
 
@@ -120,7 +132,7 @@ def test_overwrite_does_not_double_count() raises:
     ref got = slab[3]
     assert_equal(got.payload, 2)
 
-    var big = FAST_CAPACITY + 5
+    var big = 3 + LAP
     slab[big] = StreamLike(id=big, payload=10)
     assert_equal(len(slab), 2)
     slab[big] = StreamLike(id=big, payload=20)
@@ -134,7 +146,7 @@ def test_getitem_on_missing_raises() raises:
     with assert_raises():
         _ = slab[1]
     with assert_raises():
-        _ = slab[FAST_CAPACITY + 1]
+        _ = slab[1 + LAP]
 
 
 def test_get_returns_optional() raises:
@@ -152,7 +164,7 @@ def test_get_returns_optional() raises:
 def test_pop_clears_slot() raises:
     var slab = StreamSlab[StreamLike]()
     slab[1] = StreamLike(id=1, payload=42)
-    slab[FAST_CAPACITY + 3] = StreamLike(id=FAST_CAPACITY + 3, payload=43)
+    slab[1 + LAP] = StreamLike(id=1 + LAP, payload=43)
     assert_equal(len(slab), 2)
 
     var popped = slab.pop(1)
@@ -160,22 +172,22 @@ def test_pop_clears_slot() raises:
     assert_equal(len(slab), 1)
     assert_true(not (1 in slab))
 
-    var popped_overflow = slab.pop(FAST_CAPACITY + 3)
+    var popped_overflow = slab.pop(1 + LAP)
     assert_equal(popped_overflow.payload, 43)
     assert_equal(len(slab), 0)
 
     with assert_raises():
         _ = slab.pop(1)
     with assert_raises():
-        _ = slab.pop(FAST_CAPACITY + 3)
+        _ = slab.pop(1 + LAP)
 
 
 def test_items_lists_everything() raises:
     var slab = StreamSlab[StreamLike]()
     slab[1] = StreamLike(id=1, payload=1)
     slab[5] = StreamLike(id=5, payload=2)
-    slab[FAST_CAPACITY + 1] = StreamLike(id=FAST_CAPACITY + 1, payload=3)
-    slab[FAST_CAPACITY + 100] = StreamLike(id=FAST_CAPACITY + 100, payload=4)
+    slab[1 + LAP] = StreamLike(id=1 + LAP, payload=3)
+    slab[5 + LAP] = StreamLike(id=5 + LAP, payload=4)
 
     var pairs = slab.items()
     assert_equal(len(pairs), 4)
@@ -189,16 +201,17 @@ def test_ids_lists_both_tiers() raises:
     var slab = StreamSlab[StreamLike]()
     slab[5] = StreamLike(id=5, payload=0)
     slab[1] = StreamLike(id=1, payload=0)
-    slab[FAST_CAPACITY + 1] = StreamLike(id=FAST_CAPACITY + 1, payload=0)
+    slab[1 + LAP] = StreamLike(id=1 + LAP, payload=0)
     _ = slab.pop(5)
     var ids = slab.ids()
     assert_equal(len(ids), 2)
     assert_equal(ids[0], 1)
-    assert_equal(ids[1], FAST_CAPACITY + 1)
+    assert_equal(ids[1], 1 + LAP)
 
 
 def test_stress_roundtrip() raises:
-    # 200 ids straddling the fast / overflow boundary. Insert and
+    # 200 consecutive ids of both parities: each odd id shares a slot
+    # with its even neighbour, so half land in each tier. Insert and
     # then pop; the slab must return to empty without leaking the
     # internal counts.
     var slab = StreamSlab[StreamLike]()
@@ -212,23 +225,107 @@ def test_stress_roundtrip() raises:
         ref got = slab[i]
         assert_equal(got.payload, i * 7)
 
+    assert_equal(slab.overflow_count, n // 2)
     for i in range(n):
         var popped = slab.pop(i)
         assert_equal(popped.payload, i * 7)
     assert_equal(len(slab), 0)
+    assert_equal(slab.fast_count, 0)
+    assert_equal(slab.overflow_count, 0)
+
+
+def test_long_lived_window_stays_in_fast_tier() raises:
+    """Sequential odd ids with a sliding window of 200 live entries,
+    as on a long-lived connection, never spill to the overflow tier
+    once ids pass the first lap of the ring."""
+    var slab = StreamSlab[StreamLike]()
+    var window = 200
+    for k in range(5000):
+        var sid = 2 * k + 1
+        slab[sid] = StreamLike(id=sid, payload=k)
+        if k >= window:
+            var old = 2 * (k - window) + 1
+            var popped = slab.pop(old)
+            assert_equal(popped.id, old)
+            assert_true(not (old in slab))
+        ref got = slab[sid]
+        assert_equal(got.payload, k)
+        assert_equal(slab.overflow_count, 0)
+    assert_equal(len(slab), window)
+    assert_equal(slab.fast_count, window)
+
+
+def test_spilled_entry_stays_in_overflow_after_slot_frees() raises:
+    """An id that went to the overflow tier is overwritten and popped
+    there even after the slot it collided on is released, so it is
+    never present in both tiers."""
+    var slab = StreamSlab[StreamLike]()
+    var spilled = 1 + LAP
+    slab[1] = StreamLike(id=1, payload=1)
+    slab[spilled] = StreamLike(id=spilled, payload=2)
+    _ = slab.pop(1)
+    assert_equal(slab.fast_count, 0)
+    assert_equal(slab.overflow_count, 1)
+
+    slab[spilled] = StreamLike(id=spilled, payload=12)
+    assert_equal(len(slab), 1)
+    assert_equal(slab.fast_count, 0)
+    ref got = slab[spilled]
+    assert_equal(got.payload, 12)
+    assert_equal(slab.ready_ids()[0], spilled)
+
+    var popped = slab.pop(spilled)
+    assert_equal(popped.payload, 12)
+    assert_equal(len(slab), 0)
+    assert_true(not (spilled in slab))
+    assert_true(not Bool(slab.get(spilled)))
+    assert_equal(len(slab.ids()), 0)
+    assert_equal(len(slab.ready_ids()), 0)
+    with assert_raises():
+        _ = slab.pop(spilled)
+
+
+def test_negative_id_is_never_in_an_empty_slot() raises:
+    var slab = StreamSlab[StreamLike]()
+    assert_true(not (-1 in slab))
+    assert_true(not Bool(slab.get(-1)))
+    with assert_raises():
+        _ = slab[-1]
+    slab[-1] = StreamLike(id=-1, payload=5)
+    assert_true(-1 in slab)
+    assert_equal(slab.fast_count, 0)
+    assert_true(not (FAST_CAPACITY * 2 - 1 in slab))
+    _ = slab.pop(-1)
+    assert_equal(len(slab), 0)
+
+
+def test_odd_and_even_ids_sharing_a_slot_stay_distinct() raises:
+    var slab = StreamSlab[StreamLike]()
+    slab[3] = StreamLike(id=3, payload=30)
+    slab[2] = StreamLike(id=2, payload=20)
+    assert_equal(len(slab), 2)
+    ref odd = slab[3]
+    assert_equal(odd.payload, 30)
+    ref even = slab[2]
+    assert_equal(even.payload, 20)
+    _ = slab.pop(3)
+    assert_true(not (3 in slab))
+    assert_true(2 in slab)
+    ref still = slab[2]
+    assert_equal(still.payload, 20)
 
 
 def test_active_and_ready_track_every_write() raises:
     """The tracked count and ready list equal a full recount after
     inserts, overwrites and pops in both tiers."""
     var slab = StreamSlab[StreamLike]()
-    var ids = [3, 1, FAST_CAPACITY + 5, 7, FAST_CAPACITY + 1]
+    var ids = [3, 1, 3 + LAP, 7, 1 + LAP]
     for i in range(len(ids)):
         slab[ids[i]] = StreamLike(ids[i], 11)
     slab[7] = StreamLike(7, 2)
-    slab[FAST_CAPACITY + 5] = StreamLike(FAST_CAPACITY + 5, 13)
+    slab[3 + LAP] = StreamLike(3 + LAP, 13)
     _ = slab.pop(3)
-    _ = slab.pop(FAST_CAPACITY + 1)
+    _ = slab.pop(1 + LAP)
     var active = 0
     var ready = List[Int]()
     for entry in slab.items():
@@ -241,7 +338,7 @@ def test_active_and_ready_track_every_write() raises:
     var got = slab.ready_ids()
     assert_equal(len(got), len(ready))
     assert_equal(got[0], 1)
-    assert_equal(got[1], FAST_CAPACITY + 5)
+    assert_equal(got[1], 3 + LAP)
 
 
 def main() raises:
@@ -257,4 +354,8 @@ def main() raises:
     test_ids_lists_both_tiers()
     test_stress_roundtrip()
     test_active_and_ready_track_every_write()
-    print("test_stream_slab: 12 passed")
+    test_long_lived_window_stays_in_fast_tier()
+    test_spilled_entry_stays_in_overflow_after_slot_frees()
+    test_negative_id_is_never_in_an_empty_slot()
+    test_odd_and_even_ids_sharing_a_slot_stay_distinct()
+    print("test_stream_slab: 16 passed")
