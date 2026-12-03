@@ -685,7 +685,7 @@ struct ConnHandle(Movable):
         self.continue_sent = True
         var interim = String("HTTP/1.1 100 Continue\r\n\r\n")
         var bytes = interim.as_bytes()
-        if len(self.write_buf) > 0:
+        if self.batch_base > 0:
             # Answers to earlier pipelined requests are queued: the
             # interim goes out behind them, never ahead.
             self.write_buf.extend(bytes)

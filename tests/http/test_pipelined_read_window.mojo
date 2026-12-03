@@ -212,16 +212,17 @@ def test_interim_continue_never_overtakes_an_earlier_answer() raises:
         "POST /e HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\n"
         "Content-Length: 4\r\n\r\n"
     )
-    var w = _Wire()
-    w.send(_GET + head)
-    w.pump(_cfg())
     var interim = String("HTTP/1.1 100 Continue\r\n\r\n")
-    assert_equal(w.text(), _alone(_GET) + interim)
-    w.send("body")
-    w.pump(_cfg())
-    var fresh = _alone(head + "body")
-    assert_equal(w.text(), _alone(_GET) + interim + fresh)
-    w.close()
+    for static in [False, True]:
+        var w = _Wire(static)
+        w.send(_GET + head)
+        w.pump(_cfg())
+        assert_equal(w.text(), _alone(_GET, static) + interim)
+        w.send("body")
+        w.pump(_cfg())
+        var fresh = _alone(head + "body", static)
+        assert_equal(w.text(), _alone(_GET, static) + interim + fresh)
+        w.close()
 
 
 def _batched(stream: String, static: Bool = False) raises -> String:
