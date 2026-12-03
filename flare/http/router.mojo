@@ -687,28 +687,23 @@ struct Router(Copyable, Defaultable, Handler):
         Returns the handler's response, or a 404 / 405 if no
         route matches.
         """
-        var url_path = _path_only(req.url)
-        var segs_in = _split_path(url_path)
-
+        var end = _path_end(req.url)
         var allowed = List[String]()
         for i in range(len(self._routes)):
-            var m_result = _match(segs_in, self._routes[i].segs)
-            if not m_result.matched:
+            ref segs = self._routes[i].segs
+            if not _match(req.url, end, segs):
                 continue
             if self._routes[i].method != req.method:
                 if not _contains(allowed, self._routes[i].method):
                     allowed.append(self._routes[i].method)
                 continue
             # Match: a route with no params to add gets ``req`` itself.
-            if len(m_result.params) == 0 and not req.has_params():
+            var captures = _has_captures(segs)
+            if not captures and not req.has_params():
                 return self._call_route(i, req)
             var child = _child_request(req, req.url)
-            # Copy the captures from this match. ``_MatchResult.params``
-            # is always populated (even if empty), so guard on length to
-            # avoid a pointless lazy-allocate for literal-only routes.
-            if len(m_result.params) > 0:
-                for kv in m_result.params.items():
-                    child.params_mut()[kv.key] = kv.value
+            if captures:
+                _capture(req.url, end, segs, child)
             return self._call_route(i, child)
 
         # No direct route handled the request. A mounted sub-router
@@ -717,16 +712,18 @@ struct Router(Copyable, Defaultable, Handler):
         # prefix and the sub-router runs its own dispatch (including its
         # own 404/405), which is why this runs even when ``allowed`` was
         # populated by an unrelated direct route on the parent.
-        for i in range(len(self._mounts)):
-            if _prefix_match(segs_in, self._mounts[i].segs):
-                var sh_idx = self._mounts[i].handler_idx
-                ref reg = self._struct_registry[]
-                var addr = reg.addrs[sh_idx]
-                var thunk = reg.serve_thunks[sh_idx]
-                if not req.has_params():
-                    return thunk(addr, req)
-                var child = _child_request(req, req.url)
-                return thunk(addr, child)
+        if len(self._mounts) > 0:
+            var segs_in = _split_path(_path_only(req.url))
+            for i in range(len(self._mounts)):
+                if _prefix_match(segs_in, self._mounts[i].segs):
+                    var sh_idx = self._mounts[i].handler_idx
+                    ref reg = self._struct_registry[]
+                    var addr = reg.addrs[sh_idx]
+                    var thunk = reg.serve_thunks[sh_idx]
+                    if not req.has_params():
+                        return thunk(addr, req)
+                    var child = _child_request(req, req.url)
+                    return thunk(addr, child)
 
         if len(allowed) > 0:
             return _method_not_allowed(allowed)
@@ -777,51 +774,93 @@ struct _MountedRouter(Copyable, Handler):
 # ── Internals ────────────────────────────────────────────────────────────────
 
 
-struct _MatchResult(Movable):
-    var matched: Bool
-    var params: Dict[String, String]
+@always_inline
+def _seg_start(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
+    """First byte of the next path segment at or after ``pos`` (skipping
+    ``/``), or ``end`` when none is left. Empty segments are skipped,
+    exactly as ``_split_path`` drops them."""
+    var i = pos
+    while i < end and p[unsafe_offset=i] == _SLASH:
+        i += 1
+    return i
 
-    def __init__(out self):
-        self.matched = False
-        self.params = Dict[String, String]()
+
+@always_inline
+def _seg_end(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
+    """One past the last byte of the segment starting at ``pos``."""
+    var i = pos
+    while i < end and p[unsafe_offset=i] != _SLASH:
+        i += 1
+    return i
 
 
-def _match(
-    url_segs: List[String], pattern: List[_Segment]
-) raises -> _MatchResult:
-    """Return whether ``url_segs`` matches the pattern; on match,
-    fills in captured params.
+def _match(url: String, end: Int, pattern: List[_Segment]) -> Bool:
+    """Whether the path ``url[0:end]`` matches ``pattern``.
+
+    Walks the path segment by segment in place and allocates nothing,
+    so trying a route that does not match costs only byte compares.
+    The segments seen are those of ``_split_path(_path_only(url))``:
+    literals compare whole segments byte for byte, ``:name`` accepts
+    any segment and a trailing ``*`` needs at least one segment.
     """
-    var result = _MatchResult()
-    var i = 0
-    var j = 0
-    while j < len(pattern):
+    var p = url.unsafe_ptr()
+    var pos = 0
+    for j in range(len(pattern)):
+        var s = _seg_start(p, pos, end)
+        if s == end:
+            return False
         var kind = pattern[j].kind
         if kind == 2:
-            # Wildcard tail — must consume at least one segment.
-            if i >= len(url_segs):
-                return result^
+            return True
+        var e = _seg_end(p, s, end)
+        if kind == 0:
+            ref text = pattern[j].text
+            if e - s != text.byte_length():
+                return False
+            var t = text.unsafe_ptr()
+            for k in range(e - s):
+                if p[unsafe_offset=s + k] != t[unsafe_offset=k]:
+                    return False
+        pos = e
+    return _seg_start(p, pos, end) == end
+
+
+def _capture(url: String, end: Int, pattern: List[_Segment], mut req: Request):
+    """Write the captures of ``pattern`` on ``url[0:end]`` into
+    ``req``'s params. Only called once ``_match`` has accepted the path
+    and the method, so a route that loses never leaves a capture
+    behind. A repeated ``:name`` keeps its last value; ``*`` is the
+    remaining non-empty segments joined with one ``/``."""
+    var p = url.unsafe_ptr()
+    var pos = 0
+    for j in range(len(pattern)):
+        var s = _seg_start(p, pos, end)
+        var kind = pattern[j].kind
+        if kind == 2:
             var tail = String("")
-            while i < len(url_segs):
+            while s < end:
+                var e = _seg_end(p, s, end)
                 if tail.byte_length() > 0:
                     tail += "/"
-                tail += url_segs[i]
-                i += 1
-            result.params["*"] = tail
-            result.matched = True
-            return result^
-        if i >= len(url_segs):
-            return result^
-        if kind == 0:
-            if url_segs[i] != pattern[j].text:
-                return result^
-        else:
-            result.params[pattern[j].text] = url_segs[i]
-        i += 1
-        j += 1
-    if i == len(url_segs):
-        result.matched = True
-    return result^
+                tail += ascii_unchecked_string(url.as_bytes()[s:e])
+                s = _seg_start(p, e, end)
+            req.params_mut()["*"] = tail^
+            return
+        var e = _seg_end(p, s, end)
+        if kind == 1:
+            req.params_mut()[pattern[j].text] = ascii_unchecked_string(
+                url.as_bytes()[s:e]
+            )
+        pos = e
+
+
+@always_inline
+def _has_captures(pattern: List[_Segment]) -> Bool:
+    """True if ``pattern`` has a ``:name`` or ``*`` segment."""
+    for j in range(len(pattern)):
+        if pattern[j].kind != 0:
+            return True
+    return False
 
 
 def _method_not_allowed(allowed: List[String]) raises -> Response:
@@ -867,6 +906,18 @@ def _query_of(url: String) -> String:
         if p[unsafe_offset=i] == _QMARK:
             return ascii_unchecked_string(url.as_bytes()[i + 1 : n])
     return String("")
+
+
+@always_inline
+def _path_end(url: String) -> Int:
+    """Index of the first ``?`` in ``url`` (end of the path), else its
+    length."""
+    var n = url.byte_length()
+    var p = url.unsafe_ptr()
+    for i in range(n):
+        if p[unsafe_offset=i] == _QMARK:
+            return i
+    return n
 
 
 @always_inline
