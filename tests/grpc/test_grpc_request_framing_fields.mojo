@@ -55,7 +55,7 @@ def _text(b: Span[UInt8, _]) -> String:
 def test_content_length_is_not_metadata() raises:
     var body = List[UInt8]()
     _frame(body, String("hi").as_bytes())
-    var r = Request("POST", "/pkg.Svc/Do", body^, version="HTTP/2")
+    var r = Request("POST", "/pkg.Svc/Do", body, version="HTTP/2")
     r.headers.append("content-type", "application/grpc")
     r.headers.append("te", "trailers")
     r.headers.append("Content-Length", "7")
