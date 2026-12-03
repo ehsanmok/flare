@@ -3660,6 +3660,126 @@ from test_router_defaultable import (
 from test_router_defaultable import (
     test_request_id_wraps_router as test_router_defaultable__test_request_id_wraps_router,
 )
+from test_router_matching import (
+    test_double_slash_inside_path_is_dropped as test_router_matching__test_double_slash_inside_path_is_dropped,
+)
+from test_router_matching import (
+    test_missing_leading_slash_still_matches as test_router_matching__test_missing_leading_slash_still_matches,
+)
+from test_router_matching import (
+    test_root_matches_empty_and_slash_only_paths as test_router_matching__test_root_matches_empty_and_slash_only_paths,
+)
+from test_router_matching import (
+    test_pattern_with_double_slashes_compiles_like_single as test_router_matching__test_pattern_with_double_slashes_compiles_like_single,
+)
+from test_router_matching import (
+    test_wildcard_tail_is_rejoined_without_empty_segments as test_router_matching__test_wildcard_tail_is_rejoined_without_empty_segments,
+)
+from test_router_matching import (
+    test_wildcard_needs_a_non_empty_segment as test_router_matching__test_wildcard_needs_a_non_empty_segment,
+)
+from test_router_matching import (
+    test_root_wildcard_captures_everything as test_router_matching__test_root_wildcard_captures_everything,
+)
+from test_router_matching import (
+    test_wildcard_after_param as test_router_matching__test_wildcard_after_param,
+)
+from test_router_matching import (
+    test_long_wildcard_tail as test_router_matching__test_long_wildcard_tail,
+)
+from test_router_matching import (
+    test_literal_is_whole_segment_not_prefix as test_router_matching__test_literal_is_whole_segment_not_prefix,
+)
+from test_router_matching import (
+    test_literal_is_case_sensitive as test_router_matching__test_literal_is_case_sensitive,
+)
+from test_router_matching import (
+    test_literal_is_not_percent_decoded as test_router_matching__test_literal_is_not_percent_decoded,
+)
+from test_router_matching import (
+    test_literal_path_longer_or_shorter_than_pattern as test_router_matching__test_literal_path_longer_or_shorter_than_pattern,
+)
+from test_router_matching import (
+    test_non_ascii_segment_matches_and_captures as test_router_matching__test_non_ascii_segment_matches_and_captures,
+)
+from test_router_matching import (
+    test_only_first_question_mark_ends_the_path as test_router_matching__test_only_first_question_mark_ends_the_path,
+)
+from test_router_matching import (
+    test_query_never_reaches_wildcard as test_router_matching__test_query_never_reaches_wildcard,
+)
+from test_router_matching import (
+    test_empty_param_before_query_does_not_match as test_router_matching__test_empty_param_before_query_does_not_match,
+)
+from test_router_matching import (
+    test_hash_is_an_ordinary_byte as test_router_matching__test_hash_is_an_ordinary_byte,
+)
+from test_router_matching import (
+    test_404_body_echoes_full_url as test_router_matching__test_404_body_echoes_full_url,
+)
+from test_router_matching import (
+    test_failed_param_route_leaves_no_capture as test_router_matching__test_failed_param_route_leaves_no_capture,
+)
+from test_router_matching import (
+    test_failed_param_route_then_literal_has_no_params as test_router_matching__test_failed_param_route_then_literal_has_no_params,
+)
+from test_router_matching import (
+    test_method_mismatch_route_leaves_no_capture as test_router_matching__test_method_mismatch_route_leaves_no_capture,
+)
+from test_router_matching import (
+    test_wildcard_route_failing_leaves_no_capture as test_router_matching__test_wildcard_route_failing_leaves_no_capture,
+)
+from test_router_matching import (
+    test_repeated_requests_do_not_accumulate_params as test_router_matching__test_repeated_requests_do_not_accumulate_params,
+)
+from test_router_matching import (
+    test_duplicate_param_name_keeps_last_value as test_router_matching__test_duplicate_param_name_keeps_last_value,
+)
+from test_router_matching import (
+    test_preset_params_survive_a_literal_route as test_router_matching__test_preset_params_survive_a_literal_route,
+)
+from test_router_matching import (
+    test_preset_params_merge_with_captures as test_router_matching__test_preset_params_merge_with_captures,
+)
+from test_router_matching import (
+    test_headers_and_trailers_reach_param_and_literal_routes as test_router_matching__test_headers_and_trailers_reach_param_and_literal_routes,
+)
+from test_router_matching import (
+    test_first_registered_match_wins as test_router_matching__test_first_registered_match_wins,
+)
+from test_router_matching import (
+    test_later_route_matches_after_several_misses as test_router_matching__test_later_route_matches_after_several_misses,
+)
+from test_router_matching import (
+    test_allow_header_is_ordered_deduplicated_and_exact as test_router_matching__test_allow_header_is_ordered_deduplicated_and_exact,
+)
+from test_router_matching import (
+    test_405_after_a_capture_still_matches_later_route as test_router_matching__test_405_after_a_capture_still_matches_later_route,
+)
+from test_router_matching import (
+    test_fallback_runs_on_miss_but_not_on_405 as test_router_matching__test_fallback_runs_on_miss_but_not_on_405,
+)
+from test_router_matching import (
+    test_mount_prefix_is_whole_segments as test_router_matching__test_mount_prefix_is_whole_segments,
+)
+from test_router_matching import (
+    test_bare_mount_prefix_reaches_sub_root as test_router_matching__test_bare_mount_prefix_reaches_sub_root,
+)
+from test_router_matching import (
+    test_mount_keeps_query_and_drops_empty_segments as test_router_matching__test_mount_keeps_query_and_drops_empty_segments,
+)
+from test_router_matching import (
+    test_mount_runs_before_parent_405 as test_router_matching__test_mount_runs_before_parent_405,
+)
+from test_router_matching import (
+    test_mount_sub_router_405_and_404 as test_router_matching__test_mount_sub_router_405_and_404,
+)
+from test_router_matching import (
+    test_first_matching_mount_wins as test_router_matching__test_first_matching_mount_wins,
+)
+from test_router_matching import (
+    test_router_agrees_with_reference_matcher as test_router_matching__test_router_agrees_with_reference_matcher,
+)
 from test_router_mount import (
     test_mount_dispatches_to_sub as test_router_mount__test_mount_dispatches_to_sub,
 )
@@ -3689,6 +3809,18 @@ from test_router_mount import (
 )
 from test_router_mount import (
     test_mount_rejects_param_prefix as test_router_mount__test_mount_rejects_param_prefix,
+)
+from test_router_pipelined import (
+    test_pipelined_batch_routes_each_request_in_order as test_router_pipelined__test_pipelined_batch_routes_each_request_in_order,
+)
+from test_router_pipelined import (
+    test_pipelined_batch_split_mid_request_line as test_router_pipelined__test_pipelined_batch_split_mid_request_line,
+)
+from test_router_pipelined import (
+    test_odd_targets_over_the_wire as test_router_pipelined__test_odd_targets_over_the_wire,
+)
+from test_router_pipelined import (
+    test_param_request_then_literal_request_on_one_connection as test_router_pipelined__test_param_request_then_literal_request_on_one_connection,
 )
 from test_routes_comptime import (
     test_handler_sees_the_whole_request as test_routes_comptime__test_handler_sees_the_whole_request,
@@ -7159,6 +7291,89 @@ def main() raises:
     suite.test[test_router_defaultable__test_logger_wraps_router]()
     suite.test[test_router_defaultable__test_logger_wraps_router_param_route]()
     suite.test[test_router_defaultable__test_request_id_wraps_router]()
+    # tests/http/test_router_matching.mojo
+    suite.test[test_router_matching__test_double_slash_inside_path_is_dropped]()
+    suite.test[test_router_matching__test_missing_leading_slash_still_matches]()
+    suite.test[
+        test_router_matching__test_root_matches_empty_and_slash_only_paths
+    ]()
+    suite.test[
+        test_router_matching__test_pattern_with_double_slashes_compiles_like_single
+    ]()
+    suite.test[
+        test_router_matching__test_wildcard_tail_is_rejoined_without_empty_segments
+    ]()
+    suite.test[test_router_matching__test_wildcard_needs_a_non_empty_segment]()
+    suite.test[test_router_matching__test_root_wildcard_captures_everything]()
+    suite.test[test_router_matching__test_wildcard_after_param]()
+    suite.test[test_router_matching__test_long_wildcard_tail]()
+    suite.test[test_router_matching__test_literal_is_whole_segment_not_prefix]()
+    suite.test[test_router_matching__test_literal_is_case_sensitive]()
+    suite.test[test_router_matching__test_literal_is_not_percent_decoded]()
+    suite.test[
+        test_router_matching__test_literal_path_longer_or_shorter_than_pattern
+    ]()
+    suite.test[
+        test_router_matching__test_non_ascii_segment_matches_and_captures
+    ]()
+    suite.test[
+        test_router_matching__test_only_first_question_mark_ends_the_path
+    ]()
+    suite.test[test_router_matching__test_query_never_reaches_wildcard]()
+    suite.test[
+        test_router_matching__test_empty_param_before_query_does_not_match
+    ]()
+    suite.test[test_router_matching__test_hash_is_an_ordinary_byte]()
+    suite.test[test_router_matching__test_404_body_echoes_full_url]()
+    suite.test[
+        test_router_matching__test_failed_param_route_leaves_no_capture
+    ]()
+    suite.test[
+        test_router_matching__test_failed_param_route_then_literal_has_no_params
+    ]()
+    suite.test[
+        test_router_matching__test_method_mismatch_route_leaves_no_capture
+    ]()
+    suite.test[
+        test_router_matching__test_wildcard_route_failing_leaves_no_capture
+    ]()
+    suite.test[
+        test_router_matching__test_repeated_requests_do_not_accumulate_params
+    ]()
+    suite.test[
+        test_router_matching__test_duplicate_param_name_keeps_last_value
+    ]()
+    suite.test[
+        test_router_matching__test_preset_params_survive_a_literal_route
+    ]()
+    suite.test[test_router_matching__test_preset_params_merge_with_captures]()
+    suite.test[
+        test_router_matching__test_headers_and_trailers_reach_param_and_literal_routes
+    ]()
+    suite.test[test_router_matching__test_first_registered_match_wins]()
+    suite.test[
+        test_router_matching__test_later_route_matches_after_several_misses
+    ]()
+    suite.test[
+        test_router_matching__test_allow_header_is_ordered_deduplicated_and_exact
+    ]()
+    suite.test[
+        test_router_matching__test_405_after_a_capture_still_matches_later_route
+    ]()
+    suite.test[
+        test_router_matching__test_fallback_runs_on_miss_but_not_on_405
+    ]()
+    suite.test[test_router_matching__test_mount_prefix_is_whole_segments]()
+    suite.test[test_router_matching__test_bare_mount_prefix_reaches_sub_root]()
+    suite.test[
+        test_router_matching__test_mount_keeps_query_and_drops_empty_segments
+    ]()
+    suite.test[test_router_matching__test_mount_runs_before_parent_405]()
+    suite.test[test_router_matching__test_mount_sub_router_405_and_404]()
+    suite.test[test_router_matching__test_first_matching_mount_wins]()
+    suite.test[
+        test_router_matching__test_router_agrees_with_reference_matcher
+    ]()
     # tests/http/test_router_mount.mojo
     suite.test[test_router_mount__test_mount_dispatches_to_sub]()
     suite.test[test_router_mount__test_mount_strips_prefix_and_captures_param]()
@@ -7170,6 +7385,17 @@ def main() raises:
     suite.test[test_router_mount__test_unmounted_prefix_is_404]()
     suite.test[test_router_mount__test_mount_survives_router_copy]()
     suite.test[test_router_mount__test_mount_rejects_param_prefix]()
+    # tests/http/test_router_pipelined.mojo
+    suite.test[
+        test_router_pipelined__test_pipelined_batch_routes_each_request_in_order
+    ]()
+    suite.test[
+        test_router_pipelined__test_pipelined_batch_split_mid_request_line
+    ]()
+    suite.test[test_router_pipelined__test_odd_targets_over_the_wire]()
+    suite.test[
+        test_router_pipelined__test_param_request_then_literal_request_on_one_connection
+    ]()
     # tests/http/test_routes_comptime.mojo
     suite.test[test_routes_comptime__test_handler_sees_the_whole_request]()
     suite.test[test_routes_comptime__test_literal_root]()
