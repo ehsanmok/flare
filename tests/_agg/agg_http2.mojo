@@ -471,6 +471,78 @@ from test_h2_request_header_fields import (
 from test_h2_request_header_fields import (
     test_fields_reach_the_handler_over_a_real_connection as test_h2_request_header_fields__test_fields_reach_the_handler_over_a_real_connection,
 )
+from test_h2_response_encoding import (
+    test_status_only_response_is_one_headers_frame_with_end_stream as test_h2_response_encoding__test_status_only_response_is_one_headers_frame_with_end_stream,
+)
+from test_h2_response_encoding import (
+    test_buffered_body_is_headers_then_one_data_frame_with_end_stream as test_h2_response_encoding__test_buffered_body_is_headers_then_one_data_frame_with_end_stream,
+)
+from test_h2_response_encoding import (
+    test_trailers_with_body_end_the_stream_on_the_trailing_headers as test_h2_response_encoding__test_trailers_with_body_end_the_stream_on_the_trailing_headers,
+)
+from test_h2_response_encoding import (
+    test_trailers_without_body_are_two_headers_frames as test_h2_response_encoding__test_trailers_without_body_are_two_headers_frames,
+)
+from test_h2_response_encoding import (
+    test_names_are_lowercased_and_values_kept_byte_for_byte as test_h2_response_encoding__test_names_are_lowercased_and_values_kept_byte_for_byte,
+)
+from test_h2_response_encoding import (
+    test_hop_by_hop_fields_are_dropped_and_lookalikes_kept as test_h2_response_encoding__test_hop_by_hop_fields_are_dropped_and_lookalikes_kept,
+)
+from test_h2_response_encoding import (
+    test_every_status_code_round_trips as test_h2_response_encoding__test_every_status_code_round_trips,
+)
+from test_h2_response_encoding import (
+    test_static_table_names_and_lookalikes_round_trip as test_h2_response_encoding__test_static_table_names_and_lookalikes_round_trip,
+)
+from test_h2_response_encoding import (
+    test_huffman_encoding_server_responses_decode_the_same as test_h2_response_encoding__test_huffman_encoding_server_responses_decode_the_same,
+)
+from test_h2_response_encoding import (
+    test_header_block_larger_than_a_frame_still_decodes as test_h2_response_encoding__test_header_block_larger_than_a_frame_still_decodes,
+)
+from test_h2_response_encoding import (
+    test_send_windows_shrink_by_the_body_and_the_stream_closes as test_h2_response_encoding__test_send_windows_shrink_by_the_body_and_the_stream_closes,
+)
+from test_h2_response_encoding import (
+    test_response_on_an_unknown_stream_raises_and_queues_nothing as test_h2_response_encoding__test_response_on_an_unknown_stream_raises_and_queues_nothing,
+)
+from test_h2_response_encoding import (
+    test_body_of_exactly_max_frame_size_is_one_data_frame as test_h2_response_encoding__test_body_of_exactly_max_frame_size_is_one_data_frame,
+)
+from test_h2_response_encoding import (
+    test_body_one_over_max_frame_size_is_split as test_h2_response_encoding__test_body_one_over_max_frame_size_is_split,
+)
+from test_h2_response_encoding import (
+    test_body_equal_to_the_window_goes_out_whole as test_h2_response_encoding__test_body_equal_to_the_window_goes_out_whole,
+)
+from test_h2_response_encoding import (
+    test_body_one_over_the_window_parks_until_window_update as test_h2_response_encoding__test_body_one_over_the_window_parks_until_window_update,
+)
+from test_h2_response_encoding import (
+    test_parked_body_with_trailers_ends_on_the_trailing_headers as test_h2_response_encoding__test_parked_body_with_trailers_ends_on_the_trailing_headers,
+)
+from test_h2_response_encoding import (
+    test_bytes_queued_before_the_response_are_kept as test_h2_response_encoding__test_bytes_queued_before_the_response_are_kept,
+)
+from test_h2_response_encoding import (
+    test_two_responses_queued_before_one_drain_stay_in_order as test_h2_response_encoding__test_two_responses_queued_before_one_drain_stay_in_order,
+)
+from test_h2_response_encoding import (
+    test_short_response_after_a_long_one_carries_no_stale_bytes as test_h2_response_encoding__test_short_response_after_a_long_one_carries_no_stale_bytes,
+)
+from test_h2_response_encoding import (
+    test_handler_response_round_trips_over_h2c as test_h2_response_encoding__test_handler_response_round_trips_over_h2c,
+)
+from test_h2_response_encoding import (
+    test_encoder_round_trips_random_field_lists as test_h2_response_encoding__test_encoder_round_trips_random_field_lists,
+)
+from test_h2_response_encoding import (
+    test_status_pseudo_header_is_one_static_lookup_or_less as test_h2_response_encoding__test_status_pseudo_header_is_one_static_lookup_or_less,
+)
+from test_h2_response_encoding import (
+    test_emit_response_round_trips_random_responses as test_h2_response_encoding__test_emit_response_round_trips_random_responses,
+)
 from test_h2_server import (
     test_long_lived_connection_keeps_a_bounded_stream_table as test_h2_server__test_long_lived_connection_keeps_a_bounded_stream_table,
 )
@@ -1145,6 +1217,77 @@ def main() raises:
     ]()
     suite.test[
         test_h2_request_header_fields__test_fields_reach_the_handler_over_a_real_connection
+    ]()
+    # tests/http2/test_h2_response_encoding.mojo
+    suite.test[
+        test_h2_response_encoding__test_status_only_response_is_one_headers_frame_with_end_stream
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_buffered_body_is_headers_then_one_data_frame_with_end_stream
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_trailers_with_body_end_the_stream_on_the_trailing_headers
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_trailers_without_body_are_two_headers_frames
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_names_are_lowercased_and_values_kept_byte_for_byte
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_hop_by_hop_fields_are_dropped_and_lookalikes_kept
+    ]()
+    suite.test[test_h2_response_encoding__test_every_status_code_round_trips]()
+    suite.test[
+        test_h2_response_encoding__test_static_table_names_and_lookalikes_round_trip
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_huffman_encoding_server_responses_decode_the_same
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_header_block_larger_than_a_frame_still_decodes
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_send_windows_shrink_by_the_body_and_the_stream_closes
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_response_on_an_unknown_stream_raises_and_queues_nothing
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_body_of_exactly_max_frame_size_is_one_data_frame
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_body_one_over_max_frame_size_is_split
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_body_equal_to_the_window_goes_out_whole
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_body_one_over_the_window_parks_until_window_update
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_parked_body_with_trailers_ends_on_the_trailing_headers
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_bytes_queued_before_the_response_are_kept
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_two_responses_queued_before_one_drain_stay_in_order
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_short_response_after_a_long_one_carries_no_stale_bytes
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_handler_response_round_trips_over_h2c
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_encoder_round_trips_random_field_lists
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_status_pseudo_header_is_one_static_lookup_or_less
+    ]()
+    suite.test[
+        test_h2_response_encoding__test_emit_response_round_trips_random_responses
     ]()
     # tests/http2/test_h2_server.mojo
     suite.test[
