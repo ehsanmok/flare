@@ -54,6 +54,10 @@ from std.collections import Dict, Optional
 # cover 256 consecutive same-parity ids, which is the whole retained
 # window at the default ``SETTINGS_MAX_CONCURRENT_STREAMS = 100``
 # (closed streams are pruned once the table reaches 256 entries).
+# shortcut: fixed ring size; above 128 concurrent streams, or while a
+# long-lived stream pins a slot, part of the table sits in the Dict and
+# spilled entries never move back. Size the ring from the limit if a
+# profile shows overflow traffic.
 comptime FAST_CAPACITY: Int = 256
 
 
