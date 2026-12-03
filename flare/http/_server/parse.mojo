@@ -88,16 +88,8 @@ def _parse_http_request_bytes(
         max_header_size: Maximum bytes for all header lines combined.
         max_body_size: Maximum bytes for the request body.
         max_uri_length: Maximum bytes for the request URI.
-        peer: Kernel-reported peer ``SocketAddr`` captured at
-                         accept; copied into the parsed ``Request`` so
-                         handlers can read ``req.peer``. Defaults to
-                         ``127.0.0.1:0`` for callers that don't have a
-                         live connection (tests, fuzzers).
-        expose_errors: Whether the parsed request will allow handler /
-                         extractor error messages into its 4xx / 5xx
-                         response body. Threaded onto
-                         ``Request.expose_errors``. Defaults to
-                         ``False`` (production-safe).
+        peer: Peer address captured at accept, copied to ``req.peer``.
+        expose_errors: Copied to ``Request.expose_errors``.
         leniency: Per-flag relaxations of the strict RFC 9112 grammar.
             See :class:`flare.http.proto.H1LeniencyConfig`. Defaults to
             strict (every flag off).
@@ -237,6 +229,8 @@ def _parse_http_request_bytes(
     var te_joined = String("")
     var te_seen = False
     var host_count = 0
+    var saw_connection = False
+    var saw_upgrade = False
 
     while True:
         ls = pos
@@ -340,6 +334,10 @@ def _parse_http_request_bytes(
 
         if ascii_eq_ignore_case(k, "host"):
             host_count += 1
+        elif ascii_eq_ignore_case(k, "connection"):
+            saw_connection = True
+        elif ascii_eq_ignore_case(k, "upgrade"):
+            saw_upgrade = True
 
         # Fields are appended, not set: a repeated field keeps every
         # value, and ``get`` answers with the first. The previous field
@@ -420,6 +418,8 @@ def _parse_http_request_bytes(
         expose_errors=expose_errors,
     )
     req.headers = headers^
+    req._h1_no_connection = not saw_connection
+    req._h1_no_upgrade = not saw_upgrade
     return req^
 
 
@@ -441,12 +441,8 @@ def _parse_http_request_bytes_minimal(
     ``Content-Length`` via ``_scan_content_length``, so we don't
     re-scan; we just split the request line and copy the body.
 
-    Drops per-request work compared to
-    :func:`_parse_http_request_bytes`:
-    * No ``HeaderMap`` allocation.
-    * No per-header CRLF/colon scan loop.
-    * No per-header name/value ``String`` allocations.
-    * No RFC 7230 token / value validation per header.
+    Unlike :func:`_parse_http_request_bytes` it neither builds nor
+    validates header fields.
 
     Returns a ``Request`` whose ``headers`` is an empty
     ``HeaderMap``. The keep-alive policy decision in the

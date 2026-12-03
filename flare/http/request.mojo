@@ -111,6 +111,11 @@ struct Request(Movable):
     Modeled as ``Optional[Pointer[...]]`` (pointers are non-null
     by design; nullable storage uses ``Optional`` with the null
     address as the niche value)."""
+    var _h1_no_connection: Bool
+    """Set by the HTTP/1.1 parser when it stored no ``Connection``
+    field, so the reactor can skip that lookup. ``False`` means unknown."""
+    var _h1_no_upgrade: Bool
+    """As ``_h1_no_connection``, for ``Upgrade``."""
 
     def __init__(
         out self,
@@ -148,6 +153,8 @@ struct Request(Movable):
         self.peer = peer
         self.expose_errors = expose_errors
         self._params = None
+        self._h1_no_connection = False
+        self._h1_no_upgrade = False
 
     def __deinit__(deinit self):
         if self._params:

@@ -154,6 +154,16 @@ comptime PIPELINE_BATCH_BYTES: Int = 64 * 1024
 # ── Connection handle ─────────────────────────────────────────────────────────
 
 
+@always_inline
+def _close_after_parsed(req: Request) -> Bool:
+    """``_compute_close_after`` without the ``Connection`` lookup when the
+    parser stored no such field (the answer is then the version default).
+    """
+    if req._h1_no_connection:
+        return req.version == "HTTP/1.0"
+    return _compute_close_after(req.headers, req.version)
+
+
 def _is_ws_version_mismatch(req: Request) -> Bool:
     """A WebSocket handshake (GET, ``Upgrade: websocket``, a key) whose
     ``Sec-WebSocket-Version`` is not 13."""
@@ -1045,7 +1055,7 @@ struct ConnHandle(Movable):
                     config.expose_error_messages,
                     config.h1_leniency,
                 )
-                close_after = _compute_close_after(req.headers, req.version)
+                close_after = _close_after_parsed(req)
             self.head_request = req.method == "HEAD"
             if self.is_chunked:
                 # The parsers deliberately do not decode chunked bodies
@@ -1071,8 +1081,12 @@ struct ConnHandle(Movable):
         # of inbound requests don't carry ``Upgrade: h2c`` so we
         # short-circuit on the first cheap header lookup -- a single
         # ``HeaderMap.get("upgrade")`` returning the empty string skips
-        # the entire upgrade-handling branch.
-        if req.headers.get("upgrade").byte_length() != 0:
+        # the entire upgrade-handling branch; the parser's hint skips even
+        # that lookup when it stored no Upgrade field.
+        if (
+            not req._h1_no_upgrade
+            and req.headers.get("upgrade").byte_length() != 0
+        ):
             # WebSocket upgrade (RFC 6455), opt-in via
             # ``config.ws.handler``. Checked inside the same guard the
             # h2c path already pays for, so non-upgrade traffic is
@@ -1162,17 +1176,21 @@ struct ConnHandle(Movable):
 
         var final_close = self._apply_keepalive_policy(config, close_after)
         var expose_errors = req.expose_errors
-        var request_id = req.headers.get("x-request-id")
         var resp: Response
         try:
             resp = handler.serve(req).lower()
         except e:
-            log_handler_error(request_id, String(e))
+            log_handler_error(req.headers.get("x-request-id"), String(e))
             var mapped = map_handler_error(String(e), expose_errors)
             self._queue_error(mapped.status, mapped.reason)
             return self._transition_to_writing()
         if resp.is_deferred():
-            return self._park(resp^, final_close, expose_errors, request_id)
+            return self._park(
+                resp^,
+                final_close,
+                expose_errors,
+                req.headers.get("x-request-id"),
+            )
         return self._finalise_response(resp^, final_close)
 
     def on_readable_from_buf[
@@ -1241,7 +1259,7 @@ struct ConnHandle(Movable):
                     config.expose_error_messages,
                     config.h1_leniency,
                 )
-                close_after = _compute_close_after(req.headers, req.version)
+                close_after = _close_after_parsed(req)
             self.head_request = req.method == "HEAD"
             if self.is_chunked:
                 # The parsers deliberately do not decode chunked bodies
@@ -1265,12 +1283,11 @@ struct ConnHandle(Movable):
 
         var final_close = self._apply_keepalive_policy(config, close_after)
         var expose_errors = req.expose_errors
-        var request_id = req.headers.get("x-request-id")
         var resp: Response
         try:
             resp = handler.serve(req).lower()
         except e:
-            log_handler_error(request_id, String(e))
+            log_handler_error(req.headers.get("x-request-id"), String(e))
             var mapped = map_handler_error(String(e), expose_errors)
             self._queue_error(mapped.status, mapped.reason)
             return self._transition_to_writing()
@@ -1342,10 +1359,9 @@ struct ConnHandle(Movable):
             self._queue_error(400, "Bad Request")
             return self._transition_to_writing()
 
-        var close_after = _compute_close_after(req.headers, req.version)
+        var close_after = _close_after_parsed(req)
         var final_close = self._apply_keepalive_policy(config, close_after)
         var expose_errors = req.expose_errors
-        var request_id = req.headers.get("x-request-id")
         var resp: Response
         try:
             # Hand the handler a cancel handle bound to this
@@ -1353,7 +1369,7 @@ struct ConnHandle(Movable):
             # call (it's owned by ``self``).
             resp = handler.serve(req, self.cancel_cell.handle())
         except e:
-            log_handler_error(request_id, String(e))
+            log_handler_error(req.headers.get("x-request-id"), String(e))
             var mapped = map_handler_error(String(e), expose_errors)
             self._queue_error(mapped.status, mapped.reason)
             return self._transition_to_writing()

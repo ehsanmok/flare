@@ -32,7 +32,7 @@ def valueOk (obsText : Bool) (v : Bytes) : Bool := v.all (byteOk obsText)
 
 /-- The shipped value acceptance: the byte check, and a value with an obs-text
 byte must be valid UTF-8 (an ASCII value always is).
-mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=f91455022901 at=8b7402b1 (fixed, H1-05) -/
+mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=54f41f2e1282 at=93082b49 (fixed, H1-05) -/
 def valueAccepted (obsText : Bool) (v : Bytes) : Bool := valueOk obsText v && Flare.L1.Utf8.isValidUtf8 v
 
 /-- Every accepted value is valid UTF-8. -/
