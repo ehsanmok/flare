@@ -104,6 +104,16 @@ def _put_bytes(
     return off + n
 
 
+@always_inline
+def _keep_prefix(mut write_buf: List[UInt8], base: Int) -> Int:
+    """Cut ``write_buf`` to its first ``base`` bytes and return that
+    length. ``base`` is clamped to ``[0, len(write_buf)]``, so the bytes
+    kept are always ones already written."""
+    var b = min(max(base, 0), len(write_buf))
+    write_buf.resize(b, UInt8(0))
+    return b
+
+
 def _head_length(buf: List[UInt8]) -> Int:
     """Length of ``buf`` up to and including the first CRLFCRLF; the whole
     buffer when there is no header terminator."""
@@ -127,8 +137,10 @@ def serialize_static_into(
     resp: StaticResponse,
     keep_alive: Bool,
     head_request: Bool = False,
+    base: Int = 0,
 ) -> None:
-    """Queue a pre-encoded static response into ``write_buf``.
+    """Queue a pre-encoded static response into ``write_buf``, after its
+    first ``base`` bytes (responses to earlier pipelined requests).
 
     Reuses the buffer's existing capacity across requests (same
     pattern as :func:`serialize_response_into`) and pulls either
@@ -140,7 +152,7 @@ def serialize_static_into(
     a response to HEAD MUST NOT carry content (RFC 9110 §9.3.2) and
     ends at the header terminator (RFC 9112 §6.3).
     """
-    write_buf.clear()
+    var off = _keep_prefix(write_buf, base)
     write_pos = 0
     # Pick the keep-alive or close variant by branch rather than via
     # a conditional expression. ``List[UInt8]`` is not
@@ -158,18 +170,18 @@ def serialize_static_into(
         n = len(resp.close_bytes)
         if head_request:
             n = _head_length(resp.close_bytes)
-    if write_buf.capacity() < n:
-        write_buf.reserve(n)
-    write_buf.resize(n, UInt8(0))
+    if write_buf.capacity() < off + n:
+        write_buf.reserve(off + n)
+    write_buf.resize(off + n, UInt8(0))
     if keep_alive:
         unsafe_memcpy(
-            dest=write_buf.unsafe_ptr(),
+            dest=write_buf.unsafe_ptr().unsafe_offset(off),
             src=resp.keepalive_bytes.unsafe_ptr(),
             count=n,
         )
     else:
         unsafe_memcpy(
-            dest=write_buf.unsafe_ptr(),
+            dest=write_buf.unsafe_ptr().unsafe_offset(off),
             src=resp.close_bytes.unsafe_ptr(),
             count=n,
         )
@@ -217,6 +229,7 @@ def serialize_response_into(
     keep_alive: Bool,
     head_request: Bool = False,
     length_known: Bool = True,
+    base: Int = 0,
 ) -> None:
     """Serialise ``resp`` into ``write_buf`` ready to be sent.
 
@@ -237,7 +250,7 @@ def serialize_response_into(
     it produced. 1xx and 204 carry no ``Content-Length`` at all.
 
     Args:
-        write_buf: Output buffer, cleared first.
+        write_buf: Output buffer; everything past ``base`` is replaced.
         date_cache: Per-connection ``Date`` formatter.
         resp: Response to serialise.
         keep_alive: Emit ``keep-alive`` rather than ``close``.
@@ -245,6 +258,8 @@ def serialize_response_into(
         length_known: False for a streamed response whose length is
             unknown; ``Content-Length`` is then written only if the
             handler set it.
+        base: Bytes at the front of ``write_buf`` to keep (responses to
+            earlier pipelined requests); clamped to the buffer.
     """
     var status = _wire_status(resp.status)
     var reason = _wire_reason(resp, status)
@@ -301,9 +316,8 @@ def serialize_response_into(
     if emit_body:
         total += body_len
 
-    write_buf.clear()
-    write_buf.resize(unsafe_uninit_length=total)
-    var off = 0
+    var off = _keep_prefix(write_buf, base)
+    write_buf.resize(unsafe_uninit_length=off + total)
 
     off = _put_str(write_buf, off, "HTTP/1.1 ")
     off = _put_int(write_buf, off, status)
@@ -345,10 +359,11 @@ def serialize_response_headers_chunked_into(
     mut date_cache: DateCache,
     resp: Response,
     keep_alive: Bool,
+    base: Int = 0,
 ) -> None:
     """Serialise ``resp``'s status line + headers with
     ``Transfer-Encoding: chunked`` framing (no ``Content-Length``, no
-    body) into ``write_buf``.
+    body) into ``write_buf``, after its first ``base`` bytes.
 
     Used for the streaming-response path: the reactor emits these
     headers once, then frames each pulled chunk (see
@@ -362,7 +377,7 @@ def serialize_response_headers_chunked_into(
     date_cache.refresh()
     var date_bytes = date_cache.current_bytes()
 
-    write_buf.clear()
+    _ = _keep_prefix(write_buf, base)
     var wire = write_buf^
     _append_str(wire, "HTTP/1.1 ")
     _append_str(wire, String(status))

@@ -52,11 +52,19 @@ def flush (s : St) : St :=
   { s with wire := s.wire ++ s.wbuf, wbuf := [] }
 
 /-- Keep the tail the kernel did not take (only after a short
-send; EAGAIN leaves the client's own fallback in charge).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue+ConnHandle._keep_unsent_interim+ConnHandle._check_request_complete sha=58c0298dfb61 at=12630564 (fixed, APP-49) -/
+send; EAGAIN leaves the client's own fallback in charge). With answers to
+earlier pipelined requests still queued, the interim is queued behind them
+instead of being sent ahead.
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue+ConnHandle._keep_unsent_interim+ConnHandle._check_request_complete sha=8f3227389467 at=d25f0483 (fixed, APP-49) -/
 def sendContinue (I : Bytes) (k : Nat) (s : St) : St :=
+  if s.wbuf ≠ [] then { s with wbuf := s.wbuf ++ I } else
   { s with wire := s.wire ++ I.take k,
            rest := if 0 < k ∧ k < I.length then I.drop k else [] }
+
+/-- An interim read behind queued answers reaches the wire after them. -/
+theorem queued_interim_follows (I : Bytes) (k : Nat) (s : St) (h : s.wbuf ≠ []) :
+    (flush (sendContinue I k s)).wire = s.wire ++ s.wbuf ++ I := by
+  simp [sendContinue, flush, h]
 
 /-- The kept tail goes in front of the response.
 mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.close+ConnHandle._transition_to_writing sha=912a371744c0 at=405105c0 (fixed, APP-49) -/
@@ -68,7 +76,8 @@ def run (pre I R : Bytes) (k : Nat) : Bytes :=
 
 theorem run_spec (pre I R : Bytes) (k : Nat) : Spec pre I R (run pre I R k) false := by
   refine ⟨rfl, ?_⟩
-  simp only [run, flush, finalise, sendContinue]
+  simp only [run, flush, finalise, sendContinue, ne_eq, not_true_eq_false,
+    if_false]
   by_cases h : 0 < k ∧ k < I.length
   · right
     rw [if_pos h, ← List.append_assoc, List.append_assoc pre, List.take_append_drop]
@@ -106,8 +115,9 @@ def sslWrite (b : Buf) (data : Bytes) (ok : Bool) (s : St) : St :=
     if ok then { s with wire := s.wire ++ data } else { s with pending := some b }
 
 /-- Write the interim from a buffer the connection keeps
-(`continue_pending`).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue sha=ea4e768d08f0 at=405105c0 (fixed, APP-49) -/
+(`continue_pending`), when no earlier answer is queued (otherwise it is
+queued behind them, as in `Plain.sendContinue`).
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue sha=cdaf5519f946 at=d25f0483 (fixed, APP-49) -/
 def sendContinue (I : Bytes) (ok : Bool) (s : St) : St :=
   sslWrite .own I ok s
 

@@ -1491,6 +1491,16 @@ their `libflare_tls.so`. A bare checkout run outside pixi now needs
 cap is compared as `len(read_buf) - max_header_size > max_body_size`, so the sum of
 the two limits is never formed and cannot wrap.
 
+Pipelined HTTP/1.1 requests that arrive in one read are served in one pass
+(up to 32 requests or 64 KiB of responses) and their responses leave in one
+flush, in request order. Each request is framed and parsed from its own bytes
+only; the bytes of the requests already served are dropped once, when the pass
+ends, so the caps above always count unread bytes. Responses are written one
+behind the other in the connection's write buffer. When the pass stops at a
+request that is not complete yet (its body is still arriving) or that is
+parked, the responses already queued are sent first, and a `100 Continue` for
+that request follows them.
+
 The reactor's static and short-request fast paths decide `Connection: close`
 by scanning the raw header block. The scan only matches `Connection:` at the
 start of a header line (an `X-Connection:` header is ignored) and combines

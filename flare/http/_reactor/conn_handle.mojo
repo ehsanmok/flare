@@ -296,9 +296,10 @@ struct ConnHandle(Movable):
     """Serialised response bytes; drained by successive send calls."""
     var write_pos: Int
     """Number of bytes of ``write_buf`` already sent."""
-    var batch_out: List[UInt8]
-    """Responses to earlier pipelined requests of the current batch, sent
-    ahead of ``write_buf`` in the same flush."""
+    var batch_base: Int
+    """Bytes of ``write_buf`` holding the responses to earlier requests
+    of the current pipelined pass; the next response is written after
+    them. Zero outside a pass."""
     var keepalive_count: Int
     """Number of requests already served on this keep-alive connection."""
     var idle_timer_id: UInt64
@@ -476,7 +477,7 @@ struct ConnHandle(Movable):
         self.continue_pending = List[UInt8]()
         self.write_buf = List[UInt8]()
         self.write_pos = 0
-        self.batch_out = List[UInt8]()
+        self.batch_base = 0
         self.keepalive_count = 0
         self.idle_timer_id = UInt64(0)
         self.should_close = False
@@ -684,6 +685,11 @@ struct ConnHandle(Movable):
         self.continue_sent = True
         var interim = String("HTTP/1.1 100 Continue\r\n\r\n")
         var bytes = interim.as_bytes()
+        if len(self.write_buf) > 0:
+            # Answers to earlier pipelined requests are queued: the
+            # interim goes out behind them, never ahead.
+            self.write_buf.extend(bytes)
+            return
         if self.tls:
             # Send from a buffer this connection owns: after WANT_WRITE
             # OpenSSL holds the record and insists the retry uses the
@@ -1000,6 +1006,7 @@ struct ConnHandle(Movable):
                 not close_after,
                 self.head_request,
                 not resp.body_stream,
+                self.batch_base,
             )
             self.write_pos = 0
         return self._transition_to_writing()
@@ -1027,18 +1034,25 @@ struct ConnHandle(Movable):
     def _end_pass(mut self, step: StepResult) -> StepResult:
         """Close a pipelined pass: drop the bytes of the requests it
         served (one move of the unread tail), and decide what the
-        reactor waits for next."""
+        reactor waits for next.
+
+        Answers already queued are always flushed now, also when the pass
+        stopped at a request that is still incomplete or parked: they
+        must not wait for, or be overwritten by, the next one."""
         self.batch_pass = False
         self.next_head_end = -1
+        self.batch_base = 0
         if self.read_off > 0:
             _compact_read_buf_drop_prefix(self.read_buf, self.read_off)
             self.read_off = 0
-        self._merge_batch()
-        if self.state == STATE_PARKED and len(self.write_buf) > 0:
-            # A later request of the batch parked: the responses already
-            # queued ahead of it go out first.
-            self.park_resume = True
-            return self._transition_to_writing()
+        if len(self.write_buf) > 0:
+            if self.state == STATE_PARKED:
+                # A later request of the batch parked: the responses
+                # already queued ahead of it go out first.
+                self.park_resume = True
+                return self._transition_to_writing()
+            if self.state == STATE_READING:
+                return self._transition_to_writing()
         return step
 
     def _serve_next[
@@ -1143,8 +1157,12 @@ struct ConnHandle(Movable):
         # ``HeaderMap.get("upgrade")`` returning the empty string skips
         # the entire upgrade-handling branch; the parser's hint skips even
         # that lookup when it stored no Upgrade field.
+        # The upgrade writers replace ``write_buf`` or write to the socket
+        # directly, so a request behind queued answers is served as plain
+        # HTTP (the pass only continues past heads without ``Upgrade:``).
         if (
-            not req._h1_no_upgrade
+            self.batch_base == 0
+            and not req._h1_no_upgrade
             and req.headers.get("upgrade").byte_length() != 0
         ):
             # WebSocket upgrade (RFC 6455), opt-in via
@@ -1640,14 +1658,14 @@ struct ConnHandle(Movable):
         return Optional[StepResult]()
 
     def _batch_continues(mut self) -> Bool:
-        """Whether the response just queued may wait for the next buffered
-        request's, and if so set it aside in ``batch_out``.
+        """Whether the pass goes on to the next buffered request, whose
+        response is then written behind the ones already in ``write_buf``.
 
         Only a plain buffered response qualifies: not one that closes the
         connection, streams, or is still to finish an interim write, and
-        the next request must be whole and carry no ``Upgrade`` (a
-        WebSocket handshake writes on the socket itself, ahead of anything
-        still queued here).
+        the next request's head must be buffered and carry no ``Upgrade``
+        (a WebSocket handshake writes on the socket itself, ahead of
+        anything still queued here).
         """
         if (
             self.state != STATE_WRITING
@@ -1657,7 +1675,7 @@ struct ConnHandle(Movable):
             or self._h2c_upgrade_pending
             or self._ws_upgrade_pending
             or len(self.continue_pending) > 0
-            or len(self.batch_out) + len(self.write_buf) > PIPELINE_BATCH_BYTES
+            or len(self.write_buf) > PIPELINE_BATCH_BYTES
         ):
             return False
         if self.read_off >= len(self.read_buf):
@@ -1672,21 +1690,9 @@ struct ConnHandle(Movable):
             return False
         # The head end is handed to the request's own completeness check.
         self.next_head_end = end
+        self.batch_base = len(self.write_buf)
         self.state = STATE_READING
-        self.batch_out.extend(Span[UInt8, _](self.write_buf))
-        self.write_buf.clear()
         return True
-
-    def _merge_batch(mut self):
-        """Put the batch's earlier responses ahead of the last one."""
-        if len(self.batch_out) == 0:
-            return
-        self.batch_out.extend(
-            Span[UInt8, _](self.write_buf)[self.write_pos : len(self.write_buf)]
-        )
-        swap(self.write_buf, self.batch_out)
-        self.write_pos = 0
-        self.batch_out.clear()
 
     def take_ws_upgrade(mut self, mut prebuf: List[UInt8], mut origin: String):
         """Hand the bytes past the handshake and its ``Origin`` to the
@@ -2128,7 +2134,12 @@ struct ConnHandle(Movable):
     ) -> None:
         """Queue a pre-encoded static response into ``write_buf``."""
         serialize_static_into(
-            self.write_buf, self.write_pos, resp, keep_alive, head_request
+            self.write_buf,
+            self.write_pos,
+            resp,
+            keep_alive,
+            head_request,
+            self.batch_base,
         )
         self.write_pos = 0
 
@@ -2140,6 +2151,7 @@ struct ConnHandle(Movable):
             resp,
             keep_alive,
             self.head_request,
+            base=self.batch_base,
         )
         self.write_pos = 0
 
@@ -2148,7 +2160,7 @@ struct ConnHandle(Movable):
     ) -> None:
         """Serialise ``resp``'s chunked headers (K1 streaming path)."""
         serialize_response_headers_chunked_into(
-            self.write_buf, self._date_cache, resp, keep_alive
+            self.write_buf, self._date_cache, resp, keep_alive, self.batch_base
         )
         self.write_pos = 0
 
