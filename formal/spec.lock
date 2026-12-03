@@ -2597,6 +2597,7 @@ effae393a265 thm Flare/L4_App/ConnStream.lean::inv_wloop
 c61c7f988b44 thm Flare/L4_App/ConnStream.lean::wire_prefix
 f929716d926f thm Flare/L4_App/ConnStream.lean::wloop_interest
 837a3aebf896 spec Flare/L4_App/Continue.lean::Spec
+511c4fac2e66 thm Flare/L4_App/Continue.lean::queued_interim_follows
 3a7bc0068c8f thm Flare/L4_App/Continue.lean::run_spec
 c243c50c62a6 thm Flare/L4_App/Continue.lean::run_spec#2
 b3b70ae21a94 spec Flare/L4_App/Cookie.lean::Clean
