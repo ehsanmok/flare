@@ -285,6 +285,22 @@ def test_spilled_entry_stays_in_overflow_after_slot_frees() raises:
         _ = slab.pop(spilled)
 
 
+def test_pop_leaves_no_old_value_in_the_slot() raises:
+    """A popped slot holds a default value, so nothing of the old
+    stream stays in memory for the next id that maps there."""
+    var slab = StreamSlab[StreamLike]()
+    slab[1] = StreamLike(id=1, payload=77)
+    _ = slab.pop(1)
+    assert_equal(slab.fast[0].id, 0)
+    assert_equal(slab.fast[0].payload, 0)
+    assert_equal(slab.fast_sid[0], -1)
+    slab[1 + LAP] = StreamLike(id=1 + LAP, payload=5)
+    assert_equal(slab.overflow_count, 0)
+    ref got = slab[1 + LAP]
+    assert_equal(got.payload, 5)
+    assert_true(not (1 in slab))
+
+
 def test_negative_id_is_never_in_an_empty_slot() raises:
     var slab = StreamSlab[StreamLike]()
     assert_true(not (-1 in slab))
@@ -356,6 +372,7 @@ def main() raises:
     test_active_and_ready_track_every_write()
     test_long_lived_window_stays_in_fast_tier()
     test_spilled_entry_stays_in_overflow_after_slot_frees()
+    test_pop_leaves_no_old_value_in_the_slot()
     test_negative_id_is_never_in_an_empty_slot()
     test_odd_and_even_ids_sharing_a_slot_stay_distinct()
-    print("test_stream_slab: 16 passed")
+    print("test_stream_slab: 17 passed")

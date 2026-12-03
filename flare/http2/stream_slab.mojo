@@ -69,7 +69,7 @@ trait SlabEntry:
         ...
 
 
-struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
+struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     Copyable, Defaultable, Sized
 ):
     """Stream table parametric over the value type ``S``.
@@ -78,10 +78,12 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
     open. See module docstring for the design rationale.
     """
 
-    var fast: List[Optional[Self.S]]
-    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`.
-    ``None`` for empty slots. Allocated once at construction;
-    never resized."""
+    var fast: List[Self.S]
+    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`. An
+    empty slot holds ``S()``; :attr:`fast_sid` says which are in
+    use. Plain values rather than ``Optional[S]``: assigning an
+    ``Optional`` of a large struct costs more than a Dict insert.
+    Allocated once at construction; never resized."""
 
     var fast_sid: List[Int]
     """Owner id of each slot in :attr:`fast`, ``-1`` exactly when
@@ -107,10 +109,10 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         comptime assert (
             FAST_CAPACITY > 0 and FAST_CAPACITY & (FAST_CAPACITY - 1) == 0
         ), "FAST_CAPACITY must be a power of two"
-        self.fast = List[Optional[Self.S]](capacity=FAST_CAPACITY)
+        self.fast = List[Self.S](capacity=FAST_CAPACITY)
         self.fast_sid = List[Int](capacity=FAST_CAPACITY)
         for _ in range(FAST_CAPACITY):
-            self.fast.append(Optional[Self.S](None))
+            self.fast.append(Self.S())
             self.fast_sid.append(-1)
         self.fast_count = 0
         self.overflow = Dict[Int, Self.S]()
@@ -147,9 +149,9 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         # Both tiers are fields of ``self``, and any write needs ``mut
         # self``, so tying the view to ``self`` is what keeps it valid.
         if self._in_fast(sid):
-            return Pointer(
-                to=self.fast[Self._slot(sid)].value()
-            ).unsafe_origin_cast[origin_of(self)]()[]
+            return Pointer(to=self.fast[Self._slot(sid)]).unsafe_origin_cast[
+                origin_of(self)
+            ]()[]
         if self.overflow_count == 0:
             raise Error("StreamSlab: unknown stream id")
         return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
@@ -159,7 +161,7 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
     def _flags(self, sid: Int) -> Tuple[Bool, Bool]:
         """``(active, ready)`` of the entry at ``sid``, read in place."""
         if self._in_fast(sid):
-            ref v = self.fast[Self._slot(sid)].value()
+            ref v = self.fast[Self._slot(sid)]
             return (v.slab_active(), v.slab_ready())
         try:
             if self._in_overflow(sid):
@@ -199,9 +201,6 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         if not self._in_overflow(sid):
             var slot = Self._slot(sid)
             if sid >= 0 and self.fast_sid[slot] == -1:
-                debug_assert(
-                    not self.fast[slot], "StreamSlab: untagged slot in use"
-                )
                 self.fast_sid[slot] = sid
                 self.fast[slot] = value^
                 self.fast_count += 1
@@ -213,13 +212,13 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         """Remove and return the value at ``sid``.
 
         Raises if absent, matching ``Dict.pop`` semantics. The
-        slot and its owner tag are cleared so the id is gone and a
-        later id that maps to the slot cannot see the old value.
+        slot is reset to ``S()`` and its owner tag cleared, so the
+        id is gone and nothing of the old value stays in the slot.
         """
         if self._in_fast(sid):
             var slot = Self._slot(sid)
-            debug_assert(Bool(self.fast[slot]), "StreamSlab: tagged slot empty")
-            var v = self.fast[slot].take()
+            var v = Self.S()
+            swap(v, self.fast[slot])
             self.fast_sid[slot] = -1
             self.fast_count -= 1
             self._forget(sid, v.slab_active(), v.slab_ready())
@@ -239,7 +238,7 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         ownership of the slot.
         """
         if self._in_fast(sid):
-            return Optional[Self.S](self.fast[Self._slot(sid)].value().copy())
+            return Optional[Self.S](self.fast[Self._slot(sid)].copy())
         if self.overflow_count == 0:
             return Optional[Self.S](None)
         return self.overflow.get(sid)
@@ -271,9 +270,7 @@ struct StreamSlab[S: Copyable & Deinitable & SlabEntry](
         var out = List[Tuple[Int, Self.S]](capacity=len(self))
         for slot in range(FAST_CAPACITY):
             if self.fast_sid[slot] != -1:
-                out.append(
-                    (self.fast_sid[slot], self.fast[slot].value().copy())
-                )
+                out.append((self.fast_sid[slot], self.fast[slot].copy()))
         for entry in self.overflow.items():
             out.append((entry.key, entry.value.copy()))
         return out^
