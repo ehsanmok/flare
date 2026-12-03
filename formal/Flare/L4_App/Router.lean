@@ -245,8 +245,10 @@ theorem splitPath_leading (p : Str) (h : p.head? ≠ some '/') : splitPath ('/' 
 
 /-! ## Query string -/
 
-/-- `_path_only`: everything before the first `?`.
-mirrors flare/http/router.mojo#_path_only sha=066da2973947 at=59bda50f -/
+/-- `_path_only`: everything before the first `?`. `_path_end` returns the
+length of the same prefix, so the window `url[0:_path_end(url))` the matcher
+walks is `pathOnly url`.
+mirrors flare/http/router.mojo#_path_only+_path_end sha=1dac0998e640 at=79828e56 -/
 def pathOnly : Str → Str
   | [] => []
   | c :: cs => if c = '?' then [] else c :: pathOnly cs
@@ -434,15 +436,18 @@ theorem compileRaw_ok_iff (raw : List Str) (hne : ∀ s ∈ raw, s ≠ []) :
 
 abbrev Binds := List (Str × Str)
 
-/-- Wildcard tail accumulation: `if tail: tail += "/"; tail += seg`.
-mirrors flare/http/router.mojo#_match sha=a97a9109b843 at=59bda50f -/
+/-- Wildcard tail accumulation in `_capture`: `if tail: tail += "/"; tail += seg`.
+mirrors flare/http/router.mojo#_capture sha=c37f847e1d13 at=79828e56 -/
 def joinTail : Str → List Str → Str
   | tail, [] => tail
   | tail, u :: us => joinTail ((if tail.isEmpty then tail else tail ++ ['/']) ++ u) us
 
-/-- `_match`: captured params are listed left to right (the Mojo `Dict`
-keeps insertion order; on a repeated name the later value wins on lookup).
-mirrors flare/http/router.mojo#_match sha=a97a9109b843 at=59bda50f -/
+/-- Segment-level view of matching over the split request path: `none` when
+the pattern does not match, else the captured params listed left to right
+(the Mojo `Dict` keeps insertion order; on a repeated name the later value
+wins on lookup). The code walks the path in place instead of splitting it;
+`matchPath_eq` and `capturePath_eq` below tie that walk (`_match` then
+`_capture`) to this function. -/
 def matchSegs : List Str → List Seg → Option Binds
   | us, [] => if us.isEmpty then some [] else none
   | us, .wild :: _ => if us.isEmpty then none else some [(['*'], joinTail [] us)]
@@ -525,6 +530,182 @@ theorem specMatch_lits (ts us : List Str) :
       · subst h; simp [ih]
       · simp [h, Ne.symm h]
 
+/-! ### In-place matching
+
+`_match` and `_capture` never split the path. A cursor steps over it with
+`_seg_start` (skip `/`) and `_seg_end` (advance to the next `/`); one step
+is `takeSeg`, and `splitPath_takeSeg` shows that repeating it yields exactly
+the segments of `splitPath`. -/
+
+/-- `_seg_start`: skip the `/` bytes at the cursor. -/
+def dropSlash : Str → Str
+  | [] => []
+  | c :: cs => if c = '/' then dropSlash cs else c :: cs
+
+/-- `_seg_end`: the bytes up to the next `/`, and the rest. -/
+def spanSeg : Str → Str × Str
+  | [] => ([], [])
+  | c :: cs => if c = '/' then ([], c :: cs) else (c :: (spanSeg cs).1, (spanSeg cs).2)
+
+/-- One cursor step: the next non-empty segment and the rest of the path, or
+`none` when `_seg_start` reaches the end.
+mirrors flare/http/router.mojo#_match+_capture+_seg_start+_seg_end sha=613a0ec92aa0 at=79828e56 -/
+def takeSeg (p : Str) : Option (Str × Str) :=
+  match dropSlash p with
+  | [] => none
+  | c :: cs => some (spanSeg (c :: cs))
+
+/-- `_match` on the window `pathOnly url`: every pattern segment needs a next
+segment (`s == end` fails), a wildcard then accepts, a literal must equal the
+segment, a parameter accepts it; after the pattern no segment may be left.
+mirrors flare/http/router.mojo#_match+_capture+_seg_start+_seg_end sha=613a0ec92aa0 at=79828e56 -/
+def matchPath : Str → List Seg → Bool
+  | p, [] => (takeSeg p).isNone
+  | p, .wild :: _ => (takeSeg p).isSome
+  | p, .lit t :: ps =>
+    match takeSeg p with
+    | none => false
+    | some (s, rest) => decide (s = t) && matchPath rest ps
+  | p, .param _ :: ps =>
+    match takeSeg p with
+    | none => false
+    | some (_, rest) => matchPath rest ps
+
+/-- `_capture`, run once `_match` accepted the path: a parameter records its
+segment, a wildcard joins the remaining segments (the `_seg_start` /
+`_seg_end` loop enumerates `splitPath p`, by `splitPath_takeSeg`).
+mirrors flare/http/router.mojo#_match+_capture+_seg_start+_seg_end sha=613a0ec92aa0 at=79828e56 -/
+def capturePath : Str → List Seg → Binds
+  | _, [] => []
+  | p, .wild :: _ => [(['*'], joinTail [] (splitPath p))]
+  | p, .lit _ :: ps =>
+    match takeSeg p with
+    | none => []
+    | some (_, rest) => capturePath rest ps
+  | p, .param n :: ps =>
+    match takeSeg p with
+    | none => []
+    | some (s, rest) => (n, s) :: capturePath rest ps
+
+theorem splitLoop_span (q cur : Str) :
+    splitLoop q cur =
+      (if (cur.reverse ++ (spanSeg q).1).isEmpty then splitLoop (spanSeg q).2 []
+       else (cur.reverse ++ (spanSeg q).1) :: splitLoop (spanSeg q).2 []) := by
+  induction q generalizing cur with
+  | nil => cases cur <;> simp [splitLoop, spanSeg]
+  | cons c cs ih =>
+    by_cases hc : c = '/'
+    · subst hc
+      cases cur <;> simp [splitLoop, spanSeg]
+    · simp only [splitLoop, spanSeg, hc, if_false]
+      rw [ih]
+      simp
+
+theorem splitLoop_dropSlash (p : Str) : splitLoop p [] = splitLoop (dropSlash p) [] := by
+  induction p with
+  | nil => rfl
+  | cons c cs ih =>
+    by_cases hc : c = '/'
+    · subst hc; simp [splitLoop, dropSlash, ih]
+    · simp [dropSlash, hc]
+
+theorem splitPath_eq_splitLoop (p : Str) : splitPath p = splitLoop p [] := by
+  unfold splitPath
+  split
+  · simp [splitLoop]
+  · rfl
+
+theorem dropSlash_head (q : Str) (c : Char) (cs : Str) (h : dropSlash q = c :: cs) : c ≠ '/' := by
+  induction q with
+  | nil => simp [dropSlash] at h
+  | cons d ds ih =>
+    by_cases hd : d = '/'
+    · simp only [dropSlash, hd, if_true] at h; exact ih h
+    · simp only [dropSlash, hd, if_false, List.cons.injEq] at h
+      exact h.1 ▸ hd
+
+/-- Bridge: one cursor step of the in-place walk peels the first segment of
+`splitPath`. -/
+theorem splitPath_takeSeg (p : Str) :
+    splitPath p =
+      match takeSeg p with
+      | none => []
+      | some (s, rest) => s :: splitPath rest := by
+  rw [splitPath_eq_splitLoop, splitLoop_dropSlash]
+  unfold takeSeg
+  cases h : dropSlash p with
+  | nil => simp [splitLoop]
+  | cons c cs =>
+    have hc : c ≠ '/' := dropSlash_head p c cs h
+    simp only [spanSeg, hc, if_false]
+    rw [splitLoop_span, ← splitPath_eq_splitLoop]
+    simp [spanSeg, hc]
+
+theorem takeSeg_none_iff (p : Str) : (takeSeg p).isNone = (splitPath p).isEmpty := by
+  rw [splitPath_takeSeg p]
+  split <;> simp_all
+
+/-- Bridge: the in-place `_match` accepts exactly the paths whose split
+segments `matchSegs` accepts. -/
+theorem matchPath_eq (p : Str) (ps : List Seg) :
+    matchPath p ps = (matchSegs (splitPath p) ps).isSome := by
+  induction ps generalizing p with
+  | nil =>
+    rw [matchPath, takeSeg_none_iff]
+    cases splitPath p <;> simp [matchSegs]
+  | cons x ps ih =>
+    cases x with
+    | wild =>
+      have h := takeSeg_none_iff p
+      rw [matchPath]
+      cases hs : splitPath p <;> cases ht : takeSeg p <;> simp_all [matchSegs]
+    | lit t =>
+      rw [matchPath, splitPath_takeSeg p]
+      split
+      · simp [matchSegs]
+      · rename_i s rest _
+        simp only [matchSegs, ih rest]
+        by_cases h : s = t <;> simp [h]
+    | param n =>
+      rw [matchPath, splitPath_takeSeg p]
+      split
+      · simp [matchSegs]
+      · rename_i s rest _
+        simp [matchSegs, ih rest]
+
+/-- Bridge: on a path `_match` accepted, `_capture` writes exactly the
+bindings `matchSegs` returns. -/
+theorem capturePath_eq (p : Str) (ps : List Seg) (h : matchPath p ps = true) :
+    capturePath p ps = (matchSegs (splitPath p) ps).getD [] := by
+  induction ps generalizing p with
+  | nil => simp [capturePath, matchSegs]; split <;> rfl
+  | cons x ps ih =>
+    cases x with
+    | wild =>
+      have hn := takeSeg_none_iff p
+      simp only [matchPath] at h
+      have hne : (splitPath p).isEmpty = false := by
+        cases ht : takeSeg p <;> simp_all
+      simp [capturePath, matchSegs, hne]
+    | lit t =>
+      simp only [matchPath] at h
+      rw [capturePath, splitPath_takeSeg p]
+      split
+      · rename_i ht; simp [ht] at h
+      · rename_i s rest ht
+        simp only [ht, Bool.and_eq_true, decide_eq_true_eq] at h
+        simp [matchSegs, h.1, ih rest h.2]
+    | param n =>
+      simp only [matchPath] at h
+      rw [capturePath, splitPath_takeSeg p]
+      split
+      · rename_i ht; simp [ht] at h
+      · rename_i s rest ht
+        simp only [ht] at h
+        rw [ih rest h]
+        rw [matchPath_eq] at h
+        cases hm : matchSegs (splitPath rest) ps <;> simp_all [matchSegs]
+
 /-! ## The router -/
 
 /-- `_Route`: method, compiled segments, handler id.
@@ -591,8 +772,11 @@ inductive Scan where
 
 /-- The direct-route loop of `Router.serve`: first route whose pattern
 matches and whose method equals the request method wins; matching routes
-with another method are appended to `allowed` unless already present.
-mirrors flare/http/router.mojo#Router.serve sha=5653deb2b885 at=e767e34c -/
+with another method are appended to `allowed` unless already present. The
+code tests each route with `_match` on `pathOnly url` and calls `_capture`
+only on the winner; by `matchPath_eq` and `capturePath_eq` that is this
+`match matchSegs segsIn r.segs` with `segsIn = splitPath (pathOnly url)`.
+mirrors flare/http/router.mojo#Router.serve sha=3f5ecf2d1ecf at=79828e56 -/
 def scan (segsIn : List Str) (method : Str) : List Route → List Str → Scan
   | [], allowed => .miss allowed
   | r :: rs, allowed =>
@@ -619,8 +803,9 @@ def stripUrl (k : Nat) (url : Str) : Str :=
   if q.isEmpty then rebuilt else rebuilt ++ '?' :: q
 
 mutual
-/-- `Router.serve`.
-mirrors flare/http/router.mojo#Router.serve sha=5653deb2b885 at=e767e34c -/
+/-- `Router.serve`. The code builds `segsIn` only for the mount branch; the
+direct-route scan sees the same segments through the in-place walk (`scan`).
+mirrors flare/http/router.mojo#Router.serve sha=3f5ecf2d1ecf at=79828e56 -/
 def serve : Router → Req → Outcome
   | .mk routes ms fb, req =>
     let segsIn := splitPath (pathOnly req.url)
@@ -631,7 +816,7 @@ def serve : Router → Req → Outcome
 /-- Mount delegation and the final 405 / fallback / 404 choice;
 `_MountedRouter.serve` forwards the stripped request (same params) to the
 sub-router.
-mirrors flare/http/router.mojo#Router.serve+_MountedRouter.serve sha=9e3ded274fbd at=e767e34c -/
+mirrors flare/http/router.mojo#Router.serve+_MountedRouter.serve sha=b1c1033f9cb8 at=79828e56 -/
 def serveMounts : Mounts → Option Nat → List Str → Req → List Str → Outcome
   | .nil, fb, _, req, allowed =>
     if allowed.isEmpty then
