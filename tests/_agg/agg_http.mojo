@@ -2897,6 +2897,87 @@ from test_per_route_deadline import (
 from test_per_route_deadline import (
     test_route_deadline_h2_completion_before_deadline_wins as test_per_route_deadline__test_route_deadline_h2_completion_before_deadline_wins,
 )
+from test_pipelined_batch import (
+    test_golden_bytes_for_a_pipelined_pair as test_pipelined_batch__test_golden_bytes_for_a_pipelined_pair,
+)
+from test_pipelined_batch import (
+    test_batch_of_n_equals_requests_sent_alone as test_pipelined_batch__test_batch_of_n_equals_requests_sent_alone,
+)
+from test_pipelined_batch import (
+    test_every_shape_after_every_shape as test_pipelined_batch__test_every_shape_after_every_shape,
+)
+from test_pipelined_batch import (
+    test_every_shape_after_every_shape_on_other_readers as test_pipelined_batch__test_every_shape_after_every_shape_on_other_readers,
+)
+from test_pipelined_batch import (
+    test_long_mixed_stream_in_both_orders as test_pipelined_batch__test_long_mixed_stream_in_both_orders,
+)
+from test_pipelined_batch import (
+    test_connection_close_mid_batch_stops_the_batch as test_pipelined_batch__test_connection_close_mid_batch_stops_the_batch,
+)
+from test_pipelined_batch import (
+    test_first_pass_respects_request_cap as test_pipelined_batch__test_first_pass_respects_request_cap,
+)
+from test_pipelined_batch import (
+    test_first_pass_respects_byte_cap as test_pipelined_batch__test_first_pass_respects_byte_cap,
+)
+from test_pipelined_batch import (
+    test_upgrade_request_waits_for_the_flush_and_is_then_served as test_pipelined_batch__test_upgrade_request_waits_for_the_flush_and_is_then_served,
+)
+from test_pipelined_batch import (
+    test_streamed_answer_ends_the_pass_and_keeps_its_place as test_pipelined_batch__test_streamed_answer_ends_the_pass_and_keeps_its_place,
+)
+from test_pipelined_batch import (
+    test_static_batch_equals_requests_sent_alone as test_pipelined_batch__test_static_batch_equals_requests_sent_alone,
+)
+from test_pipelined_batch import (
+    test_every_two_way_split_gives_the_same_bytes as test_pipelined_batch__test_every_two_way_split_gives_the_same_bytes,
+)
+from test_pipelined_batch import (
+    test_every_two_way_split_on_other_readers as test_pipelined_batch__test_every_two_way_split_on_other_readers,
+)
+from test_pipelined_batch import (
+    test_byte_at_a_time_gives_the_same_bytes as test_pipelined_batch__test_byte_at_a_time_gives_the_same_bytes,
+)
+from test_pipelined_batch import (
+    test_expect_continue_after_a_flushed_request as test_pipelined_batch__test_expect_continue_after_a_flushed_request,
+)
+from test_pipelined_batch import (
+    test_expect_continue_with_body_in_the_batch_sends_no_interim as test_pipelined_batch__test_expect_continue_with_body_in_the_batch_sends_no_interim,
+)
+from test_pipelined_batch import (
+    test_traffic_far_above_the_caps_on_one_connection as test_pipelined_batch__test_traffic_far_above_the_caps_on_one_connection,
+)
+from test_pipelined_batch import (
+    test_partial_head_behind_a_served_request_counts_alone as test_pipelined_batch__test_partial_head_behind_a_served_request_counts_alone,
+)
+from test_pipelined_batch import (
+    test_partial_head_cap_boundary_is_position_independent as test_pipelined_batch__test_partial_head_cap_boundary_is_position_independent,
+)
+from test_pipelined_batch import (
+    test_buffered_bytes_cap_counts_only_unconsumed_bytes as test_pipelined_batch__test_buffered_bytes_cap_counts_only_unconsumed_bytes,
+)
+from test_pipelined_batch import (
+    test_buffered_bytes_cap_boundary_is_position_independent as test_pipelined_batch__test_buffered_bytes_cap_boundary_is_position_independent,
+)
+from test_pipelined_batch import (
+    test_one_read_over_the_buffered_cap_is_rejected_whole as test_pipelined_batch__test_one_read_over_the_buffered_cap_is_rejected_whole,
+)
+from test_pipelined_batch import (
+    test_fully_consumed_batch_releases_the_read_buffer as test_pipelined_batch__test_fully_consumed_batch_releases_the_read_buffer,
+)
+from test_pipelined_server import (
+    test_random_pipelined_streams_answer_every_request_in_order as test_pipelined_server__test_random_pipelined_streams_answer_every_request_in_order,
+)
+from test_pipelined_server import (
+    test_random_streams_with_minimal_header_parse as test_pipelined_server__test_random_streams_with_minimal_header_parse,
+)
+from test_pipelined_server import (
+    test_two_hundred_small_requests_in_one_write as test_pipelined_server__test_two_hundred_small_requests_in_one_write,
+)
+from test_pipelined_server import (
+    test_many_keepalive_requests_with_large_bodies_one_by_one as test_pipelined_server__test_many_keepalive_requests_with_large_bodies_one_by_one,
+)
 from test_proto_reexports import (
     test_cookie_roundtrip as test_proto_reexports__test_cookie_roundtrip,
 )
@@ -6907,6 +6988,77 @@ def main() raises:
     ]()
     suite.test[
         test_per_route_deadline__test_route_deadline_h2_completion_before_deadline_wins
+    ]()
+    # tests/http/test_pipelined_batch.mojo
+    suite.test[test_pipelined_batch__test_golden_bytes_for_a_pipelined_pair]()
+    suite.test[
+        test_pipelined_batch__test_batch_of_n_equals_requests_sent_alone
+    ]()
+    suite.test[test_pipelined_batch__test_every_shape_after_every_shape]()
+    suite.test[
+        test_pipelined_batch__test_every_shape_after_every_shape_on_other_readers
+    ]()
+    suite.test[test_pipelined_batch__test_long_mixed_stream_in_both_orders]()
+    suite.test[
+        test_pipelined_batch__test_connection_close_mid_batch_stops_the_batch
+    ]()
+    suite.test[test_pipelined_batch__test_first_pass_respects_request_cap]()
+    suite.test[test_pipelined_batch__test_first_pass_respects_byte_cap]()
+    suite.test[
+        test_pipelined_batch__test_upgrade_request_waits_for_the_flush_and_is_then_served
+    ]()
+    suite.test[
+        test_pipelined_batch__test_streamed_answer_ends_the_pass_and_keeps_its_place
+    ]()
+    suite.test[
+        test_pipelined_batch__test_static_batch_equals_requests_sent_alone
+    ]()
+    suite.test[
+        test_pipelined_batch__test_every_two_way_split_gives_the_same_bytes
+    ]()
+    suite.test[
+        test_pipelined_batch__test_every_two_way_split_on_other_readers
+    ]()
+    suite.test[test_pipelined_batch__test_byte_at_a_time_gives_the_same_bytes]()
+    suite.test[
+        test_pipelined_batch__test_expect_continue_after_a_flushed_request
+    ]()
+    suite.test[
+        test_pipelined_batch__test_expect_continue_with_body_in_the_batch_sends_no_interim
+    ]()
+    suite.test[
+        test_pipelined_batch__test_traffic_far_above_the_caps_on_one_connection
+    ]()
+    suite.test[
+        test_pipelined_batch__test_partial_head_behind_a_served_request_counts_alone
+    ]()
+    suite.test[
+        test_pipelined_batch__test_partial_head_cap_boundary_is_position_independent
+    ]()
+    suite.test[
+        test_pipelined_batch__test_buffered_bytes_cap_counts_only_unconsumed_bytes
+    ]()
+    suite.test[
+        test_pipelined_batch__test_buffered_bytes_cap_boundary_is_position_independent
+    ]()
+    suite.test[
+        test_pipelined_batch__test_one_read_over_the_buffered_cap_is_rejected_whole
+    ]()
+    suite.test[
+        test_pipelined_batch__test_fully_consumed_batch_releases_the_read_buffer
+    ]()
+    # tests/http/test_pipelined_server.mojo
+    suite.test[
+        test_pipelined_server__test_random_pipelined_streams_answer_every_request_in_order
+    ]()
+    suite.test[
+        test_pipelined_server__test_random_streams_with_minimal_header_parse
+    ]()
+    suite.test[
+        test_pipelined_server__test_two_hundred_small_requests_in_one_write
+    ]()
+    suite.test[
+        test_pipelined_server__test_many_keepalive_requests_with_large_bodies_one_by_one
     ]()
     # tests/http/test_proto_reexports.mojo
     suite.test[test_proto_reexports__test_cookie_roundtrip]()
