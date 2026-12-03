@@ -385,6 +385,9 @@ struct FileServer(Copyable, Defaultable, Handler):
             var o = _fs_open_regular(lib, path + ".gz", self.root)
             if o[0] >= 0:
                 return (o[0], o[1], o[2], String("gzip"))
+        # shortcut: when gzip wins but only a .br sibling exists, identity
+        # is served even if br is acceptable; try the runner-up coding
+        # when trees with .br-only siblings matter.
         return (-1, 0, 0, String(""))
 
     def serve(self, req: Request) raises -> Response:
@@ -471,7 +474,10 @@ struct FileServer(Copyable, Defaultable, Handler):
         var resp = Response(status=status)
         var ext = _ext(path)
         resp.headers.set("Content-Type", _content_type_from_ext(ext))
-        resp.headers.set("Accept-Ranges", "bytes")
+        # A range always slices the identity file, so an encoded response
+        # must not invite a client to resume it with one.
+        if coding.byte_length() == 0:
+            resp.headers.set("Accept-Ranges", "bytes")
         resp.headers.set("Content-Length", String(body_len))
         resp.headers.set("Last-Modified", _http_date(mtime))
         if coding.byte_length() > 0:

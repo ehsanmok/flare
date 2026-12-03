@@ -268,6 +268,32 @@ def test_precompressed_serves_br_when_preferred() raises:
     assert_equal(resp.headers.get("content-type"), "text/css; charset=utf-8")
     assert_equal(resp.headers.get("content-length"), "3")
     assert_equal(resp.headers.get("vary"), "Accept-Encoding")
+    assert_false(resp.headers.contains("accept-ranges"))
+
+
+def test_precompressed_index_and_query_use_resolved_path() raises:
+    var dir = _tmpdir("p9")
+    _write(dir + "/index.html", "<h1>i</h1>")
+    _write(dir + "/index.html.br", "IDX-BR")
+    var fs = FileServer.new(dir, precompressed=True)
+    var idx = fs.serve(_ae_get("/", "br"))
+    assert_equal(idx.text(), "IDX-BR")
+    assert_equal(idx.headers.get("content-type"), "text/html; charset=utf-8")
+    var fs2 = FileServer.new(_precompressed_site("p9b"), precompressed=True)
+    assert_equal(fs2.serve(_ae_get("/app.css?v=2", "br")).text(), "BR!")
+
+
+def test_precompressed_error_responses_carry_vary() raises:
+    var fs = FileServer.new(_precompressed_site("p10"), precompressed=True)
+    var miss = fs.serve(_ae_get("/nope.css", "br"))
+    assert_equal(miss.status, 404)
+    assert_equal(miss.headers.get("vary"), "Accept-Encoding")
+    var req = _ae_get("/app.css", "br")
+    req.headers.set("Range", "bytes=99-")
+    var bad = fs.serve(req)
+    assert_equal(bad.status, 416)
+    assert_equal(bad.headers.get("content-range"), "bytes */15")
+    assert_equal(bad.headers.get("vary"), "Accept-Encoding")
 
 
 def test_precompressed_gzip_when_br_missing_or_less_preferred() raises:
@@ -389,4 +415,6 @@ def main() raises:
     test_precompressed_head_reports_sibling_length()
     test_precompressed_sibling_symlink_out_of_root_serves_identity()
     test_precompressed_sibling_never_replaces_missing_file()
-    print("test_fs: 30 passed")
+    test_precompressed_index_and_query_use_resolved_path()
+    test_precompressed_error_responses_carry_vary()
+    print("test_fs: 32 passed")

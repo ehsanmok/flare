@@ -1494,6 +1494,12 @@ from test_fs import (
     test_precompressed_serves_br_when_preferred as test_fs__test_precompressed_serves_br_when_preferred,
 )
 from test_fs import (
+    test_precompressed_index_and_query_use_resolved_path as test_fs__test_precompressed_index_and_query_use_resolved_path,
+)
+from test_fs import (
+    test_precompressed_error_responses_carry_vary as test_fs__test_precompressed_error_responses_carry_vary,
+)
+from test_fs import (
     test_precompressed_gzip_when_br_missing_or_less_preferred as test_fs__test_precompressed_gzip_when_br_missing_or_less_preferred,
 )
 from test_fs import (
@@ -6374,6 +6380,8 @@ def main() raises:
     suite.test[test_fs__test_fileserver_empty_root_serves_nothing]()
     suite.test[test_fs__test_fileserver_sets_last_modified]()
     suite.test[test_fs__test_precompressed_serves_br_when_preferred]()
+    suite.test[test_fs__test_precompressed_index_and_query_use_resolved_path]()
+    suite.test[test_fs__test_precompressed_error_responses_carry_vary]()
     suite.test[
         test_fs__test_precompressed_gzip_when_br_missing_or_less_preferred
     ]()
