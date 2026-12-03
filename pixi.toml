@@ -396,7 +396,7 @@ check-example-tasks = "python3 tests/tools/check_example_tasks.py"   # every exa
 # they only need the base `mojo` compiler + runtime deps.
 test-proto-reexports = "mojo -I . tests/http/test_proto_reexports.mojo"  # ``flare.http.proto`` sans-I/O namespace re-export regression (~10 cases)
 test-wire-reexports  = "mojo -I . tests/http/test_wire_reexports.mojo"   # ``flare.http.wire`` neutral re-export layer regression (~5 cases)
-test-stream-slab     = "mojo -I . tests/http2/test_stream_slab.mojo"     # HTTP/2 stream slab (fast-path List[Optional[Stream]] + overflow Dict) (~10 cases)
+test-stream-slab     = "mojo -I . tests/http2/test_stream_slab.mojo"     # HTTP/2 stream slab (tagged ring of Stream slots + overflow Dict) (~17 cases)
 test-h1-leniency     = "mojo -I . tests/http/test_h1_leniency.mojo"      # ``_ExperimentalH1LeniencyConfig`` named-flag carrier surface (~5 cases)
 test-conformance-h1  = "mojo -I . tests/conformance/test_conformance_h1.mojo"  # H1 wire-grammar fixtures under ``tests/conformance/h1/`` (~10 cases)
 test-quic-varint     = "mojo -I . tests/quic/test_varint.mojo"           # RFC 9000 §16 variable-length integer codec (~12 cases)
