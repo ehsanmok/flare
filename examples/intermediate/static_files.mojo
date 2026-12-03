@@ -6,6 +6,7 @@ Wires ``FileServer`` to a temporary directory and demonstrates:
 - ``Range: bytes=0-9`` returning 206 + ``Content-Range``.
 - Path traversal (``..``) rejection.
 - 404 for missing files; 405 for non-GET/HEAD methods.
+- Opt-in ``precompressed=True`` serving ``index.html.gz``.
 
 Pure construction — no live network. Run:
     pixi run example-static-files
@@ -89,6 +90,18 @@ def main() raises:
     var presp = fs.serve(put)
     print(" status :", presp.status)
     print(" Allow :", presp.headers.get("allow"))
+    print()
+
+    print("── 7. Precompressed sibling (opt-in) ──")
+    _write(root + "/index.html.gz", "<gzip bytes>")
+    var pfs = FileServer.new(root, precompressed=True)
+    var gz = Request.test_get("/index.html")
+    gz.headers.set("Accept-Encoding", "br;q=1, gzip;q=0.8")
+    var gresp = pfs.serve(gz)
+    print(" status :", gresp.status)
+    print(" Content-Encoding:", gresp.headers.get("content-encoding"))
+    print(" Content-Type :", gresp.headers.get("content-type"))
+    print(" Vary :", gresp.headers.get("vary"))
     print()
 
     print("=== Example 33 complete ===")
