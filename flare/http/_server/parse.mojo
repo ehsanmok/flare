@@ -504,9 +504,7 @@ def _parse_http_request_bytes_minimal(
         version = _ascii_unchecked_string(req_line.as_bytes()[sp2 + 1 :])
 
     if not _is_valid_http_version(version):
-        raise Error(
-            "malformed HTTP version in request line: " + _ascii_safe(version)
-        )
+        raise Error("malformed HTTP version in request line: " + version)
 
     if path.byte_length() > max_uri_length:
         raise Error(

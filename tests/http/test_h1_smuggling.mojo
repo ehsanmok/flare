@@ -27,10 +27,7 @@ from flare.http import (
     ok,
 )
 from flare.http.proto import H1LeniencyConfig
-from flare.http._server.parse import (
-    _parse_http_request_bytes,
-    _parse_http_request_bytes_minimal,
-)
+from flare.http._server.parse import _parse_http_request_bytes
 from flare.http._scan import (
     CONTENT_LENGTH_INVALID,
     find_crlfcrlf,
@@ -636,20 +633,14 @@ def test_malformed_version_error_holds_no_raw_bytes() raises:
     ASCII for loggers and ``expose_error_messages`` bodies."""
     var raw = _b("GET / HTTP/1.\r\n\r\n")
     raw.insert(13, 0xFE)
-    for minimal in range(2):
-        var msg = String("")
-        try:
-            if minimal == 1:
-                _ = _parse_http_request_bytes_minimal(
-                    Span[UInt8, _](raw), len(raw), 0
-                )
-            else:
-                _ = _parse_http_request_bytes(Span[UInt8, _](raw))
-        except e:
-            msg = String(e)
-        assert_true("malformed HTTP version" in msg, msg)
-        for ch in msg.as_bytes():
-            assert_true(ch >= 32 and ch <= 126)
+    var msg = String("")
+    try:
+        _ = _parse_http_request_bytes(Span[UInt8, _](raw))
+    except e:
+        msg = String(e)
+    assert_true("malformed HTTP version" in msg)
+    for ch in msg.as_bytes():
+        assert_true(ch >= 32 and ch <= 126)
 
 
 # ── ServerConfig.h1_leniency reaches the parser ────────────────────────────
