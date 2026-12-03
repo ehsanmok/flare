@@ -45,6 +45,7 @@ and the fuzz corpus.
 # ``tests/tools/check_reactor_size.sh`` enforces the policy.
 """
 
+from std.builtin.debug_assert import debug_assert
 from std.collections import List, Optional
 from std.ffi import c_int, c_size_t, ErrNo, get_errno
 from std.memory import unsafe_memcpy, stack_allocation
@@ -176,7 +177,7 @@ def _is_ws_version_mismatch(req: Request) -> Bool:
     return String(req.headers.get("sec-websocket-version").strip()) != "13"
 
 
-def _starts_with_head(buf: List[UInt8]) -> Bool:
+def _starts_with_head(buf: Span[UInt8, _]) -> Bool:
     """True when ``buf`` starts with the request-line method ``HEAD ``."""
     return (
         len(buf) >= 5
@@ -270,6 +271,19 @@ struct ConnHandle(Movable):
     var state: Int
     var read_buf: List[UInt8]
     """Incoming request bytes accumulated across partial reads."""
+    var read_off: Int
+    """Bytes at the front of ``read_buf`` already consumed by requests
+    served earlier in the current pipelined pass. The request being read
+    starts here, and every offset below is relative to it. Zero outside
+    ``on_readable`` / ``on_readable_static``: the pass drops the consumed
+    prefix before it returns, so the buffer caps count unread bytes."""
+    var batch_pass: Bool
+    """A pipelined pass is running: a served request advances
+    ``read_off`` instead of compacting ``read_buf``."""
+    var next_head_end: Int
+    """End of the next request's head, found by the pass while deciding
+    whether to serve it; the next ``_check_request_complete`` takes it
+    instead of searching again. -1 otherwise."""
     var headers_end: Int
     """Byte offset just past the ``\\r\\n\\r\\n`` header terminator; -1
     while headers are still being read."""
@@ -445,6 +459,9 @@ struct ConnHandle(Movable):
         self.cancel_cell = CancelCell()
         self.state = STATE_READING
         self.read_buf = List[UInt8]()
+        self.read_off = 0
+        self.batch_pass = False
+        self.next_head_end = -1
         self.headers_end = -1
         self.content_length = 0
         self.body_total = -1
@@ -661,7 +678,7 @@ struct ConnHandle(Movable):
         if self.continue_sent or self.headers_end < 0:
             return
         if not _head_expects_continue(
-            Span[UInt8, _](self.read_buf), self.headers_end
+            Span[UInt8, _](self.read_buf)[self.read_off :], self.headers_end
         ):
             return
         self.continue_sent = True
@@ -729,7 +746,10 @@ struct ConnHandle(Movable):
         # whether it answers a HEAD (no content, RFC 9110 sec 9.3.2); the
         # parsed ``req.method`` is not available yet (APP-05).
         self._note_head_from_buf()
-        if len(self.read_buf) > 0 and config.request_timeout_ms > 0:
+        # The request starts at ``read_off``; earlier bytes belong to
+        # requests already served in this pass and are never read again.
+        var unread = len(self.read_buf) - self.read_off
+        if unread > 0 and config.request_timeout_ms > 0:
             var now = _monotonic_ms()
             if self.request_started_ms == 0:
                 self.request_started_ms = now
@@ -739,9 +759,14 @@ struct ConnHandle(Movable):
                 return Optional[StepResult](self._transition_to_writing())
         if self.headers_end < 0:
             self.continue_sent = False
-            var end = _find_crlfcrlf(self.read_buf, 0)
+            var end = self.next_head_end
+            self.next_head_end = -1
             if end < 0:
-                if len(self.read_buf) > config.max_header_size:
+                end = _find_crlfcrlf(self.read_buf, self.read_off)
+                if end >= 0:
+                    end -= self.read_off
+            if end < 0:
+                if unread > config.max_header_size:
                     self._queue_error(431, "Request Header Fields Too Large")
                     return Optional[StepResult](self._transition_to_writing())
                 return Optional[StepResult](
@@ -753,7 +778,7 @@ struct ConnHandle(Movable):
                 )
             self.headers_end = end
             var te = request_te_framing(
-                Span[UInt8, _](self.read_buf),
+                Span[UInt8, _](self.read_buf)[self.read_off :],
                 self.headers_end,
                 config.h1_leniency.allow_te_chunked_when_cl_present,
             )
@@ -776,7 +801,8 @@ struct ConnHandle(Movable):
                 self.chunk_decoded = 0
             else:
                 self.content_length = _scan_content_length(
-                    self.read_buf, self.headers_end
+                    Span[UInt8, _](self.read_buf)[self.read_off :],
+                    self.headers_end,
                 )
                 if self.content_length < 0:
                     self._queue_error(400, "Bad Request")
@@ -787,7 +813,7 @@ struct ConnHandle(Movable):
                 self.body_total = self.headers_end + self.content_length
         if self.is_chunked and self.body_total < 0:
             var cend = scan_chunked_resume(
-                Span[UInt8, _](self.read_buf),
+                Span[UInt8, _](self.read_buf)[self.read_off :],
                 self.chunk_scan_pos,
                 self.chunk_decoded,
                 config.max_body_size,
@@ -809,7 +835,7 @@ struct ConnHandle(Movable):
                     )
                 )
             self.body_total = cend
-        if len(self.read_buf) < self.body_total:
+        if unread < self.body_total:
             self._maybe_send_continue()
             var timeout = (
                 body_timeout_ms if body_timeout_ms
@@ -850,9 +876,19 @@ struct ConnHandle(Movable):
     @always_inline
     def _end_request(mut self):
         """Drop the dispatched request from the read buffer and reset the
-        per-request offsets. Idempotent."""
-        if self.body_total > 0 and self.body_total <= len(self.read_buf):
-            _compact_read_buf_drop_prefix(self.read_buf, self.body_total)
+        per-request offsets. Idempotent.
+
+        A buffer the request used up is released. Inside a pipelined pass
+        with bytes left the request is only skipped (``read_off``), and
+        the pass compacts once at its end; otherwise the rest moves to
+        the front now."""
+        var consumed = self.read_off + self.body_total
+        if self.body_total > 0 and consumed <= len(self.read_buf):
+            if self.batch_pass and consumed < len(self.read_buf):
+                self.read_off = consumed
+            else:
+                _compact_read_buf_drop_prefix(self.read_buf, consumed)
+                self.read_off = 0
         self.headers_end = -1
         self.content_length = 0
         self.body_total = -1
@@ -979,11 +1015,24 @@ struct ConnHandle(Movable):
         already buffered behind it (HTTP/1.1 pipelining), up to the batch
         caps, so the responses leave in one flush.
         """
+        debug_assert(self.read_off == 0, "read_off is set outside a pass")
+        self.batch_pass = True
         var step = self._serve_next(handler, config, True)
         var served = 1
         while served < PIPELINE_BATCH_REQUESTS and self._batch_continues():
             step = self._serve_next(handler, config, False)
             served += 1
+        return self._end_pass(step)
+
+    def _end_pass(mut self, step: StepResult) -> StepResult:
+        """Close a pipelined pass: drop the bytes of the requests it
+        served (one move of the unread tail), and decide what the
+        reactor waits for next."""
+        self.batch_pass = False
+        self.next_head_end = -1
+        if self.read_off > 0:
+            _compact_read_buf_drop_prefix(self.read_buf, self.read_off)
+            self.read_off = 0
         self._merge_batch()
         if self.state == STATE_PARKED and len(self.write_buf) > 0:
             # A later request of the batch parked: the responses already
@@ -1036,7 +1085,9 @@ struct ConnHandle(Movable):
         try:
             if config.skip_header_decode_for_short_requests:
                 req = _parse_http_request_bytes_minimal(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     self.content_length,
                     config.max_body_size,
@@ -1044,10 +1095,15 @@ struct ConnHandle(Movable):
                     self.peer,
                     config.expose_error_messages,
                 )
-                close_after = _wants_close(self.read_buf, self.headers_end)
+                close_after = _wants_close(
+                    Span[UInt8, _](self.read_buf)[self.read_off :],
+                    self.headers_end,
+                )
             else:
                 req = _parse_http_request_bytes(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     config.max_header_size,
                     config.max_body_size,
                     config.max_uri_length,
@@ -1064,12 +1120,16 @@ struct ConnHandle(Movable):
                 # handler sees.
                 req.body = List[UInt8]()
                 _ = decode_chunked_body(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.body,
                 )
                 decode_chunked_trailers(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.trailers,
                 )
@@ -1157,16 +1217,7 @@ struct ConnHandle(Movable):
                     settings_payload = Optional[List[UInt8]]()
             if settings_payload:
                 self._start_h2c_upgrade(req^, settings_payload.value().copy())
-                if self.body_total > 0 and self.body_total <= len(
-                    self.read_buf
-                ):
-                    _compact_read_buf_drop_prefix(
-                        self.read_buf, self.body_total
-                    )
-                self.headers_end = -1
-                self.content_length = 0
-                self.body_total = -1
-                self.is_chunked = False
+                self._end_request()
                 self.state = STATE_WRITING
                 return StepResult(
                     want_read=False,
@@ -1240,7 +1291,9 @@ struct ConnHandle(Movable):
         try:
             if config.skip_header_decode_for_short_requests:
                 req = _parse_http_request_bytes_minimal(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     self.content_length,
                     config.max_body_size,
@@ -1248,10 +1301,15 @@ struct ConnHandle(Movable):
                     self.peer,
                     config.expose_error_messages,
                 )
-                close_after = _wants_close(self.read_buf, self.headers_end)
+                close_after = _wants_close(
+                    Span[UInt8, _](self.read_buf)[self.read_off :],
+                    self.headers_end,
+                )
             else:
                 req = _parse_http_request_bytes(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     config.max_header_size,
                     config.max_body_size,
                     config.max_uri_length,
@@ -1268,12 +1326,16 @@ struct ConnHandle(Movable):
                 # handler sees.
                 req.body = List[UInt8]()
                 _ = decode_chunked_body(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.body,
                 )
                 decode_chunked_trailers(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.trailers,
                 )
@@ -1334,7 +1396,9 @@ struct ConnHandle(Movable):
         var req: Request
         try:
             req = _parse_http_request_bytes(
-                Span[UInt8, _](self.read_buf)[: self.body_total],
+                Span[UInt8, _](self.read_buf)[
+                    self.read_off : self.read_off + self.body_total
+                ],
                 config.max_header_size,
                 config.max_body_size,
                 config.max_uri_length,
@@ -1346,12 +1410,16 @@ struct ConnHandle(Movable):
             if self.is_chunked:
                 req.body = List[UInt8]()
                 _ = decode_chunked_body(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.body,
                 )
                 decode_chunked_trailers(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     req.trailers,
                 )
@@ -1415,15 +1483,21 @@ struct ConnHandle(Movable):
             if self.is_chunked:
                 var decoded = List[UInt8]()
                 _ = decode_chunked_body(
-                    Span[UInt8, _](self.read_buf)[: self.body_total],
+                    Span[UInt8, _](self.read_buf)[
+                        self.read_off : self.read_off + self.body_total
+                    ],
                     self.headers_end,
                     decoded,
                 )
                 for i in range(len(decoded)):
-                    self.read_buf[self.headers_end + i] = decoded[i]
+                    self.read_buf[
+                        self.read_off + self.headers_end + i
+                    ] = decoded[i]
                 body_override = len(decoded)
             var view = parse_request_view(
-                Span[UInt8, _](self.read_buf)[: self.body_total],
+                Span[UInt8, _](self.read_buf)[
+                    self.read_off : self.read_off + self.body_total
+                ],
                 config.max_header_size,
                 config.max_body_size,
                 config.max_uri_length,
@@ -1475,13 +1549,14 @@ struct ConnHandle(Movable):
         requests already buffered are answered in the same flush, as on
         the handler path.
         """
+        debug_assert(self.read_off == 0, "read_off is set outside a pass")
+        self.batch_pass = True
         var step = self._serve_static_next(resp, config, True)
         var served = 1
         while served < PIPELINE_BATCH_REQUESTS and self._batch_continues():
             step = self._serve_static_next(resp, config, False)
             served += 1
-        self._merge_batch()
-        return step
+        return self._end_pass(step)
 
     def _serve_static_next(
         mut self, resp: StaticResponse, config: ServerConfig, drain: Bool
@@ -1502,18 +1577,13 @@ struct ConnHandle(Movable):
         # Inspect Connection header + HTTP/1.0 semantics on the raw
         # header bytes without building a Request object. Cheap scan
         # over the header region only.
-        var close_after = _wants_close(self.read_buf, self.headers_end)
-        var final_close = self._apply_keepalive_policy(config, close_after)
+        var req = Span[UInt8, _](self.read_buf)[self.read_off :]
+        var close_after = _wants_close(req, self.headers_end)
         # A response to HEAD carries no content (RFC 9110 §9.3.2), so
         # queue only the head of the pre-encoded bytes (APP-04).
-        var is_head = _starts_with_head(self.read_buf)
-
-        if self.body_total > 0 and self.body_total <= len(self.read_buf):
-            _compact_read_buf_drop_prefix(self.read_buf, self.body_total)
-        self.headers_end = -1
-        self.content_length = 0
-        self.body_total = -1
-        self.is_chunked = False
+        var is_head = _starts_with_head(req)
+        var final_close = self._apply_keepalive_policy(config, close_after)
+        self._end_request()
 
         self._serialize_static(resp, not final_close, is_head)
         return self._transition_to_writing()
@@ -1590,16 +1660,19 @@ struct ConnHandle(Movable):
             or len(self.batch_out) + len(self.write_buf) > PIPELINE_BATCH_BYTES
         ):
             return False
-        self.state = STATE_READING
-        if not self.has_buffered_request():
-            self.state = STATE_WRITING
+        if self.read_off >= len(self.read_buf):
             return False
-        var end = self.headers_end
+        var end = _find_crlfcrlf(self.read_buf, self.read_off)
         if end < 0:
-            end = _find_crlfcrlf(self.read_buf, 0)
-        if _has_header_line(self.read_buf, end, "upgrade:"):
-            self.state = STATE_WRITING
             return False
+        end -= self.read_off
+        if _has_header_line(
+            Span[UInt8, _](self.read_buf)[self.read_off :], end, "upgrade:"
+        ):
+            return False
+        # The head end is handed to the request's own completeness check.
+        self.next_head_end = end
+        self.state = STATE_READING
         self.batch_out.extend(Span[UInt8, _](self.write_buf))
         self.write_buf.clear()
         return True
@@ -1634,13 +1707,14 @@ struct ConnHandle(Movable):
         the idle timer. A partial request is never "buffered", so this
         cannot make a loop spin while it waits for bytes.
         """
-        if self.state != STATE_READING or len(self.read_buf) == 0:
+        var unread = len(self.read_buf) - self.read_off
+        if self.state != STATE_READING or unread <= 0:
             return False
         if self.headers_end < 0:
-            return _find_crlfcrlf(self.read_buf, 0) >= 0
+            return _find_crlfcrlf(self.read_buf, self.read_off) >= 0
         if self.body_total < 0:
             return False
-        return len(self.read_buf) >= self.body_total
+        return unread >= self.body_total
 
     def on_writable(mut self, config: ServerConfig) raises -> StepResult:
         """Drive the state machine on a writable event.
@@ -1952,13 +2026,13 @@ struct ConnHandle(Movable):
             return _WS_NOT_HANDSHAKE
         if config.ws.reactor and self.h2c_upgrade_allowed:
             self._ws_prebuf = List[UInt8]()
-            if self.body_total >= 0 and self.body_total < len(self.read_buf):
+            var rest = self.read_off + self.body_total
+            if self.body_total >= 0 and rest < len(self.read_buf):
                 self._ws_prebuf.extend(
-                    Span[UInt8, _](self.read_buf)[
-                        self.body_total : len(self.read_buf)
-                    ]
+                    Span[UInt8, _](self.read_buf)[rest : len(self.read_buf)]
                 )
             self.read_buf.clear()
+            self.read_off = 0
             var reactor_origins = req.headers.get_all("origin")
             self._ws_origin = String("")
             if len(reactor_origins) > 0:
@@ -1990,8 +2064,9 @@ struct ConnHandle(Movable):
         # stop reading this fd, so they have to travel with the
         # connection or they are lost.
         var prebuf = List[UInt8]()
-        if self.body_total >= 0 and self.body_total < len(self.read_buf):
-            for i in range(self.body_total, len(self.read_buf)):
+        var rest = self.read_off + self.body_total
+        if self.body_total >= 0 and rest < len(self.read_buf):
+            for i in range(rest, len(self.read_buf)):
                 prebuf.append(self.read_buf[i])
 
         # Hand over the fd. Zeroing it here is what stops this handle's
@@ -2032,7 +2107,9 @@ struct ConnHandle(Movable):
         is scanned the flag is left alone: after dispatch ``read_buf`` may
         already start with the next pipelined request."""
         if self.headers_end < 0:
-            self.head_request = _starts_with_head(self.read_buf)
+            self.head_request = _starts_with_head(
+                Span[UInt8, _](self.read_buf)[self.read_off :]
+            )
 
     def _queue_error(mut self, status: Int, reason: String) -> None:
         """Build a minimal error response into ``write_buf`` and mark close.

@@ -155,6 +155,36 @@ def target(data: List[UInt8]) raises:
             + String(ref_cl)
         )
 
+    # A request that starts mid-buffer (pipelining): searching from the
+    # start offset and scanning the sub-span must agree with the scalar
+    # reference run on a copy of just those bytes.
+    var s = Int(data[0]) % len(data)
+    var own = List[UInt8](Span[UInt8](data)[s:])
+    var ref_end_s = _scalar_find_crlfcrlf(own, 0)
+    var found = find_crlfcrlf(data, s)
+    var end_s = found - s if found >= 0 else -1
+    if end_s != ref_end_s:
+        raise Error(
+            "find_crlfcrlf from "
+            + String(s)
+            + " mismatch: simd="
+            + String(end_s)
+            + " ref="
+            + String(ref_end_s)
+        )
+    var he_s = ref_end_s if ref_end_s > 0 else len(own)
+    var ref_cl_s = _scalar_scan_content_length(own, he_s)
+    var cl_s = scan_content_length(Span[UInt8](data)[s:], he_s)
+    if cl_s != ref_cl_s:
+        raise Error(
+            "scan_content_length from "
+            + String(s)
+            + " mismatch: simd="
+            + String(cl_s)
+            + " ref="
+            + String(ref_cl_s)
+        )
+
 
 def main() raises:
     print("=" * 60)

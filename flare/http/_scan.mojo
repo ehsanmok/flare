@@ -188,7 +188,7 @@ def _match_content_length_prefix(
 
 def scan_content_length[
     W: Int = SIMD_SCAN_WIDTH
-](data: List[UInt8], header_end: Int) -> Int:
+](data: Span[UInt8, _], header_end: Int) -> Int:
     """SIMD scan for ``Content-Length:`` + parse the decimal value.
 
     Parameters:
@@ -196,7 +196,8 @@ def scan_content_length[
             ``find_crlfcrlf``.
 
     Args:
-        data: Byte buffer (header region + maybe body bytes).
+        data: Byte buffer starting at the request line (header region +
+            maybe body bytes).
         header_end: Offset past the ``\\r\\n\\r\\n`` terminator; the
             scan stops before this so header-collision with the body is
             impossible.

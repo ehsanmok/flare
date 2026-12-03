@@ -107,7 +107,7 @@ def _find_crlfcrlf(data: List[UInt8], start: Int) -> Int:
     return _sc_find(data, start)
 
 
-def _scan_content_length(data: List[UInt8], header_end: Int) -> Int:
+def _scan_content_length(data: Span[UInt8, _], header_end: Int) -> Int:
     """Scan for ``Content-Length:`` in the header block and parse it.
 
     Thin wrapper over ``flare.http._scan.scan_content_length`` at the

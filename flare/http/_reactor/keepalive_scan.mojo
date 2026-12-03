@@ -438,7 +438,7 @@ def _compute_close_after(req_headers: HeaderMap, req_version: String) -> Bool:
 
 
 def _has_header_line(
-    data: List[UInt8], header_end: Int, lower_name: StaticString
+    data: Span[UInt8, _], header_end: Int, lower_name: StaticString
 ) -> Bool:
     """Whether a header line in ``data[:header_end]`` starts with
     ``lower_name`` (which ends in ``:``), compared case-insensitively."""
@@ -461,7 +461,7 @@ def _has_header_line(
     return False
 
 
-def _wants_close(data: List[UInt8], header_end: Int) -> Bool:
+def _wants_close(data: Span[UInt8, _], header_end: Int) -> Bool:
     """Scan the raw header block for HTTP/1.0 + ``Connection:`` signals
     that mean this connection should close after the response.
 
