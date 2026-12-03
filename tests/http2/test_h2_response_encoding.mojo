@@ -444,6 +444,8 @@ def test_static_table_names_and_lookalikes_round_trip() raises:
     var extra_n = List[String]()
     extra_n.append("content-typo")
     extra_n.append("content-locatio")
+    extra_n.append("content-languagx")
+    extra_n.append("content-encodinh")
     extra_n.append("content-lengtx")
     extra_n.append("agx")
     extra_n.append("vix")

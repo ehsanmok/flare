@@ -1847,6 +1847,12 @@ from test_h2_client_pool import (
 from test_h2_client_pool import (
     test_h2_over_tls_requests_share_one_connection as test_h2_client_pool__test_h2_over_tls_requests_share_one_connection,
 )
+from test_h2_response_wire import (
+    test_h2c_responses_arrive_intact as test_h2_response_wire__test_h2c_responses_arrive_intact,
+)
+from test_h2_response_wire import (
+    test_h2_over_tls_responses_arrive_intact as test_h2_response_wire__test_h2_over_tls_responses_arrive_intact,
+)
 from test_h2c_client_double_body import (
     test_post_body_not_doubled as test_h2c_client_double_body__test_post_body_not_doubled,
 )
@@ -6554,6 +6560,11 @@ def main() raises:
     suite.test[test_h2_client_pool__test_h2c_requests_share_one_connection]()
     suite.test[
         test_h2_client_pool__test_h2_over_tls_requests_share_one_connection
+    ]()
+    # tests/http/test_h2_response_wire.mojo
+    suite.test[test_h2_response_wire__test_h2c_responses_arrive_intact]()
+    suite.test[
+        test_h2_response_wire__test_h2_over_tls_responses_arrive_intact
     ]()
     # tests/http/test_h2c_client_double_body.mojo
     suite.test[test_h2c_client_double_body__test_post_body_not_doubled]()
