@@ -1220,7 +1220,10 @@ codecs. The **unary server** ships both the sans-I/O adapter
 `GrpcService` over `HttpServer` H2, with `grpc-timeout` deadline
 enforcement, gzip message-compression negotiation
 (`grpc-accept-encoding` / `grpc-encoding`, request decompress + response
-compress), and chainable interceptors (`Intercepted[I, H]`). A proto3
+compress), and chainable interceptors (`Intercepted[I, H]`). The
+handler's initial metadata is every request header except pseudo-headers,
+`host`, `content-type`, `te`, `content-length` and the reserved `grpc-*`
+keys, with keys lowercased and `-bin` values base64-decoded. A proto3
 wire codec (`ProtoWriter` / `ProtoReader`) is the serializer handlers
 target, and `tests/tools/proto_gen.py` generates Mojo message structs
 (encode/decode) from a `.proto` for the supported subset (messages,

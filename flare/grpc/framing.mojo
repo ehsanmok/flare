@@ -129,38 +129,42 @@ def decode_grpc_message(buf: Span[UInt8, _]) raises -> GrpcDecodeResult:
     format allows up to 2^32 - 1 but Mojo's ``Int`` is 64-bit so
     this is purely defensive).
     """
-    if len(buf) < 5:
-        # Header not yet on the wire; ask the caller to wait.
+    var total = _frame_size(buf)
+    if total < 0:
         return GrpcDecodeResult(
             message=_empty_message(),
             consumed=0,
             needs_more=True,
         )
-    var flag = GrpcCompressionFlag(raw=buf[0])
-    # Length is unsigned 32-bit big-endian; assemble through Int64
-    # to keep the math overflow-free.
-    var length64 = (
-        (Int64(buf[1]) << 24)
-        | (Int64(buf[2]) << 16)
-        | (Int64(buf[3]) << 8)
-        | Int64(buf[4])
-    )
-    var length = Int(length64)
-    var total = 5 + length
-    if total > len(buf):
-        return GrpcDecodeResult(
-            message=_empty_message(),
-            consumed=0,
-            needs_more=True,
-        )
-    var payload = List[UInt8](capacity=length)
-    for i in range(5, total):
-        payload.append(buf[i])
+    var payload = List[UInt8](capacity=total - 5)
+    payload.extend(buf[5:total])
     return GrpcDecodeResult(
-        message=GrpcMessage(flag=flag^, payload=payload^),
+        message=GrpcMessage(
+            flag=GrpcCompressionFlag(raw=buf[0]), payload=payload^
+        ),
         consumed=total,
         needs_more=False,
     )
+
+
+def _frame_size(buf: Span[UInt8, _]) -> Int:
+    """Return the byte size (5-byte header plus payload) of the LPM
+    frame at the start of ``buf``, or ``-1`` when ``buf`` does not yet
+    hold the whole frame."""
+    if len(buf) < 5:
+        return -1
+    # Length is unsigned 32-bit big-endian; Int is 64-bit, so the sum
+    # cannot overflow.
+    var length = (
+        (Int(buf[1]) << 24)
+        | (Int(buf[2]) << 16)
+        | (Int(buf[3]) << 8)
+        | Int(buf[4])
+    )
+    var total = 5 + length
+    if total > len(buf):
+        return -1
+    return total
 
 
 def _empty_message() -> GrpcMessage:

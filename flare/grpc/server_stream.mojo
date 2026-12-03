@@ -48,7 +48,7 @@ from .server import (
     _HANDLER_RAISED,
     _grpc_headers_from_request,
     _negotiate_response_encoding,
-    emit_trailing_headers_status,
+    _write_trailers,
     encode_unary_response,
     parse_request_headers,
     stitch_request_data,
@@ -311,17 +311,7 @@ def _streaming_response_from_reply(
     resp.headers.set("content-type", "application/grpc")
     if used_encoding != "":
         resp.headers.set("grpc-encoding", used_encoding)
-    var status_trailers = emit_trailing_headers_status(reply.status)
-    for i in range(len(status_trailers)):
-        resp.trailers.set(status_trailers[i][0], status_trailers[i][1])
-    var entries = reply.trailing_metadata.entries()
-    for i in range(len(entries)):
-        if entries[i].is_binary:
-            continue
-        resp.trailers.set(
-            entries[i].key,
-            String(unsafe_from_utf8=Span[UInt8, _](entries[i].value)),
-        )
+    _write_trailers(reply.status, reply.trailing_metadata, resp.trailers)
     var src = _GrpcStreamMessageSource(reply.messages.copy(), used_encoding^)
     resp.body_stream = Optional[ChunkSourceBox](
         ChunkSourceBox.create[_GrpcStreamMessageSource](src^)

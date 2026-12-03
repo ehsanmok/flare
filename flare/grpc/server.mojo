@@ -61,15 +61,17 @@ from flare.http.encoding import (
     decompress_gzip,
 )
 from flare.http.handler import Handler
-from flare.http.proto.ascii import ascii_lower
+from flare.http.headers import HeaderMap
+from flare.http.proto.ascii import ascii_eq_ignore_case, ascii_lower
 from flare.http.request import Request
 from flare.http.response import Response
 from flare.http.simd_parsers import simd_memmem
 
 from .framing import (
     GRPC_COMPRESSION_NONE,
+    GrpcCompressionFlag,
     GrpcMessage,
-    decode_grpc_message,
+    _frame_size,
     encode_grpc_message,
 )
 from .metadata import GrpcMetadata, GrpcMetadataEntry
@@ -326,6 +328,58 @@ def parse_request_headers(
     deadline; missing / unparseable timeouts surface as ``0``
     (no deadline) so partial deployments don't fail closed.
     """
+    var deadline_us = _validate_request_headers(headers)
+    var accept_encoding = String("")
+    if Bool(headers.accept_encoding):
+        accept_encoding = headers.accept_encoding.value()
+    return GrpcCallContext(
+        path=headers.path,
+        deadline_us=deadline_us,
+        initial_metadata=headers.initial_metadata.copy(),
+        accept_encoding=accept_encoding^,
+    )
+
+
+def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
+    """Return ``True`` when ``s`` starts with ``lowercase_prefix``
+    ignoring ASCII case. ``lowercase_prefix`` must already be lower case.
+    """
+    var b = s.as_bytes()
+    var p = lowercase_prefix.as_bytes()
+    if len(b) < len(p):
+        return False
+    for i in range(len(p)):
+        var c = b[i]
+        if c >= 65 and c <= 90:
+            c += 32
+        if c != p[i]:
+            return False
+    return True
+
+
+def _contains_icase(haystack: String, lowercase_needle: StringSlice) -> Bool:
+    """Return ``True`` when ``lowercase_needle`` occurs in ``haystack``
+    ignoring ASCII case. ``lowercase_needle`` must already be lower case.
+    """
+    var h = haystack.as_bytes()
+    var nd = lowercase_needle.as_bytes()
+    for start in range(len(h) - len(nd) + 1):
+        var hit = True
+        for j in range(len(nd)):
+            var c = h[start + j]
+            if c >= 65 and c <= 90:
+                c += 32
+            if c != nd[j]:
+                hit = False
+                break
+        if hit:
+            return True
+    return False
+
+
+def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
+    """Run the :func:`parse_request_headers` checks and return the
+    deadline in microseconds (``0`` when absent or unparseable)."""
     if headers.method != "POST":
         raise Error("grpc adapter: :method must be POST")
     var path_bytes = headers.path.as_bytes()
@@ -341,30 +395,19 @@ def parse_request_headers(
     if not _is_grpc_content_type(headers.content_type):
         raise Error("grpc adapter: content-type must be application/grpc")
     # RFC 9110 §10.1.4: TE field values are tokens and tokens compare
-    # case-insensitively. Canonicalise via the ASCII-lowercaser and use
-    # ``simd_memmem`` for the contains-``trailers`` probe so values such
-    # as ``Trailers``, ``TRAILERS``, and ``gzip, trailers`` all pass.
-    var lowered = ascii_lower(headers.te)
-    var needle = String("trailers")
-    if simd_memmem(lowered.as_bytes(), needle.as_bytes()) < 0:
+    # case-insensitively, so ``Trailers``, ``TRAILERS`` and
+    # ``gzip, trailers`` all pass.
+    if not _contains_icase(headers.te, "trailers"):
         raise Error("grpc adapter: te header must include 'trailers'")
     var deadline_us = UInt64(0)
     if Bool(headers.timeout):
-        var timeout_str = headers.timeout.value()
+        ref timeout_str = headers.timeout.value()
         if timeout_str.byte_length() > 0:
             try:
                 deadline_us = _parse_grpc_timeout(timeout_str)
             except:
                 deadline_us = UInt64(0)
-    var accept_encoding = String("")
-    if Bool(headers.accept_encoding):
-        accept_encoding = headers.accept_encoding.value()
-    return GrpcCallContext(
-        path=headers.path,
-        deadline_us=deadline_us,
-        initial_metadata=headers.initial_metadata.copy(),
-        accept_encoding=accept_encoding^,
-    )
+    return deadline_us
 
 
 comptime GRPC_COMPRESS_MIN_BYTES: Int = 64
@@ -454,24 +497,24 @@ def stitch_request_data(
     var pos = 0
     var n = len(request_data)
     while pos < n:
-        var rest = request_data[pos:]
-        var dec = decode_grpc_message(rest)
-        if dec.needs_more:
+        var size = _frame_size(request_data[pos:])
+        if size < 0:
             raise Error(
                 "grpc adapter: truncated LPM frame at offset " + String(pos)
             )
-        if dec.message.flag.is_compressed():
+        var payload = request_data[pos + 5 : pos + size]
+        if GrpcCompressionFlag(raw=request_data[pos]).is_compressed():
             var plain = _decompress_payload(
-                Span[UInt8, _](dec.message.payload),
-                encoding,
-                max_decompressed_bytes - len(out),
+                payload, encoding, max_decompressed_bytes - len(out)
             )
-            for i in range(len(plain)):
-                out.append(plain[i])
+            if len(out) == 0:
+                out = plain^
+            else:
+                out.extend(Span[UInt8, _](plain))
         else:
-            for i in range(len(dec.message.payload)):
-                out.append(dec.message.payload[i])
-        pos += dec.consumed
+            # The common unary body, one plain frame, is a single copy.
+            out.extend(payload)
+        pos += size
     return out^
 
 
@@ -541,21 +584,17 @@ def emit_trailing_headers_status(
     pairs onto a HEADERS frame (HPACK literal-without-indexing,
     QPACK, h3 SETTINGS-aware, etc.).
     """
-    var trailers = List[Tuple[String, String]]()
-    trailers.append(
-        Tuple[String, String](String("grpc-status"), String(status.code))
-    )
-    if status.message.byte_length() > 0:
+    var fields = HeaderMap()
+    try:
+        _write_trailers(status, GrpcMetadata(), fields)
+    except:
+        # Unreachable: grpc-message is percent-encoded and the other
+        # values are digits or base64, so no CR / LF reaches ``set``.
+        pass
+    var trailers = List[Tuple[String, String]](capacity=fields.len())
+    for i in range(fields.len()):
         trailers.append(
-            Tuple[String, String](
-                String("grpc-message"), grpc_message_encode(status.message)
-            )
-        )
-    if Bool(status.details):
-        var details_bytes = status.details.value().copy()
-        var encoded = base64_encode(Span[UInt8, _](details_bytes))
-        trailers.append(
-            Tuple[String, String](String("grpc-status-details-bin"), encoded^)
+            Tuple[String, String](fields._keys[i], fields._values[i])
         )
     return trailers^
 
@@ -580,9 +619,13 @@ def _outcome_from_reply(
     driver emits the matching ``grpc-encoding`` header.
     """
     var response_data = List[UInt8]()
-    var status = reply.status.copy()
+    var status = GrpcStatus.ok()
+    swap(status, reply.status)
+    var trailing = GrpcMetadata()
+    swap(trailing, reply.trailing_metadata)
     var used_encoding = String("")
     if status.is_ok():
+        response_data.reserve(5 + len(reply.body))
         var chosen = _negotiate_response_encoding(accept_encoding)
         if chosen == "gzip" and len(reply.body) >= GRPC_COMPRESS_MIN_BYTES:
             used_encoding = String("gzip")
@@ -595,11 +638,10 @@ def _outcome_from_reply(
                 GRPC_STATUS_INTERNAL,
                 String("grpc adapter: response LPM encode failed"),
             )
-    var trailing_copy = reply.trailing_metadata.copy()
     return GrpcCallOutcome(
         response_data=response_data^,
         status=status^,
-        trailing_metadata=trailing_copy^,
+        trailing_metadata=trailing^,
         encoding=used_encoding^,
     )
 
@@ -634,6 +676,19 @@ def run_unary_call[
       server: the failure is a server-side bug, not client input,
       and the text can carry anything the exception held.
     """
+    return _run_unary_call(handler, headers.copy(), request_data)
+
+
+def _run_unary_call[
+    H: GrpcUnary
+](
+    mut handler: H,
+    var headers: GrpcRequestHeaders,
+    request_data: Span[UInt8, _],
+) -> GrpcCallOutcome:
+    """:func:`run_unary_call` on owned headers: the path, metadata and
+    accept-encoding move into the call context instead of being copied.
+    """
     var accept = String("")
     if Bool(headers.accept_encoding):
         accept = headers.accept_encoding.value()
@@ -642,7 +697,17 @@ def run_unary_call[
         req_encoding = headers.encoding.value()
     var ctx: GrpcCallContext
     try:
-        ctx = parse_request_headers(headers)
+        var deadline_us = _validate_request_headers(headers)
+        var path = String()
+        swap(path, headers.path)
+        var metadata = GrpcMetadata()
+        swap(metadata, headers.initial_metadata)
+        ctx = GrpcCallContext(
+            path=path^,
+            deadline_us=deadline_us,
+            initial_metadata=metadata^,
+            accept_encoding=accept,
+        )
     except e:
         return _outcome_from_reply(
             GrpcUnaryReply.err(
@@ -682,47 +747,68 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
 
     ``:method`` / ``:path`` arrive on ``req.method`` / ``req.url`` (the
     H2 reactor already mapped the pseudo-headers); the gRPC framing
-    fields come off the regular header map. Application metadata is the
-    set of non-reserved, non-framing text headers; ``-bin`` keys are
-    skipped here (their wire value is base64 and the unary v1 client
-    omits them too).
+    fields come off the regular header map, compared case-insensitively
+    with the first value winning (an empty first value counts as absent
+    for the optional fields). Application metadata is every other
+    header except pseudo-headers, ``host``, ``content-length`` and the
+    reserved ``grpc-*`` keys; its keys are lowercased and ``-bin``
+    values base64-decoded.
     """
-    var content_type = req.headers.get("content-type")
-    var te = req.headers.get("te")
+    var content_type = String("")
+    var te = String("")
     var timeout = Optional[String]()
-    var to = req.headers.get("grpc-timeout")
-    if to.byte_length() > 0:
-        timeout = Optional[String](to)
     var accept_encoding = Optional[String]()
-    var ae = req.headers.get("grpc-accept-encoding")
-    if ae.byte_length() > 0:
-        accept_encoding = Optional[String](ae)
     var encoding = Optional[String]()
-    var enc = req.headers.get("grpc-encoding")
-    if enc.byte_length() > 0:
-        encoding = Optional[String](enc)
+    var seen_ct = False
+    var seen_te = False
+    var seen_to = False
+    var seen_ae = False
+    var seen_enc = False
     var meta = GrpcMetadata()
     for i in range(len(req.headers._keys)):
-        var k = ascii_lower(req.headers._keys[i])
-        # Skip pseudo-headers, framing fields, and reserved grpc-* keys
-        # (those are framework-managed).
+        ref key = req.headers._keys[i]
+        ref value = req.headers._values[i]
+        if _starts_icase(key, "grpc-"):
+            # Reserved keys are framework-managed, never metadata.
+            if ascii_eq_ignore_case(key, "grpc-timeout"):
+                if not seen_to and value.byte_length() > 0:
+                    timeout = Optional[String](value)
+                seen_to = True
+            elif ascii_eq_ignore_case(key, "grpc-accept-encoding"):
+                if not seen_ae and value.byte_length() > 0:
+                    accept_encoding = Optional[String](value)
+                seen_ae = True
+            elif ascii_eq_ignore_case(key, "grpc-encoding"):
+                if not seen_enc and value.byte_length() > 0:
+                    encoding = Optional[String](value)
+                seen_enc = True
+            continue
+        if ascii_eq_ignore_case(key, "content-type"):
+            if not seen_ct:
+                content_type = value
+                seen_ct = True
+            continue
+        if ascii_eq_ignore_case(key, "te"):
+            if not seen_te:
+                te = value
+                seen_te = True
+            continue
         if (
-            k == "content-type"
-            or k == "te"
-            or k == "host"
-            or k.startswith("grpc-")
-            or k.startswith(":")
+            _starts_icase(key, ":")
+            or ascii_eq_ignore_case(key, "host")
+            or ascii_eq_ignore_case(key, "content-length")
         ):
             continue
+        var k = ascii_lower(key)
         # ``-bin`` keys carry base64 on the wire; decode to raw bytes and
         # forward as binary metadata. Text keys forward verbatim. Either
         # branch swallows a malformed value (bad base64, reserved key) so
         # a stray header just isn't surfaced to the handler.
         try:
             if k.endswith("-bin"):
-                meta.append(k, base64_decode(req.headers._values[i]))
+                meta.append(k, base64_decode(value))
             else:
-                meta.append_text(k, req.headers._values[i])
+                meta.append_text(k, value)
         except:
             pass
     return GrpcRequestHeaders(
@@ -747,22 +833,37 @@ def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
     HEADERS block (END_STREAM). A real gRPC client reads the status off
     those trailers.
     """
-    var resp = Response(200, "", outcome.response_data.copy())
+    var body = List[UInt8]()
+    swap(body, outcome.response_data)
+    var resp = Response(200, "", body^)
     resp.headers.set("content-type", "application/grpc")
     if outcome.encoding != "":
         resp.headers.set("grpc-encoding", outcome.encoding)
-    var status_trailers = emit_trailing_headers_status(outcome.status)
-    for i in range(len(status_trailers)):
-        resp.trailers.set(status_trailers[i][0], status_trailers[i][1])
-    var entries = outcome.trailing_metadata.entries()
-    for i in range(len(entries)):
-        if entries[i].is_binary:
-            continue
-        resp.trailers.set(
-            entries[i].key,
-            String(unsafe_from_utf8=Span[UInt8, _](entries[i].value)),
-        )
+    _write_trailers(outcome.status, outcome.trailing_metadata, resp.trailers)
     return resp^
+
+
+def _write_trailers(
+    status: GrpcStatus, metadata: GrpcMetadata, mut trailers: HeaderMap
+) raises:
+    """Set the :func:`emit_trailing_headers_status` entries, then the
+    text entries of ``metadata`` in order, on ``trailers``. Binary
+    trailing metadata is not forwarded."""
+    trailers.set("grpc-status", String(status.code))
+    if status.message.byte_length() > 0:
+        trailers.set("grpc-message", grpc_message_encode(status.message))
+    if Bool(status.details):
+        trailers.set(
+            "grpc-status-details-bin",
+            base64_encode(Span[UInt8, _](status.details.value())),
+        )
+    for i in range(metadata.len()):
+        ref entry = metadata._entries[i]
+        if entry.is_binary:
+            continue
+        trailers.set(
+            entry.key, String(unsafe_from_utf8=Span[UInt8, _](entry.value))
+        )
 
 
 @fieldwise_init
@@ -803,7 +904,7 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
         var headers = _grpc_headers_from_request(req)
         var budget_us = UInt64(0)
         if Bool(headers.timeout):
-            var ts = headers.timeout.value()
+            ref ts = headers.timeout.value()
             if ts.byte_length() > 0:
                 try:
                     budget_us = _parse_grpc_timeout(ts)
@@ -811,8 +912,8 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
                     budget_us = UInt64(0)
         var start_ns = perf_counter_ns()
         var h = self.handler.copy()
-        var outcome = run_unary_call[Self.H](
-            h, headers, Span[UInt8, _](req.body)
+        var outcome = _run_unary_call[Self.H](
+            h, headers^, Span[UInt8, _](req.body)
         )
         if budget_us > UInt64(0):
             var elapsed_us = UInt64((perf_counter_ns() - start_ns) // 1_000)
