@@ -1806,6 +1806,9 @@ from test_h1_smuggling import (
     test_obs_fold_continuation_that_is_not_utf8_is_rejected as test_h1_smuggling__test_obs_fold_continuation_that_is_not_utf8_is_rejected,
 )
 from test_h1_smuggling import (
+    test_every_stored_field_is_free_of_cr_lf_nul as test_h1_smuggling__test_every_stored_field_is_free_of_cr_lf_nul,
+)
+from test_h1_smuggling import (
     test_obs_fold_continuation_gets_the_value_byte_check as test_h1_smuggling__test_obs_fold_continuation_gets_the_value_byte_check,
 )
 from test_h1_smuggling import (
@@ -6149,6 +6152,9 @@ def main() raises:
     suite.test[test_h1_smuggling__test_obs_text_value_that_is_utf8_is_kept]()
     suite.test[
         test_h1_smuggling__test_obs_fold_continuation_that_is_not_utf8_is_rejected
+    ]()
+    suite.test[
+        test_h1_smuggling__test_every_stored_field_is_free_of_cr_lf_nul
     ]()
     suite.test[
         test_h1_smuggling__test_obs_fold_continuation_gets_the_value_byte_check

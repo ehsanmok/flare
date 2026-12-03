@@ -236,6 +236,7 @@ def _parse_http_request_bytes(
     var content_length_seen: Int = -1
     var te_joined = String("")
     var te_seen = False
+    var host_count = 0
 
     while True:
         ls = pos
@@ -256,7 +257,7 @@ def _parse_http_request_bytes(
             )
         if len(line) == 0:
             if have_prev:
-                headers.append(prev_header_name, prev_header_value)
+                headers._append_validated(prev_header_name^, prev_header_value^)
             break
 
         # RFC 9112 §5.2 obs-fold: a continuation line starts with
@@ -337,21 +338,24 @@ def _parse_http_request_bytes(
             te_joined += v
             te_seen = True
 
+        if ascii_eq_ignore_case(k, "host"):
+            host_count += 1
+
         # Fields are appended, not set: a repeated field keeps every
-        # value (Cookie, Accept, ...), and ``get`` still answers with the
-        # first one. The previous field is committed only now, once we
-        # know this line is not an obs-fold continuation of it.
+        # value, and ``get`` answers with the first. The previous field
+        # is committed only now, once this line is not a fold of it. The
+        # checks above keep CR, LF and NUL out, so no second scan.
         if have_prev:
-            headers.append(prev_header_name, prev_header_value)
-        prev_header_name = k
-        prev_header_value = v
+            headers._append_validated(prev_header_name^, prev_header_value^)
+        prev_header_name = k^
+        prev_header_value = v^
         have_prev = True
 
     # RFC 9112 sec 3.2: a request with more than one Host field gets a
     # 400. With last-wins storage the second Host silently replaced the
     # first, and a proxy that routed on the first sent flare a request
     # for a different virtual host than the one it checked.
-    if len(headers.get_all("host")) > 1:
+    if host_count > 1:
         raise Error("more than one Host header")
 
     # RFC 9112 §6.3: TE + CL is ambiguous. Strict rejects; the leniency

@@ -196,6 +196,17 @@ struct HeaderMap(Movable, Writable):
         self._keys.append(key)
         self._values.append(value)
 
+    def _append_validated(mut self, var key: String, var value: String):
+        """Append a field the HTTP/1.1 request parser has already checked.
+
+        Takes ownership and skips the CR/LF scan of ``append``. Caller
+        contract: ``key`` is a token and ``value`` passed the parser's
+        field-value check, so neither holds CR, LF or NUL. Every other
+        caller uses ``set`` or ``append``.
+        """
+        self._keys.append(key^)
+        self._values.append(value^)
+
     def get(self, key: String) -> String:
         """Return the first value for ``key``, or ``""`` if absent.
 
