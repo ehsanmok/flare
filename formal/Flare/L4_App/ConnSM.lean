@@ -184,7 +184,7 @@ def dispatch (P : Params Req) (s : St Req) (r : Req) (n : Nat) : St Req :=
 
 /-- `_check_request_complete` (request budget, then framing) followed by
 dispatch.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=e491b536478f at=98b092d2 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=0a1a6fe26cd9 at=8ed81647 -/
 def parse (P : Params Req) (late : Bool) (s : St Req) : St Req :=
   if late && !s.rbuf.isEmpty then queueError P s ⟨none, .err 408, false⟩
   else match P.frame s.rbuf with
