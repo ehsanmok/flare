@@ -314,6 +314,11 @@ struct FileServer(Copyable, Defaultable, Handler):
     stands in for it. Every response then carries
     ``Vary: Accept-Encoding``. Off by default, so stale ``.gz`` files in
     an existing tree are never served by surprise.
+
+    Example:
+        ```mojo
+        var fs = FileServer.new("./public", precompressed=True)
+        ```
     """
 
     var root: String

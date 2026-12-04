@@ -68,7 +68,7 @@ basics.
 | [`sessions.mojo`](../examples/intermediate/sessions.mojo) | Typed `Session[T]` over `CookieSessionStore` (HMAC-SHA256 signed) |
 | [`http_ws_one_port.mojo`](../examples/intermediate/http_ws_one_port.mojo) | HTTP and WebSocket served by one `HttpServer` on one port, via `ServerConfig.ws` |
 | [`cors.mojo`](../examples/intermediate/cors.mojo) | `Cors` permissive vs allowlist + preflight + credentials |
-| [`static_files.mojo`](../examples/intermediate/static_files.mojo) | `FileServer` with HEAD + Range + path safety |
+| [`static_files.mojo`](../examples/intermediate/static_files.mojo) | `FileServer` with HEAD + Range + path safety, opt-in precompressed `.br` / `.gz` siblings |
 | [`openapi.mojo`](../examples/intermediate/openapi.mojo) | Derive an OpenAPI 3.1 document from a live `Router` with `spec_from_router` |
 | [`brotli.mojo`](../examples/intermediate/brotli.mojo) | `compress_brotli` / `decompress_brotli` + `Compress` middleware emitting `br` |
 | [`ok_json_typed.mojo`](../examples/intermediate/ok_json_typed.mojo) | Typed JSON request → typed JSON response via `ok_json_value` |
@@ -156,7 +156,7 @@ natural.
 | Accept file uploads | [`multipart_upload.mojo`](../examples/intermediate/multipart_upload.mojo) |
 | Use signed-cookie sessions | [`sessions.mojo`](../examples/intermediate/sessions.mojo) |
 | Configure CORS | [`cors.mojo`](../examples/intermediate/cors.mojo) |
-| Serve static files (with `Range`) | [`static_files.mojo`](../examples/intermediate/static_files.mojo) |
+| Serve static files (with `Range`, or precompressed `.br` / `.gz` siblings) | [`static_files.mojo`](../examples/intermediate/static_files.mojo) |
 | Publish an OpenAPI spec for my routes | [`openapi.mojo`](../examples/intermediate/openapi.mojo) -- `spec_from_router(router, title, version)` then `emit_openapi_json`; body schemas are hand-written, the router cannot supply them |
 | Send `Content-Encoding: br` | [`brotli.mojo`](../examples/intermediate/brotli.mojo) |
 | Return a typed JSON response | [`ok_json_typed.mojo`](../examples/intermediate/ok_json_typed.mojo) |
