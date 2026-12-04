@@ -81,7 +81,7 @@ theorem scanResume_resume (b m : Bytes) (c0 t0 mb : Nat)
 
 /-- The reactor's polling loop: scan the buffer from the saved state; while
 the verdict is INCOMPLETE and another segment arrives, append it and resume.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=ac3e7455 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=85b7b826 -/
 def poll (mb : Nat) : Bytes → Nat → Nat → List Bytes → SRes
   | buf, c, t, [] => (scanResume buf c t mb).1
   | buf, c, t, seg :: segs =>
