@@ -184,7 +184,7 @@ inductive DrainRes where
   | deliver (f : Frame) (rest : Bytes)
   deriving Repr, DecidableEq
 
-/-- mirrors flare/http2/server.mojo#Http2Connection.feed sha=13eaa955fac8 at=fda30c33 -/
+/-- mirrors flare/http2/server.mojo#Http2Connection.feed sha=82d74853067b at=eb27a407 -/
 def drainOne (localMax : Nat) (inbox : Bytes) : DrainRes :=
   if 9 ≤ inbox.length ∧ declaredLen inbox > localMax then .refuseFrameSize
   else match parseFrame inbox with

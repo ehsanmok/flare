@@ -327,12 +327,8 @@ theorem win_headersH (dec : Dec) (c : Conn) (f : Fr) (h : WinInv c) :
 
 theorem win_dataCredit (c : Conn) (f : Fr) (n : Nat) (h : WinInv c) : WinInv (dataCredit c f n).1 := by
   unfold dataCredit
-  split
-  · simp only
-    split
-    · exact h
-    · split <;> exact h
-  · exact h
+  repeat' split
+  all_goals exact h
 
 theorem win_dataFinish (c : Conn) (f : Fr) (s : Stream) (cr : Nat) (h : WinInv c)
     (hs : s.sendW ≤ MAX_WINDOW) : WinInv (dataFinish c f s cr).1 := by

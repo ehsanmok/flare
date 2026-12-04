@@ -277,8 +277,9 @@ theorem d_dataCredit (c : Conn) (f : Fr) (cr : Nat) (hs : f.sid ≠ 0) :
   · rename_i hp
     split
     · exact Or.inr ⟨rfl, by show c.withheld + f.plen + wu0 _ = _; rw [hz0]; omega⟩
-    · refine Or.inr ⟨by split <;> rfl, ?_⟩
-      rw [hz]; split <;> simp [wu0] <;> omega
+    · refine Or.inr ⟨rfl, ?_⟩
+      show 0 + wu0 _ = _
+      rw [hz]; simp [wu0]; omega
   · exact Or.inr ⟨rfl, by show c.withheld + 0 = c.withheld + f.plen; omega⟩
 
 theorem d_dataFinish (c : Conn) (f : Fr) (s : Stream) (cr : Nat) (hs : f.sid ≠ 0) :

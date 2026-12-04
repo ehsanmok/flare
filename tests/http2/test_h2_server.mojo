@@ -540,7 +540,116 @@ def test_settings_first_then_other_frames_are_served() raises:
     assert_true(acked)
 
 
+def _post_frame(sid: Int) -> List[UInt8]:
+    """HEADERS for ``POST http /`` (static fields) with no END_STREAM."""
+    var f = Frame()
+    f.header.type = FrameType.HEADERS()
+    f.header.stream_id = sid
+    f.header.flags = FrameFlags(FrameFlags.END_HEADERS())
+    f.payload = [UInt8(0x83), UInt8(0x86), UInt8(0x84)]
+    return encode_frame(f)
+
+
+def _data_bytes(sid: Int, n: Int, end_stream: Bool) -> List[UInt8]:
+    var f = Frame()
+    f.header.type = FrameType.DATA()
+    f.header.stream_id = sid
+    if end_stream:
+        f.header.flags = FrameFlags(FrameFlags.END_STREAM())
+    f.payload = List[UInt8](length=n, fill=UInt8(0x61))
+    return encode_frame(f)
+
+
+def _window_updates(bytes: List[UInt8]) raises -> List[Frame]:
+    var out = List[Frame]()
+    for f in _walk_frames(bytes):
+        if f.header.type.value == FrameType.WINDOW_UPDATE().value:
+            out.append(f.copy())
+    return out^
+
+
+def _increment(f: Frame) -> Int:
+    return (
+        (Int(f.payload[0]) << 24)
+        | (Int(f.payload[1]) << 16)
+        | (Int(f.payload[2]) << 8)
+        | Int(f.payload[3])
+    ) & 0x7FFFFFFF
+
+
+def _ready_server() raises -> Http2Connection:
+    var c = Http2Connection()
+    c.feed(Span[UInt8, _](_preface_bytes()))
+    _ = c.drain()
+    return c^
+
+
+def test_a_request_body_in_one_frame_draws_one_window_update() raises:
+    """HEADERS plus one END_STREAM DATA frame: no stream WINDOW_UPDATE
+    (the peer has ended the stream) and one connection WINDOW_UPDATE
+    carrying the body's length."""
+    var c = _ready_server()
+    var batch = _post_frame(1)
+    batch.extend(Span[UInt8, _](_data_bytes(1, 11, True)))
+    c.feed(Span[UInt8, _](batch))
+    var wu = _window_updates(c.drain())
+    assert_equal(len(wu), 1)
+    assert_equal(wu[0].header.stream_id, 0)
+    assert_equal(_increment(wu[0]), 11)
+    assert_equal(c.conn.recv_window, 65535)
+    assert_equal(c.conn.withheld_conn_credit, 0)
+
+
+def test_one_read_of_several_bodies_draws_one_window_update() raises:
+    """Three POSTs in one read: one connection WINDOW_UPDATE with the sum
+    of their bodies, and none for the streams."""
+    var c = _ready_server()
+    var batch = List[UInt8]()
+    for i in range(3):
+        var sid = 1 + 2 * i
+        batch.extend(Span[UInt8, _](_post_frame(sid)))
+        batch.extend(Span[UInt8, _](_data_bytes(sid, 100 * (i + 1), True)))
+    c.feed(Span[UInt8, _](batch))
+    var wu = _window_updates(c.drain())
+    assert_equal(len(wu), 1)
+    assert_equal(wu[0].header.stream_id, 0)
+    assert_equal(_increment(wu[0]), 600)
+    assert_equal(len(c.take_completed_streams()), 3)
+
+
+def test_a_read_without_data_octets_writes_no_window_update() raises:
+    """A read carrying only HEADERS, or an empty END_STREAM DATA frame,
+    consumes no window and writes no WINDOW_UPDATE."""
+    var c = _ready_server()
+    c.feed(Span[UInt8, _](_post_frame(1)))
+    assert_equal(len(_window_updates(c.drain())), 0)
+    c.feed(Span[UInt8, _](_data_bytes(1, 0, True)))
+    assert_equal(len(_window_updates(c.drain())), 0)
+    assert_equal(len(c.take_completed_streams()), 1)
+
+
+def test_a_read_ending_in_a_connection_error_returns_no_credit() raises:
+    """DATA, then DATA on stream 0 (a connection error) in one read: the
+    GOAWAY is the last frame and no WINDOW_UPDATE is written for a
+    connection that is ending."""
+    var c = _ready_server()
+    var batch = _post_frame(1)
+    batch.extend(Span[UInt8, _](_data_bytes(1, 1000, False)))
+    batch.extend(Span[UInt8, _](_data_bytes(0, 10, False)))
+    c.feed(Span[UInt8, _](batch))
+    var out = c.drain()
+    var fs = _walk_frames(out)
+    assert_equal(Int(fs[len(fs) - 1].header.type.value), 0x7)
+    for f in fs:
+        if f.header.type.value == FrameType.WINDOW_UPDATE().value:
+            assert_true(f.header.stream_id != 0, "connection credit sent")
+
+
 def main() raises:
+    test_a_request_body_in_one_frame_draws_one_window_update()
+    test_one_read_of_several_bodies_draws_one_window_update()
+    test_a_read_without_data_octets_writes_no_window_update()
+    test_a_read_ending_in_a_connection_error_returns_no_credit()
     test_alpn_dispatch()
     test_h2c_upgrade_detection()
     test_preface_only_emits_settings()
@@ -557,4 +666,4 @@ def main() raises:
     test_settings_first_then_other_frames_are_served()
     test_egress_frames_follow_the_peers_max_frame_size()
     test_long_lived_connection_keeps_a_bounded_stream_table()
-    print("test_h2_server: 16 passed")
+    print("test_h2_server: 20 passed")

@@ -461,6 +461,15 @@ struct Http2Connection(Defaultable, Movable):
             var rest = List[UInt8](capacity=len(self.inbox) - off)
             rest.extend(Span[UInt8, _](self.inbox)[off:])
             self.inbox = rest^
+        # Connection credit for this read's DATA goes back in one
+        # WINDOW_UPDATE(0) rather than one per frame. The peer sent all of
+        # it against the window it held before the read, so deferring to
+        # here never makes it overrun; over the buffered-body cap the
+        # credit stays withheld until a handler takes a body.
+        if self.conn.withheld_conn_credit > 0 and not self.conn.goaway_sent:
+            var credit = self.conn.release_request_credit(0)
+            for i in range(len(credit)):
+                encode_frame_into(credit[i], self.outbox)
 
     def drain(mut self) -> List[UInt8]:
         """Return all queued outbound bytes and clear the buffer.

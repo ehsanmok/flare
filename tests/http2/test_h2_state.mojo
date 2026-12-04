@@ -142,12 +142,15 @@ def test_data_appends_and_emits_window_update() raises:
     var s = c.streams[3].copy()
     assert_equal(len(s.data), 5)
     assert_true(s.data_complete)
-    # END_STREAM: the peer is done sending on stream 3, so only the
-    # connection is credited.
+    # END_STREAM: the peer is done sending on stream 3, so no stream
+    # credit; the connection credit waits for the end of the read.
+    assert_equal(len(out), 0)
+    assert_equal(c.withheld_conn_credit, 5)
+    assert_equal(s.recv_window, 65535)
+    out = c.release_request_credit(0)
     assert_equal(len(out), 1)
     assert_equal(Int(out[0].header.type.value), 0x8)  # WINDOW_UPDATE
     assert_equal(out[0].header.stream_id, 0)
-    assert_equal(s.recv_window, 65535)
 
 
 def test_window_update_adjusts_send_window() raises:
@@ -586,12 +589,21 @@ def test_connection_receive_window_is_enforced() raises:
 
 def test_connection_receive_window_is_debited_and_credited() raises:
     """H2-01: every DATA payload is debited, and every WINDOW_UPDATE(0)
-    flare emits is added back, so the window tracks what the peer sees."""
+    flare emits is added back, so the window tracks what the peer sees.
+    Server side the frame's connection credit is held until the end of
+    the read (release_request_credit), not sent with the frame."""
     var c = Connection()
     _ = _open_request(c, 1, False)
     var out = c.handle_frame(_data_frame(1, 1000))
     assert_equal(_goaway_code(out), -1)
-    assert_equal(c.recv_window, 65535)  # 1000 debited, 1000 credited back
+    assert_equal(_conn_credit(out), 0)
+    assert_equal(c.recv_window, 64535)  # 1000 debited, nothing sent yet
+    assert_equal(c.withheld_conn_credit, 1000)
+    out = c.release_request_credit(0)
+    assert_equal(len(out), 1)
+    assert_equal(_conn_credit(out), 1000)
+    assert_equal(c.recv_window, 65535)
+    assert_equal(c.withheld_conn_credit, 0)
     # A peer that ignores withheld credit: with the window used up exactly
     # the next byte is an error.
     c.recv_window = 0

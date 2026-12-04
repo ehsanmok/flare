@@ -434,8 +434,9 @@ struct Connection(Copyable, Defaultable):
     """Request body bytes buffered on streams whose request has not been
     taken yet (server side)."""
     var withheld_conn_credit: Int
-    """Connection-level WINDOW_UPDATE credit held back while
-    ``buffered_request_bytes`` is over the cap."""
+    """Connection-level WINDOW_UPDATE credit not yet returned (server
+    side): deferred to the end of the read that carried the DATA, or held
+    back while ``buffered_request_bytes`` is over the cap."""
     var reset_by_us: List[Int]
     """Streams we sent RST_STREAM on, most recent last, bounded. DATA the
     peer had in flight for them is dropped quietly; it used to be a
@@ -1643,27 +1644,26 @@ struct Connection(Copyable, Defaultable):
             # Connection credit lets unrelated streams progress; each
             # streaming response remains bounded by its own receive window.
             #
-            # Server side, request bodies are buffered until END_STREAM
-            # and every DATA frame was credited straight back, so the
-            # only bound was max_request_body_size per stream: 100
-            # streams of 10 MiB, 1 GiB per connection. Past
-            # _MAX_BUFFERED_REQUEST_BYTES the connection-level credit is
-            # withheld, which stalls the peer, until handlers take their
-            # bodies (release_request_credit).
+            # Server side, the frame's connection credit is held in
+            # withheld_conn_credit, and Http2Connection.feed returns it
+            # in one WINDOW_UPDATE(0) once the read's frames are handled
+            # (release_request_credit). Request bodies are buffered until
+            # END_STREAM, so past _MAX_BUFFERED_REQUEST_BYTES that
+            # release keeps the credit back, which stalls the peer, until
+            # handlers take their bodies. The running counter is recounted
+            # here because resets and pruning drop bodies without
+            # lowering it.
             if len(f.payload) > 0:
                 if credit > 0 and not end_stream:
                     out.append(Self._window_update_frame(sid, credit))
-                if (
-                    not self.is_client
-                    and self.buffered_request_bytes
-                    > _MAX_BUFFERED_REQUEST_BYTES
-                    and self._recount_buffered_request_bytes()
-                    > _MAX_BUFFERED_REQUEST_BYTES
-                ):
+                if not self.is_client:
+                    if (
+                        self.buffered_request_bytes
+                        > _MAX_BUFFERED_REQUEST_BYTES
+                    ):
+                        _ = self._recount_buffered_request_bytes()
                     self.withheld_conn_credit += len(f.payload)
                 else:
-                    # Back under the cap (bodies taken or dropped): return
-                    # whatever was held along with this frame's credit.
                     out.append(
                         self._conn_window_update(
                             len(f.payload) + self.withheld_conn_credit
