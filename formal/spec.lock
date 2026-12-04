@@ -1856,6 +1856,7 @@ d552e5d5f82b thm Flare/L3_Protocol/H2/Streaming.lean::buf_key
 346a70af6f23 thm Flare/L3_Protocol/H2/Streaming.lean::dataCredit_get
 94c34135c322 thm Flare/L3_Protocol/H2/Streaming.lean::dataCredit_streams
 d0f56a930b8f thm Flare/L3_Protocol/H2/Streaming.lean::dataCredit_wu
+60575e5e286c thm Flare/L3_Protocol/H2/Streaming.lean::dataFinish_end_stream_no_stream_wu
 54696c7e6839 thm Flare/L3_Protocol/H2/Streaming.lean::dataFinish_ok
 a0042ec4b2d4 thm Flare/L3_Protocol/H2/Streaming.lean::data_credit
 b9f504666728 thm Flare/L3_Protocol/H2/Streaming.lean::deferOf_le
