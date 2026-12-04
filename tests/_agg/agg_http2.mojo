@@ -519,6 +519,18 @@ from test_h2_server import (
 from test_h2_server import (
     test_settings_first_then_other_frames_are_served as test_h2_server__test_settings_first_then_other_frames_are_served,
 )
+from test_h2_server import (
+    test_a_request_body_in_one_frame_draws_one_window_update as test_h2_server__test_a_request_body_in_one_frame_draws_one_window_update,
+)
+from test_h2_server import (
+    test_one_read_of_several_bodies_draws_one_window_update as test_h2_server__test_one_read_of_several_bodies_draws_one_window_update,
+)
+from test_h2_server import (
+    test_a_read_without_data_octets_writes_no_window_update as test_h2_server__test_a_read_without_data_octets_writes_no_window_update,
+)
+from test_h2_server import (
+    test_a_read_ending_in_a_connection_error_returns_no_credit as test_h2_server__test_a_read_ending_in_a_connection_error_returns_no_credit,
+)
 from test_h2_server_handler import (
     test_h2_server_simple_handler as test_h2_server_handler__test_h2_server_simple_handler,
 )
@@ -608,6 +620,9 @@ from test_h2_state import (
 )
 from test_h2_state import (
     test_connection_receive_window_is_debited_and_credited as test_h2_state__test_connection_receive_window_is_debited_and_credited,
+)
+from test_h2_state import (
+    test_end_stream_data_draws_no_stream_window_update as test_h2_state__test_end_stream_data_draws_no_stream_window_update,
 )
 from test_h2_state import (
     test_withheld_connection_credit_restores_the_receive_window as test_h2_state__test_withheld_connection_credit_restores_the_receive_window,
@@ -1162,6 +1177,18 @@ def main() raises:
     suite.test[
         test_h2_server__test_settings_first_then_other_frames_are_served
     ]()
+    suite.test[
+        test_h2_server__test_a_request_body_in_one_frame_draws_one_window_update
+    ]()
+    suite.test[
+        test_h2_server__test_one_read_of_several_bodies_draws_one_window_update
+    ]()
+    suite.test[
+        test_h2_server__test_a_read_without_data_octets_writes_no_window_update
+    ]()
+    suite.test[
+        test_h2_server__test_a_read_ending_in_a_connection_error_returns_no_credit
+    ]()
     # tests/http2/test_h2_server_handler.mojo
     suite.test[test_h2_server_handler__test_h2_server_simple_handler]()
     suite.test[test_h2_server_handler__test_h2_server_router_dispatch]()
@@ -1213,6 +1240,9 @@ def main() raises:
     suite.test[test_h2_state__test_connection_receive_window_is_enforced]()
     suite.test[
         test_h2_state__test_connection_receive_window_is_debited_and_credited
+    ]()
+    suite.test[
+        test_h2_state__test_end_stream_data_draws_no_stream_window_update
     ]()
     suite.test[
         test_h2_state__test_withheld_connection_credit_restores_the_receive_window
