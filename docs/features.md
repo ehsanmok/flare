@@ -1626,6 +1626,11 @@ of what you might reasonably assume from the surrounding feature.
 - `PerClientRateLimit` guards its table with one mutex. It measured
   1.46 M admissions/s on 8 threads in-process against 2.25 M/s for
   `RateLimit`; the table is not sharded yet.
+- The HTTP/2 stream table keeps its array fast path in a fixed ring of
+  256 slots. Above 128 concurrent streams, or while a long-lived stream
+  pins a slot, part of the table lives in the `Dict` fallback and
+  spilled entries do not move back. The default
+  `SETTINGS_MAX_CONCURRENT_STREAMS = 100` stays inside the ring.
 
 **PostgreSQL client**
 
