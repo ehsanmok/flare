@@ -2978,6 +2978,15 @@ from test_pipelined_batch import (
 from test_pipelined_batch import (
     test_fully_consumed_batch_releases_the_read_buffer as test_pipelined_batch__test_fully_consumed_batch_releases_the_read_buffer,
 )
+from test_pipelined_batch import (
+    test_pipelined_pass_reads_the_date_once as test_pipelined_batch__test_pipelined_pass_reads_the_date_once,
+)
+from test_pipelined_batch import (
+    test_error_inside_a_pass_carries_the_pass_date as test_pipelined_batch__test_error_inside_a_pass_carries_the_pass_date,
+)
+from test_pipelined_batch import (
+    test_date_is_reused_only_inside_a_pass as test_pipelined_batch__test_date_is_reused_only_inside_a_pass,
+)
 from test_pipelined_read_window import (
     test_answer_queued_ahead_of_an_incomplete_body_is_sent as test_pipelined_read_window__test_answer_queued_ahead_of_an_incomplete_body_is_sent,
 )
@@ -4598,6 +4607,21 @@ from test_server_reactor_state import (
 )
 from test_server_reactor_state import (
     test_response_includes_date_header_from_cache as test_server_reactor_state__test_response_includes_date_header_from_cache,
+)
+from test_server_reactor_state import (
+    test_whole_request_does_not_start_the_deadline as test_server_reactor_state__test_whole_request_does_not_start_the_deadline,
+)
+from test_server_reactor_state import (
+    test_empty_read_does_not_start_the_deadline as test_server_reactor_state__test_empty_read_does_not_start_the_deadline,
+)
+from test_server_reactor_state import (
+    test_incomplete_request_starts_the_deadline_once as test_server_reactor_state__test_incomplete_request_starts_the_deadline_once,
+)
+from test_server_reactor_state import (
+    test_disabled_deadline_is_never_started as test_server_reactor_state__test_disabled_deadline_is_never_started,
+)
+from test_server_reactor_state import (
+    test_expired_deadline_wins_over_the_completing_read as test_server_reactor_state__test_expired_deadline_wins_over_the_completing_read,
 )
 from test_server_ws_offload import (
     test_offloaded_websocket_does_not_block_http as test_server_ws_offload__test_offloaded_websocket_does_not_block_http,
@@ -7185,6 +7209,11 @@ def main() raises:
     suite.test[
         test_pipelined_batch__test_fully_consumed_batch_releases_the_read_buffer
     ]()
+    suite.test[test_pipelined_batch__test_pipelined_pass_reads_the_date_once]()
+    suite.test[
+        test_pipelined_batch__test_error_inside_a_pass_carries_the_pass_date
+    ]()
+    suite.test[test_pipelined_batch__test_date_is_reused_only_inside_a_pass]()
     # tests/http/test_pipelined_read_window.mojo
     suite.test[
         test_pipelined_read_window__test_answer_queued_ahead_of_an_incomplete_body_is_sent
@@ -8115,6 +8144,21 @@ def main() raises:
     ]()
     suite.test[
         test_server_reactor_state__test_response_includes_date_header_from_cache
+    ]()
+    suite.test[
+        test_server_reactor_state__test_whole_request_does_not_start_the_deadline
+    ]()
+    suite.test[
+        test_server_reactor_state__test_empty_read_does_not_start_the_deadline
+    ]()
+    suite.test[
+        test_server_reactor_state__test_incomplete_request_starts_the_deadline_once
+    ]()
+    suite.test[
+        test_server_reactor_state__test_disabled_deadline_is_never_started
+    ]()
+    suite.test[
+        test_server_reactor_state__test_expired_deadline_wins_over_the_completing_read
     ]()
     # tests/http/test_server_ws_offload.mojo
     suite.test[
