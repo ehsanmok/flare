@@ -157,8 +157,9 @@ struct ServerConfig(Copyable):
         max_parked_per_worker: Deferred responses one worker may have
             parked at once (default 16_384).
         request_timeout_ms: Max ms to read one whole request, head and
-            body, from its first byte (default 60_000); the reactor
-            answers 408 and closes when it runs out. 0 disables. It
+            body, from the first read that leaves it incomplete (default
+            60_000); the reactor answers 408 and closes when it runs out.
+            A request that arrives whole is never timed. 0 disables. It
             bounds the peer that trickles bytes just inside
             ``idle_timeout_ms``, which re-arms on every read. It does
             not interrupt a running handler. Must be >=
