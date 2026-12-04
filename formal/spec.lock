@@ -1541,8 +1541,10 @@ e48edca38b4f thm Flare/L3_Protocol/H2/Hpack.lean::decode_budget
 b168fbc16ac7 thm Flare/L3_Protocol/H2/Hpack.lean::decode_budget_fixed
 25fd93b4d87f thm Flare/L3_Protocol/H2/Hpack.lean::decode_encode
 a38c5cc25b30 thm Flare/L3_Protocol/H2/Hpack.lean::decode_table_inv
+1a474e55b620 thm Flare/L3_Protocol/H2/Hpack.lean::findExact_spec
 d8acbfe3835d thm Flare/L3_Protocol/H2/Hpack.lean::findStatic_lt
 30866b540537 thm Flare/L3_Protocol/H2/Hpack.lean::findStatic_spec
+b72d90cffea7 thm Flare/L3_Protocol/H2/Hpack.lean::high_bit
 5b2abba57e7b thm Flare/L3_Protocol/H2/Hpack.lean::literalName_encode
 65a3792253ba thm Flare/L3_Protocol/H2/Hpack.lean::low_bits
 78f042c1c929 thm Flare/L3_Protocol/H2/Hpack.lean::tsize_dropLast_add
