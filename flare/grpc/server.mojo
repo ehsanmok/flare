@@ -166,7 +166,8 @@ struct GrpcRequestHeaders(Copyable):
     (``timeout`` -- ``grpc-timeout``, ``accept_encoding`` --
     ``grpc-accept-encoding``) carry the empty :class:`Optional` when
     the client omits them. ``initial_metadata`` is the
-    application-visible subset (``grpc-`` reserved keys stripped).
+    application-visible subset (pseudo-headers, ``host``, ``content-type``,
+    ``te``, ``content-length`` and ``grpc-`` reserved keys stripped).
 
     The H2 driver builds this carrier from the parsed
     ``H2RequestHeaders`` field set and hands it to
@@ -198,8 +199,8 @@ struct GrpcCallContext(Copyable):
     deadline is the absolute microsecond timestamp at which the
     server should abandon the call (``0`` means "no deadline
     specified"). Initial metadata is the application-visible
-    subset of the request HEADERS (``grpc-`` reserved keys are
-    stripped before the handler sees them).
+    subset of the request HEADERS (``content-length`` and ``grpc-``
+    reserved keys are stripped before the handler sees them).
     """
 
     var path: String
