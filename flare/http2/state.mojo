@@ -1633,10 +1633,12 @@ struct Connection(Copyable, Defaultable):
                 else:
                     s.state = StreamState.HALF_CLOSED_REMOTE()
             # sec 5.1: nothing but PRIORITY may be sent on a closed
-            # stream, and the credit of a stream this frame just closed
-            # is useless to the peer, so no stream-level WINDOW_UPDATE
-            # for it (H2-19). The connection-level one below still goes.
-            var stream_closed = s.state.value == StreamState.CLOSED().value
+            # stream (H2-19), and once the peer has ended its side
+            # (END_STREAM, closed or half-closed remote) it sends no more
+            # DATA, so stream credit is useless to it. No stream-level
+            # WINDOW_UPDATE for a frame that ends the stream; the
+            # connection-level credit below still goes.
+            var end_stream = f.header.flags.has(FrameFlags.END_STREAM())
             self._put_stream(s^)
             # Connection credit lets unrelated streams progress; each
             # streaming response remains bounded by its own receive window.
@@ -1649,7 +1651,7 @@ struct Connection(Copyable, Defaultable):
             # withheld, which stalls the peer, until handlers take their
             # bodies (release_request_credit).
             if len(f.payload) > 0:
-                if credit > 0 and not stream_closed:
+                if credit > 0 and not end_stream:
                     out.append(Self._window_update_frame(sid, credit))
                 if (
                     not self.is_client

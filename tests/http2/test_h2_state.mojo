@@ -142,11 +142,11 @@ def test_data_appends_and_emits_window_update() raises:
     var s = c.streams[3].copy()
     assert_equal(len(s.data), 5)
     assert_true(s.data_complete)
-    assert_equal(len(out), 2)  # Credit both the stream and the connection.
+    # END_STREAM: the peer is done sending on stream 3, so only the
+    # connection is credited.
+    assert_equal(len(out), 1)
     assert_equal(Int(out[0].header.type.value), 0x8)  # WINDOW_UPDATE
-    assert_equal(Int(out[1].header.type.value), 0x8)
-    assert_equal(out[0].header.stream_id, 3)
-    assert_equal(out[1].header.stream_id, 0)
+    assert_equal(out[0].header.stream_id, 0)
     assert_equal(s.recv_window, 65535)
 
 
@@ -599,6 +599,35 @@ def test_connection_receive_window_is_debited_and_credited() raises:
     assert_equal(_goaway_code(out), 3)
 
 
+def _stream_credit(frames: List[Frame], sid: Int) -> Int:
+    """Number of WINDOW_UPDATE frames for ``sid`` in ``frames``."""
+    var n = 0
+    for f in frames:
+        if (
+            f.header.type.value == FrameType.WINDOW_UPDATE().value
+            and f.header.stream_id == sid
+        ):
+            n += 1
+    return n
+
+
+def test_end_stream_data_draws_no_stream_window_update() raises:
+    """A request's final DATA frame half-closes the stream (remote): the
+    peer sends nothing more on it, so no WINDOW_UPDATE goes out for the
+    stream. A non-final DATA frame still gets its stream credit."""
+    var c = Connection()
+    _ = _open_request(c, 1, False)
+    var out = c.handle_frame(_data_frame(1, 100))
+    assert_equal(_stream_credit(out, 1), 1)
+    out = c.handle_frame(_data_frame(1, 50, True))
+    assert_equal(_goaway_code(out), -1)
+    assert_equal(_stream_credit(out, 1), 0)
+    assert_equal(
+        c.streams[1].state.value, StreamState.HALF_CLOSED_REMOTE().value
+    )
+    assert_true(c.streams[1].data_complete)
+
+
 def test_withheld_connection_credit_restores_the_receive_window() raises:
     """H2-01: credit withheld above the buffer cap is added to the
     window only when it is released to the peer."""
@@ -1000,6 +1029,7 @@ def main() raises:
     test_zero_window_update_closes_the_stream_it_resets()
     test_connection_receive_window_is_enforced()
     test_connection_receive_window_is_debited_and_credited()
+    test_end_stream_data_draws_no_stream_window_update()
     test_withheld_connection_credit_restores_the_receive_window()
     test_content_length_overflow_and_duplicates_are_rejected()
     test_content_length_valid_forms_still_complete()
@@ -1018,4 +1048,4 @@ def main() raises:
     test_self_dependent_priority_and_zero_window_update_on_idle_stream()
     test_self_dependent_priority_on_an_open_stream_is_still_a_stream_error()
     test_zero_window_update_on_a_closed_stream_is_still_a_stream_error()
-    print("test_h2_state: 43 passed")
+    print("test_h2_state: 44 passed")

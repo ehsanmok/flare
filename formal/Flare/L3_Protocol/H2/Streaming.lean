@@ -521,7 +521,7 @@ theorem gw_dataFinish (c : Conn) (f : Fr) (s0 s : Stream) (cr : Nat) (fr : Nat �
   · obtain ⟨h1, h2, h3⟩ := dataCredit_streams (put c f.sid (if f.f1 then
       { s with dataComplete := true,
                state := if c.isClient && s.state == .hcl then .closed else .hcr } else s)) f
-      (if f.f1 && c.isClient && s.state == .hcl then 0 else cr)
+      (if f.f1 then 0 else cr)
     refine ⟨gr_streams_right (gr_put c f.sid s0 _ fr hs0 (sstep_congr (by split <;> rfl) hst)) h1 h2, h3⟩
 
 theorem deferOf_le (s : Stream) (body : Nat) : deferOf s body ≤ body := by
@@ -967,6 +967,19 @@ theorem dataFinish_ok (c : Conn) (f : Fr) (s : Stream) (cr : Nat) (hsid : f.sid 
   refine ⟨_, by rw [dataCredit_get, get_put, if_pos rfl], by split <;> rfl, fun n hn => ?_⟩
   have := dataCredit_wu _ f _ n hsid hn
   revert this; split <;> intro this <;> omega
+
+/-- A DATA frame carrying END_STREAM draws no stream-level WINDOW_UPDATE, in
+either role: the peer has ended its side, so stream credit is useless. -/
+theorem dataFinish_end_stream_no_stream_wu (c : Conn) (f : Fr) (s : Stream) (cr : Nat)
+    (hsid : f.sid ≠ 0) (he : f.f1 = true) :
+    ∀ n, Out.wu f.sid n ∉ (dataFinish c f s cr).2 := by
+  intro n hn
+  unfold dataFinish at hn
+  split at hn
+  · simp [rstCloseX, wu0If] at hn
+    exact hsid hn.2.1
+  · have := dataCredit_wu _ f _ n hsid hn
+    omega
 
 /-- An accepted DATA frame (not reset for an overrun or a content-length
 mismatch) leaves `recvW + pendingCredit` of its stream where it was before
