@@ -420,10 +420,11 @@ struct FileServer(Copyable, Defaultable, Handler):
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
         """Open ``path`` if it is a regular file under ``root``.
 
-        The root resolved in ``new`` saves a realpath of ``root`` per
-        request; the request path is still resolved every time. A path
-        outside the cached root (root created, moved or re-pointed since,
-        or ``root`` reassigned) is checked against ``root`` resolved anew.
+        The request path is resolved every time. The root resolved in
+        ``new`` stands in for realpath(``root``) only while it is still the
+        directory ``root`` names (same device and inode); otherwise (root
+        created, moved or re-pointed since, or ``root`` reassigned) the
+        path is checked against ``root`` resolved anew.
         """
         if self.root == self._real_root_of:
             return _fs_open_regular(fns, path, self._real_root, self.root)

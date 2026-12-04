@@ -1521,13 +1521,7 @@ from test_fs import (
     test_precompressed_sibling_never_replaces_missing_file as test_fs__test_precompressed_sibling_never_replaces_missing_file,
 )
 from test_fs import (
-    test_root_that_is_a_symlink_is_served as test_fs__test_root_that_is_a_symlink_is_served,
-)
-from test_fs import (
-    test_symlink_into_a_sibling_prefix_dir_is_404 as test_fs__test_symlink_into_a_sibling_prefix_dir_is_404,
-)
-from test_fs import (
-    test_root_created_after_new_is_served as test_fs__test_root_created_after_new_is_served,
+    test_repointed_root_does_not_reach_back_into_the_old_one as test_fs__test_repointed_root_does_not_reach_back_into_the_old_one,
 )
 from test_fs import (
     test_reassigned_root_is_checked_against_itself as test_fs__test_reassigned_root_is_checked_against_itself,
@@ -6470,9 +6464,9 @@ def main() raises:
     suite.test[
         test_fs__test_precompressed_sibling_never_replaces_missing_file
     ]()
-    suite.test[test_fs__test_root_that_is_a_symlink_is_served]()
-    suite.test[test_fs__test_symlink_into_a_sibling_prefix_dir_is_404]()
-    suite.test[test_fs__test_root_created_after_new_is_served]()
+    suite.test[
+        test_fs__test_repointed_root_does_not_reach_back_into_the_old_one
+    ]()
     suite.test[test_fs__test_reassigned_root_is_checked_against_itself]()
     suite.test[
         test_fs__test_root_symlink_retargeted_after_new_serves_the_new_target

@@ -85,16 +85,25 @@ static int flare_fs_under(const char* real_path, const char* real_root) {
  * any symlink along the way -- to somewhere outside ``root``. On
  * success writes the size and mtime (Unix seconds).
  *
- * ``real_root`` is ``root`` as the caller already resolved it, or empty.
- * The request path is resolved on every call; ``root`` is resolved again
- * only when the path is not under ``real_root``, so a root created,
- * moved or re-pointed since the caller resolved it behaves as uncached. */
+ * ``real_root`` is ``root`` as the caller resolved it earlier, or empty.
+ * The request path is resolved on every call. Its prefix ``real_root``
+ * is then a symlink-free path, so when it is still the same directory
+ * (device and inode) that ``root`` names now, it is realpath(root): the
+ * check is the one an uncached resolve makes, for two stat(2) calls
+ * instead of a readlink per component. Otherwise (root created, moved
+ * or re-pointed since) ``root`` is resolved again. A directory
+ * bind-mounted at two places has one inode, so there either place
+ * counts as the root; both show the same directory. */
 int flare_fs_open_under(const char* path, const char* real_root,
                         const char* root, int64_t* size_out,
                         int64_t* mtime_out) {
     char real_path[PATH_MAX];
     if (realpath(path, real_path) == NULL) return -1;
-    if (!flare_fs_under(real_path, real_root)) {
+    struct stat cached_st, root_st;
+    if (!flare_fs_under(real_path, real_root)
+        || stat(real_root, &cached_st) != 0 || stat(root, &root_st) != 0
+        || cached_st.st_dev != root_st.st_dev
+        || cached_st.st_ino != root_st.st_ino) {
         char fresh_root[PATH_MAX];
         if (realpath(root, fresh_root) == NULL) return -1;
         if (!flare_fs_under(real_path, fresh_root)) return -1;

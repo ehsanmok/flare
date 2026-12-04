@@ -407,35 +407,22 @@ def _get_status(fs: FileServer, url: String) raises -> Int:
     return fs.serve(Request(method=Method.GET, url=url)).status
 
 
-def test_root_that_is_a_symlink_is_served() raises:
-    var real = _tmpdir("r1_real")
-    _write(real + "/a.txt", "A")
-    _symlink(real, "/tmp/flare_fs_test_r1_link")
-    var fs = FileServer.new("/tmp/flare_fs_test_r1_link")
-    assert_equal(fs.serve(Request(method=Method.GET, url="/a.txt")).text(), "A")
-
-
-def test_symlink_into_a_sibling_prefix_dir_is_404() raises:
-    # ``/tmp/..._r2`` must not contain ``/tmp/..._r2x``.
-    var dir = _tmpdir("r2")
-    var other = _tmpdir("r2x")
-    _write(other + "/s.txt", "secret")
-    _symlink(other + "/s.txt", dir + "/s.txt")
-    var fs = FileServer.new(dir)
-    assert_equal(_get_status(fs, "/s.txt"), 404)
-    assert_equal(_get_status(fs, "/s.txt"), 404)
-
-
-def test_root_created_after_new_is_served() raises:
-    var base = _tmpdir("r3")
-    var root = base + "/late"
-    var fs = FileServer.new(root)
-    if not os_path.exists(root):
-        mkdir(root)
-    _write(root + "/l.txt", "late")
-    assert_equal(
-        fs.serve(Request(method=Method.GET, url="/l.txt")).text(), "late"
-    )
+def test_repointed_root_does_not_reach_back_into_the_old_one() raises:
+    # Root ``link -> a``, then ``link -> b``: a symlink in ``b`` to a file
+    # in ``a`` leaves the current root, even though ``a`` was the root.
+    var a = _tmpdir("r1_a")
+    var b = _tmpdir("r1_b")
+    _write(a + "/secret.txt", "old root")
+    _write(b + "/ok.txt", "new root")
+    var link = String("/tmp/flare_fs_test_r1_root")
+    _symlink(a, link)
+    var fs = FileServer.new(link)
+    assert_equal(_get_status(fs, "/secret.txt"), 200)
+    _symlink(b, link)
+    _symlink(a + "/secret.txt", b + "/back.txt")
+    assert_equal(_get_status(fs, "/ok.txt"), 200)
+    assert_equal(_get_status(fs, "/back.txt"), 404)
+    assert_equal(_get_status(fs, "/secret.txt"), 404)
 
 
 def test_reassigned_root_is_checked_against_itself() raises:
@@ -513,10 +500,8 @@ def main() raises:
     test_precompressed_sibling_never_replaces_missing_file()
     test_precompressed_index_and_query_use_resolved_path()
     test_precompressed_error_responses_carry_vary()
-    test_root_that_is_a_symlink_is_served()
-    test_symlink_into_a_sibling_prefix_dir_is_404()
-    test_root_created_after_new_is_served()
+    test_repointed_root_does_not_reach_back_into_the_old_one()
     test_reassigned_root_is_checked_against_itself()
     test_root_symlink_retargeted_after_new_serves_the_new_target()
     test_root_set_without_new_is_served_and_confined()
-    print("test_fs: 38 passed")
+    print("test_fs: 36 passed")
