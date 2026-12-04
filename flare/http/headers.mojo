@@ -163,7 +163,7 @@ struct HeaderMap(Movable, Writable):
             out._values.append(self._values[i])
         return out^
 
-    def set(mut self, key: String, value: String) raises:
+    def set(mut self, var key: String, var value: String) raises:
         """Set a header, replacing any existing value with the same key.
 
         Args:
@@ -176,13 +176,13 @@ struct HeaderMap(Movable, Writable):
         _check_injection(key, value)
         for i in range(len(self._keys)):
             if _eq_icase(self._keys[i], key):
-                self._keys[i] = key
-                self._values[i] = value
+                self._keys[i] = key^
+                self._values[i] = value^
                 return
-        self._keys.append(key)
-        self._values.append(value)
+        self._keys.append(key^)
+        self._values.append(value^)
 
-    def append(mut self, key: String, value: String) raises:
+    def append(mut self, var key: String, var value: String) raises:
         """Append a header without replacing existing values.
 
         Args:
@@ -193,8 +193,8 @@ struct HeaderMap(Movable, Writable):
             HeaderInjectionError: If ``key`` or ``value`` contains ``\\r`` or ``\\n``.
         """
         _check_injection(key, value)
-        self._keys.append(key)
-        self._values.append(value)
+        self._keys.append(key^)
+        self._values.append(value^)
 
     def _append_validated(mut self, var key: String, var value: String):
         """Append a field the HTTP/1.1 request parser has already checked.

@@ -35,12 +35,12 @@ abbrev Headers := List (HName × String)
 
 def nameEq (a b : HName) : Bool := a == b
 
-/-- `HeaderMap.set`. mirrors flare/http/headers.mojo#HeaderMap.set sha=4ecb11fbe00d at=59bda50f -/
+/-- `HeaderMap.set`. mirrors flare/http/headers.mojo#HeaderMap.set sha=bcc289c0b8fb at=84596596 -/
 def setH (n : HName) (v : String) : Headers → Headers
   | [] => [(n, v)]
   | (k, w) :: hs => if nameEq k n then (n, v) :: hs else (k, w) :: setH n v hs
 
-/-- `HeaderMap.append`. mirrors flare/http/headers.mojo#HeaderMap.append sha=c17eeb6886b3 at=59bda50f -/
+/-- `HeaderMap.append`. mirrors flare/http/headers.mojo#HeaderMap.append sha=0789fce3b5c8 at=84596596 -/
 def appendH (n : HName) (v : String) (hs : Headers) : Headers := hs ++ [(n, v)]
 
 /-- `HeaderMap.get` (`none` for flare's `""`). mirrors flare/http/headers.mojo#HeaderMap.get sha=a3f57b6f78ba at=59bda50f -/

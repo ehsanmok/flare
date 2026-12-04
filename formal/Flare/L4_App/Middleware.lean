@@ -42,13 +42,13 @@ def ieq (a b : String) : Bool := a.toLower == b.toLower
 theorem ieq_self (a : String) : ieq a a = true := by simp [ieq]
 
 /-- `HeaderMap.set`.
-mirrors flare/http/headers.mojo#HeaderMap.set sha=4ecb11fbe00d at=59bda50f -/
+mirrors flare/http/headers.mojo#HeaderMap.set sha=bcc289c0b8fb at=84596596 -/
 def setH : Hdrs → String → String → Hdrs
   | [], k, v => [(k, v)]
   | (k', v') :: t, k, v => if ieq k' k then (k, v) :: t else (k', v') :: setH t k v
 
 /-- `HeaderMap.append`.
-mirrors flare/http/headers.mojo#HeaderMap.append sha=c17eeb6886b3 at=59bda50f -/
+mirrors flare/http/headers.mojo#HeaderMap.append sha=0789fce3b5c8 at=84596596 -/
 def appendH (h : Hdrs) (k v : String) : Hdrs := h ++ [(k, v)]
 
 /-- `HeaderMap.get`.
