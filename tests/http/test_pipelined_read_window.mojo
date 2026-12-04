@@ -366,6 +366,27 @@ def test_static_and_chunked_heads_write_after_the_kept_prefix() raises:
     assert_equal(_mask_date(stale), _mask_date(head))
 
 
+def test_static_pass_grows_the_write_buffer_geometrically() raises:
+    """Responses queued one behind the other move the buffer's storage a
+    logarithmic number of times, not once per response."""
+    var sr = precompute_response(200, "text/plain", "static")
+    var buf = List[UInt8]()
+    var pos = 0
+    var moves = 0
+    var last = Int(buf.unsafe_ptr())
+    for _ in range(32):
+        serialize_static_into(buf, pos, sr, True, base=len(buf))
+        if Int(buf.unsafe_ptr()) != last:
+            moves += 1
+            last = Int(buf.unsafe_ptr())
+    assert_true(moves <= 8)
+    var one = List[UInt8]()
+    serialize_static_into(one, pos, sr, True)
+    assert_equal(len(buf), 32 * len(one))
+    for i in range(len(buf)):
+        assert_equal(buf[i], one[i % len(one)])
+
+
 def test_content_length_scan_reads_only_its_own_request() raises:
     """The ``Content-Length`` scan over a request that starts mid-buffer
     sees only that request: a field-like request line right after the

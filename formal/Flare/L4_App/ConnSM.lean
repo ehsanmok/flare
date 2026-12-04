@@ -934,7 +934,7 @@ theorem headFlag_spec : HeadSpec headFlag := by
 pre-encoded response, but for HEAD only the head (bytes up to the first
 CRLFCRLF).
 mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_view+ConnHandle.on_readable_static sha=44b8c4fa44b9 at=d25f0483 (fixed, APP-04) and
-flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=8f5b8a554cf4 at=d25f0483 (fixed, APP-04) -/
+flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=22aa2e574bfd at=4813be6d (fixed, APP-04) -/
 def staticBytes (head body : Bytes) (isHead : Bool) : Bytes :=
   if isHead then head else head ++ body
 

@@ -170,9 +170,9 @@ def serialize_static_into(
         n = len(resp.close_bytes)
         if head_request:
             n = _head_length(resp.close_bytes)
-    if write_buf.capacity() < off + n:
-        write_buf.reserve(off + n)
-    write_buf.resize(off + n, UInt8(0))
+    # Grows geometrically, so responses queued one behind the other do
+    # not move the buffer once each; the copy below fills every new byte.
+    write_buf.resize(unsafe_uninit_length=off + n)
     if keep_alive:
         unsafe_memcpy(
             dest=write_buf.unsafe_ptr().unsafe_offset(off),
