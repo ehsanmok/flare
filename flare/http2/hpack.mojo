@@ -510,10 +510,28 @@ struct HpackEncoder(Copyable, Defaultable):
     var allow_huffman: Bool
     var static: List[HpackHeader]
     """RFC 7541 Appendix A, built once per encoder rather than per block."""
+    var _by_len: List[UInt8]
+    """The static index where each distinct name first occurs, grouped by
+    name length, ascending within a group."""
+    var _len_start: List[UInt8]
+    """``_by_len[_len_start[n] : _len_start[n + 1]]`` are the names of
+    length ``n``."""
 
     def __init__(out self):
         self.allow_huffman = False
         self.static = _static_table()
+        var longest = 0
+        for j in range(1, STATIC_TABLE_LEN + 1):
+            longest = max(longest, self.static[j].name.byte_length())
+        self._by_len = List[UInt8]()
+        self._len_start = List[UInt8](capacity=longest + 2)
+        for n in range(longest + 1):
+            self._len_start.append(UInt8(len(self._by_len)))
+            for j in range(1, STATIC_TABLE_LEN + 1):
+                ref name = self.static[j].name
+                if name.byte_length() == n and name != self.static[j - 1].name:
+                    self._by_len.append(UInt8(j))
+        self._len_start.append(UInt8(len(self._by_len)))
 
     def _encode_string(self, mut out_buf: List[UInt8], s: Span[UInt8, _]):
         var n = len(s)
@@ -527,10 +545,17 @@ struct HpackEncoder(Copyable, Defaultable):
         out_buf.extend(s)
 
     def _name_index(self, name: Span[UInt8, _]) -> Int:
-        """First static index whose name is ``name``, or 0."""
-        ref static = self.static
-        for j in range(1, STATIC_TABLE_LEN + 1):
-            if _bytes_eq(static[j].name.as_bytes(), name):
+        """First static index whose name is ``name``, or 0.
+
+        Only names of the same length are compared, at most six of them.
+        """
+        var n = len(name)
+        if n == 0 or n + 1 >= len(self._len_start):
+            return 0
+        for p in range(Int(self._len_start[n]), Int(self._len_start[n + 1])):
+            var j = Int(self._by_len[p])
+            var cand = self.static[j].name.as_bytes()
+            if cand[0] == name[0] and _bytes_eq(cand, name):
                 return j
         return 0
 

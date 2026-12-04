@@ -348,6 +348,37 @@ def test_encoder_indexes_exact_static_entries() raises:
     )
 
 
+def _first_static_name(static: List[HpackHeader], name: String) -> Int:
+    for j in range(1, len(static)):
+        if static[j].name == name:
+            return j
+    return 0
+
+
+def test_name_index_matches_a_linear_scan() raises:
+    """The length-bucketed name lookup returns what a scan of the whole
+    table does: for every static name, and for names that share a
+    length and first byte with one."""
+    var enc = HpackEncoder()
+    var static = enc.static.copy()
+    var names = List[String]()
+    for j in range(1, len(static)):
+        names.append(static[j].name)
+        names.append(static[j].name + "x")
+        var n = static[j].name.byte_length()
+        names.append(String(static[j].name[byte = : n - 1]) + "~")
+        names.append(String(static[j].name[byte = : n - 1]))
+    names.append("")
+    names.append("a")
+    names.append("x" * 40)
+    for i in range(len(names)):
+        assert_equal(
+            enc._name_index(names[i].as_bytes()),
+            _first_static_name(static, names[i]),
+            names[i],
+        )
+
+
 def test_encode_into_appends_after_existing_bytes() raises:
     var hs = List[HpackHeader]()
     hs.append(HpackHeader(":status", "200"))
@@ -535,6 +566,7 @@ def main() raises:
     test_encoder_huffman_picks_shorter_form()
     test_encoder_status_uses_static_name_index()
     test_encoder_indexes_exact_static_entries()
+    test_name_index_matches_a_linear_scan()
     test_encode_into_appends_after_existing_bytes()
     test_decode_keeps_non_ascii_octets_exact()
     test_default_decoder_accepts_a_real_servers_huffman_headers()
@@ -542,4 +574,4 @@ def main() raises:
     test_the_last_field_of_a_block_counts_against_the_budget()
     test_the_budget_is_inclusive_and_covers_the_whole_block()
     test_no_budget_means_unlimited()
-    print("test_h2_hpack: 23 passed")
+    print("test_h2_hpack: 24 passed")

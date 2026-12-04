@@ -306,7 +306,7 @@ def findExact (h : Entry) : Nat :=
 
 /-- An exact static match is one indexed field (§6.1), anything else a
 literal without indexing (§6.2.2).
-mirrors flare/http2/hpack.mojo#HpackEncoder.encode+HpackEncoder.encode_into+HpackEncoder.encode_field_into+HpackEncoder._name_index+HpackEncoder._encode_string+_bytes_eq sha=965facc9136e at=36fdbcca -/
+mirrors flare/http2/hpack.mojo#HpackEncoder.encode+HpackEncoder.encode_into+HpackEncoder.encode_field_into+HpackEncoder._name_index+HpackEncoder._encode_string+_bytes_eq sha=a9854805aa4a at=8b52b2a3 -/
 def encodeField (C : Codec) (h : Entry) : Bytes :=
   if findExact h ≠ 0 then C.encInt 7 (findExact h) 0x80 else
   let j := findStatic h.name
