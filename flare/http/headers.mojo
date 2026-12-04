@@ -166,12 +166,23 @@ struct HeaderMap(Movable, Writable):
     def set(mut self, var key: String, var value: String) raises:
         """Set a header, replacing any existing value with the same key.
 
+        The map takes ownership of ``key`` and ``value``: pass an owned
+        string with ``^`` to move it in without a copy; a borrowed string
+        is copied as before.
+
         Args:
             key: Header name (case-insensitive; stored in original casing).
             value: Header value.
 
         Raises:
             HeaderInjectionError: If ``key`` or ``value`` contains ``\\r`` or ``\\n``.
+
+        Example:
+            ```mojo
+            var h = HeaderMap()
+            var v = String("text/plain")
+            h.set("Content-Type", v^)
+            ```
         """
         _check_injection(key, value)
         for i in range(len(self._keys)):
@@ -185,12 +196,22 @@ struct HeaderMap(Movable, Writable):
     def append(mut self, var key: String, var value: String) raises:
         """Append a header without replacing existing values.
 
+        The map takes ownership of ``key`` and ``value``; pass an owned
+        string with ``^`` to move it in without a copy.
+
         Args:
             key: Header name.
             value: Header value.
 
         Raises:
             HeaderInjectionError: If ``key`` or ``value`` contains ``\\r`` or ``\\n``.
+
+        Example:
+            ```mojo
+            var h = HeaderMap()
+            h.append("Set-Cookie", "a=1")
+            h.append("Set-Cookie", "b=2")
+            ```
         """
         _check_injection(key, value)
         self._keys.append(key^)
