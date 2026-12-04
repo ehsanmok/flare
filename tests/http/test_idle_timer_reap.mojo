@@ -9,11 +9,14 @@ fired. (The wire-level behaviour is covered by
 """
 
 from std.collections import Dict
+from std.ffi import c_int, external_call
+from std.memory import stack_allocation
 from std.testing import assert_equal, assert_true, TestSuite
 
 from flare.http._reactor.lifecycle import (
     _collect_fired_timers,
     _expired_idle_conns,
+    _spare_waiting_requests,
 )
 from flare.runtime import TimerWheel
 
@@ -144,6 +147,80 @@ def test_connection_without_a_timer_entry_is_reaped_if_untouched() raises:
     assert_equal(len(out), 1)
     f.timers[9] = f.wheel.schedule(500, UInt64(9))
     assert_equal(len(f.expired(fds, ids)), 0)
+
+
+# ── After a full poll: a connection with a request waiting is not idle ─────
+
+
+def _socketpair() raises -> Tuple[Int, Int]:
+    var sv = stack_allocation[2, c_int]()
+    # AF_UNIX = 1, SOCK_STREAM = 1 on Linux and macOS.
+    if (
+        external_call["socketpair", c_int](c_int(1), c_int(1), c_int(0), sv)
+        != 0
+    ):
+        raise Error("socketpair failed")
+    return (Int(sv[unsafe_offset=0]), Int(sv[unsafe_offset=1]))
+
+
+def _send_byte(fd: Int):
+    var b = stack_allocation[1, UInt8]()
+    b[unsafe_offset=0] = UInt8(71)
+    _ = external_call["write", Int](c_int(fd), b, UInt(1))
+
+
+def _close_pair(p: Tuple[Int, Int]):
+    _ = external_call["close", c_int](c_int(p[0]))
+    _ = external_call["close", c_int](c_int(p[1]))
+
+
+def _fired(mut f: _Fixture, fd: Int) raises -> List[Int]:
+    f.add(fd, 500)
+    var fds = List[Int]()
+    var ids = List[UInt64]()
+    f.advance_to(1600, fds, ids)
+    return f.expired(fds, ids)
+
+
+def test_full_poll_spares_a_connection_with_a_request_waiting() raises:
+    """Its event was queued behind the full batch: it gets a fresh idle
+    timer rather than being closed with the request unread."""
+    var p = _socketpair()
+    var f = _Fixture()
+    var out = _fired(f, p[0])
+    var fired_id = f.timers[p[0]]
+    _send_byte(p[1])
+    _spare_waiting_requests(out, 64, 500, f.wheel, f.timers)
+    var rearmed = f.timers[p[0]]
+    var fds = List[Int]()
+    var ids = List[UInt64]()
+    f.advance_to(2200, fds, ids)
+    _close_pair(p)
+    assert_equal(len(out), 0)
+    assert_true(rearmed != fired_id, "the spared connection has no timer")
+    assert_equal(len(fds), 1, "the fresh timer never fires")
+
+
+def test_full_poll_still_reaps_a_silent_connection() raises:
+    var p = _socketpair()
+    var f = _Fixture()
+    var out = _fired(f, p[0])
+    _spare_waiting_requests(out, 64, 500, f.wheel, f.timers)
+    _close_pair(p)
+    assert_equal(len(out), 1)
+    assert_equal(out[0], p[0])
+
+
+def test_poll_that_was_not_full_reaps_even_with_input_waiting() raises:
+    """Every readable connection was in that poll; one it did not touch is
+    not waiting to read (stalled writing, say) and keeps its deadline."""
+    var p = _socketpair()
+    var f = _Fixture()
+    var out = _fired(f, p[0])
+    _send_byte(p[1])
+    _spare_waiting_requests(out, 63, 500, f.wheel, f.timers)
+    _close_pair(p)
+    assert_equal(len(out), 1)
 
 
 def main() raises:

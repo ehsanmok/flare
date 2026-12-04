@@ -90,6 +90,10 @@ def _hello(req: Request) raises -> Response:
         # deadline passes.
         usleep(300000)
         return ok("slow")
+    if req.url == "/stall":
+        # Longer than the whole 500 ms idle timeout.
+        usleep(700000)
+        return ok("stall")
     if req.url == "/big":
         # Big enough to overflow the socket send buffer, so the write
         # goes partial and completes on later writable edges.
@@ -244,6 +248,50 @@ def test_waiting_request_is_served_even_if_its_idle_timer_expired_meanwhile() ra
 
 def test_waiting_request_is_served_on_the_cancellable_loop() raises:
     _check_waiting_request_is_served(_spawn_cancellable())
+
+
+def _check_requests_behind_a_full_poll_are_served(
+    srv: Tuple[Int, UInt16]
+) raises:
+    """More connections had a request waiting than one poll returns (64),
+    and the loop was inside a handler past their idle deadline. The ones
+    whose events did not fit in the next poll were reaped with the request
+    unread, so their clients got a reset instead of a response."""
+    comptime N = 100
+    var answered = 0
+    var stall = String("")
+    try:
+        var cs = List[c_int]()
+        for _ in range(N):
+            cs.append(_connect_loopback(srv[1]))
+        # Accepted now: each gets its 500 ms idle timer.
+        usleep(100000)
+        var a = _connect_loopback(srv[1])
+        _send_str(a, "GET /stall HTTP/1.1\r\nHost: x\r\n\r\n")
+        usleep(100000)
+        # About 200 ms into the idle timeout, while the loop is busy
+        # until about 800 ms.
+        for i in range(N):
+            _send_str(cs[i], "GET /q HTTP/1.1\r\nHost: x\r\n\r\n")
+        stall = _read_some(a)
+        for i in range(N):
+            if "200 OK" in _read_some(cs[i]):
+                answered += 1
+            _ = _close(cs[i])
+        _ = _close(a)
+    except:
+        pass
+    _stop(srv[0])
+    assert_true("stall" in stall, "setup: the stall handler did not run")
+    assert_equal(answered, N, "requests waiting behind a full poll were reset")
+
+
+def test_requests_behind_a_full_poll_are_served() raises:
+    _check_requests_behind_a_full_poll_are_served(_spawn(ServerConfig()))
+
+
+def test_requests_behind_a_full_poll_are_served_on_the_cancellable_loop() raises:
+    _check_requests_behind_a_full_poll_are_served(_spawn_cancellable())
 
 
 def test_idle_keepalive_connection_is_still_closed_after_the_timeout() raises:

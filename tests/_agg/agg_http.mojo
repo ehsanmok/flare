@@ -2397,6 +2397,15 @@ from test_idle_timer_reap import (
 from test_idle_timer_reap import (
     test_connection_without_a_timer_entry_is_reaped_if_untouched as test_idle_timer_reap__test_connection_without_a_timer_entry_is_reaped_if_untouched,
 )
+from test_idle_timer_reap import (
+    test_full_poll_spares_a_connection_with_a_request_waiting as test_idle_timer_reap__test_full_poll_spares_a_connection_with_a_request_waiting,
+)
+from test_idle_timer_reap import (
+    test_full_poll_still_reaps_a_silent_connection as test_idle_timer_reap__test_full_poll_still_reaps_a_silent_connection,
+)
+from test_idle_timer_reap import (
+    test_poll_that_was_not_full_reaps_even_with_input_waiting as test_idle_timer_reap__test_poll_that_was_not_full_reaps_even_with_input_waiting,
+)
 from test_inbound_body import (
     test_inbound_body as test_inbound_body__test_inbound_body,
 )
@@ -4382,6 +4391,12 @@ from test_server_lifecycle import (
 )
 from test_server_lifecycle import (
     test_waiting_request_is_served_on_the_cancellable_loop as test_server_lifecycle__test_waiting_request_is_served_on_the_cancellable_loop,
+)
+from test_server_lifecycle import (
+    test_requests_behind_a_full_poll_are_served as test_server_lifecycle__test_requests_behind_a_full_poll_are_served,
+)
+from test_server_lifecycle import (
+    test_requests_behind_a_full_poll_are_served_on_the_cancellable_loop as test_server_lifecycle__test_requests_behind_a_full_poll_are_served_on_the_cancellable_loop,
 )
 from test_server_lifecycle import (
     test_idle_keepalive_connection_is_still_closed_after_the_timeout as test_server_lifecycle__test_idle_keepalive_connection_is_still_closed_after_the_timeout,
@@ -6724,6 +6739,15 @@ def main() raises:
     suite.test[
         test_idle_timer_reap__test_connection_without_a_timer_entry_is_reaped_if_untouched
     ]()
+    suite.test[
+        test_idle_timer_reap__test_full_poll_spares_a_connection_with_a_request_waiting
+    ]()
+    suite.test[
+        test_idle_timer_reap__test_full_poll_still_reaps_a_silent_connection
+    ]()
+    suite.test[
+        test_idle_timer_reap__test_poll_that_was_not_full_reaps_even_with_input_waiting
+    ]()
     # tests/http/test_inbound_body.mojo
     suite.test[test_inbound_body__test_inbound_body]()
     # tests/http/test_intern.mojo
@@ -7826,6 +7850,12 @@ def main() raises:
     ]()
     suite.test[
         test_server_lifecycle__test_waiting_request_is_served_on_the_cancellable_loop
+    ]()
+    suite.test[
+        test_server_lifecycle__test_requests_behind_a_full_poll_are_served
+    ]()
+    suite.test[
+        test_server_lifecycle__test_requests_behind_a_full_poll_are_served_on_the_cancellable_loop
     ]()
     suite.test[
         test_server_lifecycle__test_idle_keepalive_connection_is_still_closed_after_the_timeout

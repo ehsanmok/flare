@@ -11,9 +11,10 @@ keep resolving. Pure code motion.
 
 from std.builtin.debug_assert import debug_assert
 from std.collections import Dict, Optional
-from std.ffi import c_int, get_errno
-from std.memory import Pointer
+from std.ffi import c_int, c_size_t, get_errno
+from std.memory import Pointer, stack_allocation
 
+from flare.net._libc import MSG_DONTWAIT, MSG_PEEK, _recv
 from flare.runtime import (
     Reactor,
     TimerWheel,
@@ -22,6 +23,7 @@ from flare.runtime import (
     Pool,
 )
 from flare.runtime._balance import Balancer
+from flare.runtime.reactor import _DEFAULT_MAX_EVENTS
 from flare.tcp import TcpStream, TcpListener, accept_fd
 
 from .conn_handle import ConnHandle
@@ -100,6 +102,39 @@ def _expired_idle_conns(
         if current == fired_ids[i]:
             out.append(fd)
     return out^
+
+
+def _spare_waiting_requests(
+    mut expired: List[Int],
+    polled: Int,
+    idle_timeout_ms: Int,
+    mut wheel: TimerWheel,
+    mut timers: Dict[Int, UInt64],
+) raises:
+    """Take back out of ``expired`` the connections with a request waiting.
+
+    ``_expired_idle_conns`` spares a connection only if this poll's events
+    touched it, but a poll returns at most ``_DEFAULT_MAX_EVENTS`` events.
+    When it came back full, a readable connection may be queued behind the
+    batch, its deadline passed only because handling the batch took long
+    (a slow handler, a descheduled worker), and reaping it would reset a
+    request that arrived in time. Such a connection gets a fresh idle timer
+    instead; the level-triggered registration reports it on a later poll,
+    where ``request_timeout_ms`` still bounds it. A connection with nothing
+    to read is reaped as before. When the poll was not full every readable
+    connection was in it, so nothing is spared. Costs one
+    ``recv(MSG_PEEK)`` per expired connection, only after a full poll.
+    """
+    if polled < _DEFAULT_MAX_EVENTS or idle_timeout_ms <= 0:
+        return
+    var reap = List[Int](capacity=len(expired))
+    var b = stack_allocation[1, UInt8]()
+    for fd in expired:
+        if _recv(c_int(fd), b, c_size_t(1), MSG_PEEK | MSG_DONTWAIT) > 0:
+            timers[fd] = wheel.schedule(idle_timeout_ms, UInt64(fd))
+        else:
+            reap.append(fd)
+    expired = reap^
 
 
 def _conn_alloc_addr(var stream: TcpStream) raises -> Int:

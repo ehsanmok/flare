@@ -113,6 +113,7 @@ from ._park import (
 from ._reactor.lifecycle import (
     _collect_fired_timers,
     _expired_idle_conns,
+    _spare_waiting_requests,
     _hand_off_stream,
     ListenerGate,
 )
@@ -1481,6 +1482,9 @@ def _run_unified_loop_for_fd[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
+        _spare_waiting_requests(
+            expired, len(events), config.idle_timeout_ms, wheel, timers
+        )
         for i in range(len(expired)):
             _cleanup_conn_unified(expired[i], conns, timers, reactor, wheel)
         gate.sync(reactor, len(conns), config.max_connections)
