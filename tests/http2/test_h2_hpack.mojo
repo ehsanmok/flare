@@ -312,6 +312,60 @@ def test_encoder_status_uses_static_name_index() raises:
     assert_true(len(wire) <= 6)
 
 
+def _enc_one(name: String, value: String) -> List[UInt8]:
+    var hs = List[HpackHeader]()
+    hs.append(HpackHeader(name, value))
+    return HpackEncoder().encode(Span[HpackHeader, _](hs))
+
+
+def _assert_wire(got: List[UInt8], want: List[Int]) raises:
+    assert_equal(len(got), len(want))
+    for i in range(len(want)):
+        assert_equal(Int(got[i]), want[i])
+
+
+def test_encoder_indexes_exact_static_entries() raises:
+    """A field equal to an Appendix A entry is one indexed byte (sec
+    6.1); a static name with another value names the entry; any other
+    name is a full literal."""
+    _assert_wire(_enc_one(":status", "200"), [0x88])
+    _assert_wire(_enc_one(":status", "204"), [0x89])
+    _assert_wire(_enc_one(":status", "500"), [0x8E])
+    _assert_wire(_enc_one(":method", "GET"), [0x82])
+    _assert_wire(_enc_one(":method", "POST"), [0x83])
+    _assert_wire(_enc_one("accept-encoding", "gzip, deflate"), [0x90])
+    _assert_wire(_enc_one(":authority", ""), [0x81])
+    _assert_wire(_enc_one(":status", "201"), [0x08, 0x03, 0x32, 0x30, 0x31])
+    _assert_wire(_enc_one(":method", "PUT"), [0x02, 0x03, 0x50, 0x55, 0x54])
+    _assert_wire(
+        _enc_one("accept-encoding", "gzip"),
+        [0x0F, 0x01, 0x04, 0x67, 0x7A, 0x69, 0x70],
+    )
+    # The last static entry and a name one byte past it.
+    _assert_wire(_enc_one("www-authenticate", "x"), [0x0F, 0x2E, 0x01, 0x78])
+    _assert_wire(
+        _enc_one("x-a", "b"), [0x00, 0x03, 0x78, 0x2D, 0x61, 0x01, 0x62]
+    )
+
+
+def test_encode_into_appends_after_existing_bytes() raises:
+    var hs = List[HpackHeader]()
+    hs.append(HpackHeader(":status", "200"))
+    hs.append(HpackHeader("content-type", "text/plain"))
+    hs.append(HpackHeader("x-id", "7"))
+    var enc = HpackEncoder()
+    var want = enc.encode(Span[HpackHeader, _](hs))
+    var out = List[UInt8]()
+    out.append(UInt8(0xAB))
+    out.append(UInt8(0xCD))
+    enc.encode_into(Span[HpackHeader, _](hs), out)
+    assert_equal(len(out), 2 + len(want))
+    assert_equal(Int(out[0]), 0xAB)
+    assert_equal(Int(out[1]), 0xCD)
+    for i in range(len(want)):
+        assert_equal(out[2 + i], want[i])
+
+
 def test_decode_keeps_non_ascii_octets_exact() raises:
     """UTF-8 values used to be rebuilt byte by byte through chr(), which
     double-encoded them and made the dynamic table count more bytes
@@ -480,10 +534,12 @@ def main() raises:
     test_encoder_decoder_roundtrip_with_huffman()
     test_encoder_huffman_picks_shorter_form()
     test_encoder_status_uses_static_name_index()
+    test_encoder_indexes_exact_static_entries()
+    test_encode_into_appends_after_existing_bytes()
     test_decode_keeps_non_ascii_octets_exact()
     test_default_decoder_accepts_a_real_servers_huffman_headers()
     test_invalid_utf8_value_keeps_the_table_in_step_with_the_peer()
     test_the_last_field_of_a_block_counts_against_the_budget()
     test_the_budget_is_inclusive_and_covers_the_whole_block()
     test_no_budget_means_unlimited()
-    print("test_h2_hpack: 21 passed")
+    print("test_h2_hpack: 23 passed")

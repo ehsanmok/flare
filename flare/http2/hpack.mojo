@@ -69,6 +69,15 @@ def _octets_to_string(b: Span[UInt8, _]) -> String:
     return s^
 
 
+def _bytes_eq(a: Span[UInt8, _], b: Span[UInt8, _]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
 comptime HPACK_BUDGET_ERROR: String = (
     "hpack: header block exceeds decode budget"
 )
@@ -471,15 +480,19 @@ struct HpackDecoder(Copyable, Defaultable):
 
 
 struct HpackEncoder(Copyable, Defaultable):
-    """Stateless-ish HPACK encoder.
+    """Stateless HPACK encoder.
 
-    Every header is emitted as a Literal-without-Indexing field
-    (§6.2.2). The dynamic table on the encoder side is always
-    empty, which is RFC-legal: HPACK explicitly allows the
-    encoder to choose not to use the dynamic table at all
-    (RFC 7541 §2.3.3 / §4.1). This trades a little wire bandwidth
-    for a much simpler encoder + zero risk of CRIME-class
-    information leaks across requests.
+    A field equal to an RFC 7541 Appendix A entry (``:status: 200``,
+    ``:method: GET``) is emitted as an Indexed Header Field (§6.1);
+    every other field is a Literal-without-Indexing field (§6.2.2),
+    with the name indexed when it is in the static table. The dynamic
+    table on the encoder side is always empty, which is RFC-legal:
+    HPACK explicitly allows the encoder to choose not to use the
+    dynamic table at all (RFC 7541 §2.3.3 / §4.1). This trades a
+    little wire bandwidth for a much simpler encoder + zero risk of
+    CRIME-class information leaks across requests: a static index
+    only says a field equals a public table entry, and no state
+    carries from one field or request to the next.
 
     ``allow_huffman`` gates ``H=1`` literal emission. When
     ``False`` (default) the encoder emits raw ``H=0`` literals,
@@ -492,10 +505,6 @@ struct HpackEncoder(Copyable, Defaultable):
     Appendix B Huffman table, independent of any prior request's
     bytes. Callers that worry about a *per-request* compression-
     side channel against secret tokens should leave the flag off.
-
-    A future follow-up can teach the encoder to look up the static
-    table for the most common headers (``:status``, ``:method``,
-    etc.) without touching the dynamic table.
     """
 
     var allow_huffman: Bool
@@ -506,19 +515,61 @@ struct HpackEncoder(Copyable, Defaultable):
         self.allow_huffman = False
         self.static = _static_table()
 
-    def _encode_string(self, mut out_buf: List[UInt8], s: String):
-        var n = s.byte_length()
-        var src = s.unsafe_ptr()
+    def _encode_string(self, mut out_buf: List[UInt8], s: Span[UInt8, _]):
+        var n = len(s)
         if self.allow_huffman and n > 0:
-            var src_span = Span[UInt8, origin_of(s)](unsafe_ptr=src, length=n)
-            var hlen = huffman_encoded_length(src_span)
+            var hlen = huffman_encoded_length(s)
             if hlen < n:
                 encode_integer(out_buf, hlen, 7, UInt8(0x80))  # H=1
-                huffman_encode(src_span, out_buf)
+                huffman_encode(s, out_buf)
                 return
         encode_integer(out_buf, n, 7, UInt8(0))  # H=0
-        for i in range(n):
-            out_buf.append(src[unsafe_offset=i])
+        out_buf.extend(s)
+
+    def _name_index(self, name: Span[UInt8, _]) -> Int:
+        """First static index whose name is ``name``, or 0."""
+        ref static = self.static
+        for j in range(1, STATIC_TABLE_LEN + 1):
+            if _bytes_eq(static[j].name.as_bytes(), name):
+                return j
+        return 0
+
+    def encode_field_into(
+        self,
+        name: Span[UInt8, _],
+        value: Span[UInt8, _],
+        mut out: List[UInt8],
+    ):
+        """Append one field to ``out``. ``name`` must already be lowercase.
+
+        A field equal to a static entry (``:status: 200``) is one indexed
+        byte (sec 6.1); any other is a literal without indexing (sec
+        6.2.2), naming a static entry when the name is in the table.
+        """
+        ref static = self.static
+        var j = self._name_index(name)
+        if j > 0:
+            # Same-name entries are adjacent in Appendix A.
+            var k = j
+            while k <= STATIC_TABLE_LEN and _bytes_eq(
+                static[k].name.as_bytes(), name
+            ):
+                if _bytes_eq(static[k].value.as_bytes(), value):
+                    encode_integer(out, k, 7, UInt8(0x80))
+                    return
+                k += 1
+        # 6.2.2: ``0000 xxxx`` prefix (4-bit prefix, top bit 0).
+        encode_integer(out, j, 4, UInt8(0))
+        if j == 0:
+            self._encode_string(out, name)
+        self._encode_string(out, value)
+
+    def encode_into(self, headers: Span[HpackHeader, _], mut out: List[UInt8]):
+        """Append the header block for ``headers`` to ``out``."""
+        for i in range(len(headers)):
+            self.encode_field_into(
+                headers[i].name.as_bytes(), headers[i].value.as_bytes(), out
+            )
 
     def encode(self, headers: Span[HpackHeader, _]) -> List[UInt8]:
         var need = 0
@@ -529,20 +580,5 @@ struct HpackEncoder(Copyable, Defaultable):
                 + 4
             )
         var out = List[UInt8](capacity=need)
-        ref static = self.static
-        for i in range(len(headers)):
-            var h = headers[i].copy()
-            # Try a static-table lookup for the *name only*. If the
-            # name is in the static table we use index N for the
-            # name; otherwise we send the name as a literal.
-            var name_idx = 0
-            for j in range(1, STATIC_TABLE_LEN + 1):
-                if static[j].name == h.name:
-                    name_idx = j
-                    break
-            # 6.2.2: ``0000 xxxx`` prefix (4-bit prefix, top bit 0).
-            encode_integer(out, name_idx, 4, UInt8(0))
-            if name_idx == 0:
-                self._encode_string(out, h.name)
-            self._encode_string(out, h.value)
+        self.encode_into(headers, out)
         return out^

@@ -296,8 +296,19 @@ def findStatic (name : Bytes) : Nat :=
 /-- `_encode_string` with `allow_huffman = False` (`hpack.mojo:480-492`). -/
 def encodeString (C : Codec) (s : Bytes) : Bytes := C.encInt 7 s.length 0 ++ s
 
-/-- mirrors flare/http2/hpack.mojo#HpackEncoder.encode sha=dfa0fe701144 at=7ae5abc2 -/
+/-- First static index whose entry is `h`, or `0`. `encode_field_into` walks
+the same-name run from `_name_index`; same-name entries are adjacent in
+Appendix A, so that is this first match. -/
+def findExact (h : Entry) : Nat :=
+  match staticTable.findIdx? (fun e => e == h) with
+  | some i => i + 1
+  | none => 0
+
+/-- An exact static match is one indexed field (§6.1), anything else a
+literal without indexing (§6.2.2).
+mirrors flare/http2/hpack.mojo#HpackEncoder.encode+HpackEncoder.encode_into+HpackEncoder.encode_field_into+HpackEncoder._name_index+HpackEncoder._encode_string+_bytes_eq sha=965facc9136e at=36fdbcca -/
 def encodeField (C : Codec) (h : Entry) : Bytes :=
+  if findExact h ≠ 0 then C.encInt 7 (findExact h) 0x80 else
   let j := findStatic h.name
   C.encInt 4 j 0 ++ (if j = 0 then encodeString C h.name else []) ++ encodeString C h.value
 
@@ -317,6 +328,29 @@ theorem findStatic_spec (name : Bytes) (h : findStatic name ≠ 0) :
       List.getElem?_eq_getElem hlt, Option.getD_some]
     simpa using hp
   · rename_i hn; rw [hn] at h; simp at h
+
+theorem findExact_spec (h : Entry) (hx : findExact h ≠ 0) :
+    staticEntry (findExact h) = h ∧ findExact h ≤ 61 := by
+  unfold findExact at *
+  split
+  · rename_i i hi
+    obtain ⟨hlt, hp, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hi
+    have hl : staticTable.length = 61 := by decide
+    refine ⟨?_, by omega⟩
+    simp only [staticEntry, Nat.add_sub_cancel, List.getD_eq_getElem?_getD,
+      List.getElem?_eq_getElem hlt, Option.getD_some]
+    simpa using hp
+  · rename_i hn; rw [hn] at hx; simp at hx
+
+/-- A byte whose top bit is that of `0x80` has it set. -/
+theorem high_bit (b : UInt8) (h : b.toNat / 2 ^ 7 = (0x80 : UInt8).toNat / 2 ^ 7) :
+    b &&& 0x80 ≠ 0 := by
+  have hb : b.toNat < 256 := b.toNat_lt
+  have key : ∀ n, n < 256 → n / 128 = 1 → n &&& 128 ≠ 0 := by decide +kernel
+  intro heq
+  have h0 := congrArg UInt8.toNat heq
+  simp only [UInt8.toNat_and, UInt8.toNat_ofNat] at h0
+  exact key b.toNat hb (by simpa using h) (by simpa using h0)
 
 /-- Octets `_octets_to_string` leaves unchanged. -/
 def Stable (b : Bytes) : Prop := octetsToString b = b ∧ b.length < 2 ^ 31
@@ -377,6 +411,29 @@ theorem decode_encode (C : Codec) (hC : C.Correct) (ah : Bool) (t : Table) :
   | cons h hs ih =>
     intro acc d fuel hst hf
     have ⟨hn, hv⟩ := hst h (List.mem_cons_self ..)
+    by_cases hx : findExact h ≠ 0
+    · -- Indexed field (§6.1): one static lookup, the table is untouched.
+      obtain ⟨hent, hle⟩ := findExact_spec h hx
+      obtain ⟨b0, bs, he, hhi, hd⟩ :=
+        hC.roundtrip 7 (findExact h) 0x80 (encode C hs) (by omega) (by omega) (by omega)
+      have n80 := high_bit b0 hhi
+      have hE : encode C (h :: hs) = b0 :: (bs ++ encode C hs) := by
+        simp only [encode, encodeField, if_pos hx, he, List.cons_append]
+      cases fuel with
+      | zero => rw [hE] at hf; simp at hf
+      | succ fuel =>
+        rw [hE, decodeLoop]
+        simp only [decodeOne, if_pos n80]
+        rw [← List.cons_append, ← he, hd]
+        have hl : lookupEntry t (findExact h) = .ok h := by
+          unfold lookupEntry lookup STATIC_TABLE_LEN
+          simp [hx, hle, hent]
+        simp only [bind, Except.bind, hl, pure, Except.pure]
+        have := ih (acc ++ [h]) (d + tsize [h]) fuel
+          (fun h' hm => hst h' (List.mem_cons_of_mem _ hm))
+          (by rw [hE] at hf; simp at hf; omega)
+        simpa using this
+    have hx0 : findExact h = 0 := by simpa using hx
     have hj : findStatic h.name < 2 ^ 31 := by have := findStatic_lt h.name; omega
     generalize hX : (if findStatic h.name = 0 then encodeString C h.name else []) = X
     obtain ⟨b0, bs, he, hhi, hd⟩ :=
@@ -387,7 +444,8 @@ theorem decode_encode (C : Codec) (hC : C.Correct) (ah : Bool) (t : Table) :
       exact UInt8.lt_iff_toNat_lt.mpr (by simp; omega)
     have ⟨n80, n40, n20⟩ := low_bits b0 hb0
     have hE : encode C (h :: hs) = b0 :: (bs ++ (X ++ encodeString C h.value ++ encode C hs)) := by
-      simp only [encode, encodeField, hX, he, List.cons_append, List.append_assoc]
+      simp only [encode, encodeField, hx0, ne_eq, not_true_eq_false, if_false, hX, he,
+        List.cons_append, List.append_assoc]
     have hlen : (encode C (h :: hs)).length = bs.length + 1 +
         (X ++ encodeString C h.value ++ encode C hs).length := by rw [hE]; simp; omega
     cases fuel with
