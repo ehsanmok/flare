@@ -1496,7 +1496,8 @@ Pipelined HTTP/1.1 requests that arrive in one read are served in one pass
 flush, in request order. Each request is framed and parsed from its own bytes
 only; the bytes of the requests already served are dropped once, when the pass
 ends, so the caps above always count unread bytes. Responses are written one
-behind the other in the connection's write buffer. When the pass stops at a
+behind the other in the connection's write buffer, which grows geometrically
+so queuing them does not move it once per response. When the pass stops at a
 request that is not complete yet (its body is still arriving) or that is
 parked, the responses already queued are sent first, and a `100 Continue` for
 that request follows them.
@@ -1856,7 +1857,7 @@ Per-harness breakdown (input → fuzzer):
 | Scheduler shutdown | `fuzz-scheduler-shutdown` |
 | Typed extractors | `fuzz-extractors` |
 | Comptime router (oracle vs runtime) | `fuzz-routes-comptime` |
-| SIMD scanners (oracle vs scalar) | `fuzz-header-scan` |
+| SIMD scanners (oracle vs scalar, including a request that starts mid-buffer) | `fuzz-header-scan` |
 | Forms (urlencoded) | `fuzz-form` |
 | Multipart forms | `fuzz-multipart` |
 | Signed cookie / session decode | `fuzz-session-decode` |
