@@ -69,8 +69,8 @@ def joinR (vs : List Bytes) : Bytes :=
 `content-length` field at a line start), 400 for a negative value and 413
 above `max_body_size`. SP/HTAB between the field name and the colon are
 skipped (H1-03 fix).
-mirrors flare/http/proto/chunked.mojo#_colon_after_name+request_te_framing sha=22f5ca7d026d at=560ac44a, flare/http/_scan.mojo#_match_content_length_prefix+scan_content_length sha=839389ba62c1 at=560ac44a,
-flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=0a1a6fe26cd9 at=560ac44a (fixed, H1-03) -/
+mirrors flare/http/proto/chunked.mojo#_colon_after_name+request_te_framing sha=22f5ca7d026d at=ac3e7455, flare/http/_scan.mojo#_match_content_length_prefix+scan_content_length sha=839389ba62c1 at=ac3e7455,
+flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=ac3e7455 (fixed, H1-03) -/
 def reactorFraming (allowCL : Bool) (maxBody : Nat) (lines : List Bytes) : Framing :=
   let S := lines.filterMap (scanField TEn)
   let C := lines.filterMap (scanField CLn)

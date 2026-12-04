@@ -412,9 +412,10 @@ struct ConnHandle(Movable):
     probe. Left False (full drain to EAGAIN) by every other driver."""
 
     var request_started_ms: Int
-    """Monotonic ms at which the first byte of the request being read
-    was seen; 0 between requests. Bounds the whole read phase (head and
-    body) by ``ServerConfig.request_timeout_ms``."""
+    """Monotonic ms at which the request being read was first found
+    incomplete; 0 between requests and for a request that arrived whole.
+    Bounds the whole read phase (head and body) by
+    ``ServerConfig.request_timeout_ms``."""
 
     var tls_cross_interest: Bool
     """Set when the TLS session asked for the *opposite* readiness to
@@ -754,12 +755,14 @@ struct ConnHandle(Movable):
         self._note_head_from_buf()
         # The request starts at ``read_off``; earlier bytes belong to
         # requests already served in this pass and are never read again.
+        # The clock is read only for a request already seen incomplete; one
+        # that arrives whole is served without a reading.
         var unread = len(self.read_buf) - self.read_off
-        if unread > 0 and config.request_timeout_ms > 0:
-            var now = _monotonic_ms()
-            if self.request_started_ms == 0:
-                self.request_started_ms = now
-            elif now - self.request_started_ms > config.request_timeout_ms:
+        if unread > 0 and self.request_started_ms != 0:
+            if (
+                _monotonic_ms() - self.request_started_ms
+                > config.request_timeout_ms
+            ):
                 self.request_started_ms = 0
                 self._queue_error(408, "Request Timeout")
                 return Optional[StepResult](self._transition_to_writing())
@@ -775,6 +778,7 @@ struct ConnHandle(Movable):
                 if unread > config.max_header_size:
                     self._queue_error(431, "Request Header Fields Too Large")
                     return Optional[StepResult](self._transition_to_writing())
+                self._stamp_request_start(config, unread)
                 return Optional[StepResult](
                     StepResult(
                         want_read=True,
@@ -828,6 +832,7 @@ struct ConnHandle(Movable):
                 self._queue_error(400, "Bad Request")
                 return Optional[StepResult](self._transition_to_writing())
             if cend == CHUNKED_INCOMPLETE:
+                self._stamp_request_start(config, unread)
                 self._maybe_send_continue()
                 var t2 = (
                     body_timeout_ms if body_timeout_ms
@@ -842,6 +847,7 @@ struct ConnHandle(Movable):
                 )
             self.body_total = cend
         if unread < self.body_total:
+            self._stamp_request_start(config, unread)
             self._maybe_send_continue()
             var timeout = (
                 body_timeout_ms if body_timeout_ms
@@ -857,6 +863,17 @@ struct ConnHandle(Movable):
         # Complete: the next request's clock starts at its first byte.
         self.request_started_ms = 0
         return Optional[StepResult]()
+
+    @always_inline
+    def _stamp_request_start(mut self, config: ServerConfig, unread: Int):
+        """Start the request deadline when the first incomplete read of a
+        request is seen; a stamp already set is kept."""
+        if (
+            unread > 0
+            and config.request_timeout_ms > 0
+            and self.request_started_ms == 0
+        ):
+            self.request_started_ms = _monotonic_ms()
 
     @always_inline
     def _apply_keepalive_policy(

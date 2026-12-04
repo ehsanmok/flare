@@ -852,6 +852,122 @@ def test_response_includes_date_header_from_cache() raises:
     client.close()
 
 
+# ── Request deadline start ────────────────────────────────────────────────────
+
+
+def _deadline_conn(mut listener: TcpListener) raises -> ConnHandle:
+    var server = listener.accept()
+    server._socket.set_nonblocking(True)
+    return ConnHandle(server^)
+
+
+def test_whole_request_does_not_start_the_deadline() raises:
+    """A request read whole is served without stamping its start."""
+    var r = Reactor()
+    var listener = TcpListener.bind(SocketAddr.localhost(0))
+    var client = TcpStream.connect(
+        SocketAddr.localhost(listener.local_addr().port)
+    )
+    var ch = _deadline_conn(listener)
+    _ = client.write(
+        Span[UInt8](_bytes_of("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    )
+    var cfg = _default_config()
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_WRITING)
+    assert_equal(ch.request_started_ms, 0)
+    client.close()
+
+
+def test_empty_read_does_not_start_the_deadline() raises:
+    """A readable event with no request bytes leaves the deadline unset."""
+    var r = Reactor()
+    var listener = TcpListener.bind(SocketAddr.localhost(0))
+    var client = TcpStream.connect(
+        SocketAddr.localhost(listener.local_addr().port)
+    )
+    var ch = _deadline_conn(listener)
+    var cfg = _default_config()
+    _ = _drive_readable(ch, r, _echo_handler, cfg, timeout_ms=50)
+    assert_equal(ch.state, STATE_READING)
+    assert_equal(ch.request_started_ms, 0)
+    client.close()
+
+
+def test_incomplete_request_starts_the_deadline_once() raises:
+    """The first incomplete read stamps the start, later partial reads keep
+    it, and completing the request clears it."""
+    var r = Reactor()
+    var listener = TcpListener.bind(SocketAddr.localhost(0))
+    var client = TcpStream.connect(
+        SocketAddr.localhost(listener.local_addr().port)
+    )
+    var ch = _deadline_conn(listener)
+    var cfg = _default_config()
+    _ = client.write(
+        Span[UInt8](
+            _bytes_of(
+                "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nab"
+            )
+        )
+    )
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_READING)
+    var started = ch.request_started_ms
+    assert_true(started > 0)
+    _ = client.write(Span[UInt8](_bytes_of("c")))
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_READING)
+    assert_equal(ch.request_started_ms, started)
+    _ = client.write(Span[UInt8](_bytes_of("de")))
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_WRITING)
+    assert_equal(ch.request_started_ms, 0)
+    client.close()
+
+
+def test_disabled_deadline_is_never_started() raises:
+    """With ``request_timeout_ms = 0`` an incomplete request is not stamped."""
+    var r = Reactor()
+    var listener = TcpListener.bind(SocketAddr.localhost(0))
+    var client = TcpStream.connect(
+        SocketAddr.localhost(listener.local_addr().port)
+    )
+    var ch = _deadline_conn(listener)
+    var cfg = _default_config()
+    cfg.request_timeout_ms = 0
+    _ = client.write(Span[UInt8](_bytes_of("GET / HTTP/1.1\r\nHost: x\r\n")))
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_READING)
+    assert_equal(ch.request_started_ms, 0)
+    client.close()
+
+
+def test_expired_deadline_wins_over_the_completing_read() raises:
+    """A request first seen incomplete whose budget has run out is answered
+    408 even when the read that completes it arrives."""
+    var r = Reactor()
+    var listener = TcpListener.bind(SocketAddr.localhost(0))
+    var client = TcpStream.connect(
+        SocketAddr.localhost(listener.local_addr().port)
+    )
+    var ch = _deadline_conn(listener)
+    var cfg = _default_config()
+    cfg.request_timeout_ms = 1000
+    _ = client.write(Span[UInt8](_bytes_of("GET / HTTP/1.1\r\nHost: x\r\n")))
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_true(ch.request_started_ms > 0)
+    # Age the stamp past the budget instead of sleeping.
+    ch.request_started_ms -= 2000
+    _ = client.write(Span[UInt8](_bytes_of("\r\n")))
+    _ = _drive_readable(ch, r, _echo_handler, cfg)
+    assert_equal(ch.state, STATE_WRITING)
+    var wire = String(unsafe_from_utf8=Span[UInt8](ch.write_buf))
+    assert_true(wire.startswith("HTTP/1.1 408 "))
+    assert_equal(ch.request_started_ms, 0)
+    client.close()
+
+
 def main() raises:
     print("=" * 60)
     print("test_server_reactor_state.mojo — Phase 1.4 state machine")

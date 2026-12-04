@@ -56,7 +56,7 @@ send; EAGAIN leaves the client's own fallback in charge). With answers to
 earlier pipelined requests of the same pass still queued (`batch_base > 0`,
 so `wbuf` is nonempty), the interim is queued behind them
 instead of being sent ahead.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue+ConnHandle._keep_unsent_interim+ConnHandle._check_request_complete sha=34f61740a347 at=aa8f1950 (fixed, APP-49) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._maybe_send_continue+ConnHandle._keep_unsent_interim+ConnHandle._check_request_complete sha=5c128b4d7281 at=ac3e7455 (fixed, APP-49) -/
 def sendContinue (I : Bytes) (k : Nat) (s : St) : St :=
   if s.wbuf ≠ [] then { s with wbuf := s.wbuf ++ I } else
   { s with wire := s.wire ++ I.take k,
