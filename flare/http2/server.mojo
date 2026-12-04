@@ -537,19 +537,27 @@ struct Http2Connection(Defaultable, Movable):
         # value, as on HTTP/1.1. ``set`` kept only the last, and browsers
         # send cookies as one field per crumb (RFC 9113 sec 8.2.3), so a
         # handler behind h2 saw only the last cookie.
+        # ``fields`` is owned here, so each name and value is moved out
+        # rather than copied.
         var cookie = String("")
         for i in range(initial, len(fields)):
             if trailer_field_allowed(fields[i].name):
-                req.trailers.append(fields[i].name, fields[i].value)
+                var n = String()
+                var v = String()
+                swap(n, fields[i].name)
+                swap(v, fields[i].value)
+                req.trailers.append(n^, v^)
         for i in range(initial):
-            ref n = fields[i].name
-            ref v = fields[i].value
+            var n = String()
+            var v = String()
+            swap(n, fields[i].name)
+            swap(v, fields[i].value)
             if n == ":method":
-                req.method = v
+                req.method = v^
             elif n == ":path":
-                req.url = v
+                req.url = v^
             elif n == ":authority":
-                req.headers.set("Host", v)
+                req.headers.set("Host", v^)
             elif n == ":scheme":
                 pass  # the reactor knows the scheme already
             elif n == "cookie":
@@ -561,9 +569,9 @@ struct Http2Connection(Defaultable, Movable):
             elif n == "host" and req.headers.contains("Host"):
                 pass  # :authority wins (sec 8.3.1)
             else:
-                req.headers.append(n, v)
+                req.headers.append(n^, v^)
         if cookie.byte_length() > 0:
-            req.headers.append("cookie", cookie)
+            req.headers.append("cookie", cookie^)
         # The body counted against the connection's buffered-request
         # budget.
         var credit = self.conn.release_request_credit(len(req.body))

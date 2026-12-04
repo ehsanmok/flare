@@ -1019,15 +1019,19 @@ struct Connection(Copyable, Defaultable):
                 self._put_stream(s^)
                 return out^
 
-        s.headers.reserve(len(s.headers) + len(hdrs))
         for j in range(len(hdrs)):
-            s.headers.append(hdrs[j].copy())
             # RFC 8441 sec 4: capture ``:protocol`` on Extended CONNECT
             # so the WsServer bridge can route it.
             if hdrs[j].name == ":protocol":
                 s.extended_connect_protocol = hdrs[j].value
         if not is_trailers:
             s.content_length = Connection._declared_content_length(hdrs)
+        # The decoded list is ours: hand it over rather than copy it.
+        if len(s.headers) == 0:
+            s.headers = hdrs^
+        else:
+            s.headers.extend(hdrs^)
+        if not is_trailers:
             s.initial_header_count = len(s.headers)
             if self.is_client and not s.response_body_allowed:
                 s.content_length = -1
