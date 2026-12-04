@@ -1438,7 +1438,7 @@ HTTP server already wires them in. Listed for completeness.
 | HPACK Huffman codec (see [HTTP/2](#http2)) | `flare.http.hpack_huffman` |
 | `BufferPool`, `BufferHandle` — pooled output buffers for the response writer | `flare.runtime.buffer_pool` |
 | `IoVecBuf`, `writev_buf`, `writev_buf_all` — vectored I/O | `flare.runtime.iovec` |
-| `DateCache` — once-per-second cached `Date:` header to avoid re-formatting. The HTTP/1.1 server reads the clock once per pipelined pass, at its first response, and once per response otherwise | `flare.runtime.date_cache` |
+| `DateCache` — once-per-second cached `Date:` header to avoid re-formatting. The HTTP/1.1 server reads the clock once per pipelined pass, at its first response, and once per response otherwise, so a response queued behind a slow handler in the same pass carries the pass's first `Date` | `flare.runtime.date_cache` |
 | `ResponsePool` — per-worker `Response` object reuse | `flare.http.response_pool` |
 
 ## Errors

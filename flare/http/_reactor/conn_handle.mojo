@@ -2173,6 +2173,10 @@ struct ConnHandle(Movable):
         is serialised. Within a pipelined pass only the first response
         reads the clock, after its handler returned; the rest reuse it.
         """
+        # shortcut: a response queued behind a slow handler later in the
+        # same pass carries the pass's first Date, which can be more than
+        # 1 s old; stamp each Date at flush time if a per-response bound is
+        # ever required.
         if self.batch_pass and self.date_read_in_pass:
             return
         self._date_cache.refresh()
