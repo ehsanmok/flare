@@ -1438,7 +1438,7 @@ HTTP server already wires them in. Listed for completeness.
 | HPACK Huffman codec (see [HTTP/2](#http2)) | `flare.http.hpack_huffman` |
 | `BufferPool`, `BufferHandle` — pooled output buffers for the response writer | `flare.runtime.buffer_pool` |
 | `IoVecBuf`, `writev_buf`, `writev_buf_all` — vectored I/O | `flare.runtime.iovec` |
-| `DateCache` — once-per-second cached `Date:` header to avoid re-formatting | `flare.runtime.date_cache` |
+| `DateCache` — once-per-second cached `Date:` header to avoid re-formatting. The HTTP/1.1 server reads the clock once per pipelined pass, at its first response, and once per response otherwise | `flare.runtime.date_cache` |
 | `ResponsePool` — per-worker `Response` object reuse | `flare.http.response_pool` |
 
 ## Errors
@@ -1521,7 +1521,9 @@ a connection that has not sent its first byte: it is armed at accept,
 where before a silent connection was never timed out. `request_timeout_ms`
 is enforced: reading one request, head and body, may take at most that
 long from its first byte, and the answer to a peer that trickles bytes
-just inside the idle timeout is a 408. `handler_timeout_ms` did not interrupt a
+just inside the idle timeout is a 408. The deadline starts at the first
+read that leaves the request incomplete; a request that arrives whole
+never reads the clock. `handler_timeout_ms` did not interrupt a
 synchronous handler (it runs on the worker thread); it now bounds a
 [deferred response](#deferred-responses) (504 past it). The streaming (`serve_streaming`) and io_uring
 loops are unchanged.
