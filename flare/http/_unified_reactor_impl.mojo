@@ -86,7 +86,12 @@ from flare.runtime.scheduler import (
 )
 from flare.tcp import TcpListener, TcpStream, accept_fd
 from flare.ws.server_h2 import WsH2Hooks
-from ._ws_conn_handle import _drive_ws, _migrate_h1_to_ws, _ws_conn_free_addr
+from ._ws_conn_handle import (
+    _drive_ws,
+    _migrate_h1_to_ws,
+    _ws_conn_free_addr,
+    _ws_conn_ptr_from_int,
+)
 
 from ._h2_conn_handle import (
     Http2ConnHandle,
@@ -448,6 +453,24 @@ def _cleanup_conn_unified(
             _ws_conn_free_addr(a)
     except:
         pass
+
+
+def _unified_reading(packed: Int) -> Bool:
+    """Whether the connection behind ``packed`` is registered for reads."""
+    var k = _kind(packed)
+    var a = _addr(packed)
+    var interest = 0
+    if k == KIND_PENDING:
+        interest = _pending_conn_ptr_from_int(a)[].last_interest
+    elif k == KIND_H1:
+        interest = _conn_ptr_from_int(a)[].last_interest
+    elif k == KIND_H2:
+        interest = _h2_conn_ptr_from_int(a)[].last_interest
+    elif k == KIND_TLS:
+        interest = _tls_conn_ptr_from_int(a)[].last_interest
+    elif k == KIND_WS:
+        interest = _ws_conn_ptr_from_int(a)[].last_interest
+    return (interest & INTEREST_READ) != 0
 
 
 def _migrate_h1_to_h2(
@@ -1482,8 +1505,8 @@ def _run_unified_loop_for_fd[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests(
-            expired, len(events), config.idle_timeout_ms, wheel, timers
+        _spare_waiting_requests[_unified_reading](
+            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
         )
         for i in range(len(expired)):
             _cleanup_conn_unified(expired[i], conns, timers, reactor, wheel)

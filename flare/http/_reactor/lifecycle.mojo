@@ -104,8 +104,16 @@ def _expired_idle_conns(
     return out^
 
 
-def _spare_waiting_requests(
+def _h1_reading(addr: Int) -> Bool:
+    """Whether the ``ConnHandle`` at ``addr`` is registered for reads."""
+    return (_conn_ptr_from_int(addr)[].last_interest & INTEREST_READ) != 0
+
+
+def _spare_waiting_requests[
+    reading: def(Int) thin -> Bool
+](
     mut expired: List[Int],
+    conns: Dict[Int, Int],
     polled: Int,
     idle_timeout_ms: Int,
     mut wheel: TimerWheel,
@@ -120,17 +128,25 @@ def _spare_waiting_requests(
     (a slow handler, a descheduled worker), and reaping it would reset a
     request that arrived in time. Such a connection gets a fresh idle timer
     instead; the level-triggered registration reports it on a later poll,
-    where ``request_timeout_ms`` still bounds it. A connection with nothing
-    to read is reaped as before. When the poll was not full every readable
+    where ``request_timeout_ms`` still bounds it.
+
+    Only a connection the loop is waiting to read from (``reading`` of its
+    ``conns`` value) is spared: one stalled writing keeps its write
+    deadline whatever the peer sends. A connection with nothing to read is
+    reaped as before, and when the poll was not full every readable
     connection was in it, so nothing is spared. Costs one
-    ``recv(MSG_PEEK)`` per expired connection, only after a full poll.
+    ``recv(MSG_PEEK)`` per expired reading connection, only after a full
+    poll.
     """
     if polled < _DEFAULT_MAX_EVENTS or idle_timeout_ms <= 0:
         return
     var reap = List[Int](capacity=len(expired))
     var b = stack_allocation[1, UInt8]()
     for fd in expired:
-        if _recv(c_int(fd), b, c_size_t(1), MSG_PEEK | MSG_DONTWAIT) > 0:
+        if (
+            reading(conns[fd])
+            and _recv(c_int(fd), b, c_size_t(1), MSG_PEEK | MSG_DONTWAIT) > 0
+        ):
             timers[fd] = wheel.schedule(idle_timeout_ms, UInt64(fd))
         else:
             reap.append(fd)

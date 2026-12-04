@@ -2404,6 +2404,9 @@ from test_idle_timer_reap import (
     test_full_poll_still_reaps_a_silent_connection as test_idle_timer_reap__test_full_poll_still_reaps_a_silent_connection,
 )
 from test_idle_timer_reap import (
+    test_full_poll_still_reaps_a_connection_stalled_writing as test_idle_timer_reap__test_full_poll_still_reaps_a_connection_stalled_writing,
+)
+from test_idle_timer_reap import (
     test_poll_that_was_not_full_reaps_even_with_input_waiting as test_idle_timer_reap__test_poll_that_was_not_full_reaps_even_with_input_waiting,
 )
 from test_inbound_body import (
@@ -6744,6 +6747,9 @@ def main() raises:
     ]()
     suite.test[
         test_idle_timer_reap__test_full_poll_still_reaps_a_silent_connection
+    ]()
+    suite.test[
+        test_idle_timer_reap__test_full_poll_still_reaps_a_connection_stalled_writing
     ]()
     suite.test[
         test_idle_timer_reap__test_poll_that_was_not_full_reaps_even_with_input_waiting

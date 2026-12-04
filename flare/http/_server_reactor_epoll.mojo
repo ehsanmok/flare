@@ -100,6 +100,7 @@ from ._reactor.lifecycle import (
     _collect_fired_timers,
     _expired_idle_conns,
     _spare_waiting_requests,
+    _h1_reading,
     _conn_alloc_addr,
     _conn_free_addr,
     _conn_ptr_from_int,
@@ -267,8 +268,8 @@ def _run_handler_loop_impl[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests(
-            expired, len(events), config.idle_timeout_ms, wheel, timers
+        _spare_waiting_requests[_h1_reading](
+            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
         )
         for i in range(len(expired)):
             _cleanup_conn(expired[i], conns, timers, reactor, wheel)
@@ -491,8 +492,8 @@ def _run_static_loop_impl[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests(
-            expired, len(events), config.idle_timeout_ms, wheel, timers
+        _spare_waiting_requests[_h1_reading](
+            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
         )
         for i in range(len(expired)):
             _cleanup_conn(expired[i], conns, timers, reactor, wheel)
@@ -732,8 +733,8 @@ def run_reactor_loop_cancel[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests(
-            expired, len(events), config.idle_timeout_ms, wheel, timers
+        _spare_waiting_requests[_h1_reading](
+            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
         )
         for i in range(len(expired)):
             _cleanup_conn(expired[i], conns, timers, reactor, wheel)
@@ -890,8 +891,8 @@ def run_reactor_loop_view[
         # enforced only now: a connection that had a request waiting was
         # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests(
-            expired, len(events), config.idle_timeout_ms, wheel, timers
+        _spare_waiting_requests[_h1_reading](
+            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
         )
         for i in range(len(expired)):
             _cleanup_conn(expired[i], conns, timers, reactor, wheel)

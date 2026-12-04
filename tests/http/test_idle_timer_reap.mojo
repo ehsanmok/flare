@@ -182,6 +182,14 @@ def _fired(mut f: _Fixture, fd: Int) raises -> List[Int]:
     return f.expired(fds, ids)
 
 
+def _reading(conn: Int) -> Bool:
+    return True
+
+
+def _writing(conn: Int) -> Bool:
+    return False
+
+
 def test_full_poll_spares_a_connection_with_a_request_waiting() raises:
     """Its event was queued behind the full batch: it gets a fresh idle
     timer rather than being closed with the request unread."""
@@ -190,7 +198,7 @@ def test_full_poll_spares_a_connection_with_a_request_waiting() raises:
     var out = _fired(f, p[0])
     var fired_id = f.timers[p[0]]
     _send_byte(p[1])
-    _spare_waiting_requests(out, 64, 500, f.wheel, f.timers)
+    _spare_waiting_requests[_reading](out, f.conns, 64, 500, f.wheel, f.timers)
     var rearmed = f.timers[p[0]]
     var fds = List[Int]()
     var ids = List[UInt64]()
@@ -205,20 +213,32 @@ def test_full_poll_still_reaps_a_silent_connection() raises:
     var p = _socketpair()
     var f = _Fixture()
     var out = _fired(f, p[0])
-    _spare_waiting_requests(out, 64, 500, f.wheel, f.timers)
+    _spare_waiting_requests[_reading](out, f.conns, 64, 500, f.wheel, f.timers)
     _close_pair(p)
     assert_equal(len(out), 1)
     assert_equal(out[0], p[0])
 
 
-def test_poll_that_was_not_full_reaps_even_with_input_waiting() raises:
-    """Every readable connection was in that poll; one it did not touch is
-    not waiting to read (stalled writing, say) and keeps its deadline."""
+def test_full_poll_still_reaps_a_connection_stalled_writing() raises:
+    """A peer that stops reading its response cannot keep the write
+    deadline off by sending a stray byte while polls stay full."""
     var p = _socketpair()
     var f = _Fixture()
     var out = _fired(f, p[0])
     _send_byte(p[1])
-    _spare_waiting_requests(out, 63, 500, f.wheel, f.timers)
+    _spare_waiting_requests[_writing](out, f.conns, 64, 500, f.wheel, f.timers)
+    _close_pair(p)
+    assert_equal(len(out), 1)
+
+
+def test_poll_that_was_not_full_reaps_even_with_input_waiting() raises:
+    """Every readable connection was in that poll, so one it did not touch
+    is not waiting to read and keeps its deadline."""
+    var p = _socketpair()
+    var f = _Fixture()
+    var out = _fired(f, p[0])
+    _send_byte(p[1])
+    _spare_waiting_requests[_reading](out, f.conns, 63, 500, f.wheel, f.timers)
     _close_pair(p)
     assert_equal(len(out), 1)
 
