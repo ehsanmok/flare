@@ -49,8 +49,9 @@ from .frame import (
     encode_frame_header_into,
     encode_frame_into,
     parse_frame,
+    patch_frame_length,
 )
-from .hpack import HpackHeader
+from .hpack import HpackHeader, _bytes_eq
 from flare.http.proto.h2_config import (
     Http2Config,
     _H2_DEFAULT_HEADER_TABLE_SIZE,
@@ -68,18 +69,16 @@ from .state import (
 )
 
 
-def _lower_ascii(k: String) -> String:
-    """Lowercase ASCII ``A-Z`` in a header name (HTTP/2 requires
-    lowercase field names, RFC 9113 8.2.1)."""
-    var out = String(capacity_bytes=k.byte_length() + 1)
-    var kp = k.unsafe_ptr()
-    for j in range(k.byte_length()):
-        var c = Int(kp[unsafe_offset=j])
-        if c >= 65 and c <= 90:
-            out += chr(c + 32)
-        else:
-            out += chr(c)
-    return out^
+def _is_hop_by_hop(name: Span[UInt8, _]) -> Bool:
+    """A connection-specific field HTTP/2 forbids (RFC 9113 sec 8.2.2);
+    ``name`` is already lowercase."""
+    return (
+        _bytes_eq(name, "connection".as_bytes())
+        or _bytes_eq(name, "transfer-encoding".as_bytes())
+        or _bytes_eq(name, "keep-alive".as_bytes())
+        or _bytes_eq(name, "proxy-connection".as_bytes())
+        or _bytes_eq(name, "upgrade".as_bytes())
+    )
 
 
 # ── ALPN / h2c detection ────────────────────────────────────────────────
@@ -645,56 +644,40 @@ struct Http2Connection(Defaultable, Movable):
                     return  # open until the remainder drains
                 self.end_stream_response(sid, tk, tv)
                 return
-        # Build HpackHeader list from the response's HeaderMap.
-        # HTTP/2 forbids ``Connection`` / ``Transfer-Encoding`` / ``Keep-Alive``
-        # / ``Proxy-Connection`` / ``Upgrade`` per RFC 9113 §8.2.2.
-        var hdrs = List[HpackHeader](capacity=len(resp.headers._keys))
-        for i in range(len(resp.headers._keys)):
-            var k = resp.headers._keys[i]
-            var v = resp.headers._values[i]
-            var lk = String(capacity_bytes=k.byte_length() + 1)
-            var kp = k.unsafe_ptr()
-            for j in range(k.byte_length()):
-                var c = Int(kp[unsafe_offset=j])
-                if c >= 65 and c <= 90:
-                    lk += chr(c + 32)
-                else:
-                    lk += chr(c)
-            if (
-                lk == "connection"
-                or lk == "transfer-encoding"
-                or lk == "keep-alive"
-                or lk == "proxy-connection"
-                or lk == "upgrade"
-            ):
-                continue
-            hdrs.append(HpackHeader(lk, v))
-        # Trailing HEADERS (e.g. gRPC ``grpc-status``): only regular
-        # field names are legal after the leading block, and the
-        # forbidden-connection-header filter is unnecessary because
-        # trailers never carry hop-by-hop fields in practice.
-        var trailers = List[HpackHeader]()
-        for i in range(len(resp.trailers._keys)):
-            var tk = resp.trailers._keys[i]
-            var tv = resp.trailers._values[i]
-            var ltk = String(capacity_bytes=tk.byte_length() + 1)
-            var tkp = tk.unsafe_ptr()
-            for j in range(tk.byte_length()):
-                var tc = Int(tkp[unsafe_offset=j])
-                if tc >= 65 and tc <= 90:
-                    ltk += chr(tc + 32)
-                else:
-                    ltk += chr(tc)
-            trailers.append(HpackHeader(ltk, tv))
-        var frames = self.conn.make_response_with_trailers(
+        # The frames `Connection.make_response_with_trailers` describes,
+        # encoded straight into the outbox: HEADERS [+ DATA] [+ trailing
+        # HEADERS], END_STREAM on the last of them. The body is copied
+        # once.
+        var has_trailers = len(resp.trailers._keys) > 0
+        self._queue_header_block(
             sid,
             resp.status,
-            Span[HpackHeader, _](hdrs),
-            Span[UInt8, _](resp.body),
-            Span[HpackHeader, _](trailers),
+            resp.headers._keys,
+            resp.headers._values,
+            drop_hop_by_hop=True,
+            end_stream=len(resp.body) == 0 and not has_trailers,
         )
-        for i in range(len(frames)):
-            encode_frame_into(frames[i], self.outbox)
+        if len(resp.body) > 0:
+            var df = FrameFlags() if has_trailers else FrameFlags(
+                FrameFlags.END_STREAM()
+            )
+            encode_frame_header_into(
+                FrameType.DATA(), df, sid, len(resp.body), self.outbox
+            )
+            self.outbox.extend(Span(resp.body))
+        if has_trailers:
+            # Trailing HEADERS (e.g. gRPC ``grpc-status``): only regular
+            # field names are legal after the leading block, and the
+            # forbidden-connection-header filter is unnecessary because
+            # trailers never carry hop-by-hop fields in practice.
+            self._queue_header_block(
+                sid,
+                -1,
+                resp.trailers._keys,
+                resp.trailers._values,
+                drop_hop_by_hop=False,
+                end_stream=True,
+            )
         var s = self.conn.streams[sid].copy()
         s.state = StreamState.CLOSED()
         # The body fit the window, and it still spends it: without this
@@ -821,22 +804,60 @@ struct Http2Connection(Defaultable, Movable):
         if sid not in self.conn.streams:
             raise Error("h2: begin_stream_response on unknown stream")
         self._mark_response_started(sid)
-        var hdrs = List[HpackHeader]()
-        for i in range(len(resp.headers._keys)):
-            var lk = _lower_ascii(resp.headers._keys[i])
-            if (
-                lk == "connection"
-                or lk == "transfer-encoding"
-                or lk == "keep-alive"
-                or lk == "proxy-connection"
-                or lk == "upgrade"
-            ):
-                continue
-            hdrs.append(HpackHeader(lk, resp.headers._values[i]))
-        var hf = self.conn.make_stream_headers(
-            sid, resp.status, Span[HpackHeader, _](hdrs)
+        self._queue_header_block(
+            sid,
+            resp.status,
+            resp.headers._keys,
+            resp.headers._values,
+            drop_hop_by_hop=True,
+            end_stream=False,
         )
-        encode_frame_into(hf, self.outbox)
+
+    def _queue_header_block(
+        mut self,
+        sid: Int,
+        status: Int,
+        keys: List[String],
+        values: List[String],
+        drop_hop_by_hop: Bool,
+        end_stream: Bool,
+    ) raises:
+        """Encode one HEADERS frame for ``sid`` straight into the outbox.
+
+        ``status >= 0`` leads with ``:status``; a trailers block passes
+        -1. Names are lowercased (RFC 9113 sec 8.2.1), and with
+        ``drop_hop_by_hop`` the connection-specific fields are dropped
+        (sec 8.2.2). The frame header goes in first and its length is
+        filled in once the block is encoded.
+        """
+        var start = len(self.outbox)
+        var flags = FrameFlags.END_HEADERS()
+        if end_stream:
+            flags |= FrameFlags.END_STREAM()
+        encode_frame_header_into(
+            FrameType.HEADERS(), FrameFlags(flags), sid, 0, self.outbox
+        )
+        ref enc = self.conn.hpack_encoder
+        if status >= 0:
+            var st = String(status)
+            enc.encode_field_into(
+                StaticString(":status").as_bytes(), st.as_bytes(), self.outbox
+            )
+        var name = List[UInt8]()
+        for i in range(len(keys)):
+            name.clear()
+            name.extend(keys[i].as_bytes())
+            for j in range(len(name)):
+                if name[j] >= 65 and name[j] <= 90:
+                    name[j] += 32
+            if drop_hop_by_hop and _is_hop_by_hop(Span(name)):
+                continue
+            enc.encode_field_into(Span(name), values[i].as_bytes(), self.outbox)
+        try:
+            patch_frame_length(self.outbox, start, len(self.outbox) - start - 9)
+        except e:
+            self.outbox.shrink(start)
+            raise e^
 
     def _send_budget(self, sid: Int) raises -> Int:
         """How many body bytes may go out on `sid` right now.
@@ -876,12 +897,11 @@ struct Http2Connection(Defaultable, Movable):
             take = budget
         if take <= 0:
             return 0
-        # A copy rather than a span of the caller's buffer, because
-        # `queue_stream_data` takes `self` mutably and the parked body may
-        # live in it. Bounded by the window, which is what makes it cheap.
-        var chunk = List[UInt8]()
-        chunk.extend(body[pos : pos + take])
-        return self.queue_stream_data(sid, Span(chunk))
+        # A subspan, not a copy: both callers hold the parked body outside
+        # `self` (`pump_pending` pops it into a local, `Http2ConnHandle`
+        # keeps it in a pool slot), so `queue_stream_data` copies it once,
+        # into the outbox.
+        return self.queue_stream_data(sid, body[pos : pos + take])
 
     def queue_stream_data(
         mut self, sid: Int, data: Span[UInt8, _]
@@ -943,15 +963,14 @@ struct Http2Connection(Defaultable, Movable):
         if sid not in self.conn.streams:
             return
         if len(trailers_k) > 0:
-            var trailers = List[HpackHeader]()
-            for i in range(len(trailers_k)):
-                trailers.append(
-                    HpackHeader(_lower_ascii(trailers_k[i]), trailers_v[i])
-                )
-            var tf = self.conn.make_stream_trailers(
-                sid, Span[HpackHeader, _](trailers)
+            self._queue_header_block(
+                sid,
+                -1,
+                trailers_k,
+                trailers_v,
+                drop_hop_by_hop=False,
+                end_stream=True,
             )
-            encode_frame_into(tf, self.outbox)
         else:
             encode_frame_header_into(
                 FrameType.DATA(),

@@ -7,9 +7,10 @@ calls :meth:`emit_response`, and asserts the drain stream contains a
 well-formed HEADERS [+ DATA] response frame.
 """
 
-from std.testing import assert_equal, assert_false, assert_true
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
 
 from flare.http import HeaderMap, Method, Request, Response
+from flare.http2.frame import encode_frame_header_into, patch_frame_length
 from flare.http2 import (
     Frame,
     FrameFlags,
@@ -206,6 +207,74 @@ def _drive_get(mut c: Http2Connection) raises -> Int:
     _ = c.drain()  # discard preface SETTINGS
     var ids = c.take_completed_streams()
     return ids[0]
+
+
+def _emit_matches_make_response(
+    body: List[UInt8], var trailers: List[HpackHeader]
+) raises:
+    var hdrs = List[HpackHeader]()
+    hdrs.append(HpackHeader("content-type", "text/plain"))
+    hdrs.append(HpackHeader("set-cookie", "a=1"))
+    hdrs.append(HpackHeader("set-cookie", "b=2"))
+    hdrs.append(HpackHeader("x-custom", "v"))
+    var resp = Response(status=201, body=body.copy())
+    for i in range(len(hdrs)):
+        resp.headers.append(hdrs[i].name, hdrs[i].value)
+    for i in range(len(trailers)):
+        resp.trailers.append(trailers[i].name, trailers[i].value)
+    var c = Http2Connection()
+    var sid = _drive_get(c)
+    c.emit_response(sid, resp^)
+    var got = c.drain()
+
+    var ref_conn = Http2Connection()
+    _ = _drive_get(ref_conn)
+    var frames = ref_conn.conn.make_response_with_trailers(
+        sid,
+        201,
+        Span[HpackHeader, _](hdrs),
+        Span[UInt8, _](body),
+        Span[HpackHeader, _](trailers),
+    )
+    var want = List[UInt8]()
+    for i in range(len(frames)):
+        want.extend(Span(encode_frame(frames[i])))
+    assert_equal(len(got), len(want))
+    for i in range(len(want)):
+        assert_equal(got[i], want[i], "byte " + String(i))
+
+
+def test_emit_response_bytes_match_make_response_with_trailers() raises:
+    """The outbox path and the frame-list path produce the same bytes:
+    no body, a body, and a body with trailers."""
+    var body = List[UInt8]("hello".as_bytes())
+    var trailers = List[HpackHeader]()
+    trailers.append(HpackHeader("grpc-status", "0"))
+    trailers.append(HpackHeader("grpc-message", "ok"))
+    _emit_matches_make_response(List[UInt8](), List[HpackHeader]())
+    _emit_matches_make_response(body, List[HpackHeader]())
+    _emit_matches_make_response(body, trailers.copy())
+    _emit_matches_make_response(List[UInt8](), trailers^)
+
+
+def test_patch_frame_length_is_bounds_checked() raises:
+    var out = List[UInt8]()
+    out.append(UInt8(0xEE))
+    encode_frame_header_into(FrameType.HEADERS(), FrameFlags(), 1, 0, out)
+    patch_frame_length(out, 1, 0x123456)
+    assert_equal(Int(out[0]), 0xEE)
+    assert_equal(Int(out[1]), 0x12)
+    assert_equal(Int(out[2]), 0x34)
+    assert_equal(Int(out[3]), 0x56)
+    with assert_raises():
+        patch_frame_length(out, 2, 0)  # header would run past the end
+    with assert_raises():
+        patch_frame_length(out, -1, 0)
+    with assert_raises():
+        patch_frame_length(out, 1, 1 << 24)
+    with assert_raises():
+        patch_frame_length(out, 1, -1)
+    assert_equal(Int(out[1]), 0x12)
 
 
 def test_stream_response_incremental_frames() raises:
@@ -666,4 +735,6 @@ def main() raises:
     test_settings_first_then_other_frames_are_served()
     test_egress_frames_follow_the_peers_max_frame_size()
     test_long_lived_connection_keeps_a_bounded_stream_table()
-    print("test_h2_server: 20 passed")
+    test_emit_response_bytes_match_make_response_with_trailers()
+    test_patch_frame_length_is_bounds_checked()
+    print("test_h2_server: 22 passed")

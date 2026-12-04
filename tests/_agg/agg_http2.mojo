@@ -253,6 +253,15 @@ from test_h2_hpack import (
     test_encoder_status_uses_static_name_index as test_h2_hpack__test_encoder_status_uses_static_name_index,
 )
 from test_h2_hpack import (
+    test_encoder_indexes_exact_static_entries as test_h2_hpack__test_encoder_indexes_exact_static_entries,
+)
+from test_h2_hpack import (
+    test_name_index_matches_a_linear_scan as test_h2_hpack__test_name_index_matches_a_linear_scan,
+)
+from test_h2_hpack import (
+    test_encode_into_appends_after_existing_bytes as test_h2_hpack__test_encode_into_appends_after_existing_bytes,
+)
+from test_h2_hpack import (
     test_decode_keeps_non_ascii_octets_exact as test_h2_hpack__test_decode_keeps_non_ascii_octets_exact,
 )
 from test_h2_hpack import (
@@ -560,6 +569,12 @@ from test_h2_server import (
 )
 from test_h2_server import (
     test_request_round_trip as test_h2_server__test_request_round_trip,
+)
+from test_h2_server import (
+    test_emit_response_bytes_match_make_response_with_trailers as test_h2_server__test_emit_response_bytes_match_make_response_with_trailers,
+)
+from test_h2_server import (
+    test_patch_frame_length_is_bounds_checked as test_h2_server__test_patch_frame_length_is_bounds_checked,
 )
 from test_h2_server import (
     test_stream_response_incremental_frames as test_h2_server__test_stream_response_incremental_frames,
@@ -1022,6 +1037,9 @@ def main() raises:
     suite.test[test_h2_hpack__test_decode_size_update_above_cap_raises]()
     suite.test[test_h2_hpack__test_encoder_decoder_roundtrip]()
     suite.test[test_h2_hpack__test_encoder_status_uses_static_name_index]()
+    suite.test[test_h2_hpack__test_encoder_indexes_exact_static_entries]()
+    suite.test[test_h2_hpack__test_name_index_matches_a_linear_scan]()
+    suite.test[test_h2_hpack__test_encode_into_appends_after_existing_bytes]()
     suite.test[test_h2_hpack__test_decode_keeps_non_ascii_octets_exact]()
     suite.test[
         test_h2_hpack__test_default_decoder_accepts_a_real_servers_huffman_headers
@@ -1298,6 +1316,10 @@ def main() raises:
     suite.test[test_h2_server__test_preface_only_emits_settings]()
     suite.test[test_h2_server__test_bad_preface_goaways]()
     suite.test[test_h2_server__test_request_round_trip]()
+    suite.test[
+        test_h2_server__test_emit_response_bytes_match_make_response_with_trailers
+    ]()
+    suite.test[test_h2_server__test_patch_frame_length_is_bounds_checked]()
     suite.test[test_h2_server__test_stream_response_incremental_frames]()
     suite.test[
         test_h2_server__test_stream_response_no_trailers_ends_with_empty_data

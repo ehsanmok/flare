@@ -257,6 +257,22 @@ def encode_frame_header_into(
     out.append(UInt8(sid & 0xFF))
 
 
+def patch_frame_length(mut out: List[UInt8], at: Int, length: Int) raises:
+    """Rewrite the length of the frame header already at ``out[at]``.
+
+    For a payload encoded straight after its header, whose size is known
+    only once it is written. Raises when ``out[at:at+9]`` is not in
+    ``out`` or ``length`` does not fit the 24-bit field.
+    """
+    if at < 0 or at + 9 > len(out):
+        raise Error("h2: frame header offset out of range")
+    if length < 0 or length >= (1 << 24):
+        raise Error("h2: frame payload too large for the length field")
+    out[at] = UInt8((length >> 16) & 0xFF)
+    out[at + 1] = UInt8((length >> 8) & 0xFF)
+    out[at + 2] = UInt8(length & 0xFF)
+
+
 def encode_frame(f: Frame) -> List[UInt8]:
     """Emit the wire bytes for ``f`` (header + payload)."""
     var out = List[UInt8](capacity=9 + len(f.payload))
