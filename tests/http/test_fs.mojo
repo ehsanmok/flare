@@ -384,6 +384,102 @@ def test_precompressed_sibling_never_replaces_missing_file() raises:
     assert_equal(fs.serve(_ae_get("/only.js", "br")).status, 404)
 
 
+# ── root resolution ────────────────────────────────────────────────────────
+
+
+def _symlink(target: String, link: String) raises:
+    """Point ``link`` at ``target``, replacing an earlier link."""
+    from std.ffi import external_call, c_int
+
+    var t = target.copy()
+    var l = link.copy()
+    _ = external_call["unlink", c_int](l.as_c_string_span())
+    if (
+        external_call["symlink", c_int](
+            t.as_c_string_span(), l.as_c_string_span()
+        )
+        != 0
+    ):
+        raise Error("symlink failed: " + link)
+
+
+def _get_status(fs: FileServer, url: String) raises -> Int:
+    return fs.serve(Request(method=Method.GET, url=url)).status
+
+
+def test_root_that_is_a_symlink_is_served() raises:
+    var real = _tmpdir("r1_real")
+    _write(real + "/a.txt", "A")
+    _symlink(real, "/tmp/flare_fs_test_r1_link")
+    var fs = FileServer.new("/tmp/flare_fs_test_r1_link")
+    assert_equal(fs.serve(Request(method=Method.GET, url="/a.txt")).text(), "A")
+
+
+def test_symlink_into_a_sibling_prefix_dir_is_404() raises:
+    # ``/tmp/..._r2`` must not contain ``/tmp/..._r2x``.
+    var dir = _tmpdir("r2")
+    var other = _tmpdir("r2x")
+    _write(other + "/s.txt", "secret")
+    _symlink(other + "/s.txt", dir + "/s.txt")
+    var fs = FileServer.new(dir)
+    assert_equal(_get_status(fs, "/s.txt"), 404)
+    assert_equal(_get_status(fs, "/s.txt"), 404)
+
+
+def test_root_created_after_new_is_served() raises:
+    var base = _tmpdir("r3")
+    var root = base + "/late"
+    var fs = FileServer.new(root)
+    if not os_path.exists(root):
+        mkdir(root)
+    _write(root + "/l.txt", "late")
+    assert_equal(
+        fs.serve(Request(method=Method.GET, url="/l.txt")).text(), "late"
+    )
+
+
+def test_reassigned_root_is_checked_against_itself() raises:
+    var dir = _tmpdir("r4")
+    var sub = _tmpdir("r4/sub")
+    _write(dir + "/up.txt", "outside the new root")
+    _write(sub + "/in.txt", "in")
+    _symlink(dir + "/up.txt", sub + "/up.txt")
+    var fs = FileServer.new(dir)
+    assert_equal(_get_status(fs, "/sub/up.txt"), 200)
+    fs.root = sub
+    assert_equal(_get_status(fs, "/in.txt"), 200)
+    assert_equal(_get_status(fs, "/up.txt"), 404)
+
+
+def test_root_symlink_retargeted_after_new_serves_the_new_target() raises:
+    var v1 = _tmpdir("r5_v1")
+    var v2 = _tmpdir("r5_v2")
+    _write(v1 + "/x.txt", "one")
+    _write(v2 + "/x.txt", "two")
+    var link = String("/tmp/flare_fs_test_r5_current")
+    _symlink(v1, link)
+    var fs = FileServer.new(link)
+    assert_equal(
+        fs.serve(Request(method=Method.GET, url="/x.txt")).text(), "one"
+    )
+    _symlink(v2, link)
+    assert_equal(
+        fs.serve(Request(method=Method.GET, url="/x.txt")).text(), "two"
+    )
+
+
+def test_root_set_without_new_is_served_and_confined() raises:
+    var dir = _tmpdir("r6")
+    var outside = _tmpdir("r6_outside")
+    _write(dir + "/d.txt", "d")
+    _write(outside + "/s.txt", "secret")
+    _symlink(outside + "/s.txt", dir + "/s.txt")
+    var fs = FileServer()
+    fs.root = dir
+    assert_equal(fs.serve(Request(method=Method.GET, url="/d.txt")).text(), "d")
+    assert_equal(_get_status(fs, "/s.txt"), 404)
+
+
 def main() raises:
     test_parse_range_simple()
     test_parse_range_open_ended()
@@ -417,4 +513,10 @@ def main() raises:
     test_precompressed_sibling_never_replaces_missing_file()
     test_precompressed_index_and_query_use_resolved_path()
     test_precompressed_error_responses_carry_vary()
-    print("test_fs: 32 passed")
+    test_root_that_is_a_symlink_is_served()
+    test_symlink_into_a_sibling_prefix_dir_is_404()
+    test_root_created_after_new_is_served()
+    test_reassigned_root_is_checked_against_itself()
+    test_root_symlink_retargeted_after_new_serves_the_new_target()
+    test_root_set_without_new_is_served_and_confined()
+    print("test_fs: 38 passed")

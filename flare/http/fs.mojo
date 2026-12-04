@@ -27,7 +27,14 @@ flare's middleware. Configure via ``FileServer.new(root)``.
 """
 
 from std.collections import Optional
-from std.ffi import OwnedDLHandle, c_int
+from std.ffi import OwnedDLHandle, _get_global, c_int
+from std.memory import (
+    Layout,
+    OptionalPointer,
+    Pointer,
+    alloc,
+    unsafe_memcpy,
+)
 from std.os import getenv
 
 from .handler import Handler
@@ -53,45 +60,105 @@ def _cstr(path: String) -> List[UInt8]:
     libc routines that expect a C string can spill into adjacent
     heap memory.
     """
-    var bytes = path.as_bytes()
-    var n = len(bytes)
-    var buf = List[UInt8](length=n + 1, fill=UInt8(0))
-    for i in range(n):
-        buf[i] = bytes[i]
+    var n = path.byte_length()
+    var buf = List[UInt8](capacity=n + 1)
+    buf.resize(unsafe_uninit_length=n + 1)
+    unsafe_memcpy(dest=buf.unsafe_ptr(), src=path.unsafe_ptr(), count=n)
     buf[n] = UInt8(0)
     return buf^
 
 
-def _fs_close(lib: OwnedDLHandle, fd: Int) raises:
-    var fn_close = dl_sym[def(c_int) thin abi("C") -> c_int](
-        lib, "flare_fs_close"
-    )
-    _ = fn_close(c_int(fd))
+comptime _OpenFn = def(Int, Int, Int, Int, Int) thin abi("C") -> c_int
+comptime _PreadFn = def(c_int, Int, Int, Int64) thin abi("C") -> Int64
+comptime _CloseFn = def(c_int) thin abi("C") -> c_int
+comptime _RealpathFn = def(Int, Int, Int) thin abi("C") -> Int64
 
 
-def _fs_pread(
-    lib: OwnedDLHandle, fd: Int, buf_addr: Int, n: Int, offset: Int
-) raises -> Int:
-    var fn_read = dl_sym[def(c_int, Int, Int, Int64) thin abi("C") -> Int64](
-        lib, "flare_fs_pread"
+struct _FsFns(Movable):
+    """The ``libflare_fs.so`` entry points, looked up once per process."""
+
+    var open_under: _OpenFn
+    var pread: _PreadFn
+    var close: _CloseFn
+    var realpath: _RealpathFn
+
+    def __init__(out self, lib: OwnedDLHandle) raises:
+        self.open_under = dl_sym[_OpenFn](lib, "flare_fs_open_under")
+        self.pread = dl_sym[_PreadFn](lib, "flare_fs_pread")
+        self.close = dl_sym[_CloseFn](lib, "flare_fs_close")
+        self.realpath = dl_sym[_RealpathFn](lib, "flare_fs_realpath")
+
+
+def _fs_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+    try:
+        var fns = _FsFns(pinned_flare_lib["fs"]()[])
+        var cell = alloc(Layout[_FsFns](count=1)).unsafe_leak()
+        cell.unsafe_write(fns^)
+        return Pointer[NoneType, UntrackedOrigin[mut=True]](
+            unsafe_from_address=Int(cell)
+        )
+    except:
+        return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+
+
+def _fs_fns_keep(p: OptionalPointer[NoneType, UntrackedOrigin[mut=True]]):
+    pass
+
+
+def _fs_fns() raises -> Pointer[_FsFns, MutUntrackedOrigin]:
+    var p = _get_global["flare_fs_fns", _fs_fns_init, _fs_fns_keep]()
+    if not p:
+        raise Error("flare: cannot load libflare_fs.so")
+    return Pointer[_FsFns, MutUntrackedOrigin](
+        unsafe_from_address=Int(p.value())
     )
-    return Int(fn_read(c_int(fd), buf_addr, n, Int64(offset)))
+
+
+def _fs_close(fns: _FsFns, fd: Int):
+    _ = fns.close(c_int(fd))
+
+
+def _fs_pread(fns: _FsFns, fd: Int, buf_addr: Int, n: Int, offset: Int) -> Int:
+    return Int(fns.pread(c_int(fd), buf_addr, n, Int64(offset)))
+
+
+def _fs_realpath(root: String) -> List[UInt8]:
+    """``root`` resolved by realpath(3), NUL-terminated; empty when it
+    does not resolve (or the library is missing)."""
+    try:
+        ref fns = _fs_fns()[]
+        var cr = _cstr(root)
+        var out = List[UInt8](length=4096, fill=UInt8(0))
+        var n = Int(
+            fns.realpath(Int(cr.unsafe_ptr()), Int(out.unsafe_ptr()), len(out))
+        )
+        _ = cr^
+        if n <= 0:
+            return List[UInt8]()
+        out.resize(n + 1, UInt8(0))
+        return out^
+    except:
+        return List[UInt8]()
 
 
 def _fs_open_regular(
-    lib: OwnedDLHandle, path: String, root: String
-) raises -> Tuple[Int, Int, Int]:
+    fns: _FsFns, path: String, real_root: List[UInt8], root: String
+) -> Tuple[Int, Int, Int]:
     """``(fd, size, mtime)`` for a regular file under ``root``; fd -1
-    otherwise (missing, a directory, or a symlink that leaves root)."""
-    var fn_open = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
-        lib, "flare_fs_open_regular"
-    )
+    otherwise (missing, a directory, or a symlink that leaves root).
+    ``real_root`` is ``root`` already resolved (NUL-terminated), or empty.
+    """
     var cp = _cstr(path)
     var cr = _cstr(root)
+    # An empty C string: the C side then resolves ``root`` itself.
+    var rr = Int(StaticString("\0").unsafe_ptr())
+    if len(real_root) > 0:
+        rr = Int(real_root.unsafe_ptr())
     var out = List[Int64](length=2, fill=Int64(0))
     var fd = Int(
-        fn_open(
+        fns.open_under(
             Int(cp.unsafe_ptr()),
+            rr,
             Int(cr.unsafe_ptr()),
             Int(out.unsafe_ptr()),
             Int(out.unsafe_ptr()) + 8,
@@ -324,11 +391,17 @@ struct FileServer(Copyable, Defaultable, Handler):
     var root: String
     var index_file: String
     var precompressed: Bool
+    # ``root`` as realpath(3) resolved it in ``new`` (NUL-terminated,
+    # empty if it did not resolve), and the ``root`` value it belongs to.
+    var _real_root: List[UInt8]
+    var _real_root_of: String
 
     def __init__(out self):
         self.root = "."
         self.index_file = "index.html"
         self.precompressed = False
+        self._real_root = List[UInt8]()
+        self._real_root_of = String()
 
     @staticmethod
     def new(
@@ -340,7 +413,21 @@ struct FileServer(Copyable, Defaultable, Handler):
         fs.root = root
         fs.index_file = index_file
         fs.precompressed = precompressed
+        fs._real_root = _fs_realpath(root)
+        fs._real_root_of = root
         return fs^
+
+    def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
+        """Open ``path`` if it is a regular file under ``root``.
+
+        The root resolved in ``new`` saves a realpath of ``root`` per
+        request; the request path is still resolved every time. A path
+        outside the cached root (root created, moved or re-pointed since,
+        or ``root`` reassigned) is checked against ``root`` resolved anew.
+        """
+        if self.root == self._real_root_of:
+            return _fs_open_regular(fns, path, self._real_root, self.root)
+        return _fs_open_regular(fns, path, List[UInt8](), self.root)
 
     def _resolve(self, url: String) -> String:
         """Resolve the URL path under ``root``, applying ``index_file``.
@@ -369,7 +456,7 @@ struct FileServer(Copyable, Defaultable, Handler):
         return path^
 
     def _open_sibling(
-        self, lib: OwnedDLHandle, path: String, accept: String
+        self, fns: _FsFns, path: String, accept: String
     ) raises -> Tuple[Int, Int, Int, String]:
         """Open the best accepted ``.br``/``.gz`` sibling of ``path``.
 
@@ -381,13 +468,13 @@ struct FileServer(Copyable, Defaultable, Handler):
         # The bytes are already encoded, so brotli need not be linkable.
         var pick = negotiate_encoding(accept, True)
         if pick.quality > 0 and pick.encoding == "br":
-            var o = _fs_open_regular(lib, path + ".br", self.root)
+            var o = self._open(fns, path + ".br")
             if o[0] >= 0:
                 return (o[0], o[1], o[2], String("br"))
             # No .br: the best of gzip and identity.
             pick = negotiate_encoding(accept, False)
         if pick.quality > 0 and pick.encoding == "gzip":
-            var o = _fs_open_regular(lib, path + ".gz", self.root)
+            var o = self._open(fns, path + ".gz")
             if o[0] >= 0:
                 return (o[0], o[1], o[2], String("gzip"))
         # shortcut: when gzip wins but only a .br sibling exists, identity
@@ -411,10 +498,10 @@ struct FileServer(Copyable, Defaultable, Handler):
         if path.byte_length() == 0:
             return Response(status=404)
 
-        ref lib = pinned_flare_lib["fs"]()[]
+        ref fns = _fs_fns()[]
         # One open that also checks the file is regular and, after
         # resolving every symlink, still under root.
-        var opened = _fs_open_regular(lib, path, self.root)
+        var opened = self._open(fns, path)
         var fd = opened[0]
         if fd < 0:
             return Response(status=404)
@@ -426,10 +513,10 @@ struct FileServer(Copyable, Defaultable, Handler):
         var coding = String("")
         if self.precompressed and range_value.byte_length() == 0:
             var sib = self._open_sibling(
-                lib, path, req.headers.get("accept-encoding")
+                fns, path, req.headers.get("accept-encoding")
             )
             if sib[0] >= 0:
-                _fs_close(lib, fd)
+                _fs_close(fns, fd)
                 fd = sib[0]
                 size = sib[1]
                 mtime = sib[2]
@@ -438,7 +525,7 @@ struct FileServer(Copyable, Defaultable, Handler):
         try:
             maybe_range = parse_range(range_value, size)
         except:
-            _fs_close(lib, fd)
+            _fs_close(fns, fd)
             var resp = Response(status=416)
             resp.headers.set("Content-Range", String("bytes */") + String(size))
             return resp^
@@ -466,15 +553,15 @@ struct FileServer(Copyable, Defaultable, Handler):
             body = List[UInt8](capacity=slice_len)
             body.resize(unsafe_uninit_length=slice_len)
             var got = _fs_pread(
-                lib, fd, Int(body.unsafe_ptr()), slice_len, start
+                fns, fd, Int(body.unsafe_ptr()), slice_len, start
             )
             if got < 0:
-                _fs_close(lib, fd)
+                _fs_close(fns, fd)
                 return Response(status=500)
             if got < slice_len:
                 body.resize(unsafe_uninit_length=got)
             body_len = len(body)
-        _fs_close(lib, fd)
+        _fs_close(fns, fd)
 
         var resp = Response(status=status)
         var ext = _ext(path)

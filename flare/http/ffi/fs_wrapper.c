@@ -58,20 +58,47 @@ int64_t flare_fs_pread(int fd, void* buf, size_t n, int64_t offset) {
     return (int64_t)done;
 }
 
+/* Resolve ``path`` into ``out`` (``cap`` bytes) as realpath(3) does.
+ * Returns the length, or -1 when it does not resolve or does not fit. */
+int64_t flare_fs_realpath(const char* path, char* out, size_t cap) {
+    char buf[PATH_MAX];
+    if (realpath(path, buf) == NULL) return -1;
+    size_t n = strlen(buf);
+    if (n >= cap) return -1;
+    memcpy(out, buf, n + 1);
+    return (int64_t)n;
+}
+
+/* Whether resolved ``real_path`` is ``real_root`` or below it. An empty
+ * ``real_root`` (nothing resolved) contains nothing. */
+static int flare_fs_under(const char* real_path, const char* real_root) {
+    size_t rl = strlen(real_root);
+    if (rl == 0) return 0;
+    if (strncmp(real_path, real_root, rl) != 0) return 0;
+    if (rl > 1 && real_path[rl] != '/' && real_path[rl] != '\0') return 0;
+    return 1;
+}
+
 /* Open ``path`` for serving from ``root``. Returns an fd, or -1 when
  * the file does not exist, is not a regular file (directories used to
  * reach read() and fail with EISDIR, a 500), or resolves -- through
  * any symlink along the way -- to somewhere outside ``root``. On
- * success writes the size and mtime (Unix seconds). */
-int flare_fs_open_regular(const char* path, const char* root,
-                          int64_t* size_out, int64_t* mtime_out) {
-    char real_root[PATH_MAX];
+ * success writes the size and mtime (Unix seconds).
+ *
+ * ``real_root`` is ``root`` as the caller already resolved it, or empty.
+ * The request path is resolved on every call; ``root`` is resolved again
+ * only when the path is not under ``real_root``, so a root created,
+ * moved or re-pointed since the caller resolved it behaves as uncached. */
+int flare_fs_open_under(const char* path, const char* real_root,
+                        const char* root, int64_t* size_out,
+                        int64_t* mtime_out) {
     char real_path[PATH_MAX];
-    if (realpath(root, real_root) == NULL) return -1;
     if (realpath(path, real_path) == NULL) return -1;
-    size_t rl = strlen(real_root);
-    if (strncmp(real_path, real_root, rl) != 0) return -1;
-    if (rl > 1 && real_path[rl] != '/' && real_path[rl] != '\0') return -1;
+    if (!flare_fs_under(real_path, real_root)) {
+        char fresh_root[PATH_MAX];
+        if (realpath(root, fresh_root) == NULL) return -1;
+        if (!flare_fs_under(real_path, fresh_root)) return -1;
+    }
     int fd = open(real_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
