@@ -348,6 +348,15 @@ def test_encoder_indexes_exact_static_entries() raises:
     )
 
 
+def test_every_static_entry_encodes_to_its_own_index() raises:
+    """Each Appendix A entry is the indexed field of the first entry equal
+    to it, which for this table is its own index."""
+    var enc = HpackEncoder()
+    for j in range(1, len(enc.static)):
+        var got = _enc_one(enc.static[j].name, enc.static[j].value)
+        _assert_wire(got, [0x80 | j])
+
+
 def _first_static_name(static: List[HpackHeader], name: String) -> Int:
     for j in range(1, len(static)):
         if static[j].name == name:
@@ -566,6 +575,7 @@ def main() raises:
     test_encoder_huffman_picks_shorter_form()
     test_encoder_status_uses_static_name_index()
     test_encoder_indexes_exact_static_entries()
+    test_every_static_entry_encodes_to_its_own_index()
     test_name_index_matches_a_linear_scan()
     test_encode_into_appends_after_existing_bytes()
     test_decode_keeps_non_ascii_octets_exact()
@@ -574,4 +584,4 @@ def main() raises:
     test_the_last_field_of_a_block_counts_against_the_budget()
     test_the_budget_is_inclusive_and_covers_the_whole_block()
     test_no_budget_means_unlimited()
-    print("test_h2_hpack: 24 passed")
+    print("test_h2_hpack: 25 passed")

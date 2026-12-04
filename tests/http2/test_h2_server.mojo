@@ -277,6 +277,19 @@ def test_patch_frame_length_is_bounds_checked() raises:
     assert_equal(Int(out[1]), 0x12)
 
 
+def test_header_block_too_large_for_a_frame_raises_and_queues_nothing() raises:
+    """A block of 2^24 bytes or more cannot be framed: the response
+    raises and none of the half-written HEADERS frame is left queued,
+    where it used to go out with a wrapped length."""
+    var c = Http2Connection()
+    var sid = _drive_get(c)
+    var resp = Response(status=200)
+    resp.headers.set("x-big", String("a") * (1 << 24))
+    with assert_raises():
+        c.emit_response(sid, resp^)
+    assert_equal(len(c.drain()), 0)
+
+
 def test_stream_response_incremental_frames() raises:
     """Incremental begin/queue/end emit HEADERS (no END_STREAM), DATA
     chunks, then trailing HEADERS(END_STREAM) carrying trailers."""
@@ -737,4 +750,5 @@ def main() raises:
     test_long_lived_connection_keeps_a_bounded_stream_table()
     test_emit_response_bytes_match_make_response_with_trailers()
     test_patch_frame_length_is_bounds_checked()
-    print("test_h2_server: 22 passed")
+    test_header_block_too_large_for_a_frame_raises_and_queues_nothing()
+    print("test_h2_server: 23 passed")
