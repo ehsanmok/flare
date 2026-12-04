@@ -10,14 +10,14 @@ every keep-alive request. Under TFB plaintext at 220K req/s + 4 workers,
 that's ~880K Date-header formats / s — measurable.
 
 This cache amortises the formatting cost to **once per second per
-worker**: each access compares a cached "epoch second" against the
+cache**: each access compares a cached "epoch second" against the
 current ``CLOCK_REALTIME`` second; on a miss it re-formats the buffer
 in place, on a hit it returns the same 29-byte buffer immediately.
 
-Per-worker, not shared: each reactor worker holds its own ``DateCache``
-in worker-local storage. There is no cross-thread contention, no atomic,
-no mutex. The trade-off is ``num_workers`` formats / s instead of one;
-at typical worker counts (1–32) that's negligible.
+Not shared: the HTTP/1.1 reactor holds one ``DateCache`` per connection,
+on the connection's worker thread, and calls ``refresh()`` itself before
+it serialises a response (once per pipelined pass). There is no
+cross-thread contention, no atomic, no mutex.
 
 Algorithm: branch-free Howard Hinnant ``civil_from_days`` inverse for
 the year/month/day decomposition (same routine

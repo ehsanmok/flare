@@ -135,7 +135,7 @@ inductive Ev where
 variable {Req : Type}
 
 /-- `ConnHandle.__init__`: STATE_READING, empty buffers.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=927048b3fa5d at=d25f0483 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=0c5bc7b1f82a at=74f60b1a -/
 def init : St Req :=
   { phase := .reading, kq := [], kfin := false, rbuf := [], wbuf := [], wpos := 0,
     ka := 0, shouldClose := false, peerEof := false, done := false,
@@ -155,7 +155,7 @@ def queueError (P : Params Req) (s : St Req) (o : Out Req) : St Req :=
 /-- `_finalise_response` (buffered path): drop the request's bytes from
 `read_buf`, serialise, enter STATE_WRITING. `close_after` only selects the
 `Connection:` header; `should_close` is not touched here.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response+ConnHandle._end_request sha=85ccf97ccf37 at=d25f0483 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response+ConnHandle._end_request sha=288f47d00923 at=74f60b1a -/
 def finalise (P : Params Req) (s : St Req) (r : Req) (n : Nat) (o : Out Req) : St Req :=
   { s with rbuf := s.rbuf.drop n, segs := s.segs ++ [(s.rbuf.take n, r)],
            wbuf := P.ser o, wpos := 0, phase := .writing, log := s.log ++ [o] }
@@ -855,14 +855,14 @@ def wireStatus (st : Int) : Int := if st < 100 ∨ st > 599 then 500 else st
 
 /-- What `serialize_response_into` emits: a `Content-Length` field (and
 its value) and whether the body bytes follow the head.
-mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=bb224ba78834 at=d25f0483 -/
+mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=2856f55e7d31 at=74f60b1a -/
 structure Emitted where
   emitLen : Bool
   lengthValue : Nat
   emitBody : Bool
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=bb224ba78834 at=d25f0483 -/
+/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=2856f55e7d31 at=74f60b1a -/
 def serialize (status : Int) (bodyLen : Nat) (declared : Option Nat) (head lengthKnown : Bool) :
     Emitted :=
   let st := wireStatus status
@@ -933,8 +933,8 @@ theorem headFlag_spec : HeadSpec headFlag := by
 /-- The static fast path (fixed, APP-04): `on_readable_static` copies the
 pre-encoded response, but for HEAD only the head (bytes up to the first
 CRLFCRLF).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_view+ConnHandle.on_readable_static sha=44b8c4fa44b9 at=d25f0483 (fixed, APP-04) and
-flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=22aa2e574bfd at=4813be6d (fixed, APP-04) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_view+ConnHandle.on_readable_static sha=987d18e3e137 at=74f60b1a (fixed, APP-04) and
+flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=22aa2e574bfd at=74f60b1a (fixed, APP-04) -/
 def staticBytes (head body : Bytes) (isHead : Bool) : Bytes :=
   if isHead then head else head ++ body
 

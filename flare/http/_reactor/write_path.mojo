@@ -224,7 +224,7 @@ def _declared_length(resp: Response) -> Int:
 
 def serialize_response_into(
     mut write_buf: List[UInt8],
-    mut date_cache: DateCache,
+    date_cache: DateCache,
     resp: Response,
     keep_alive: Bool,
     head_request: Bool = False,
@@ -251,7 +251,8 @@ def serialize_response_into(
 
     Args:
         write_buf: Output buffer; everything past ``base`` is replaced.
-        date_cache: Per-connection ``Date`` formatter.
+        date_cache: Per-connection ``Date`` formatter, kept current by
+            the caller (it is not refreshed here).
         resp: Response to serialise.
         keep_alive: Emit ``keep-alive`` rather than ``close``.
         head_request: The request was HEAD: send the head only.
@@ -277,10 +278,7 @@ def serialize_response_into(
     var emit_body = not no_content and body_len > 0
 
     # Date: RFC 9110 §6.6.1, IMF-fixdate from the per-connection
-    # DateCache. The cache calls clock_gettime + (re)formats only
-    # when the wall-clock second has advanced; reads on the same
-    # second return the cached buffer directly.
-    date_cache.refresh()
+    # DateCache, which the caller refreshed.
     var date_bytes = date_cache.current_bytes()
     var date_len = len(date_bytes)
 
@@ -356,7 +354,7 @@ def serialize_response_into(
 
 def serialize_response_headers_chunked_into(
     mut write_buf: List[UInt8],
-    mut date_cache: DateCache,
+    date_cache: DateCache,
     resp: Response,
     keep_alive: Bool,
     base: Int = 0,
@@ -370,11 +368,11 @@ def serialize_response_headers_chunked_into(
     ``flare.http.response_stream``) on subsequent writable edges. Not
     on the plaintext hot path -- correctness over micro-optimisation,
     so it uses the append-based writer rather than the single-pass
-    exact-size writer ``serialize_response_into`` uses.
+    exact-size writer ``serialize_response_into`` uses. ``date_cache`` is
+    kept current by the caller.
     """
     var status = _wire_status(resp.status)
     var reason = _wire_reason(resp, status)
-    date_cache.refresh()
     var date_bytes = date_cache.current_bytes()
 
     _ = _keep_prefix(write_buf, base)

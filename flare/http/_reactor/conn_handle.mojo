@@ -280,6 +280,9 @@ struct ConnHandle(Movable):
     var batch_pass: Bool
     """A pipelined pass is running: a served request advances
     ``read_off`` instead of compacting ``read_buf``."""
+    var date_read_in_pass: Bool
+    """``_date_cache`` was refreshed by an earlier response of the
+    running pipelined pass; the rest of the pass reuses that ``Date``."""
     var next_head_end: Int
     """End of the next request's head, found by the pass while deciding
     whether to serve it; the next ``_check_request_complete`` takes it
@@ -343,11 +346,11 @@ struct ConnHandle(Movable):
     to the new HTTP/2 connection state during migration."""
 
     var _date_cache: DateCache
-    """Per-connection cached ``Date:`` header (RFC 9110 §6.6.1).
-    The ``clock_gettime`` call on Linux x86_64 is vDSO-fast (no
-    syscall) and the 29-byte formatter only runs when the
-    wall-clock second has rolled over since the previous response
-    on this connection."""
+    """Per-connection cached ``Date:`` header (RFC 9110 §6.6.1),
+    refreshed by ``_refresh_date`` before a response is serialised:
+    once per pipelined pass, at its first response, and for every
+    response outside a pass. The 29-byte formatter only runs when the
+    wall-clock second has rolled over."""
 
     var body_src: Optional[ChunkSourceBox]
     """Active streaming body source (K1), ``None`` for the buffered
@@ -463,6 +466,7 @@ struct ConnHandle(Movable):
         self.read_buf = List[UInt8]()
         self.read_off = 0
         self.batch_pass = False
+        self.date_read_in_pass = False
         self.next_head_end = -1
         self.headers_end = -1
         self.content_length = 0
@@ -1016,6 +1020,7 @@ struct ConnHandle(Movable):
         else:
             # A bodyless answer to a streaming handler sends its head
             # only; the chunk source is dropped with ``resp``, unread.
+            self._refresh_date()
             serialize_response_into(
                 self.write_buf,
                 self._date_cache,
@@ -1041,6 +1046,7 @@ struct ConnHandle(Movable):
         """
         debug_assert(self.read_off == 0, "read_off is set outside a pass")
         self.batch_pass = True
+        self.date_read_in_pass = False
         var step = self._serve_next(handler, config, True)
         var served = 1
         while served < PIPELINE_BATCH_REQUESTS and self._batch_continues():
@@ -1586,6 +1592,7 @@ struct ConnHandle(Movable):
         """
         debug_assert(self.read_off == 0, "read_off is set outside a pass")
         self.batch_pass = True
+        self.date_read_in_pass = False
         var step = self._serve_static_next(resp, config, True)
         var served = 1
         while served < PIPELINE_BATCH_REQUESTS and self._batch_continues():
@@ -2160,8 +2167,20 @@ struct ConnHandle(Movable):
         )
         self.write_pos = 0
 
+    @always_inline
+    def _refresh_date(mut self):
+        """Bring ``_date_cache`` to the current second before a response
+        is serialised. Within a pipelined pass only the first response
+        reads the clock, after its handler returned; the rest reuse it.
+        """
+        if self.batch_pass and self.date_read_in_pass:
+            return
+        self._date_cache.refresh()
+        self.date_read_in_pass = True
+
     def _serialize_response(mut self, resp: Response, keep_alive: Bool) -> None:
         """Serialise ``resp`` into ``write_buf`` ready to be sent."""
+        self._refresh_date()
         serialize_response_into(
             self.write_buf,
             self._date_cache,
@@ -2176,6 +2195,7 @@ struct ConnHandle(Movable):
         mut self, resp: Response, keep_alive: Bool
     ) -> None:
         """Serialise ``resp``'s chunked headers (K1 streaming path)."""
+        self._refresh_date()
         serialize_response_headers_chunked_into(
             self.write_buf, self._date_cache, resp, keep_alive, self.batch_base
         )

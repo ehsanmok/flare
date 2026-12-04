@@ -123,7 +123,7 @@ def sendContinue (I : Bytes) (ok : Bool) (s : St) : St :=
   sslWrite .own I ok s
 
 /-- Retry the kept interim from the same buffer before the response.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_static+ConnHandle._flush_write_buf_tls sha=ac0e210f74bc at=12630564 (fixed, APP-49) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_static+ConnHandle._flush_write_buf_tls sha=e61eb802c4bb at=74f60b1a (fixed, APP-49) -/
 def flush (I R : Bytes) (s : St) : St :=
   let s' := if s.pending = some .own then sslWrite .own I true s else s
   if s'.closed then s' else sslWrite .wbuf R true s'

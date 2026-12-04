@@ -1001,5 +1001,104 @@ def test_fully_consumed_batch_releases_the_read_buffer() raises:
         w.close()
 
 
+# ── Date per pass ────────────────────────────────────────────────────────────
+
+comptime _OLD_DATE = "Thu, 01 Jan 1970 00:00:00 GMT"
+
+
+def _age_date(mut ch: ConnHandle):
+    """Make the connection's cached ``Date`` stale and recognisable."""
+    var old = _b(_OLD_DATE)
+    for i in range(len(old)):
+        ch._date_cache._buf[i] = old[i]
+    ch._date_cache._epoch_second = 0
+
+
+def _dates(mut w: _Wire) -> List[String]:
+    """The ``Date`` value of every response the client has received."""
+    w.drain_client()
+    var s = String(unsafe_from_utf8=Span[UInt8](w.got))
+    var out = List[String]()
+    var at = s.find("\r\nDate: ")
+    while at >= 0:
+        var start = at + 8
+        out.append(String(s[byte = start : start + 29]))
+        at = s.find("\r\nDate: ", start)
+    return out^
+
+
+def test_pipelined_pass_reads_the_date_once() raises:
+    """Every response of one pass carries the ``Date`` read for its first
+    response; the next pass reads the clock again."""
+    var cfg = _cfg()
+    var w = _Wire()
+    _age_date(w.ch)
+    var req = "GET /a HTTP/1.1\r\nHost: a\r\n\r\n"
+    w.send(req + req + req)
+    _read_once(w, cfg)
+    w.flush(cfg)
+    var first = _dates(w)
+    assert_equal(len(first), 3)
+    assert_true(first[0] != _OLD_DATE)
+    assert_equal(first[1], first[0])
+    assert_equal(first[2], first[0])
+    _age_date(w.ch)
+    w.send(req + req)
+    _read_once(w, cfg)
+    w.flush(cfg)
+    var all = _dates(w)
+    assert_equal(len(all), 5)
+    assert_true(all[3] != _OLD_DATE)
+    assert_true(all[4] != _OLD_DATE)
+    w.close()
+
+
+def test_error_inside_a_pass_carries_the_pass_date() raises:
+    """An error answered as a later response of a pass reuses its Date."""
+    var cfg = _cfg()
+    var w = _Wire()
+    _age_date(w.ch)
+    w.send(
+        "GET /a HTTP/1.1\r\nHost: a\r\n\r\nPOST /b HTTP/1.1\r\nHost:"
+        " a\r\nContent-Length: x\r\n\r\n"
+    )
+    _read_once(w, cfg)
+    w.flush(cfg)
+    var t = w.text()
+    assert_true(t.find("HTTP/1.1 400 ") > 0, t)
+    var d = _dates(w)
+    assert_equal(len(d), 2)
+    assert_true(d[0] != _OLD_DATE)
+    assert_equal(d[1], d[0])
+    w.close()
+
+
+def test_date_is_reused_only_inside_a_pass() raises:
+    """Outside a pass every response refreshes the Date."""
+    var w = _Wire()
+    w.ch.batch_pass = True
+    w.ch.date_read_in_pass = True
+    _age_date(w.ch)
+    w.ch._refresh_date()
+    assert_equal(w.ch._date_cache.current_string(), _OLD_DATE)
+    w.ch.batch_pass = False
+    w.ch._refresh_date()
+    assert_true(w.ch._date_cache.current_string() != _OLD_DATE)
+    w.close()
+    var cfg = _cfg()
+    for path in [CANCEL, VIEW, FROM_BUF]:
+        var v = _Wire(path)
+        for _ in range(2):
+            _age_date(v.ch)
+            v.send("GET /a HTTP/1.1\r\nHost: a\r\n\r\n")
+            _read_once(v, cfg)
+            v.flush(cfg)
+        var d = _dates(v)
+        assert_equal(len(d), 2, _path_name(path))
+        assert_true(d[0] != _OLD_DATE, _path_name(path))
+        assert_true(d[1] != _OLD_DATE, _path_name(path))
+        v.close()
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
