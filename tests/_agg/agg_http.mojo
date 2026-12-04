@@ -2991,6 +2991,9 @@ from test_pipelined_read_window import (
     test_static_and_chunked_heads_write_after_the_kept_prefix as test_pipelined_read_window__test_static_and_chunked_heads_write_after_the_kept_prefix,
 )
 from test_pipelined_read_window import (
+    test_static_pass_grows_the_write_buffer_geometrically as test_pipelined_read_window__test_static_pass_grows_the_write_buffer_geometrically,
+)
+from test_pipelined_read_window import (
     test_content_length_scan_reads_only_its_own_request as test_pipelined_read_window__test_content_length_scan_reads_only_its_own_request,
 )
 from test_pipelined_server import (
@@ -7098,6 +7101,9 @@ def main() raises:
     ]()
     suite.test[
         test_pipelined_read_window__test_static_and_chunked_heads_write_after_the_kept_prefix
+    ]()
+    suite.test[
+        test_pipelined_read_window__test_static_pass_grows_the_write_buffer_geometrically
     ]()
     suite.test[
         test_pipelined_read_window__test_content_length_scan_reads_only_its_own_request
