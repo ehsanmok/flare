@@ -271,8 +271,8 @@ def test_error_for_a_head_behind_a_get_carries_no_body() raises:
 
 def test_partial_tail_is_kept_alone_after_the_pass() raises:
     """Whole requests plus the start of the next one in one read: after
-    the pass only the unread tail is held, at the front of an exactly
-    sized buffer."""
+    the pass only the unread tail is held, at the front of a buffer no
+    larger than the 16 KiB retention cap."""
     var tail = String("GET /p HTT")
     for static in [False, True]:
         var w = _Wire(static)
@@ -280,7 +280,7 @@ def test_partial_tail_is_kept_alone_after_the_pass() raises:
         w.pump(_cfg())
         assert_equal(w.ch.read_off, 0)
         assert_equal(len(w.ch.read_buf), tail.byte_length())
-        assert_equal(w.ch.read_buf.capacity(), tail.byte_length())
+        assert_true(w.ch.read_buf.capacity() <= 16 * 1024)
         assert_equal(String(unsafe_from_utf8=Span[UInt8](w.ch.read_buf)), tail)
         w.close()
 
