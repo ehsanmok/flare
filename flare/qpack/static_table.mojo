@@ -300,6 +300,19 @@ def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
     matched name. Lookup is case-sensitive on both fields -- callers
     normalise header names to lowercase before consulting the table
     (HTTP/3 mandates lowercase field names on the wire, RFC 9114 §4.2).
+
+    Args:
+        name: The field name, lowercase.
+        value: The field value.
+
+    Returns:
+        ``(full, named)``; each is ``-1`` when there is no match.
+
+    Example:
+        ```mojo
+        var m = static_table_match(":method", "GET")
+        # m[0] == 17 (full match), m[1] == 15 (first ":method" entry)
+        ```
     """
     var nlen = name.byte_length()
     if nlen == 0:
