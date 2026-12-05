@@ -142,7 +142,7 @@ def decodeFrame (buf : Bytes) : Option (Nat × Bytes) :=
   | some (t, l, hs) =>
     if hs + l > buf.length then none else some (t, (buf.drop hs).take l)
 
-/-- mirrors flare/http3/frame.mojo#Http3Frame+encode_http3_frame sha=c63dd45bd834 at=dd6340bf -/
+/-- mirrors flare/http3/frame.mojo#Http3Frame+encode_http3_frame sha=e4f9a7e1021b at=3a842a38 -/
 def encodeFrame (enc : Nat → Bytes) (t : Nat) (p : Bytes) : Bytes :=
   enc t ++ enc p.length ++ p
 

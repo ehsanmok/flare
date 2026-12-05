@@ -475,7 +475,7 @@ def recv (s : Rx) (pn : Nat) (eliciting : Bool) : Rx :=
 /-- `due` is `ack_due`: false only while the peer's ACK_FREQUENCY lets the
 owed ACK wait (below its threshold and delay, no IMMEDIATE_ACK); the ACK
 then stays owed.
-mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=99380341168c at=12630564 -/
+mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=10a9756bca2a at=3a842a38 -/
 def drain (s : Rx) (due : Bool := true) : Option (Nat × Nat × List (Nat × Nat)) × Rx :=
   if s.pending ∧ 2 ≤ 2 * s.flat.length ∧ due then (fromRanges s.flat, { s with pending := false })
   else (none, s)

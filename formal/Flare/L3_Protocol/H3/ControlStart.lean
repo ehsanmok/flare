@@ -73,7 +73,7 @@ def ClientBidi (reqs : List Nat) : Prop := ∀ s ∈ reqs, s % 4 = 0
 /-- The outbound set: stream 3 with the bytes of `take_control_stream_start()`,
 appended to the first 1-RTT flight next to HANDSHAKE_DONE, then one response
 stream per request.
-mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=99380341168c at=12630564, flare/http3/server.mojo#Http3Connection.take_control_stream_start sha=309466764d0e at=12630564 (fixed, H3-07) -/
+mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=10a9756bca2a at=3a842a38, flare/http3/server.mojo#Http3Connection.take_control_stream_start sha=309466764d0e at=3a842a38 (fixed, H3-07) -/
 def implOut (enc : Nat → Bytes) (c : Config) (resp : Nat → Bytes) (reqs : List Nat) : Out :=
   (3, emitInitialSettings enc c) :: reqs.map fun s => (s, resp s)
 

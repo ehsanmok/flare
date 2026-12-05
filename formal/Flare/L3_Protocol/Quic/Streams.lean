@@ -127,8 +127,8 @@ def server (c : Ctx) (k : Kind) (sid : Nat) : Option Err :=
 flight, then exactly its HTTP/3 control stream 3 (RFC 9114 §6.2.1), which
 `_drain_1rtt_coalesced` sends and records with `mark_local_stream_opened`.
 It answers requests on the client's bidirectional streams.
-mirrors flare/quic/state.mojo#mark_local_stream_opened sha=5c6368f1a77a at=12630564 and
-flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=99380341168c at=12630564 -/
+mirrors flare/quic/state.mojo#mark_local_stream_opened sha=5c6368f1a77a at=3a842a38 and
+flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=10a9756bca2a at=3a842a38 -/
 def ServerOpened (sent : Bool) (c : Ctx) : Prop := ∀ sid, c.opened sid = (sent && sid == 3)
 
 theorem route_eq_checked (sent : Bool) (c : Ctx) (hc : ServerOpened sent c) (sid : Nat) :
