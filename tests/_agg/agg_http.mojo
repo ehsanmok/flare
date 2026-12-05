@@ -2946,6 +2946,93 @@ from test_intern import (
 from test_intern import (
     test_value_intern_constants_match_table as test_intern__test_value_intern_constants_match_table,
 )
+from test_keepalive_idle_deadline import (
+    test_paced_requests_keep_connection_open as test_keepalive_idle_deadline__test_paced_requests_keep_connection_open,
+)
+from test_keepalive_idle_deadline import (
+    test_paced_requests_keep_connection_open_cancellable as test_keepalive_idle_deadline__test_paced_requests_keep_connection_open_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_paced_requests_keep_connection_open_multicore as test_keepalive_idle_deadline__test_paced_requests_keep_connection_open_multicore,
+)
+from test_keepalive_idle_deadline import (
+    test_request_early_in_timeout_closes_one_timeout_later as test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later,
+)
+from test_keepalive_idle_deadline import (
+    test_request_late_in_timeout_closes_one_timeout_later as test_keepalive_idle_deadline__test_request_late_in_timeout_closes_one_timeout_later,
+)
+from test_keepalive_idle_deadline import (
+    test_request_early_in_timeout_closes_one_timeout_later_cancellable as test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_request_late_in_timeout_closes_one_timeout_later_cancellable as test_keepalive_idle_deadline__test_request_late_in_timeout_closes_one_timeout_later_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_request_early_in_timeout_closes_one_timeout_later_multicore as test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later_multicore,
+)
+from test_keepalive_idle_deadline import (
+    test_many_requests_then_quiet_closes_one_timeout_later as test_keepalive_idle_deadline__test_many_requests_then_quiet_closes_one_timeout_later,
+)
+from test_keepalive_idle_deadline import (
+    test_many_requests_then_quiet_closes_one_timeout_later_cancellable as test_keepalive_idle_deadline__test_many_requests_then_quiet_closes_one_timeout_later_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_partial_head_reads_extend_the_deadline as test_keepalive_idle_deadline__test_partial_head_reads_extend_the_deadline,
+)
+from test_keepalive_idle_deadline import (
+    test_partial_head_reads_extend_the_deadline_cancellable as test_keepalive_idle_deadline__test_partial_head_reads_extend_the_deadline_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_stalled_partial_head_is_closed as test_keepalive_idle_deadline__test_stalled_partial_head_is_closed,
+)
+from test_keepalive_idle_deadline import (
+    test_stalled_partial_head_is_closed_cancellable as test_keepalive_idle_deadline__test_stalled_partial_head_is_closed_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_silent_connection_closes_on_time as test_keepalive_idle_deadline__test_silent_connection_closes_on_time,
+)
+from test_keepalive_idle_deadline import (
+    test_silent_connection_closes_on_time_cancellable as test_keepalive_idle_deadline__test_silent_connection_closes_on_time_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_slow_handler_is_not_idle as test_keepalive_idle_deadline__test_slow_handler_is_not_idle,
+)
+from test_keepalive_idle_deadline import (
+    test_slow_handler_is_not_idle_cancellable as test_keepalive_idle_deadline__test_slow_handler_is_not_idle_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_body_gap_longer_than_idle_timeout_is_tolerated_cancellable as test_keepalive_idle_deadline__test_body_gap_longer_than_idle_timeout_is_tolerated_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_stalled_reader_hits_write_timeout as test_keepalive_idle_deadline__test_stalled_reader_hits_write_timeout,
+)
+from test_keepalive_idle_deadline import (
+    test_stalled_reader_hits_write_timeout_cancellable as test_keepalive_idle_deadline__test_stalled_reader_hits_write_timeout_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_reader_pause_inside_write_timeout as test_keepalive_idle_deadline__test_reader_pause_inside_write_timeout,
+)
+from test_keepalive_idle_deadline import (
+    test_reader_pause_inside_write_timeout_cancellable as test_keepalive_idle_deadline__test_reader_pause_inside_write_timeout_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_disabled_idle_timeout_keeps_connection as test_keepalive_idle_deadline__test_disabled_idle_timeout_keeps_connection,
+)
+from test_keepalive_idle_deadline import (
+    test_disabled_idle_timeout_keeps_connection_cancellable as test_keepalive_idle_deadline__test_disabled_idle_timeout_keeps_connection_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_successor_survives_predecessor_deadline as test_keepalive_idle_deadline__test_successor_survives_predecessor_deadline,
+)
+from test_keepalive_idle_deadline import (
+    test_successor_survives_predecessor_deadline_cancellable as test_keepalive_idle_deadline__test_successor_survives_predecessor_deadline_cancellable,
+)
+from test_keepalive_idle_deadline import (
+    test_many_paced_connections as test_keepalive_idle_deadline__test_many_paced_connections,
+)
+from test_keepalive_idle_deadline import (
+    test_many_paced_connections_cancellable as test_keepalive_idle_deadline__test_many_paced_connections_cancellable,
+)
 from test_listener_token_fd0 import (
     test_client_on_freed_fd0_is_served_unified as test_listener_token_fd0__test_client_on_freed_fd0_is_served_unified,
 )
@@ -7775,6 +7862,90 @@ def main() raises:
     suite.test[test_intern__test_value_intern_case_sensitive]()
     suite.test[test_intern__test_method_intern_constants_match_rfc_7231]()
     suite.test[test_intern__test_value_intern_constants_match_table]()
+    # tests/http/test_keepalive_idle_deadline.mojo
+    suite.test[
+        test_keepalive_idle_deadline__test_paced_requests_keep_connection_open
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_paced_requests_keep_connection_open_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_paced_requests_keep_connection_open_multicore
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_request_late_in_timeout_closes_one_timeout_later
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_request_late_in_timeout_closes_one_timeout_later_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_request_early_in_timeout_closes_one_timeout_later_multicore
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_many_requests_then_quiet_closes_one_timeout_later
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_many_requests_then_quiet_closes_one_timeout_later_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_partial_head_reads_extend_the_deadline
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_partial_head_reads_extend_the_deadline_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_stalled_partial_head_is_closed
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_stalled_partial_head_is_closed_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_silent_connection_closes_on_time
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_silent_connection_closes_on_time_cancellable
+    ]()
+    suite.test[test_keepalive_idle_deadline__test_slow_handler_is_not_idle]()
+    suite.test[
+        test_keepalive_idle_deadline__test_slow_handler_is_not_idle_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_body_gap_longer_than_idle_timeout_is_tolerated_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_stalled_reader_hits_write_timeout
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_stalled_reader_hits_write_timeout_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_reader_pause_inside_write_timeout
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_reader_pause_inside_write_timeout_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_disabled_idle_timeout_keeps_connection
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_disabled_idle_timeout_keeps_connection_cancellable
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_successor_survives_predecessor_deadline
+    ]()
+    suite.test[
+        test_keepalive_idle_deadline__test_successor_survives_predecessor_deadline_cancellable
+    ]()
+    suite.test[test_keepalive_idle_deadline__test_many_paced_connections]()
+    suite.test[
+        test_keepalive_idle_deadline__test_many_paced_connections_cancellable
+    ]()
     # tests/http/test_listener_token_fd0.mojo
     suite.test[
         test_listener_token_fd0__test_client_on_freed_fd0_is_served_unified
