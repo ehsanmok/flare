@@ -926,8 +926,8 @@ struct Connection(Copyable, Defaultable):
             # out through Http2ClientConnection.feed, whose contract is
             # for the caller to GOAWAY and close the socket. So one bad
             # response on stream 5 tore down streams 1, 3 and 7 with it.
-            # Raising also skipped _put_stream below, discarding the
-            # recv_window decrement taken for this frame and leaving a
+            # Raising also discarded the stream record's update, including
+            # the recv_window decrement taken for this frame, and left a
             # caller that recovers with flow-control accounting the peer
             # does not share.
             #

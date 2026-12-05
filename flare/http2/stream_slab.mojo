@@ -223,6 +223,9 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         an insert can free or move the entry, and the compiler does not
         reject a use after one, so keep each edit straight-line.
         """
+        # shortcut: the reference's validity is by convention, as for
+        # ``__getitem__``; switch to an update that takes a closure if an
+        # edit ever needs a scope that is not straight-line.
         self._settle()
         if not self.__contains__(sid):
             raise Error("StreamSlab: unknown stream id")
