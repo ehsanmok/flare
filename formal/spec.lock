@@ -1331,11 +1331,13 @@ ffaf98e16fb5 thm Flare/L3_Protocol/H1/HeaderText.lean::tokens_ws_prefix
 752338fcaec9 thm Flare/L3_Protocol/H1/HeaderText.lean::tokens_ws_suffix
 25f30f4d2a26 spec Flare/L3_Protocol/H1/ObsFold.lean::AllValid
 19a193271306 spec Flare/L3_Protocol/H1/ObsFold.lean::IsCont
+0013e8b67647 thm Flare/L3_Protocol/H1/ObsFold.lean::all_dropWhile
 17fe5c027d6e thm Flare/L3_Protocol/H1/ObsFold.lean::byteOk_sp
 bd8678010834 thm Flare/L3_Protocol/H1/ObsFold.lean::fields_valid
 022895ca6cfe thm Flare/L3_Protocol/H1/ObsFold.lean::fold_unfold
 98e40749e490 thm Flare/L3_Protocol/H1/ObsFold.lean::prev_valid
 1dbee6449db9 thm Flare/L3_Protocol/H1/ObsFold.lean::strict_no_fold
+864aa340e355 thm Flare/L3_Protocol/H1/ObsFold.lean::valueOk_aStrip
 ddc9a2d75aae thm Flare/L3_Protocol/H1/ObsFold.lean::valueOk_join
 8bf9aea1f19e spec Flare/L3_Protocol/H2/ConnFlow.lean::D
 741a8bca3fd7 spec Flare/L3_Protocol/H2/ConnFlow.lean::FrameOK
