@@ -19,6 +19,7 @@ from flare.qpack import (
     static_table_find,
     static_table_find_name,
     static_table_lookup,
+    static_table_match,
 )
 
 
@@ -73,6 +74,29 @@ def test_static_table_every_entry_round_trips() raises:
         var back = decode_field_section(Span[UInt8, _](wire))
         assert_equal(back[0].name, h.name)
         assert_equal(back[0].value, h.value)
+
+
+def test_static_table_match_finds_both_indices_at_once() raises:
+    """``static_table_match`` returns the lowest full and name index from
+    one lookup: a split name (``:status`` sits at 24-28 and 63-71) keeps
+    its first index, and an empty or unknown name matches nothing."""
+    var m = static_table_match(":status", "500")
+    assert_equal(m[0], 71)
+    assert_equal(m[1], 24)
+    m = static_table_match(":status", "201")
+    assert_equal(m[0], -1)
+    assert_equal(m[1], 24)
+    m = static_table_match(":statuz", "200")
+    assert_equal(m[0], -1)
+    assert_equal(m[1], -1)
+    m = static_table_match("", "")
+    assert_equal(m[0], -1)
+    assert_equal(m[1], -1)
+    for i in range(QPACK_STATIC_TABLE_SIZE):
+        var h = static_table_lookup(i)
+        m = static_table_match(h.name, h.value)
+        assert_equal(m[0], static_table_find(h.name, h.value))
+        assert_equal(m[1], static_table_find_name(h.name))
 
 
 def test_static_table_find_name_only() raises:
@@ -308,6 +332,7 @@ def main() raises:
     test_static_table_lookup_out_of_range()
     test_static_table_find_full_match()
     test_static_table_every_entry_round_trips()
+    test_static_table_match_finds_both_indices_at_once()
     test_static_table_find_name_only()
     test_round_trip_full_static_match()
     test_round_trip_literal_with_name_reference()
@@ -324,4 +349,4 @@ def main() raises:
     test_decoded_size_is_capped_not_just_the_wire_size()
     test_default_cap_stops_a_small_section_that_expands_hugely()
     test_literal_lines_count_toward_the_cap()
-    print("test_qpack: 21 passed")
+    print("test_qpack: 22 passed")

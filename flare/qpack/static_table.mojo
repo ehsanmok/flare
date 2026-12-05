@@ -268,37 +268,72 @@ def static_table_lookup(index: Int) raises -> QpackHeader:
     return QpackHeader(String(static_name(index)), String(static_value(index)))
 
 
-def static_table_find(name: String, value: String) -> Int:
-    """Return the lowest static-table index for the
-    ``(name, value)`` pair, or ``-1`` if none matches.
+def _first_index_of_name(i: Int) -> Int:
+    """Lowest index whose name equals entry ``i``'s (comptime only)."""
+    var names = materialize[_NAMES]()
+    for j in range(i):
+        if names[j] == names[i]:
+            return j
+    return i
 
-    Unrolled at compile time against the literal table. Lookup is
-    case-sensitive on both fields -- callers normalise header names
-    to lowercase before consulting the table (HTTP/3 mandates
-    lowercase field names on the wire, RFC 9114 §4.2).
+
+def _longest_name() -> Int:
+    """Length of the longest static name (comptime only)."""
+    var names = materialize[_NAMES]()
+    var m = 0
+    for i in range(QPACK_STATIC_TABLE_SIZE):
+        m = max(m, names[i].byte_length())
+    return m
+
+
+comptime _LONGEST_NAME = _longest_name()
+
+
+def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
+    """Return ``(full, named)``: the lowest static-table index of the
+    ``(name, value)`` pair and the lowest index whose name is ``name``,
+    each ``-1`` when none matches.
+
+    One pass, unrolled at compile time against the literal table. Each
+    distinct static name is compared once, by length, then first byte,
+    then the rest; values are compared only on entries carrying the
+    matched name. Lookup is case-sensitive on both fields -- callers
+    normalise header names to lowercase before consulting the table
+    (HTTP/3 mandates lowercase field names on the wire, RFC 9114 §4.2).
     """
     var nlen = name.byte_length()
+    if nlen == 0:
+        return (-1, -1)  # no static name is empty
+    var n0 = name.unsafe_ptr()[0]
     var vlen = value.byte_length()
-    comptime for i in range(QPACK_STATIC_TABLE_SIZE):
-        comptime n = _NAMES[i]
-        comptime v = _VALUES[i]
-        comptime nl = n.byte_length()
-        comptime vl = v.byte_length()
-        if nlen == nl and vlen == vl and name == n and value == v:
-            return i
-    return -1
+    comptime for length in range(1, _LONGEST_NAME + 1):
+        if nlen == length:
+            comptime for i in range(QPACK_STATIC_TABLE_SIZE):
+                comptime n = _NAMES[i]
+                comptime if (
+                    n.byte_length() == length and _first_index_of_name(i) == i
+                ):
+                    if n0 == n.unsafe_ptr()[0] and name == n:
+                        comptime for j in range(i, QPACK_STATIC_TABLE_SIZE):
+                            comptime if _first_index_of_name(j) == i:
+                                comptime v = _VALUES[j]
+                                if vlen == v.byte_length() and value == v:
+                                    return (j, i)
+                        return (-1, i)
+            return (-1, -1)
+    return (-1, -1)
+
+
+def static_table_find(name: String, value: String) -> Int:
+    """Return the lowest static-table index for the
+    ``(name, value)`` pair, or ``-1`` if none matches. See
+    :func:`static_table_match`.
+    """
+    return static_table_match(name, value)[0]
 
 
 def static_table_find_name(name: String) -> Int:
     """Return the lowest static-table index whose name is ``name``,
-    independent of value. Used by the encoder when no full
-    ``(name, value)`` match exists but the name itself is
-    present in the static table (literal-with-name-reference path).
+    independent of value, or ``-1``. See :func:`static_table_match`.
     """
-    var nlen = name.byte_length()
-    comptime for i in range(QPACK_STATIC_TABLE_SIZE):
-        comptime n = _NAMES[i]
-        comptime nl = n.byte_length()
-        if nlen == nl and name == n:
-            return i
-    return -1
+    return static_table_match(name, "")[1]

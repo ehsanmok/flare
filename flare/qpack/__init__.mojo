@@ -48,4 +48,5 @@ from .static_table import (
     static_table_find,
     static_table_find_name,
     static_table_lookup,
+    static_table_match,
 )

@@ -67,9 +67,8 @@ from flare.http.hpack_huffman import (
 from .static_table import (
     QPACK_STATIC_TABLE_SIZE,
     static_name,
-    static_table_find,
-    static_table_find_name,
     static_table_lookup,
+    static_table_match,
     static_value,
 )
 
@@ -180,14 +179,13 @@ def encode_field_line(name: String, value: String, mut out: List[UInt8]):
     name. Follows the two-byte prefix :func:`encode_field_section`
     writes; exposed so an encoder can stream fields without building a
     header list first."""
-    var idx = static_table_find(name, value)
+    var idx, name_idx = static_table_match(name, value)
     if idx >= 0:
         # 4.5.2 Indexed Field Line: 1Txxxxxx, T=1 for static,
         # 6-bit prefix integer for the index. Prefix byte
         # 0xC0 carries the high "1T" bits.
         encode_integer(out, idx, 6, UInt8(0xC0))
         return
-    var name_idx = static_table_find_name(name)
     if name_idx >= 0:
         # 4.5.4 Literal Field Line With Name Reference:
         # 01NTxxxx, T=1 for static, 4-bit prefix index.
