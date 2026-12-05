@@ -158,6 +158,62 @@ def test_random_operations_with_colliding_ids_match_a_dict() raises:
     _check_against(slab, model, probes)
 
 
+def _check_counts(slab: StreamSlab[Entry], model: Dict[Int, Int]) raises:
+    var active = 0
+    var ready = List[Int]()
+    for e in model.items():
+        if e.value % 3 != 0:
+            active += 1
+        if e.value % 5 == 0:
+            ready.append(e.key)
+    sort(ready)
+    assert_equal(slab.active_count(), active)
+    var got = slab.ready_ids()
+    assert_equal(len(got), len(ready))
+    for i in range(len(got)):
+        assert_equal(got[i], ready[i])
+
+
+def test_random_in_place_edits_keep_counts_exact() raises:
+    """In-place edits mixed with inserts, overwrites and pops on
+    colliding ids: the active count and ready list equal a recount
+    after every step, whether or not an edit is still open."""
+    var rng = Lcg(0xED17)
+    var slab = StreamSlab[Entry]()
+    var model = Dict[Int, Int]()
+    for step in range(6000):
+        var sid = _colliding_id(rng)
+        var op = rng.next() % 10
+        if op < 3:
+            var payload = rng.next() % 1000
+            slab[sid] = Entry(sid, payload)
+            model[sid] = payload
+        elif op < 5:
+            if sid in model:
+                var v = slab.pop(sid)
+                assert_equal(v.tag, sid)
+                assert_equal(v.payload, model.pop(sid))
+            else:
+                with assert_raises():
+                    _ = slab.pop(sid)
+        else:
+            if sid in model:
+                var payload = rng.next() % 1000
+                ref e = slab.edit(sid)
+                assert_equal(e.tag, sid)
+                e.payload = payload
+                model[sid] = payload
+            else:
+                with assert_raises():
+                    _ = slab.edit(sid)
+        _check_counts(slab, model)
+        if step % 97 == 0:
+            var probes = List[Int]()
+            for _ in range(64):
+                probes.append(_colliding_id(rng))
+            _check_against(slab, model, probes)
+
+
 def test_sliding_window_of_odd_ids_matches_a_dict() raises:
     """The shape of a long-lived server connection: odd ids opened in
     order, a window of them open at once, some retained after they

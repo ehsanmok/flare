@@ -40,6 +40,11 @@ Drop-in replacement for ``Dict[Int, S]`` at every call site in
 - ``slab[sid]`` -- read-only view of the value at ``sid``. Raises
   if absent (matches ``Dict.__getitem__``).
 - ``slab[sid] = value`` -- insert or overwrite.
+- ``slab.edit(sid)`` -- mutable reference to the value at ``sid``,
+  edited in place. Raises if absent. The active count and ready list
+  follow the edit: the next ``edit``, ``slab[sid] = v`` or ``pop``
+  settles it, and ``active_count`` / ``ready_ids`` account for an
+  edit still open.
 - ``sid in slab`` -- O(1) membership check.
 - ``slab.get(sid)`` -> ``Optional[S]`` -- non-raising read.
 - ``len(slab)`` -- total count across both tiers.
@@ -107,7 +112,15 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     var active: Int
     """Entries whose ``slab_active()`` holds, kept exact by every write."""
     var ready: List[Int]
-    """Ids whose ``slab_ready()`` holds, ascending."""
+    """Ids whose ``slab_ready()`` holds, ascending. Like :attr:`active`,
+    it leaves out the effect of an edit not yet settled."""
+    var edit_sid: Int
+    """Id handed out by the last :meth:`edit` and not yet settled,
+    ``-1`` when none is open."""
+    var edit_active: Bool
+    """``slab_active()`` of the edited entry when the edit began."""
+    var edit_ready: Bool
+    """``slab_ready()`` of the edited entry when the edit began."""
 
     def __init__(out self):
         comptime assert (
@@ -123,6 +136,9 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         self.overflow_count = 0
         self.active = 0
         self.ready = List[Int]()
+        self.edit_sid = -1
+        self.edit_active = False
+        self.edit_ready = False
 
     @staticmethod
     @always_inline
@@ -147,8 +163,8 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         Raises if ``sid`` is not present, matching
         ``Dict.__getitem__`` semantics so existing call sites
         that gate on a prior ``sid in slab`` check don't change.
-        Writes go through ``__setitem__`` / ``pop`` so the tracked
-        count and ready list stay exact.
+        Writes go through :meth:`edit`, ``__setitem__`` or ``pop`` so
+        the tracked count and ready list stay exact.
         """
         # Both tiers are fields of ``self``, and any write needs ``mut
         # self``, so tying the view to ``self`` is what keeps it valid.
@@ -184,19 +200,60 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
                     _ = self.ready.pop(i)
                     break
 
-    def _remember(mut self, sid: Int, new: Self.S):
-        if new.slab_active():
+    def _remember(mut self, sid: Int, is_active: Bool, is_ready: Bool):
+        if is_active:
             self.active += 1
-        if new.slab_ready():
+        if is_ready:
             var i = len(self.ready)
             while i > 0 and self.ready[i - 1] > sid:
                 i -= 1
             self.ready.insert(i, sid)
 
+    def edit(mut self, sid: Int) raises -> ref[self] Self.S:
+        """Mutable reference to the value at ``sid``, edited in place.
+
+        Raises if ``sid`` is absent. Replaces the copy and write-back of
+        ``v = slab[sid].copy(); ...; slab[sid] = v^``. The entry's
+        active and ready flags are re-read when the edit settles, at
+        the next ``edit``, ``__setitem__`` or ``pop``. Until then
+        :meth:`active_count` and :meth:`ready_ids` apply the pending
+        difference, so both stay exact without a closing call.
+
+        The reference is valid until the next slab call: a ``pop`` or
+        an insert can free or move the entry, and the compiler does not
+        reject a use after one, so keep each edit straight-line.
+        """
+        self._settle()
+        if not self.__contains__(sid):
+            raise Error("StreamSlab: unknown stream id")
+        var flags = self._flags(sid)
+        self.edit_sid = sid
+        self.edit_active = flags[0]
+        self.edit_ready = flags[1]
+        if self._in_fast(sid):
+            return Pointer(to=self.fast[Self._slot(sid)]).unsafe_origin_cast[
+                origin_of(self)
+            ]()[]
+        return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
+            origin_of(self)
+        ]()[]
+
+    def _settle(mut self):
+        """Fold the open edit's flag change into the tracked summaries."""
+        var sid = self.edit_sid
+        if sid == -1:
+            return
+        self.edit_sid = -1
+        var now = self._flags(sid)
+        if now[0] != self.edit_active or now[1] != self.edit_ready:
+            self._forget(sid, self.edit_active, self.edit_ready)
+            self._remember(sid, now[0], now[1])
+
     def __setitem__(mut self, sid: Int, var value: Self.S):
+        self._settle()
         var prior = self._flags(sid)
         self._forget(sid, prior[0], prior[1])
-        self._remember(sid, value)
+        self._remember(sid, value.slab_active(), value.slab_ready())
         if self._in_fast(sid):
             self.fast[Self._slot(sid)] = value^
             return
@@ -219,6 +276,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         slot is reset to ``S()`` and its owner tag cleared, so the
         id is gone and nothing of the old value stays in the slot.
         """
+        self._settle()
         if self._in_fast(sid):
             var slot = Self._slot(sid)
             var v = Self.S()
@@ -252,11 +310,31 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
 
     def active_count(self) -> Int:
         """Entries whose ``slab_active()`` holds."""
-        return self.active
+        if self.edit_sid == -1:
+            return self.active
+        var now = self._flags(self.edit_sid)[0]
+        return self.active + Int(now) - Int(self.edit_active)
 
     def ready_ids(self) -> List[Int]:
         """Ids whose ``slab_ready()`` holds, ascending."""
-        return self.ready.copy()
+        var out = self.ready.copy()
+        var sid = self.edit_sid
+        if sid == -1:
+            return out^
+        var now = self._flags(sid)[1]
+        if now == self.edit_ready:
+            return out^
+        if now:
+            var i = len(out)
+            while i > 0 and out[i - 1] > sid:
+                i -= 1
+            out.insert(i, sid)
+        else:
+            for i in range(len(out)):
+                if out[i] == sid:
+                    _ = out.pop(i)
+                    break
+        return out^
 
     def ids(self) -> List[Int]:
         """Every id present, in unspecified order."""

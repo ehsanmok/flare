@@ -357,7 +357,114 @@ def test_active_and_ready_track_every_write() raises:
     assert_equal(got[1], 3 + LAP)
 
 
+def _recount(slab: StreamSlab[StreamLike]) -> Tuple[Int, List[Int]]:
+    var active = 0
+    var ready = List[Int]()
+    for entry in slab.items():
+        if entry[1].slab_active():
+            active += 1
+        if entry[1].slab_ready():
+            ready.append(entry[0])
+    sort(ready)
+    return (active, ready^)
+
+
+def _assert_books(slab: StreamSlab[StreamLike]) raises:
+    var want = _recount(slab)
+    assert_equal(slab.active_count(), want[0])
+    var got = slab.ready_ids()
+    assert_equal(len(got), len(want[1]))
+    for i in range(len(got)):
+        assert_equal(got[i], want[1][i])
+
+
+def test_edit_changes_the_value_in_place_in_both_tiers() raises:
+    """``edit`` reaches the entry stored under the id, in the fast tier
+    and in the overflow tier, and leaves the id sharing its slot alone."""
+    var slab = StreamSlab[StreamLike]()
+    slab[1] = StreamLike(1, 2)
+    slab[1 + LAP] = StreamLike(1 + LAP, 4)
+    ref a = slab.edit(1)
+    a.payload = 11
+    _assert_books(slab)
+    ref b = slab.edit(1 + LAP)
+    b.payload = 13
+    _assert_books(slab)
+    assert_equal(slab[1].payload, 11)
+    assert_equal(slab[1].id, 1)
+    assert_equal(slab[1 + LAP].payload, 13)
+    assert_equal(slab[1 + LAP].id, 1 + LAP)
+    assert_equal(slab.active_count(), 2)
+    assert_equal(len(slab.ready_ids()), 2)
+
+
+def test_edit_of_an_absent_id_raises_and_opens_nothing() raises:
+    var slab = StreamSlab[StreamLike]()
+    slab[3] = StreamLike(3, 1)
+    with assert_raises(contains="unknown stream id"):
+        _ = slab.edit(5)
+    with assert_raises(contains="unknown stream id"):
+        _ = slab.edit(3 + LAP)
+    assert_equal(slab.edit_sid, -1)
+    _assert_books(slab)
+
+
+def test_an_open_edit_is_settled_by_every_write() raises:
+    """The count and ready list match a recount while an edit is open,
+    and after the next ``pop``, ``__setitem__`` or ``edit`` settles it."""
+    var slab = StreamSlab[StreamLike]()
+    slab[1] = StreamLike(1, 0)
+    slab[3] = StreamLike(3, 0)
+    slab[5] = StreamLike(5, 0)
+    # Open an edit that makes 3 active and ready, then pop another id.
+    ref e3 = slab.edit(3)
+    e3.payload = 11
+    _assert_books(slab)
+    _ = slab.pop(5)
+    assert_equal(slab.edit_sid, -1)
+    _assert_books(slab)
+    # An edit, then an overwrite of the same id.
+    ref e1 = slab.edit(1)
+    e1.payload = 13
+    slab[1] = StreamLike(1, 2)
+    _assert_books(slab)
+    # An edit, then a pop of the edited id.
+    ref e3b = slab.edit(3)
+    e3b.payload = 0
+    _assert_books(slab)
+    _ = slab.pop(3)
+    _assert_books(slab)
+    # An edit followed by another edit.
+    slab[7] = StreamLike(7, 0)
+    ref e1b = slab.edit(1)
+    e1b.payload = 15
+    ref e7 = slab.edit(7)
+    e7.payload = 1
+    _assert_books(slab)
+    assert_equal(slab.active_count(), 2)
+    assert_equal(len(slab.ready_ids()), 1)
+    assert_equal(slab.ready_ids()[0], 1)
+
+
+def test_a_copied_slab_keeps_its_open_edit() raises:
+    var slab = StreamSlab[StreamLike]()
+    slab[1] = StreamLike(1, 0)
+    ref e = slab.edit(1)
+    e.payload = 11
+    var copy = slab.copy()
+    _assert_books(copy)
+    _ = copy.pop(1)
+    _assert_books(copy)
+    assert_equal(copy.active_count(), 0)
+    _assert_books(slab)
+    assert_equal(slab.active_count(), 1)
+
+
 def main() raises:
+    test_edit_changes_the_value_in_place_in_both_tiers()
+    test_edit_of_an_absent_id_raises_and_opens_nothing()
+    test_an_open_edit_is_settled_by_every_write()
+    test_a_copied_slab_keeps_its_open_edit()
     test_empty_slab_is_empty()
     test_fast_tier_roundtrip()
     test_overflow_tier_roundtrip()
@@ -375,4 +482,4 @@ def main() raises:
     test_pop_leaves_no_old_value_in_the_slot()
     test_negative_id_is_never_in_an_empty_slot()
     test_odd_and_even_ids_sharing_a_slot_stay_distinct()
-    print("test_stream_slab: 17 passed")
+    print("test_stream_slab: 21 passed")

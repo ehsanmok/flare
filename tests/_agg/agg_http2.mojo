@@ -894,8 +894,23 @@ from test_stream_slab import (
 from test_stream_slab import (
     test_active_and_ready_track_every_write as test_stream_slab__test_active_and_ready_track_every_write,
 )
+from test_stream_slab import (
+    test_edit_changes_the_value_in_place_in_both_tiers as test_stream_slab__test_edit_changes_the_value_in_place_in_both_tiers,
+)
+from test_stream_slab import (
+    test_edit_of_an_absent_id_raises_and_opens_nothing as test_stream_slab__test_edit_of_an_absent_id_raises_and_opens_nothing,
+)
+from test_stream_slab import (
+    test_an_open_edit_is_settled_by_every_write as test_stream_slab__test_an_open_edit_is_settled_by_every_write,
+)
+from test_stream_slab import (
+    test_a_copied_slab_keeps_its_open_edit as test_stream_slab__test_a_copied_slab_keeps_its_open_edit,
+)
 from test_stream_slab_model import (
     test_random_operations_with_colliding_ids_match_a_dict as test_stream_slab_model__test_random_operations_with_colliding_ids_match_a_dict,
+)
+from test_stream_slab_model import (
+    test_random_in_place_edits_keep_counts_exact as test_stream_slab_model__test_random_in_place_edits_keep_counts_exact,
 )
 from test_stream_slab_model import (
     test_sliding_window_of_odd_ids_matches_a_dict as test_stream_slab_model__test_sliding_window_of_odd_ids_matches_a_dict,
@@ -1600,9 +1615,20 @@ def main() raises:
         test_stream_slab__test_odd_and_even_ids_sharing_a_slot_stay_distinct
     ]()
     suite.test[test_stream_slab__test_active_and_ready_track_every_write]()
+    suite.test[
+        test_stream_slab__test_edit_changes_the_value_in_place_in_both_tiers
+    ]()
+    suite.test[
+        test_stream_slab__test_edit_of_an_absent_id_raises_and_opens_nothing
+    ]()
+    suite.test[test_stream_slab__test_an_open_edit_is_settled_by_every_write]()
+    suite.test[test_stream_slab__test_a_copied_slab_keeps_its_open_edit]()
     # tests/http2/test_stream_slab_model.mojo
     suite.test[
         test_stream_slab_model__test_random_operations_with_colliding_ids_match_a_dict
+    ]()
+    suite.test[
+        test_stream_slab_model__test_random_in_place_edits_keep_counts_exact
     ]()
     suite.test[
         test_stream_slab_model__test_sliding_window_of_odd_ids_matches_a_dict
