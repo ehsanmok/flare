@@ -210,6 +210,7 @@ from ._server_support import (
     _bufsize_from_env,
     _effective_idle_ms,
     _encode_h3_stream_frame,
+    _encode_h3_stream_header,
     _inbound_level_for_datagram,
     _monotonic_ms,
     _random_bytes,
@@ -2056,7 +2057,8 @@ struct QuicListener(Movable):
         if stream_id not in txs:
             return List[UInt8]()
         ref st = txs[stream_id]
-        var out = _copy(Span[UInt8, _](st.buf)[st.pos :])
+        var out = List[UInt8](capacity=st.pending())
+        st.append_range(out, 0, st.pending())
         st.consume(st.pending())
         if st.done and st.src_addr == 0:
             _ = txs.pop(stream_id)
@@ -3399,15 +3401,10 @@ struct QuicListener(Movable):
                     dg_admitted = True
                 var take = min(room, avail - sent)
                 var fin = fin_now and sent + take == avail
-                _encode_h3_stream_frame(
-                    plaintext,
-                    UInt64(sid),
-                    st.off + UInt64(sent),
-                    Span[UInt8, _](st.buf)[
-                        st.pos + sent : st.pos + sent + take
-                    ],
-                    fin=fin,
+                _encode_h3_stream_header(
+                    plaintext, UInt64(sid), st.off + UInt64(sent), take, fin
                 )
+                st.append_range(plaintext, sent, take)
                 sent += take
                 fin_sent = fin
             st.consume(sent)

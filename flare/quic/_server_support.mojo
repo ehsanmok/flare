@@ -207,14 +207,27 @@ def _encode_h3_stream_frame(
     fragment of a stream sets it). Used by the coalescing 1-RTT
     drain (:meth:`QuicListener._drain_1rtt_coalesced`).
     """
+    _encode_h3_stream_header(out, stream_id, offset, len(stream_bytes), fin)
+    out.extend(stream_bytes)
+
+
+def _encode_h3_stream_header(
+    mut out: List[UInt8],
+    stream_id: UInt64,
+    offset: UInt64,
+    length: Int,
+    fin: Bool,
+) raises:
+    """Append the header of a STREAM frame (see
+    :func:`_encode_h3_stream_frame`) whose ``length`` data bytes the
+    caller appends right after it."""
     var frame_type: Int = 0x08 | 0x04 | 0x02
     if fin:
         frame_type |= 0x01
     out.append(UInt8(frame_type))
     encode_varint_into(stream_id, out)
     encode_varint_into(offset, out)
-    encode_varint_into(UInt64(len(stream_bytes)), out)
-    out.extend(stream_bytes)
+    encode_varint_into(UInt64(length), out)
 
 
 def _inbound_level_for_datagram(datagram: Span[UInt8, _]) -> Int:

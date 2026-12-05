@@ -65,8 +65,11 @@ struct _StreamTx(Copyable):
     """Response bytes queued on one request stream, and how far they
     have gone out.
 
-    ``buf[pos:]`` is queued but not yet framed; its first byte sits at
-    QUIC stream offset ``off``. The 1-RTT drain frames no further than
+    ``head[head_pos:]`` then ``buf[pos:]`` is queued but not yet framed;
+    its first byte sits at QUIC stream offset ``off``. ``head`` carries
+    a buffered response's HEADERS and DATA frame header so the body
+    list can be moved into ``buf`` as is; later bytes (streamed DATA
+    frames, trailers, tunnel data) are appended to ``buf``. The 1-RTT drain frames no further than
     the peer's MAX_STREAM_DATA / MAX_DATA and the congestion window
     allow, so the rest waits here for credit (RFC 9000 sec 4.1,
     RFC 9002 sec 7). ``done`` means nothing more will be queued: the
@@ -77,6 +80,8 @@ struct _StreamTx(Copyable):
     pre-encoded trailers, queued after the last chunk.
     """
 
+    var head: List[UInt8]
+    var head_pos: Int
     var buf: List[UInt8]
     var pos: Int
     var off: UInt64
@@ -88,6 +93,8 @@ struct _StreamTx(Copyable):
     stream reports each limit once."""
 
     def __init__(out self):
+        self.head = List[UInt8]()
+        self.head_pos = 0
         self.buf = List[UInt8]()
         self.pos = 0
         self.off = 0
@@ -98,14 +105,37 @@ struct _StreamTx(Copyable):
 
     def pending(self) -> Int:
         """Queued bytes not yet framed."""
-        return len(self.buf) - self.pos
+        return len(self.head) - self.head_pos + len(self.buf) - self.pos
+
+    def append_range(self, mut out: List[UInt8], start: Int, n: Int) raises:
+        """Append ``n`` queued bytes, starting ``start`` bytes past the
+        first unframed one, to ``out``; the range may span ``head`` and
+        ``buf``. Raises, appending nothing, on a range outside what is
+        queued."""
+        if start < 0 or n < 0 or start + n > self.pending():
+            raise Error("quic: stream send range out of bounds")
+        var head_left = len(self.head) - self.head_pos
+        var from_head = 0
+        if start < head_left:
+            from_head = min(n, head_left - start)
+            var h = self.head_pos + start
+            out.extend(Span[UInt8, _](self.head)[h : h + from_head])
+        if n > from_head:
+            var b = self.pos + max(start - head_left, 0)
+            out.extend(Span[UInt8, _](self.buf)[b : b + n - from_head])
 
     def consume(mut self, n: Int):
-        """Mark ``n`` queued bytes framed. A buffer whose sent prefix is
-        at least 64 KiB and half of it is compacted, so a long streaming
-        response does not keep everything it ever sent, while a buffered
-        body is not copied at all."""
-        self.pos += n
+        """Mark ``n`` queued bytes framed, ``head`` first. The head is
+        freed once framed. A buffer whose sent prefix is at least 64 KiB
+        and half of it is compacted, so a long streaming response does
+        not keep everything it ever sent, while a buffered body is not
+        copied at all."""
+        var from_head = min(n, len(self.head) - self.head_pos)
+        self.head_pos += from_head
+        if from_head > 0 and self.head_pos == len(self.head):
+            self.head = List[UInt8]()
+            self.head_pos = 0
+        self.pos += n - from_head
         self.off += UInt64(n)
         if self.pos == len(self.buf):
             self.buf = List[UInt8]()
