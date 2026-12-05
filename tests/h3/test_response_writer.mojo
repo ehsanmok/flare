@@ -19,6 +19,7 @@ from flare.http3 import (
     encode_response_trailers,
     feed_into,
 )
+from flare.http3.response_writer import encode_response_data_header
 from flare.qpack import QpackHeader
 
 
@@ -196,6 +197,21 @@ def test_pseudo_header_in_trailers_raises() raises:
     assert_true(raised)
 
 
+def test_data_header_then_payload_matches_data_frame() raises:
+    # Lengths on both sides of each varint width boundary.
+    var sizes: List[Int] = [0, 1, 63, 64, 16383, 16384, 70000]
+    for i in range(len(sizes)):
+        var payload = List[UInt8](capacity=sizes[i])
+        for j in range(sizes[i]):
+            payload.append(UInt8((j * 7 + i) & 0xFF))
+        var framed = List[UInt8]()
+        encode_response_data(Span[UInt8, _](payload), framed)
+        var split = List[UInt8]()
+        encode_response_data_header(len(payload), split)
+        split.extend(Span[UInt8, _](payload))
+        assert_true(framed == split)
+
+
 def main() raises:
     test_status_only()
     test_status_with_application_headers()
@@ -204,4 +220,5 @@ def main() raises:
     test_data_frame_round_trip()
     test_trailers_round_trip()
     test_pseudo_header_in_trailers_raises()
-    print("test_h3_response_writer: 7 passed")
+    test_data_header_then_payload_matches_data_frame()
+    print("test_h3_response_writer: 8 passed")

@@ -556,6 +556,9 @@ from test_response_writer import (
 from test_response_writer import (
     test_pseudo_header_in_trailers_raises as test_response_writer__test_pseudo_header_in_trailers_raises,
 )
+from test_response_writer import (
+    test_data_header_then_payload_matches_data_frame as test_response_writer__test_data_header_then_payload_matches_data_frame,
+)
 from test_server_scaffold import (
     test_stream_type_codepoints as test_server_scaffold__test_stream_type_codepoints,
 )
@@ -982,6 +985,9 @@ def main() raises:
     suite.test[test_response_writer__test_data_frame_round_trip]()
     suite.test[test_response_writer__test_trailers_round_trip]()
     suite.test[test_response_writer__test_pseudo_header_in_trailers_raises]()
+    suite.test[
+        test_response_writer__test_data_header_then_payload_matches_data_frame
+    ]()
     # tests/h3/test_server_scaffold.mojo
     suite.test[test_server_scaffold__test_stream_type_codepoints]()
     suite.test[test_server_scaffold__test_config_defaults]()

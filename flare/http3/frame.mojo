@@ -29,7 +29,12 @@ References:
 from std.collections import List
 from std.collections.span import Span
 
-from flare.quic.varint import decode_varint, encode_varint
+from flare.quic.varint import (
+    decode_varint,
+    encode_varint,
+    encode_varint_into,
+    varint_encoded_length,
+)
 
 
 # ── Frame type constants (RFC 9114 §7.2) ─────────────────────────
@@ -121,10 +126,19 @@ def encode_http3_frame(
     amortises across the stream. The encoder appends only; it
     never reads from or truncates the existing contents.
     """
-    var type_bytes = encode_varint(frame_type)
-    var len_bytes = encode_varint(UInt64(len(payload)))
-    out.extend(Span(type_bytes))
-    out.extend(Span(len_bytes))
+    # Sizing raises for a type over 2^62-1 before ``out`` is touched.
+    # ``reserve`` allocates exactly, so grow geometrically: a buffer
+    # reused across many frames stays linear.
+    var need = (
+        len(out)
+        + varint_encoded_length(frame_type)
+        + varint_encoded_length(UInt64(len(payload)))
+        + len(payload)
+    )
+    if out.capacity() < need:
+        out.reserve(max(need, 2 * out.capacity()))
+    encode_varint_into(frame_type, out)
+    encode_varint_into(UInt64(len(payload)), out)
     out.extend(payload)
 
 

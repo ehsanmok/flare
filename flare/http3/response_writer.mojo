@@ -45,6 +45,7 @@ from std.collections.span import Span
 from flare.http.proto.ascii import ascii_eq_ignore_case, ascii_lower
 from flare.http.wire import HeaderMap
 from flare.qpack import QpackHeader, encode_field_line, encode_field_section
+from flare.quic.varint import encode_varint_into
 
 from .frame import H3_FRAME_TYPE_DATA, H3_FRAME_TYPE_HEADERS, encode_http3_frame
 
@@ -158,6 +159,14 @@ def encode_response_data(
     underlying allocation amortises across the response.
     """
     encode_http3_frame(H3_FRAME_TYPE_DATA, payload, out)
+
+
+def encode_response_data_header(n: Int, mut out: List[UInt8]) raises:
+    """Append only the type and length of a DATA frame carrying ``n``
+    payload bytes; the caller sends the payload right after it, so a
+    body can be queued without being copied behind its frame header."""
+    encode_varint_into(H3_FRAME_TYPE_DATA, out)
+    encode_varint_into(UInt64(n), out)
 
 
 def encode_response_trailers(
