@@ -25,6 +25,26 @@ def isSPHT (c : UInt8) : Bool := c == 32 || c == 9
 /-- mirrors flare/http/_server/parse_util.mojo#_ascii_strip_slice sha=bac9f9c64e73 at=59bda50f -/
 def aStrip (l : Bytes) : Bytes := ((l.dropWhile isSPHT).reverse.dropWhile isSPHT).reverse
 
+theorem all_dropWhile {α : Type} {p q : α → Bool} (h : ∀ x, q x = true → p x = true) :
+    ∀ l : List α, (l.dropWhile q).all p = l.all p
+  | [] => rfl
+  | x :: xs => by
+    by_cases hq : q x = true
+    · simp [List.dropWhile, hq, h x hq, all_dropWhile h xs]
+    · simp [List.dropWhile, hq]
+
+/-- Checking a value before or after the strip gives the same verdict: the
+stripped bytes are SP / HTAB, which every `byteOk` accepts. The code checks
+the unstripped bytes (`_check_field_value(line[colon + 1 :])`) and strips
+afterwards; `fields` strips first. -/
+theorem valueOk_aStrip (obsText : Bool) (l : Bytes) :
+    valueOk obsText (aStrip l) = valueOk obsText l := by
+  have h : ∀ c, isSPHT c = true → byteOk obsText c = true := by
+    intro c hc
+    simp only [isSPHT, Bool.or_eq_true, beq_iff_eq] at hc
+    rcases hc with rfl | rfl <;> cases obsText <;> decide
+  simp only [valueOk, aStrip, List.all_reverse, all_dropWhile h]
+
 /-- First `:`. -/
 def colonAt (l : Bytes) : Option Nat := l.findIdx? (· == 58)
 
@@ -33,8 +53,9 @@ abbrev Field := Bytes × Bytes
 /-- The shipped loop (H1-10 fix): the continuation passes the same value check.
 `_check_field_value` also refuses obs-text that is not UTF-8 (H1-05,
 `FieldValue.valueAccepted`); `valueOk` leaves that out, so this loop accepts
-a superset of what the code accepts.
-mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=66edf48d6fa9 at=6e36c602 (fixed, H1-10) -/
+a superset of what the code accepts. The code checks a value before it strips
+it; `valueOk_aStrip` shows the order does not change the verdict.
+mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=071fa8c66492 at=55b51fd0 (fixed, H1-10) -/
 def fields (obsFold obsText : Bool) : Option Field → List Bytes → Except String (List Field)
   | prev, [] => .ok prev.toList
   | prev, l :: ls =>

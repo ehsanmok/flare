@@ -23,13 +23,17 @@ from ...net import IpAddr, SocketAddr
 from ...tcp import TcpStream
 
 from .parse_util import (
+    _BYTE_CLASS,
+    _C_LOWER,
+    _C_OBS,
+    _C_TCHAR,
+    _C_VALUE,
+    _C_VISIBLE,
     _ascii_safe,
     _is_valid_http_version,
     _ascii_strip_slice,
     _ascii_unchecked_string,
     _find_crlfcrlf,
-    _is_field_value_char,
-    _is_token_char,
     _parse_int_str,
     _read_line_buf,
     _read_line_buf_lenient,
@@ -37,7 +41,9 @@ from .parse_util import (
 )
 
 
-def _check_field_value(v: String, accept_obs_text: Bool) raises:
+def _check_field_value(
+    v: Span[UInt8, _], accept_obs_text: Bool, cls: Array[UInt8, 256]
+) raises:
     """Refuse a field value that RFC 9110 sec 5.5 does not allow.
 
     Runs on the value of a field's first line and on every obs-fold
@@ -49,23 +55,25 @@ def _check_field_value(v: String, accept_obs_text: Bool) raises:
     outside field-vchar. High-bit obs-text is gated on
     ``accept_obs_text``. obs-text is opaque octets on the wire, but the
     value is stored as a ``String``, which must hold valid UTF-8, so
-    obs-text that is not valid UTF-8 is refused too.
+    obs-text that is not valid UTF-8 is refused too. ``v`` may carry
+    the line's leading and trailing SP / HTAB: those are value bytes and
+    ASCII, so the verdict equals that of the trimmed value. ``cls`` is
+    ``_BYTE_CLASS``.
 
     Raises:
         Error: On the first offending byte.
     """
     var has_obs_text = False
-    for i in range(v.byte_length()):
-        var vc = v.unsafe_ptr()[unsafe_offset=i]
-        if vc == 0 or vc == 10 or vc == 13:
+    for i in range(len(v)):
+        var c = cls[Int(v[i])]
+        if c & _C_VALUE != 0:
+            continue
+        if c & _C_OBS == 0:
             raise Error("invalid control character in header value")
-        if vc >= 128:
-            if not accept_obs_text:
-                raise Error("obs-text byte in header value rejected")
-            has_obs_text = True
-        elif not _is_field_value_char(vc):
-            raise Error("invalid control character in header value")
-    if has_obs_text and not _is_valid_utf8(v.as_bytes()):
+        if not accept_obs_text:
+            raise Error("obs-text byte in header value rejected")
+        has_obs_text = True
+    if has_obs_text and not _is_valid_utf8(v):
         raise Error("obs-text header value is not valid UTF-8")
 
 
@@ -140,9 +148,13 @@ def _parse_http_request_bytes(
     # RFC 9110 sec 9.1: a method is a token. Without this a request
     # line such as ``TRANSFER-ENCODING:CHUNKED / HTTP/1.1`` or one with
     # control bytes in the method reached routing and the handler.
+    var cls = materialize[_BYTE_CLASS]()
+    var seen = UInt8(0)
     for i in range(sp1):
-        if not _is_token_char(req_line[i]):
+        var c = cls[Int(req_line[i])]
+        if c & _C_TCHAR == 0:
             raise Error("invalid character in request method")
+        seen |= c
     # The intern table covers the RFC 9110 method names, so the common
     # case builds no String for the method.
     var method_bytes = req_line[:sp1]
@@ -156,13 +168,7 @@ def _parse_http_request_bytes(
     # RFC 9110 §9.1: methods are case-sensitive tokens. The strict
     # default rejects any lowercase letter in the method name; the
     # leniency flag normalises mixed-case methods to upper-case.
-    var has_lowercase = False
-    for i in range(method.byte_length()):
-        var mc = method.unsafe_ptr()[unsafe_offset=i]
-        if mc >= UInt8(ord("a")) and mc <= UInt8(ord("z")):
-            has_lowercase = True
-            break
-    if has_lowercase:
+    if seen & _C_LOWER != 0:
         if not leniency.allow_mixed_case_method:
             raise Error(
                 "method '"
@@ -188,13 +194,12 @@ def _parse_http_request_bytes(
         if req_line[i] == 32:
             sp2 = i
             break
-    var path: String
+    var target = req_line[sp1 + 1 :]
     var version: String
     if sp2 < 0:
-        path = _ascii_unchecked_string(req_line[sp1 + 1 :])
         version = "HTTP/1.1"
     else:
-        path = _ascii_unchecked_string(req_line[sp1 + 1 : sp2])
+        target = req_line[sp1 + 1 : sp2]
         version = _ascii_unchecked_string(req_line[sp2 + 1 :])
 
     if not _is_valid_http_version(version):
@@ -203,15 +208,14 @@ def _parse_http_request_bytes(
         )
 
     # RFC 9112 sec 3.2: the request-target is visible ASCII. A CR, a
-    # control byte or a high byte here reached ``req.url`` wrapped by
-    # ``_ascii_unchecked_string``, i.e. as a String that need not be
-    # valid UTF-8, and from there any log line or redirect built from it.
-    if path.byte_length() == 0:
+    # control byte or a high byte here would reach ``req.url``, and from
+    # there any log line or redirect built from it.
+    if len(target) == 0:
         raise Error("empty request target")
-    for i in range(path.byte_length()):
-        var tc = path.unsafe_ptr()[unsafe_offset=i]
-        if tc < 33 or tc > 126:
+    for i in range(len(target)):
+        if cls[Int(target[i])] & _C_VISIBLE == 0:
             raise Error("invalid character in request target")
+    var path = _ascii_unchecked_string(target)
 
     if (
         not leniency.allow_oversized_request_uri
@@ -264,11 +268,12 @@ def _parse_http_request_bytes(
         if first == 32 or first == 9:
             if not leniency.allow_obs_fold or not have_prev:
                 raise Error("obs-fold rejected (request smuggling vector)")
-            var folded = _ascii_strip_slice(line)
             # A continuation is field content like any other line's value
             # (RFC 9112 sec 5.2): it gets the same byte checks.
-            _check_field_value(folded, leniency.accept_obs_text_in_field_value)
-            prev_header_value = prev_header_value + " " + folded
+            _check_field_value(
+                line, leniency.accept_obs_text_in_field_value, cls
+            )
+            prev_header_value += " " + _ascii_strip_slice(line)
             continue
 
         var colon = -1
@@ -296,18 +301,15 @@ def _parse_http_request_bytes(
 
         if name_end == 0:
             raise Error("empty header field name")
-        var name_valid = True
         for i in range(name_end):
-            if not _is_token_char(line[i]):
-                name_valid = False
-                break
-        if not name_valid:
-            raise Error("invalid character in header name")
+            if cls[Int(line[i])] & _C_TCHAR == 0:
+                raise Error("invalid character in header name")
+        _check_field_value(
+            line[colon + 1 :], leniency.accept_obs_text_in_field_value, cls
+        )
 
-        var k = _ascii_strip_slice(line[:name_end])
+        var k = _ascii_unchecked_string(line[:name_end])
         var v = _ascii_strip_slice(line[colon + 1 :])
-
-        _check_field_value(v, leniency.accept_obs_text_in_field_value)
 
         # RFC 9112 §6.3.5: duplicate ``Content-Length`` headers are
         # smuggling vectors unless every value agrees. Strict

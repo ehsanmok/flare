@@ -130,7 +130,7 @@ theorem ieqPrefix_append_stop : ∀ (n h t : Bytes) (s : UInt8), s ∉ n → low
     rw [ieqPrefix_append_stop ms xs t s (fun h => hn (List.mem_cons_of_mem _ h)) hs]
 
 /-- The first `c` in a byte list (the colon search).
-mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=0e9aa56d4db8 at=6e36c602 -/
+mirrors flare/http/_server/parse.mojo#_parse_http_request_bytes sha=c5ad6ba94ef6 at=55b51fd0 -/
 def findB (c : UInt8) : Bytes → Option Nat
   | [] => none
   | x :: xs => if x = c then some 0 else (findB c xs).map (· + 1)

@@ -22,17 +22,18 @@ namespace Flare.L3.H1.FieldValue
 open Flare Flare.L3.H1.Text
 
 /-- One value byte: NUL/LF/CR never; `≥ 0x80` only under obs-text; else
-field-vchar.
-mirrors flare/http/_server/parse.mojo#_check_field_value sha=41e444ac2cbf at=ea1b9282 -/
+field-vchar. The code reads this off `_BYTE_CLASS`: the `_C_VALUE` bit, or
+the `_C_OBS` bit under obs-text.
+mirrors flare/http/_server/parse.mojo#_check_field_value sha=06ed8d20a98e at=55b51fd0 -/
 def byteOk (obsText : Bool) (c : UInt8) : Bool :=
   !(c == 0 || c == 10 || c == 13) && (if 128 ≤ c then obsText else isFieldVchar c)
 
-/-- mirrors flare/http/_server/parse.mojo#_check_field_value sha=41e444ac2cbf at=ea1b9282 -/
+/-- mirrors flare/http/_server/parse.mojo#_check_field_value sha=06ed8d20a98e at=55b51fd0 -/
 def valueOk (obsText : Bool) (v : Bytes) : Bool := v.all (byteOk obsText)
 
 /-- The shipped value acceptance: the byte check, and a value with an obs-text
 byte must be valid UTF-8 (an ASCII value always is).
-mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=66edf48d6fa9 at=6e36c602 (fixed, H1-05) -/
+mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=071fa8c66492 at=55b51fd0 (fixed, H1-05) -/
 def valueAccepted (obsText : Bool) (v : Bytes) : Bool := valueOk obsText v && Flare.L1.Utf8.isValidUtf8 v
 
 /-- Every accepted value is valid UTF-8. -/
