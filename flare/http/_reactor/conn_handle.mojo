@@ -48,7 +48,7 @@ and the fuzz corpus.
 from std.builtin.debug_assert import debug_assert
 from std.collections import List, Optional
 from std.ffi import c_int, c_size_t, ErrNo, get_errno
-from std.memory import unsafe_memcpy, stack_allocation
+from std.memory import unsafe_memcpy
 
 from flare.crypto.hmac import base64url_decode
 from flare.errors import map_handler_error, log_handler_error
@@ -543,15 +543,25 @@ struct ConnHandle(Movable):
         """
         if self.tls:
             return self._drain_recv_tls[flips_cancel_on_close](config)
-        var chunk = stack_allocation[8192, UInt8]()
         while True:
-            var got = _recv(self.fd(), chunk, c_size_t(8192), c_int(0))
+            # Receive straight into the spare capacity. ``len`` only ever
+            # grows by what ``recv`` wrote, so no byte below it is one the
+            # kernel did not write. ``reserve`` is exact; doubling keeps a
+            # large body from being copied once per read.
+            var old_len = len(self.read_buf)
+            if self.read_buf.capacity() - old_len < 8192:
+                self.read_buf.reserve(
+                    max(old_len + 8192, 2 * self.read_buf.capacity())
+                )
+            var got = _recv(
+                self.fd(),
+                self.read_buf.unsafe_ptr().unsafe_offset(old_len),
+                c_size_t(8192),
+                c_int(0),
+            )
             if got > 0:
-                var old_len = len(self.read_buf)
                 var got_int = Int(got)
-                self.read_buf.resize(old_len + got_int, UInt8(0))
-                var dst = self.read_buf.unsafe_ptr().unsafe_offset(old_len)
-                unsafe_memcpy(dest=dst, src=chunk, count=got_int)
+                self.read_buf.resize(unsafe_uninit_length=old_len + got_int)
                 # Compare without the sum: ``max_header_size +
                 # max_body_size`` wraps for an "unlimited" body cap such
                 # as ``Int.MAX`` (APP-06). ``len`` and ``max_header_size``
