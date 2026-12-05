@@ -395,6 +395,9 @@ struct FileServer(Copyable, Defaultable, Handler):
     # empty if it did not resolve), and the ``root`` value it belongs to.
     var _real_root: List[UInt8]
     var _real_root_of: String
+    # Address of the process-wide fs function table (it lives for the
+    # process), resolved in ``new``; 0 means look it up per request.
+    var _fns_addr: Int
 
     def __init__(out self):
         self.root = "."
@@ -402,6 +405,7 @@ struct FileServer(Copyable, Defaultable, Handler):
         self.precompressed = False
         self._real_root = List[UInt8]()
         self._real_root_of = String()
+        self._fns_addr = 0
 
     @staticmethod
     def new(
@@ -415,6 +419,10 @@ struct FileServer(Copyable, Defaultable, Handler):
         fs.precompressed = precompressed
         fs._real_root = _fs_realpath(root)
         fs._real_root_of = root
+        try:
+            fs._fns_addr = Int(_fs_fns())
+        except:
+            pass  # unloadable: serve() raises per request, as before
         return fs^
 
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
@@ -499,7 +507,13 @@ struct FileServer(Copyable, Defaultable, Handler):
         if path.byte_length() == 0:
             return Response(status=404)
 
-        ref fns = _fs_fns()[]
+        var fns_ptr = (
+            Pointer[_FsFns, MutUntrackedOrigin](
+                unsafe_from_address=self._fns_addr
+            ) if self._fns_addr
+            != 0 else _fs_fns()
+        )
+        ref fns = fns_ptr[]
         # One open that also checks the file is regular and, after
         # resolving every symlink, still under root.
         var opened = self._open(fns, path)
