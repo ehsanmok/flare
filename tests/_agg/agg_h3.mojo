@@ -296,6 +296,9 @@ from test_h3_response_reader import (
     test_h3_small_section_that_expands_past_the_limit_fails as test_h3_response_reader__test_h3_small_section_that_expands_past_the_limit_fails,
 )
 from test_h3_short_header_egress import (
+    test_the_wire_check_spots_unsealed_body_bytes as test_h3_short_header_egress__test_the_wire_check_spots_unsealed_body_bytes,
+)
+from test_h3_short_header_egress import (
     test_bodies_of_every_size_arrive_exact_and_sealed as test_h3_short_header_egress__test_bodies_of_every_size_arrive_exact_and_sealed,
 )
 from test_h3_short_header_egress import (
@@ -720,6 +723,9 @@ def main() raises:
         test_h3_response_reader__test_h3_small_section_that_expands_past_the_limit_fails
     ]()
     # tests/h3/test_h3_short_header_egress.mojo
+    suite.test[
+        test_h3_short_header_egress__test_the_wire_check_spots_unsealed_body_bytes
+    ]()
     suite.test[
         test_h3_short_header_egress__test_bodies_of_every_size_arrive_exact_and_sealed
     ]()

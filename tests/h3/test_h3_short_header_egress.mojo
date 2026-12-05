@@ -331,6 +331,23 @@ def _one(
     _fetch_all(server, relay, h3, ns, sizes)
 
 
+def test_the_wire_check_spots_unsealed_body_bytes() raises:
+    """The relay's scan flags a datagram carrying body bytes in the
+    clear, and passes one where a single marker byte differs."""
+    var relay = _Relay(SocketAddr(IpAddr.localhost(), UInt16(9)))
+    var clear = List[UInt8]()
+    clear.append(UInt8(0x40))
+    clear.extend(_body(1, 64))
+    relay._inspect_server(Span[UInt8, _](clear))
+    assert_equal(len(relay.violations), 1)
+    assert_equal(relay.violations[0], String("body bytes on the wire unsealed"))
+    var other = _Relay(SocketAddr(IpAddr.localhost(), UInt16(9)))
+    clear[1 + 5] = UInt8(0x00)
+    clear[1 + 32 + 5] = UInt8(0x00)
+    other._inspect_server(Span[UInt8, _](clear))
+    assert_equal(len(other.violations), 0)
+
+
 def test_bodies_of_every_size_arrive_exact_and_sealed() raises:
     """One at a time on one connection: empty, tiny, both sides of the
     per-datagram budget (1200 - 64 bytes of frames), both sides of the
@@ -487,7 +504,8 @@ def test_key_updates_during_large_responses() raises:
 
 def test_congestion_window_holds_the_server_back() raises:
     """With every client datagram held back after the request, no ACK
-    returns, so the server stops well short of a 512 KiB body. Once the
+    returns, so the server stops near its initial congestion window,
+    well short of a 512 KiB body. Once the
     held datagrams go through, the body completes exact."""
     var server = QuicListener.bind(_config())
     var relay = _Relay(server.local_addr())
@@ -513,8 +531,10 @@ def test_congestion_window_holds_the_server_back() raises:
         relay.pump()
     var sent = relay.short_bytes - before
     assert_true(sent >= 1200, "the server started the response")
+    # The initial window is 12000 bytes (RFC 9002 sec 7.2); the rest of
+    # the bound leaves room for probe packets.
     assert_true(
-        sent < 64 * 1024,
+        sent < 32 * 1024,
         "server sent " + String(sent) + " bytes without any ACK",
     )
     relay.release()
@@ -538,18 +558,24 @@ def test_congestion_window_holds_the_server_back() raises:
 
 
 def test_a_closed_connection_sends_nothing_more() raises:
-    """After the client's CONNECTION_CLOSE reaches the server, further
-    ticks send no datagram to that client (RFC 9000 sec 10.2.2)."""
+    """The client closes while a 4 MiB response is still flowing. Once
+    its CONNECTION_CLOSE reaches the server, further ticks send no
+    datagram to that client, though the response is unfinished
+    (RFC 9000 sec 10.2.2)."""
     var server = QuicListener.bind(_config())
     var relay = _Relay(server.local_addr())
     var h3 = _connect(server, relay)
-    _one(server, relay, h3, 700, 50000)
-    var settle = _monotonic_ms() + 200
-    while _monotonic_ms() < settle:
+    var start = relay.short_bytes
+    _ = _get(h3, 700, 4 << 20)
+    var deadline = _monotonic_ms() + 30_000
+    while relay.short_bytes - start < 64 * 1024 and _monotonic_ms() < deadline:
         relay.pump()
         _serve_once(server)
         relay.pump()
         _ = h3.poll_responses(1)
+    assert_true(
+        relay.short_bytes - start >= 64 * 1024, "the response is flowing"
+    )
     var c2s = relay.c2s
     h3.close()
     for _ in range(3):
@@ -558,7 +584,7 @@ def test_a_closed_connection_sends_nothing_more() raises:
     relay.pump()
     assert_true(relay.c2s > c2s, "the client's close went out")
     var after = relay.short_seen
-    var until = _monotonic_ms() + 300
+    var until = _monotonic_ms() + 500
     while _monotonic_ms() < until:
         relay.pump()
         _serve_once(server)
