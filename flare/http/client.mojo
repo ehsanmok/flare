@@ -2029,7 +2029,7 @@ struct HttpClient(Movable):
         """
         var body_bytes = List[UInt8](body.as_bytes())
         var req = Request(
-            method=Method.POST, url=self._resolve_url(url), body=body_bytes
+            method=Method.POST, url=self._resolve_url(url), body=body_bytes^
         )
         req.headers.set("Content-Type", "application/json")
         return self.send(req)
@@ -2071,7 +2071,7 @@ struct HttpClient(Movable):
             TooManyRedirects: If the redirect limit is exceeded.
         """
         var req = Request(
-            method=Method.POST, url=self._resolve_url(url), body=body
+            method=Method.POST, url=self._resolve_url(url), body=body.copy()
         )
         return self.send(req)
 
@@ -2093,7 +2093,7 @@ struct HttpClient(Movable):
         """
         var body_bytes = List[UInt8](body.as_bytes())
         var req = Request(
-            method=Method.PUT, url=self._resolve_url(url), body=body_bytes
+            method=Method.PUT, url=self._resolve_url(url), body=body_bytes^
         )
         req.headers.set("Content-Type", "application/json")
         return self.send(req)
@@ -2134,7 +2134,7 @@ struct HttpClient(Movable):
             TooManyRedirects: If the redirect limit is exceeded.
         """
         var req = Request(
-            method=Method.PUT, url=self._resolve_url(url), body=body
+            method=Method.PUT, url=self._resolve_url(url), body=body.copy()
         )
         return self.send(req)
 
@@ -2191,7 +2191,7 @@ struct HttpClient(Movable):
         """
         var body_bytes = List[UInt8](body.as_bytes())
         var req = Request(
-            method=Method.PATCH, url=self._resolve_url(url), body=body_bytes
+            method=Method.PATCH, url=self._resolve_url(url), body=body_bytes^
         )
         req.headers.set("Content-Type", "application/json")
         return self.send(req)
@@ -2232,7 +2232,7 @@ struct HttpClient(Movable):
             TooManyRedirects: If the redirect limit is exceeded.
         """
         var req = Request(
-            method=Method.PATCH, url=self._resolve_url(url), body=body
+            method=Method.PATCH, url=self._resolve_url(url), body=body.copy()
         )
         return self.send(req)
 

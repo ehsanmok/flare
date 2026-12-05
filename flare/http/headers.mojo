@@ -218,12 +218,14 @@ struct HeaderMap(Movable, Writable):
         self._values.append(value^)
 
     def _append_validated(mut self, var key: String, var value: String):
-        """Append a field the HTTP/1.1 request parser has already checked.
+        """Append a field that is already known to be well formed.
 
         Takes ownership and skips the CR/LF scan of ``append``. Caller
-        contract: ``key`` is a token and ``value`` passed the parser's
-        field-value check, so neither holds CR, LF or NUL. Every other
-        caller uses ``set`` or ``append``.
+        contract: ``key`` is a token and ``value`` holds no CR, LF or NUL.
+        The callers are the HTTP/1.1 request parser (after its field-value
+        check) and ``ok`` / ``ok_json``, which add a library constant to
+        a new, empty map. Values from a handler or a peer go through
+        ``set`` or ``append``.
         """
         self._keys.append(key^)
         self._values.append(value^)

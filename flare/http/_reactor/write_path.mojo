@@ -194,15 +194,17 @@ def _wire_status(status: Int) -> Int:
     return status
 
 
-def _wire_reason(resp: Response, status: Int) -> String:
-    """The reason phrase to put on the wire.
+def _fallback_reason(resp: Response, status: Int) -> String:
+    """The standard phrase to write instead of ``resp.reason``, or ``""``
+    when ``resp.reason`` itself goes on the wire.
 
     RFC 9112 sec 4 allows only HTAB, SP, VCHAR and obs-text there. A
     handler-set reason holding anything else -- above all CR or LF, which
     end the status line -- is replaced by the standard phrase instead of
-    being written verbatim, where it split the response.
+    being written verbatim, where it split the response. The handler's
+    own reason is not copied: the caller writes it from ``resp``.
     """
-    var reason = resp.reason
+    ref reason = resp.reason
     if reason.byte_length() == 0 or status != resp.status:
         return _status_reason(status)
     var p = reason.unsafe_ptr()
@@ -210,7 +212,7 @@ def _wire_reason(resp: Response, status: Int) -> String:
         var c = p[unsafe_offset=i]
         if (c < 32 and c != 9) or c == 127:
             return _status_reason(status)
-    return reason
+    return ""
 
 
 def _declared_length(resp: Response) -> Int:
@@ -263,7 +265,11 @@ def serialize_response_into(
             earlier pipelined requests); clamped to the buffer.
     """
     var status = _wire_status(resp.status)
-    var reason = _wire_reason(resp, status)
+    var fallback = _fallback_reason(resp, status)
+    var own_reason = fallback.byte_length() == 0
+    var reason_len = (
+        resp.reason.byte_length() if own_reason else fallback.byte_length()
+    )
     var body_len = len(resp.body)
     var no_length_field = status < 200 or status == 204
     var no_content = no_length_field or head_request or status == 304
@@ -296,9 +302,9 @@ def serialize_response_into(
     #   "Date: " = 6, date_bytes, "\r\n" = 2
     #   "Connection: keep-alive\r\n" = 24  /  "Connection: close\r\n" = 19
     #   "\r\n" = 2 (header terminator), then body
-    var total = 9 + _decimal_digits(status) + 1 + reason.byte_length() + 2
+    var total = 9 + _decimal_digits(status) + 1 + reason_len + 2
     for i in range(resp.headers.len()):
-        var k = resp.headers._keys[i]
+        ref k = resp.headers._keys[i]
         # Case-insensitive skip of Content-Length, Connection, and Date
         # without allocating a lowercased copy each header. Date is
         # always emitted by us from the per-connection DateCache
@@ -320,11 +326,14 @@ def serialize_response_into(
     off = _put_str(write_buf, off, "HTTP/1.1 ")
     off = _put_int(write_buf, off, status)
     off = _put_str(write_buf, off, " ")
-    off = _put_str(write_buf, off, reason)
+    if own_reason:
+        off = _put_str(write_buf, off, resp.reason)
+    else:
+        off = _put_str(write_buf, off, fallback)
     off = _put_str(write_buf, off, "\r\n")
 
     for i in range(resp.headers.len()):
-        var k = resp.headers._keys[i]
+        ref k = resp.headers._keys[i]
         if _is_content_length(k) or _is_connection(k) or _is_date(k):
             continue
         off = _put_str(write_buf, off, k)
@@ -372,7 +381,7 @@ def serialize_response_headers_chunked_into(
     kept current by the caller.
     """
     var status = _wire_status(resp.status)
-    var reason = _wire_reason(resp, status)
+    var fallback = _fallback_reason(resp, status)
     var date_bytes = date_cache.current_bytes()
 
     _ = _keep_prefix(write_buf, base)
@@ -380,10 +389,13 @@ def serialize_response_headers_chunked_into(
     _append_str(wire, "HTTP/1.1 ")
     _append_str(wire, String(status))
     _append_str(wire, " ")
-    _append_str(wire, reason)
+    if fallback.byte_length() == 0:
+        _append_str(wire, resp.reason)
+    else:
+        _append_str(wire, fallback)
     _append_str(wire, "\r\n")
     for i in range(resp.headers.len()):
-        var k = resp.headers._keys[i]
+        ref k = resp.headers._keys[i]
         # Drop caller-supplied framing / hop headers -- we emit the
         # canonical Transfer-Encoding, Date, and Connection ourselves.
         if (

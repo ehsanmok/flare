@@ -119,10 +119,10 @@ struct Request(Movable):
 
     def __init__(
         out self,
-        method: String,
-        url: String,
-        body: List[UInt8] = List[UInt8](),
-        version: String = "HTTP/1.1",
+        var method: String,
+        var url: String,
+        var body: List[UInt8] = List[UInt8](),
+        var version: String = "HTTP/1.1",
         peer: SocketAddr = SocketAddr(IpAddr("127.0.0.1", False), UInt16(0)),
         expose_errors: Bool = False,
     ):
@@ -131,7 +131,8 @@ struct Request(Movable):
         Args:
             method: HTTP method string.
             url: Full URL or request target.
-            body: Request body bytes; empty by default.
+            body: Request body bytes; empty by default. Pass an owned
+                list with ``^`` to move it in without a copy.
             version: HTTP version; ``"HTTP/1.1"`` by default.
             peer: Peer ``SocketAddr``; defaults to ``127.0.0.1:0``
                            for direct constructions. The reactor passes
@@ -143,13 +144,13 @@ struct Request(Movable):
                            copies this from
                            ``ServerConfig.expose_error_messages``.
         """
-        self.method = method
-        self.url = url
+        self.method = method^
+        self.url = url^
         self.headers = HeaderMap()
-        self.body = body.copy()
+        self.body = body^
         self.trailers = HeaderMap()
         self.body_pipe = None
-        self.version = version
+        self.version = version^
         self.peer = peer
         self.expose_errors = expose_errors
         self._params = None
@@ -212,7 +213,7 @@ struct Request(Movable):
         var bb = body.as_bytes()
         for i in range(len(bb)):
             body_bytes.append(bb[i])
-        var req = Request(method=Method.POST, url=url, body=body_bytes)
+        var req = Request(method=Method.POST, url=url, body=body_bytes^)
         req.headers.set("Content-Type", content_type)
         return req^
 

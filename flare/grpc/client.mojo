@@ -151,7 +151,7 @@ struct GrpcClient(Movable):
         ] != UInt8(ord("/")):
             path = String("/") + path
         var req = Request(
-            method=Method.POST, url=self._base_url + path, body=body
+            method=Method.POST, url=self._base_url + path, body=body^
         )
         req.headers.set("content-type", "application/grpc+proto")
         req.headers.set("te", "trailers")

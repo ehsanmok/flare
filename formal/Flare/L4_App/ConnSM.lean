@@ -855,14 +855,14 @@ def wireStatus (st : Int) : Int := if st < 100 ∨ st > 599 then 500 else st
 
 /-- What `serialize_response_into` emits: a `Content-Length` field (and
 its value) and whether the body bytes follow the head.
-mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=2856f55e7d31 at=85b7b826 -/
+mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=508d96cfb482 at=6e36c602 -/
 structure Emitted where
   emitLen : Bool
   lengthValue : Nat
   emitBody : Bool
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=2856f55e7d31 at=85b7b826 -/
+/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=508d96cfb482 at=6e36c602 -/
 def serialize (status : Int) (bodyLen : Nat) (declared : Option Nat) (head lengthKnown : Bool) :
     Emitted :=
   let st := wireStatus status
