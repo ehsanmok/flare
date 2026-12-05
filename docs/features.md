@@ -1504,6 +1504,13 @@ request that is not complete yet (its body is still arriving) or that is
 parked, the responses already queued are sent first, and a `100 Continue` for
 that request follows them.
 
+The HTTP/1.1 request parsers move the method, target, version and body they
+built into `Request` (`Request.__init__` takes them by value; pass an owned
+body with `^` to avoid a copy), so the parsed body is not copied again. Serializing a response borrows header names and the reason
+phrase instead of copying them. `ok()` and `ok_json()` add their constant
+`Content-Type` without the checked setter; values a handler sets still go
+through `HeaderMap.set` and its CR/LF check.
+
 The reactor's static and short-request fast paths decide `Connection: close`
 by scanning the raw header block. The scan only matches `Connection:` at the
 start of a header line (an `X-Connection:` header is ignored) and combines
