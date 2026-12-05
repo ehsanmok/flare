@@ -3399,6 +3399,9 @@ from test_pipelined_read_window import (
     test_partial_head_holds_one_read_buffer as test_pipelined_read_window__test_partial_head_holds_one_read_buffer,
 )
 from test_pipelined_read_window import (
+    test_streamed_body_stays_within_the_read_buffer_bound as test_pipelined_read_window__test_streamed_body_stays_within_the_read_buffer_bound,
+)
+from test_pipelined_read_window import (
     test_serializer_writes_after_the_kept_prefix as test_pipelined_read_window__test_serializer_writes_after_the_kept_prefix,
 )
 from test_pipelined_read_window import (
@@ -7942,6 +7945,9 @@ def main() raises:
     ]()
     suite.test[
         test_pipelined_read_window__test_partial_head_holds_one_read_buffer
+    ]()
+    suite.test[
+        test_pipelined_read_window__test_streamed_body_stays_within_the_read_buffer_bound
     ]()
     suite.test[
         test_pipelined_read_window__test_serializer_writes_after_the_kept_prefix
