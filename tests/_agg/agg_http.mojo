@@ -4525,6 +4525,9 @@ from test_server import (
     test_is_token_char_rejects_separator as test_server__test_is_token_char_rejects_separator,
 )
 from test_server import (
+    test_byte_class_table_matches_predicates as test_server__test_byte_class_table_matches_predicates,
+)
+from test_server import (
     test_is_field_value_char as test_server__test_is_field_value_char,
 )
 from test_server import (
@@ -8564,6 +8567,7 @@ def main() raises:
     suite.test[test_server__test_is_token_char_special]()
     suite.test[test_server__test_is_token_char_rejects_control]()
     suite.test[test_server__test_is_token_char_rejects_separator]()
+    suite.test[test_server__test_byte_class_table_matches_predicates]()
     suite.test[test_server__test_is_field_value_char]()
     suite.test[test_server__test_parse_bytes_get]()
     suite.test[test_server__test_parse_bytes_post_with_body]()

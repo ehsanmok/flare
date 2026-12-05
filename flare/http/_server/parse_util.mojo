@@ -162,6 +162,45 @@ def _is_field_value_char(c: UInt8) -> Bool:
     return False
 
 
+# ── Head byte classes ─────────────────────────────────────────────────────────
+
+comptime _C_TCHAR: UInt8 = 1
+"""tchar (RFC 9110 sec 5.6.2): ``_is_token_char``."""
+comptime _C_VALUE: UInt8 = 2
+"""VCHAR, SP or HTAB: an ASCII byte a field value may hold."""
+comptime _C_OBS: UInt8 = 4
+"""obs-text (0x80-0xFF)."""
+comptime _C_VISIBLE: UInt8 = 8
+"""Visible ASCII (0x21-0x7E): a request-target byte."""
+comptime _C_LOWER: UInt8 = 16
+"""ASCII lowercase letter."""
+
+
+def _make_byte_class_table() -> Array[UInt8, 256]:
+    """Build the class bits of every byte from the per-byte predicates.
+
+    A byte with neither ``_C_VALUE`` nor ``_C_OBS`` is a control byte
+    (NUL, CR, LF, the other C0 controls and DEL)."""
+    var t = Array[UInt8, 256](fill=UInt8(0))
+    for i in range(256):
+        var c = UInt8(i)
+        var bits = UInt8(0)
+        if _is_token_char(c):
+            bits |= _C_TCHAR
+        if _is_field_value_char(c):
+            bits |= _C_OBS if c >= 128 else _C_VALUE
+        if c >= 33 and c <= 126:
+            bits |= _C_VISIBLE
+        if c >= 97 and c <= 122:
+            bits |= _C_LOWER
+        t[i] = bits
+    return t^
+
+
+comptime _BYTE_CLASS = _make_byte_class_table()
+"""Class bits of every byte, built once at compile time."""
+
+
 def _read_line_buf_lenient(
     data: Span[UInt8, _], mut pos: Int, allow_lf_only: Bool
 ) raises -> Int:

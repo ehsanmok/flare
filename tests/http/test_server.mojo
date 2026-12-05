@@ -55,6 +55,14 @@ from flare.http.server import (
     _is_token_char,
     _is_field_value_char,
 )
+from flare.http._server.parse_util import (
+    _BYTE_CLASS,
+    _C_TCHAR,
+    _C_VALUE,
+    _C_OBS,
+    _C_VISIBLE,
+    _C_LOWER,
+)
 from flare.tcp import TcpListener, TcpStream
 from flare.net import SocketAddr, IpAddr
 
@@ -185,6 +193,28 @@ def test_is_token_char_rejects_separator() raises:
     assert_false(_is_token_char(UInt8(41)))  # )
     assert_false(_is_token_char(UInt8(58)))  # :
     assert_false(_is_token_char(UInt8(64)))  # @
+
+
+def test_byte_class_table_matches_predicates() raises:
+    """Every bit of every entry equals the predicate it stands for."""
+    var t = materialize[_BYTE_CLASS]()
+    for i in range(256):
+        var c = UInt8(i)
+        var bits = t[i]
+        var ctx = "byte " + String(i)
+        assert_equal(bits & _C_TCHAR != 0, _is_token_char(c), ctx)
+        assert_equal(
+            bits & _C_VALUE != 0, i == 9 or i == 32 or (i >= 33 and i <= 126)
+        )
+        assert_equal(bits & _C_OBS != 0, i >= 128, ctx)
+        assert_equal(bits & _C_VISIBLE != 0, i >= 33 and i <= 126, ctx)
+        assert_equal(bits & _C_LOWER != 0, i >= 97 and i <= 122, ctx)
+        assert_equal(
+            bits & (_C_VALUE | _C_OBS) != 0, _is_field_value_char(c), ctx
+        )
+        assert_equal(
+            bits & ~(_C_TCHAR | _C_VALUE | _C_OBS | _C_VISIBLE | _C_LOWER), 0
+        )
 
 
 def test_is_field_value_char() raises:
