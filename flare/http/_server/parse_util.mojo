@@ -9,6 +9,8 @@ name. Split out of ``parse.mojo`` to keep both files inside the
 reactor-size budget.
 """
 
+from std.builtin.globals import global_constant
+
 from ..proto.ascii import ascii_unchecked_string
 
 
@@ -199,6 +201,13 @@ def _make_byte_class_table() -> Array[UInt8, 256]:
 
 comptime _BYTE_CLASS = _make_byte_class_table()
 """Class bits of every byte, built once at compile time."""
+
+
+@always_inline
+def _byte_class(c: UInt8) -> UInt8:
+    """The ``_BYTE_CLASS`` bits of ``c``: one load from the read-only
+    global, with no per-call copy of the table."""
+    return global_constant[_BYTE_CLASS]()[Int(c)]
 
 
 def _read_line_buf_lenient(

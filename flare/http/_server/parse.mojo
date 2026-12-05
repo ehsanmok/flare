@@ -23,13 +23,13 @@ from ...net import IpAddr, SocketAddr
 from ...tcp import TcpStream
 
 from .parse_util import (
-    _BYTE_CLASS,
     _C_LOWER,
     _C_OBS,
     _C_TCHAR,
     _C_VALUE,
     _C_VISIBLE,
     _ascii_safe,
+    _byte_class,
     _is_valid_http_version,
     _ascii_strip_slice,
     _ascii_unchecked_string,
@@ -41,9 +41,7 @@ from .parse_util import (
 )
 
 
-def _check_field_value(
-    v: Span[UInt8, _], accept_obs_text: Bool, cls: Array[UInt8, 256]
-) raises:
+def _check_field_value(v: Span[UInt8, _], accept_obs_text: Bool) raises:
     """Refuse a field value that RFC 9110 sec 5.5 does not allow.
 
     Runs on the value of a field's first line and on every obs-fold
@@ -57,15 +55,14 @@ def _check_field_value(
     value is stored as a ``String``, which must hold valid UTF-8, so
     obs-text that is not valid UTF-8 is refused too. ``v`` may carry
     the line's leading and trailing SP / HTAB: those are value bytes and
-    ASCII, so the verdict equals that of the trimmed value. ``cls`` is
-    ``_BYTE_CLASS``.
+    ASCII, so the verdict equals that of the trimmed value.
 
     Raises:
         Error: On the first offending byte.
     """
     var has_obs_text = False
     for i in range(len(v)):
-        var c = cls[Int(v[i])]
+        var c = _byte_class(v[i])
         if c & _C_VALUE != 0:
             continue
         if c & _C_OBS == 0:
@@ -148,10 +145,9 @@ def _parse_http_request_bytes(
     # RFC 9110 sec 9.1: a method is a token. Without this a request
     # line such as ``TRANSFER-ENCODING:CHUNKED / HTTP/1.1`` or one with
     # control bytes in the method reached routing and the handler.
-    var cls = materialize[_BYTE_CLASS]()
     var seen = UInt8(0)
     for i in range(sp1):
-        var c = cls[Int(req_line[i])]
+        var c = _byte_class(req_line[i])
         if c & _C_TCHAR == 0:
             raise Error("invalid character in request method")
         seen |= c
@@ -213,7 +209,7 @@ def _parse_http_request_bytes(
     if len(target) == 0:
         raise Error("empty request target")
     for i in range(len(target)):
-        if cls[Int(target[i])] & _C_VISIBLE == 0:
+        if _byte_class(target[i]) & _C_VISIBLE == 0:
             raise Error("invalid character in request target")
     var path = _ascii_unchecked_string(target)
 
@@ -270,9 +266,7 @@ def _parse_http_request_bytes(
                 raise Error("obs-fold rejected (request smuggling vector)")
             # A continuation is field content like any other line's value
             # (RFC 9112 sec 5.2): it gets the same byte checks.
-            _check_field_value(
-                line, leniency.accept_obs_text_in_field_value, cls
-            )
+            _check_field_value(line, leniency.accept_obs_text_in_field_value)
             prev_header_value += " " + _ascii_strip_slice(line)
             continue
 
@@ -302,10 +296,10 @@ def _parse_http_request_bytes(
         if name_end == 0:
             raise Error("empty header field name")
         for i in range(name_end):
-            if cls[Int(line[i])] & _C_TCHAR == 0:
+            if _byte_class(line[i]) & _C_TCHAR == 0:
                 raise Error("invalid character in header name")
         _check_field_value(
-            line[colon + 1 :], leniency.accept_obs_text_in_field_value, cls
+            line[colon + 1 :], leniency.accept_obs_text_in_field_value
         )
 
         var k = _ascii_unchecked_string(line[:name_end])

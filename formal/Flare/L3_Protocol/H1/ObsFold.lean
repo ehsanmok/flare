@@ -55,7 +55,7 @@ abbrev Field := Bytes × Bytes
 `FieldValue.valueAccepted`); `valueOk` leaves that out, so this loop accepts
 a superset of what the code accepts. The code checks a value before it strips
 it; `valueOk_aStrip` shows the order does not change the verdict.
-mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=071fa8c66492 at=55b51fd0 (fixed, H1-10) -/
+mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=fbab76c7258c at=2523052d (fixed, H1-10) -/
 def fields (obsFold obsText : Bool) : Option Field → List Bytes → Except String (List Field)
   | prev, [] => .ok prev.toList
   | prev, l :: ls =>
