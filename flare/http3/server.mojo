@@ -1087,31 +1087,35 @@ struct Http3Connection(Copyable, Defaultable):
         # validate_request_fields. A request with no pseudo-headers used
         # to be served as GET /. Malformed raises; the dispatcher
         # answers 400.
+        var method_at = -1
+        var path_at = -1
+        var trailer_method_at = -1
+        var trailer_path_at = -1
         if not validate_request_fields(
-            state.headers, False, self.config.enable_connect_protocol
-        ) or not validate_request_fields(state.trailers, True, False):
+            state.headers,
+            False,
+            self.config.enable_connect_protocol,
+            method_at,
+            path_at,
+        ) or not validate_request_fields(
+            state.trailers, True, False, trailer_method_at, trailer_path_at
+        ):
             state.request_taken = True
             raise Error(
                 "Http3Connection.take_request: malformed request on stream "
                 + String(stream_id)
             )
-        var method = String("")
-        var path = String("")
-        for i in range(len(state.headers)):
-            ref name = state.headers[i].name
-            if name == ":method":
-                method = state.headers[i].value
-            elif name == ":path":
-                path = state.headers[i].value
-        var body = List[UInt8]()
-        swap(body, state.body)
-        var pipe = Optional[ArcPointer[BodyPipe]](None)
+        # A classic CONNECT has no :path; its target stays empty.
+        var req = Request(
+            method=state.headers[method_at].value,
+            url=state.headers[path_at].value if path_at >= 0 else String(""),
+        )
+        swap(req.body, state.body)
         if state.streaming and not state.fin_received:
-            pipe = ArcPointer(BodyPipe(body^, False))
-            body = List[UInt8]()
-            state.pipe = pipe
-        var req = Request(method=method, url=path, body=body)
-        req.body_pipe = pipe^
+            var body = List[UInt8]()
+            swap(body, req.body)
+            req.body_pipe = ArcPointer(BodyPipe(body^, False))
+            state.pipe = req.body_pipe
         # Same rules as h2's take_request: repeated fields are appended,
         # cookie crumbs are joined (RFC 9114 sec 4.2.1), and :authority
         # becomes Host -- it used to be dropped, leaving Host-based

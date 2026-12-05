@@ -739,6 +739,9 @@ from test_h2_state import (
     test_validate_request_fields_rejects_bad_name_octets as test_h2_state__test_validate_request_fields_rejects_bad_name_octets,
 )
 from test_h2_state import (
+    test_validate_request_fields_reports_method_and_path as test_h2_state__test_validate_request_fields_reports_method_and_path,
+)
+from test_h2_state import (
     test_a_refused_stream_id_cannot_be_opened_again as test_h2_state__test_a_refused_stream_id_cannot_be_opened_again,
 )
 from test_h2_state import (
@@ -1491,6 +1494,9 @@ def main() raises:
     suite.test[test_h2_state__test_field_names_follow_rfc_9113_8_2_1]()
     suite.test[
         test_h2_state__test_validate_request_fields_rejects_bad_name_octets
+    ]()
+    suite.test[
+        test_h2_state__test_validate_request_fields_reports_method_and_path
     ]()
     suite.test[test_h2_state__test_a_refused_stream_id_cannot_be_opened_again]()
     suite.test[test_h2_state__test_first_stream_id_is_still_accepted]()

@@ -7,9 +7,13 @@ import Flare.L3_Protocol.H2.HpackTable
 `validate` transliterates `validate_request_fields`
 (`flare/http2/state.mojo:1697-1801`), with `_is_valid_field_value`
 (69-84), `_is_connection_specific` (718-728) and `_is_request_pseudo`
-(730-738). `path_empty` and `is_connect` are set together with
-`path_value` / `method_value` at their only assignments (1745-1752), so
-they are computed from those fields here.
+(730-738). The Mojo loop records the index of the last `:method`,
+`:path`, `:authority` and `host` field rather than copying its value;
+`Acc` holds the value at that index. `is_connect` is set together with
+the `:method` index at its only assignment, and the empty-path check
+reads the value at the `:path` index, so both are computed from those
+fields here. The `:method` / `:path` indices the function also reports
+to its caller are outputs only and take no part in the verdict.
 
 `SpecRequest` / `SpecTrailers` are written from the RFC text.
 
@@ -29,7 +33,7 @@ abbrev Header := Entry
 
 /-! ## Implementation -/
 
-/-- mirrors flare/http2/state.mojo#_is_valid_field_value sha=4a13b44e4c7d at=59bda50f -/
+/-- mirrors flare/http2/state.mojo#_is_valid_field_value sha=4a13b44e4c7d at=4ad9d17f -/
 def validValue (v : Bytes) : Bool :=
   match v.head?, v.getLast? with
   | some f, some l =>
@@ -44,17 +48,17 @@ def SpecName (n : Bytes) : Prop :=
 /-- The per-name check: the name loop of `validate_request_fields` rejects
 uppercase letters, bytes `≤ 0x20`, bytes `≥ 0x7f`, and a colon after the
 first byte.
-mirrors flare/http2/state.mojo#validate_request_fields sha=f17cbea1512b at=585cf26b -/
+mirrors flare/http2/state.mojo#validate_request_fields sha=cb7f947e088f at=4ad9d17f -/
 def nameOK (n : Bytes) : Bool :=
   n != [] && n.all (fun c => decide (0x20 < c ∧ ¬ (0x41 ≤ c ∧ c ≤ 0x5a) ∧ c < 0x7f)) &&
     n.tail.all (fun c => decide (c ≠ 0x3a))
 
-/-- mirrors flare/http2/state.mojo#Connection._is_connection_specific sha=1b4fbe6476da at=59bda50f -/
+/-- mirrors flare/http2/state.mojo#Connection._is_connection_specific sha=1b4fbe6476da at=4ad9d17f -/
 def isConnSpecific (n : Bytes) : Bool :=
   n == kConnection || n == kKeepAlive || n == kProxyConnection || n == kTransferEncoding ||
   n == kUpgrade
 
-/-- mirrors flare/http2/state.mojo#Connection._is_request_pseudo sha=1056780a071a at=59bda50f -/
+/-- mirrors flare/http2/state.mojo#Connection._is_request_pseudo sha=1056780a071a at=4ad9d17f -/
 def isRequestPseudo (n : Bytes) : Bool :=
   n == kMethod || n == kScheme || n == kPath || n == kAuthority || n == kProtocol
 
@@ -90,12 +94,12 @@ def upd (a : Acc) (h : Header) : Acc :=
     else a
   else { a with seenRegular := true, host := if h.name = kHost then h.value else a.host }
 
-/-- mirrors flare/http2/state.mojo#validate_request_fields sha=f17cbea1512b at=585cf26b -/
+/-- mirrors flare/http2/state.mojo#validate_request_fields sha=cb7f947e088f at=4ad9d17f -/
 def loop (isTr : Bool) : List Header → Acc → Option Acc
   | [], a => some a
   | h :: t, a => if fieldOK isTr a h then loop isTr t (upd a h) else none
 
-/-- mirrors flare/http2/state.mojo#validate_request_fields sha=f17cbea1512b at=12630564 -/
+/-- mirrors flare/http2/state.mojo#validate_request_fields sha=cb7f947e088f at=4ad9d17f -/
 def final (isTr allowExt : Bool) (a : Acc) : Bool :=
   if isTr then true
   else if a.nMethod ≠ 1 then false
@@ -111,7 +115,7 @@ def final (isTr allowExt : Bool) (a : Acc) : Bool :=
   else true
 
 /-- `validate_request_fields`.
-mirrors flare/http2/state.mojo#validate_request_fields sha=f17cbea1512b at=585cf26b -/
+mirrors flare/http2/state.mojo#validate_request_fields sha=cb7f947e088f at=4ad9d17f -/
 def validate (hs : List Header) (isTr allowExt : Bool) : Bool :=
   match loop isTr hs {} with
   | none => false

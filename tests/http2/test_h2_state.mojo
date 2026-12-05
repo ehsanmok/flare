@@ -824,15 +824,45 @@ def test_validate_request_fields_rejects_bad_name_octets() raises:
     base.append(HpackHeader(":method", "GET"))
     base.append(HpackHeader(":scheme", "http"))
     base.append(HpackHeader(":path", "/"))
-    assert_true(validate_request_fields(base, False, False))
+    var m = -1
+    var p = -1
+    assert_true(validate_request_fields(base, False, False, m, p))
     var bad = List[String]()
     bad.append("x\xc3\xa9")
     bad.append("a:b")
     for i in range(len(bad)):
         var h = base.copy()
         h.append(HpackHeader(bad[i], "1"))
-        assert_false(validate_request_fields(h, False, False))
-        assert_false(validate_request_fields(h, True, False))
+        assert_false(validate_request_fields(h, False, False, m, p))
+        assert_false(validate_request_fields(h, True, False, m, p))
+
+
+def test_validate_request_fields_reports_method_and_path() raises:
+    """The validator reports where ``:method`` and ``:path`` sit, so a
+    caller reads them without a second scan; a classic CONNECT has no
+    ``:path`` and reports ``-1``."""
+    var h = List[HpackHeader]()
+    h.append(HpackHeader(":authority", "a.example"))
+    h.append(HpackHeader(":path", "/x"))
+    h.append(HpackHeader(":scheme", "https"))
+    h.append(HpackHeader(":method", "POST"))
+    h.append(HpackHeader("x-a", "1"))
+    var m = -1
+    var p = -1
+    assert_true(validate_request_fields(h, False, False, m, p))
+    assert_equal(m, 3)
+    assert_equal(p, 1)
+    var c = List[HpackHeader]()
+    c.append(HpackHeader(":method", "CONNECT"))
+    c.append(HpackHeader(":authority", "a.example:443"))
+    assert_true(validate_request_fields(c, False, False, m, p))
+    assert_equal(m, 0)
+    assert_equal(p, -1)
+    var t = List[HpackHeader]()
+    t.append(HpackHeader("x-t", "1"))
+    assert_true(validate_request_fields(t, True, False, m, p))
+    assert_equal(m, -1)
+    assert_equal(p, -1)
 
 
 def test_a_refused_stream_id_cannot_be_opened_again() raises:
@@ -1049,6 +1079,7 @@ def main() raises:
     test_stream_window_overrun_reset_returns_connection_credit()
     test_field_names_follow_rfc_9113_8_2_1()
     test_validate_request_fields_rejects_bad_name_octets()
+    test_validate_request_fields_reports_method_and_path()
     test_a_refused_stream_id_cannot_be_opened_again()
     test_first_stream_id_is_still_accepted()
     test_goaway_shorter_than_eight_octets_is_a_frame_size_error()

@@ -800,8 +800,10 @@ struct Connection(Copyable, Defaultable):
         self, hdrs: List[HpackHeader], is_trailers: Bool
     ) -> Bool:
         """See :func:`validate_request_fields`."""
+        var method_at = -1
+        var path_at = -1
         return validate_request_fields(
-            hdrs, is_trailers, self.enable_connect_protocol
+            hdrs, is_trailers, self.enable_connect_protocol, method_at, path_at
         )
 
     @staticmethod
@@ -1857,28 +1859,35 @@ struct Connection(Copyable, Defaultable):
 
 
 def validate_request_fields(
-    hdrs: List[HpackHeader], is_trailers: Bool, allow_extended_connect: Bool
+    hdrs: List[HpackHeader],
+    is_trailers: Bool,
+    allow_extended_connect: Bool,
+    mut method_at: Int,
+    mut path_at: Int,
 ) -> Bool:
     """Return ``True`` when ``hdrs`` is a well-formed request header
     list: HTTP/2 (RFC 9113 sec 8.1.2 and sec 8.3), and HTTP/3, whose
     rules are the same (RFC 9114 sec 4.2 and sec 4.3.1).
 
     A ``False`` return is a malformed request: the caller answers
-    with RST_STREAM(PROTOCOL_ERROR) rather than serving it."""
+    with RST_STREAM(PROTOCOL_ERROR) rather than serving it. On
+    ``True``, ``method_at`` and ``path_at`` index the last ``:method``
+    and ``:path`` fields of ``hdrs`` (``-1`` when absent), so the caller
+    need not scan for them again. Names and values are borrowed, never
+    copied."""
     var seen_regular = False
     var n_method = 0
     var n_scheme = 0
     var n_path = 0
     var n_authority = 0
-    var path_empty = False
-    var path_value = String("")
-    var method_value = String("")
-    var authority = String("")
-    var host = String("")
+    method_at = -1
+    path_at = -1
+    var authority_at = -1
+    var host_at = -1
     var is_connect = False
     var has_protocol = False
     for i in range(len(hdrs)):
-        var name = hdrs[i].name
+        ref name = hdrs[i].name
         if name.byte_length() == 0:
             return False
         # sec 8.2.1: field names are lowercase on the wire, and no
@@ -1909,23 +1918,22 @@ def validate_request_fields(
                 return False
             if name == ":method":
                 n_method += 1
-                method_value = hdrs[i].value
+                method_at = i
                 is_connect = hdrs[i].value == "CONNECT"
             elif name == ":scheme":
                 n_scheme += 1
             elif name == ":path":
                 n_path += 1
-                path_value = hdrs[i].value
-                path_empty = hdrs[i].value.byte_length() == 0
+                path_at = i
             elif name == ":authority":
                 n_authority += 1
-                authority = hdrs[i].value
+                authority_at = i
             elif name == ":protocol":
                 has_protocol = True
         else:
             seen_regular = True
             if name == "host":
-                host = hdrs[i].value
+                host_at = i
             if Connection._is_connection_specific(name):
                 return False
             # sec 8.2.2: TE is allowed, but only as "trailers".
@@ -1943,9 +1951,11 @@ def validate_request_fields(
     # malformed. Routing on one while a proxy checked the other is
     # the usual confusion.
     if (
-        authority.byte_length() > 0
-        and host.byte_length() > 0
-        and host != authority
+        authority_at >= 0
+        and host_at >= 0
+        and hdrs[authority_at].value.byte_length() > 0
+        and hdrs[host_at].value.byte_length() > 0
+        and hdrs[host_at].value != hdrs[authority_at].value
     ):
         return False
     if n_scheme > 1 or n_path > 1 or n_authority > 1:
@@ -1958,11 +1968,12 @@ def validate_request_fields(
     # full request triple.
     if n_scheme != 1 or n_path != 1:
         return False
-    if path_empty:
+    ref path = hdrs[path_at].value
+    if path.byte_length() == 0:
         return False
     # sec 8.3.1: origin-form, or "*" for OPTIONS.
-    if not path_value.startswith("/") and not (
-        path_value == "*" and method_value == "OPTIONS"
+    if not path.startswith("/") and not (
+        path == "*" and hdrs[method_at].value == "OPTIONS"
     ):
         return False
     return True
