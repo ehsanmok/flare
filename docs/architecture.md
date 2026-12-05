@@ -161,8 +161,11 @@ flare.quic     Sans-I/O QUIC v1 codec primitives + pure state
                -> `ConnectionEvents`; each tick drains the
                per-connection egress, coalescing ACK / flow-control
                / HANDSHAKE_DONE / H3 STREAM frames into single
-               1-RTT datagrams via `_drain_1rtt_coalesced` ->
-               header-protection -> `send_to(peer)`; PTO + idle
+               1-RTT datagrams via `_drain_1rtt_coalesced`; each
+               datagram's header is written, its payload sealed
+               and its header protected in place, directly in the
+               worker's send batch (`_seal_1rtt_into`), which goes
+               out as one GSO `sendmsg` or `send_to(peer)`; PTO + idle
                + ack-delay timers sit on the shared
                `flare.runtime.TimerWheel`; CC + pacing budget
                gate the egress path. ECN is echoed per
