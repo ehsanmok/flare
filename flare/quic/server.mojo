@@ -172,10 +172,10 @@ from ..tls._rustls_quic_ffi import (
     _do_packet_decrypt,
     _do_packet_decrypt_1rtt,
     _do_packet_encrypt,
-    _do_packet_seal,
     _do_peer_transport_params,
     _do_session_free,
     _do_take_crypto,
+    _packet_encrypt_to,
 )
 from ._pmtud import split_frames
 from .packet import (
@@ -4056,54 +4056,64 @@ struct QuicListener(Movable):
         ack_eliciting: Bool = False,
         keep_frames: Bool = True,
     ) raises -> List[UInt8]:
-        """Wrap an arbitrary 1-RTT plaintext payload (CRYPTO
-        bytes from rustls's post-handshake KeyChange::OneRtt
-        path, OR STREAM-frame H3 response bytes) into a
-        short-header 1-RTT packet, AEAD-protected via the
-        slot's rustls session's
-        ``Keys.local.packet.encrypt_in_place`` + header-
-        protected via ``Keys.local.header.encrypt_in_place``
-        at :data:`QuicEncryptionLevel.APPLICATION`.
+        """Wrap an arbitrary 1-RTT plaintext payload (CRYPTO bytes from
+        rustls's post-handshake KeyChange::OneRtt path, OR STREAM-frame H3
+        response bytes) into a short-header 1-RTT packet, AEAD- and
+        header-protected at :data:`QuicEncryptionLevel.APPLICATION`.
 
-        ``plaintext`` is the in-place buffer of plaintext
-        bytes the caller has already encoded into QUIC frames
-        (CRYPTO at level 3 for post-handshake NEW_TOKEN /
-        HANDSHAKE_DONE / NEW_CONNECTION_ID, or STREAM for H3).
-        The function consumes it.  Returns the protected
-        datagram bytes ready for :meth:`send_to`; empty list
-        if the slot is out of range, rustls hasn't installed
-        1-RTT keys yet, or the session handle is NULL.
+        The function consumes ``plaintext``. Returns the protected
+        datagram bytes ready for :meth:`send_to`; empty list if the slot
+        is out of range or draining, rustls hasn't installed 1-RTT keys
+        yet, or the session handle is NULL. See :meth:`_seal_1rtt_into`.
+        """
+        var out = List[UInt8](
+            capacity=1 + MAX_CID_LENGTH + 4 + len(plaintext) + _AEAD_TAG_BYTES
+        )
+        _ = self._seal_1rtt_into(
+            slot, plaintext^, out, pn_length, ack_eliciting, keep_frames
+        )
+        return out^
+
+    def _seal_1rtt_into(
+        mut self,
+        slot: Int,
+        var frames: List[UInt8],
+        mut out: List[UInt8],
+        var pn_length: Int = 2,
+        ack_eliciting: Bool = False,
+        keep_frames: Bool = True,
+    ) raises -> Int:
+        """Append ``frames`` to ``out`` as one protected short-header
+        1-RTT packet. The header is written in place, the payload is
+        sealed in place and header protection is applied there, so the
+        packet is built directly in the caller's send buffer.
+
+        Returns the bytes appended, or 0 (nothing appended) if the slot
+        is out of range or draining, rustls hasn't installed 1-RTT keys
+        yet, or the session handle is NULL. On a raise ``out`` keeps its
+        previous length, so no unsealed byte is left in it.
         """
         if slot < 0 or slot >= len(self.connections):
-            return List[UInt8]()
+            return 0
         # RFC 9000 sec 10.2.2: "An endpoint in the draining state MUST NOT
         # send any packets." Every 1-RTT egress path (ACKs, responses, PTO
         # retransmits, the delayed-ACK timer) goes through this builder.
         if self.connections[slot].conn.state == CONN_STATE_DRAINING:
-            return List[UInt8]()
+            return 0
         # Read only the fields this builder needs and bump the pn
         # counter in place at the end -- deep-copying the whole
         # QuicConnection (its streams Dict) per outbound packet is
         # the dominant egress-side CPU cost under concurrency.
         if len(self.connections[slot].tx_1rtt_secret) == 0:
-            return List[UInt8]()
-        # Snapshot before the protection step consumes ``plaintext``.
-        # Only ack-eliciting packets are tracked: RFC 9002 sec 2 defines
-        # a packet as ack-eliciting iff it carries anything other than
-        # ACK, PADDING and CONNECTION_CLOSE, and only those are
-        # retransmittable.
-        var tracked_frames = List[UInt8]()
-        if ack_eliciting and keep_frames:
-            tracked_frames = plaintext.copy()
+            return 0
         if slot >= len(self.tls_sessions):
-            return List[UInt8]()
+            return 0
         var handle = self.tls_sessions[slot].handle
         if handle == 0:
-            return List[UInt8]()
+            return 0
         if pn_length < 1 or pn_length > 4:
             raise Error(
-                "_build_1rtt_response: pn_length out of [1, 4]: "
-                + String(pn_length)
+                "_seal_1rtt_into: pn_length out of [1, 4]: " + String(pn_length)
             )
         var pn = self.connections[slot].tx_1rtt_pn
         if slot < len(self.loss):
@@ -4115,6 +4125,11 @@ struct QuicListener(Movable):
                     self.loss[slot].has_largest_acked,
                 ),
             )
+        # The 16-byte header-protection sample starts 4 bytes past the
+        # packet number (RFC 9001 sec 5.4.2) and must lie within the
+        # ciphertext and tag.
+        if pn_length + len(frames) < 4:
+            raise Error("_seal_1rtt_into: ciphertext too short for HP sample")
         # Start a key update once the current key has protected
         # ``key_update_interval`` packets and one of them was acked
         # (RFC 9001 sec 6.1, 6.6).
@@ -4128,75 +4143,70 @@ struct QuicListener(Movable):
             _ = _do_key_update(self.tls_acceptor._lib, handle)
             kc.key_phase = not kc.key_phase
             kc.phase_first_pn = pn
-        # 1-2. The unprotected header: short-header prefix (spin bit 0)
-        # and pn bytes, in a buffer sized for the whole datagram so the
-        # payload and tag append to it without growing it.
-        var unprotected_header = List[UInt8](
-            capacity=1
-            + kc.peer_cid.length()
-            + pn_length
-            + len(plaintext)
-            + _AEAD_TAG_BYTES
-        )
-        encode_short_header_into(
-            kc.peer_cid, False, kc.key_phase, pn_length, unprotected_header
-        )
-        for i in range(pn_length):
-            var shift = (pn_length - 1 - i) * 8
-            unprotected_header.append(UInt8((Int(pn) >> shift) & 0xFF))
-        # 3. AEAD-encrypt via rustls at level 3, the tag appended to
-        # the ciphertext.
-        var encrypted_payload = plaintext^
-        _do_packet_seal(
-            self.tls_acceptor._fns,
-            handle,
-            QuicEncryptionLevel.APPLICATION,
-            pn,
-            Span(unprotected_header),
-            encrypted_payload,
-        )
-        # 4. The protected datagram: the header buffer, sized for the
-        # whole datagram above, then the ciphertext and tag.
-        var header_len = len(unprotected_header)
-        var protected = unprotected_header^
-        protected.extend(Span[UInt8, _](encrypted_payload))
-        # 5. Apply header protection via rustls at level 3, in place:
-        # the 16-byte sample starts 4 bytes past the packet number
-        # (RFC 9001 sec 5.4.2), clear of the first byte and the pn
-        # bytes rustls rewrites.
-        var pn_offset = header_len - pn_length
-        var sample_offset = pn_offset + 4
-        if sample_offset + 16 > len(protected):
-            raise Error(
-                "_build_1rtt_response: ciphertext too short for HP sample"
+        var hdr = 1 + kc.peer_cid.length() + pn_length
+        var n = hdr + len(frames) + _AEAD_TAG_BYTES
+        var start = len(out)
+        try:
+            # The unprotected header (spin bit 0) and pn bytes, the
+            # plaintext, and room for the tag, all at the tail of ``out``,
+            # reserved first so no pointer below outlives a reallocation.
+            out.reserve(start + n)
+            encode_short_header_into(
+                kc.peer_cid, False, kc.key_phase, pn_length, out
             )
-        var base = Int(protected.unsafe_ptr())
-        _do_header_encrypt(
-            self.tls_acceptor._fns,
-            handle,
-            QuicEncryptionLevel.APPLICATION,
-            Span(protected)[sample_offset : sample_offset + 16],
-            base,
-            base + pn_offset,
-            pn_length,
-        )
-        # 6. Advance the 1-RTT pn counter (no offset counter at
-        # 1-RTT -- per-stream offsets live on each STREAM frame
-        # encoded into the plaintext).
+            for i in range(pn_length):
+                var shift = (pn_length - 1 - i) * 8
+                out.append(UInt8((Int(pn) >> shift) & 0xFF))
+            out.extend(Span[UInt8, _](frames))
+            out.resize(unsafe_uninit_length=start + n)
+            # AEAD-seal the payload in place with the header as AAD and
+            # the tag written after it, then header-protect the first
+            # byte and pn bytes in place.
+            var base = Int(out.unsafe_ptr()) + start
+            _packet_encrypt_to(
+                self.tls_acceptor._fns,
+                handle,
+                QuicEncryptionLevel.APPLICATION,
+                pn,
+                Span(out)[start : start + hdr],
+                base + hdr,
+                len(frames),
+                base + hdr + len(frames),
+            )
+            var pn_offset = hdr - pn_length
+            var sample = start + pn_offset + 4
+            _do_header_encrypt(
+                self.tls_acceptor._fns,
+                handle,
+                QuicEncryptionLevel.APPLICATION,
+                Span(out)[sample : sample + 16],
+                base,
+                base + pn_offset,
+                pn_length,
+            )
+        except e:
+            out.resize(start, UInt8(0))
+            raise e^
+        # Advance the 1-RTT pn counter (no offset counter at 1-RTT --
+        # per-stream offsets live on each STREAM frame encoded into the
+        # plaintext).
         self.connections[slot].tx_1rtt_pn = pn + UInt64(1)
         # RFC 9000 sec 10.1: the first ack-eliciting packet sent after a
         # received one restarts the idle timer; later sends do not.
         if ack_eliciting and not self.connections[slot].idle_sent_since_rx:
             self.connections[slot].idle_sent_since_rx = True
             _ = self.schedule_idle_timeout(slot)
+        # Only ack-eliciting packets are tracked: RFC 9002 sec 2 defines
+        # a packet as ack-eliciting iff it carries anything other than
+        # ACK, PADDING and CONNECTION_CLOSE, and only those are
+        # retransmittable.
         if ack_eliciting and slot < len(self.loss):
-            # Account the true on-wire size, not len(plaintext): the
+            if not keep_frames:
+                frames = List[UInt8]()
+            # Account the true on-wire size, not len(frames): the
             # congestion window is a bound on bytes the path carries.
             self.loss[slot].on_sent(
-                pn,
-                tracked_frames^,
-                _monotonic_ms(),
-                size=UInt64(len(protected)),
+                pn, frames^, _monotonic_ms(), size=UInt64(n)
             )
             # An ACK that retired everything left no PTO armed; without
             # one, a flight lost whole would hold the congestion window
@@ -4204,7 +4214,7 @@ struct QuicListener(Movable):
             if self.connections[slot].pto_timer_id == UInt64(0):
                 self._rearm_pto_timer(slot)
         self._tx_ecn = 2 if self.connections[slot].ecn_mark else 0
-        return protected^
+        return n
 
     def _build_1rtt_handshake_crypto(
         mut self, slot: Int, pn_length: Int = 2

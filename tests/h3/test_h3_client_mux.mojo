@@ -35,6 +35,7 @@ from flare.quic.frame import (
     encode_stream,
 )
 from flare.quic.server import QuicListener, QuicServerConfig
+from flare.quic.state import CONN_STATE_DRAINING
 from flare.tls import RustlsQuicConnector
 
 
@@ -246,7 +247,80 @@ def test_stream_error_preserves_other_responses_in_same_packet() raises:
         h3.close()
 
 
+def _bravo_frames(sid: UInt64) raises -> List[UInt8]:
+    var response = List[UInt8]()
+    encode_response_headers(200, List[QpackHeader](), response)
+    var body = _body("bravo")
+    encode_response_data(Span(body), response)
+    var frames = List[UInt8]()
+    encode_stream(StreamFrame(sid, 0, response^, True), frames)
+    return frames^
+
+
+def test_1rtt_packet_built_in_place_after_existing_bytes() raises:
+    """A packet sealed at the tail of a buffer leaves the bytes before it
+    alone, reports exactly what it appended, and decrypts on the peer."""
+    var server = _bind_server()
+    var client = _drive_handshake(server)
+    var h3 = Http3ClientConnection(client^)
+    var sid = h3.request(
+        "GET", "https", "example.com", "/", List[QpackHeader](), List[UInt8]()
+    )
+    _ = server.tick(timeout_ms=50)
+    var out: List[UInt8] = [0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]
+    var pn = server.connections[0].tx_1rtt_pn
+    var n = server._seal_1rtt_into(0, _bravo_frames(sid), out)
+    assert_true(n > 0)
+    assert_equal(len(out), 7 + n)
+    for i in range(7):
+        assert_equal(out[i], UInt8(0xEE))
+    assert_equal(server.connections[0].tx_1rtt_pn, pn + 1)
+    var peer = server.peer_addrs[0]
+    _ = server.send_to(Span(out)[7:], peer)
+    for _ in range(20):
+        _ = h3.poll_responses(timeout_ms=50)
+        if h3.head_ready(sid):
+            break
+    var got = h3.take_if_complete(sid)
+    assert_true(Bool(got), "the peer decrypted the packet")
+    assert_equal(got.value().status, 200)
+    assert_equal(String(unsafe_from_utf8=Span(got.value().body)), "bravo")
+    server.close()
+    h3.close()
+
+
+def test_1rtt_packet_failure_leaves_buffer_and_state_alone() raises:
+    """A payload too short for the header-protection sample raises before
+    anything is written, consumes no packet number and records nothing;
+    a draining connection appends nothing."""
+    var server = _bind_server()
+    var client = _drive_handshake(server)
+    var out: List[UInt8] = [1, 2, 3]
+    var pn = server.connections[0].tx_1rtt_pn
+    var outstanding = server.loss[0].outstanding()
+    var in_flight = server.loss[0].bytes_in_flight
+    var one: List[UInt8] = [0x01]
+    with assert_raises(contains="too short"):
+        _ = server._seal_1rtt_into(0, one^, out, ack_eliciting=True)
+    assert_equal(len(out), 3)
+    assert_equal(out[2], UInt8(3))
+    assert_equal(server.connections[0].tx_1rtt_pn, pn)
+    assert_equal(server.loss[0].outstanding(), outstanding)
+    assert_equal(server.loss[0].bytes_in_flight, in_flight)
+
+    server.connections[0].conn.state = CONN_STATE_DRAINING
+    var ping: List[UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0]
+    var n = server._seal_1rtt_into(0, ping^, out, ack_eliciting=True)
+    assert_equal(n, 0)
+    assert_equal(len(out), 3)
+    assert_equal(server.connections[0].tx_1rtt_pn, pn)
+    server.close()
+    client.close()
+
+
 def main() raises:
     test_two_concurrent_requests()
     test_stream_error_preserves_other_responses_in_same_packet()
-    print("test_h3_client_mux: 2 passed")
+    test_1rtt_packet_built_in_place_after_existing_bytes()
+    test_1rtt_packet_failure_leaves_buffer_and_state_alone()
+    print("test_h3_client_mux: 4 passed")

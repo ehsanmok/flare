@@ -564,25 +564,6 @@ def _do_packet_encrypt(
     return tag^
 
 
-def _do_packet_seal(
-    fns: RustlsQuicPacketFns,
-    session: Int,
-    level: Int,
-    packet_number: UInt64,
-    header: Span[UInt8, _],
-    mut payload: List[UInt8],
-) raises:
-    """Encrypt ``payload`` in place and append its 16-byte tag to it, so
-    it holds the packet's whole protected payload. On a raise the tail
-    is not a tag and the payload must be discarded."""
-    var n = len(payload)
-    payload.resize(unsafe_uninit_length=n + 16)
-    var base = Int(payload.unsafe_ptr())
-    _packet_encrypt_to(
-        fns, session, level, packet_number, header, base, n, base + n
-    )
-
-
 def _do_packet_decrypt(
     fns: RustlsQuicPacketFns,
     session: Int,
