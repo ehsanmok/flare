@@ -1691,6 +1691,60 @@ from test_fs_root_resolution import (
 from test_fs_root_resolution import (
     test_live_h2c_server_rechecks_paths_between_requests as test_fs_root_resolution__test_live_h2c_server_rechecks_paths_between_requests,
 )
+from test_fs_symlink_confinement import (
+    test_absolute_symlink_to_a_file_in_root_is_served as test_fs_symlink_confinement__test_absolute_symlink_to_a_file_in_root_is_served,
+)
+from test_fs_symlink_confinement import (
+    test_absolute_symlink_to_a_directory_in_root_is_served as test_fs_symlink_confinement__test_absolute_symlink_to_a_directory_in_root_is_served,
+)
+from test_fs_symlink_confinement import (
+    test_relative_links_inside_root_are_served as test_fs_symlink_confinement__test_relative_links_inside_root_are_served,
+)
+from test_fs_symlink_confinement import (
+    test_link_that_climbs_out_and_back_in_is_served as test_fs_symlink_confinement__test_link_that_climbs_out_and_back_in_is_served,
+)
+from test_fs_symlink_confinement import (
+    test_root_through_a_symlink_with_links_through_it as test_fs_symlink_confinement__test_root_through_a_symlink_with_links_through_it,
+)
+from test_fs_symlink_confinement import (
+    test_proc_self_root_link_into_root_is_served as test_fs_symlink_confinement__test_proc_self_root_link_into_root_is_served,
+)
+from test_fs_symlink_confinement import (
+    test_redundant_slashes_and_dots_serve_the_same_file as test_fs_symlink_confinement__test_redundant_slashes_and_dots_serve_the_same_file,
+)
+from test_fs_symlink_confinement import (
+    test_symlinked_file_reports_the_target_metadata as test_fs_symlink_confinement__test_symlinked_file_reports_the_target_metadata,
+)
+from test_fs_symlink_confinement import (
+    test_links_that_leave_the_root_are_404 as test_fs_symlink_confinement__test_links_that_leave_the_root_are_404,
+)
+from test_fs_symlink_confinement import (
+    test_loops_dangling_and_special_targets_are_404 as test_fs_symlink_confinement__test_loops_dangling_and_special_targets_are_404,
+)
+from test_fs_symlink_confinement import (
+    test_proc_links_that_leave_the_root_are_404 as test_fs_symlink_confinement__test_proc_links_that_leave_the_root_are_404,
+)
+from test_fs_symlink_confinement import (
+    test_unreadable_file_is_404 as test_fs_symlink_confinement__test_unreadable_file_is_404,
+)
+from test_fs_symlink_confinement import (
+    test_index_file_is_confined_like_a_url as test_fs_symlink_confinement__test_index_file_is_confined_like_a_url,
+)
+from test_fs_symlink_confinement import (
+    test_sibling_links_follow_the_same_rule as test_fs_symlink_confinement__test_sibling_links_follow_the_same_rule,
+)
+from test_fs_symlink_confinement import (
+    test_root_renamed_away_and_replaced_serves_the_new_directory as test_fs_symlink_confinement__test_root_renamed_away_and_replaced_serves_the_new_directory,
+)
+from test_fs_symlink_confinement import (
+    test_copy_outlives_the_original_and_other_servers as test_fs_symlink_confinement__test_copy_outlives_the_original_and_other_servers,
+)
+from test_fs_symlink_confinement import (
+    test_many_servers_built_and_dropped_hold_no_descriptors as test_fs_symlink_confinement__test_many_servers_built_and_dropped_hold_no_descriptors,
+)
+from test_fs_symlink_confinement import (
+    test_descriptors_are_closed_on_link_outcomes as test_fs_symlink_confinement__test_descriptors_are_closed_on_link_outcomes,
+)
 from test_h1_client_pool import (
     test_two_requests_reuse_single_connection as test_h1_client_pool__test_two_requests_reuse_single_connection,
 )
@@ -6900,6 +6954,59 @@ def main() raises:
     ]()
     suite.test[
         test_fs_root_resolution__test_live_h2c_server_rechecks_paths_between_requests
+    ]()
+    # tests/http/test_fs_symlink_confinement.mojo
+    suite.test[
+        test_fs_symlink_confinement__test_absolute_symlink_to_a_file_in_root_is_served
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_absolute_symlink_to_a_directory_in_root_is_served
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_relative_links_inside_root_are_served
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_link_that_climbs_out_and_back_in_is_served
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_root_through_a_symlink_with_links_through_it
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_proc_self_root_link_into_root_is_served
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_redundant_slashes_and_dots_serve_the_same_file
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_symlinked_file_reports_the_target_metadata
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_links_that_leave_the_root_are_404
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_loops_dangling_and_special_targets_are_404
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_proc_links_that_leave_the_root_are_404
+    ]()
+    suite.test[test_fs_symlink_confinement__test_unreadable_file_is_404]()
+    suite.test[
+        test_fs_symlink_confinement__test_index_file_is_confined_like_a_url
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_sibling_links_follow_the_same_rule
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_root_renamed_away_and_replaced_serves_the_new_directory
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_copy_outlives_the_original_and_other_servers
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_many_servers_built_and_dropped_hold_no_descriptors
+    ]()
+    suite.test[
+        test_fs_symlink_confinement__test_descriptors_are_closed_on_link_outcomes
     ]()
     # tests/http/test_h1_client_pool.mojo
     suite.test[test_h1_client_pool__test_two_requests_reuse_single_connection]()
