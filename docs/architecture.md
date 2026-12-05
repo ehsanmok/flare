@@ -198,6 +198,11 @@ flare.http3       Sans-I/O HTTP/3 codec primitives: frame codec +
                `take_http3_completed_streams -> take_http3_request ->
                handler.serve -> emit_http3_response ->
                take_http3_response_egress` every reactor tick.
+               A buffered response is queued as two segments of
+               the stream's send record: a small head (HEADERS
+               plus the DATA frame's type and length) and the
+               handler's body list, moved in rather than copied;
+               the 1-RTT drain frames STREAM data across both.
 flare.qpack    Sans-I/O QPACK encoder + decoder (RFC 9204).
                Static table per Appendix A (99 entries),
                literal field lines with literal names, Huffman

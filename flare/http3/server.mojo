@@ -93,7 +93,7 @@ from flare.http3.request_reader import (
     feed_into,
 )
 from flare.http3.response_writer import (
-    encode_response_data,
+    encode_response_data_header,
     encode_response_head,
     encode_response_trailers,
 )
@@ -1187,6 +1187,18 @@ struct Http3Connection(Copyable, Defaultable):
         same stream raises so the reactor can't accidentally
         write a stale response after the stream is finalized.
         """
+        var rest = self.emit_response_split(stream_id, response^)
+        if len(rest) > 0:
+            self.streams[stream_id].outbox.extend(Span[UInt8, _](rest))
+
+    def emit_response_split(
+        mut self, stream_id: Int, var response: Response
+    ) raises -> List[UInt8]:
+        """:meth:`emit_response` without copying the body: the outbox
+        gets HEADERS and the DATA frame's type and length, and the bytes
+        that follow them on the stream (the body, then any trailers) are
+        returned, the body list moved rather than copied. Raises, with
+        nothing queued, on an invalid response."""
         if stream_id not in self.streams:
             raise Error(
                 "Http3Connection.emit_response: stream not tracked: "
@@ -1199,12 +1211,11 @@ struct Http3Connection(Copyable, Defaultable):
                 " stream "
                 + String(stream_id)
             )
-        encode_response_head(response.status, response.headers, state.outbox)
-        if len(response.body) != 0:
-            encode_response_data(Span[UInt8, _](response.body), state.outbox)
         # Trailers follow the body as a final HEADERS frame (RFC 9114
         # sec 4.1); a buffered response used to drop them, which breaks
-        # gRPC status over h3.
+        # gRPC status over h3. Encoded first so a bad one raises before
+        # anything is queued.
+        var trailers = List[UInt8]()
         if len(response.trailers._keys) > 0:
             var tr = List[QpackHeader]()
             for i in range(len(response.trailers._keys)):
@@ -1213,8 +1224,16 @@ struct Http3Connection(Copyable, Defaultable):
                         response.trailers._keys[i], response.trailers._values[i]
                     )
                 )
-            encode_response_trailers(tr, state.outbox)
+            encode_response_trailers(tr, trailers)
+        encode_response_head(response.status, response.headers, state.outbox)
+        var rest = List[UInt8]()
+        swap(rest, response.body)
+        if len(rest) != 0:
+            encode_response_data_header(len(rest), state.outbox)
+        if len(trailers) > 0:
+            rest.extend(Span[UInt8, _](trailers))
         state.response_emitted = True
+        return rest^
 
     # -- Unidirectional stream type dispatch (RFC 9114 §6.2) ----------
 

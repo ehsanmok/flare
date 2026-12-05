@@ -464,7 +464,8 @@ def test_streaming_response_incremental_data() raises:
     ref txs = listener.connections[slot].h3_tx
     assert_true(txs[key].src_addr != 0, "stream must keep its source")
     assert_false(txs[key].done)
-    var headers_only = txs[key].buf.copy()
+    var headers_only = List[UInt8]()
+    txs[key].append_range(headers_only, 0, txs[key].pending())
     assert_true(len(headers_only) > 0, "HEADERS must be queued on emit")
     assert_equal(
         len(_extract_h3_data_payload(headers_only)),

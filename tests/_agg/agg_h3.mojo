@@ -170,6 +170,12 @@ from test_h3_dispatch import (
     test_buffered_response_carries_its_trailers as test_h3_dispatch__test_buffered_response_carries_its_trailers,
 )
 from test_h3_dispatch import (
+    test_split_response_matches_the_contiguous_encoding as test_h3_dispatch__test_split_response_matches_the_contiguous_encoding,
+)
+from test_h3_dispatch import (
+    test_bad_trailer_queues_nothing as test_h3_dispatch__test_bad_trailer_queues_nothing,
+)
+from test_h3_dispatch import (
     test_extended_connect_follows_the_config as test_h3_dispatch__test_extended_connect_follows_the_config,
 )
 from test_h3_dispatch import (
@@ -695,6 +701,10 @@ def main() raises:
         test_h3_dispatch__test_response_drops_connection_specific_fields
     ]()
     suite.test[test_h3_dispatch__test_buffered_response_carries_its_trailers]()
+    suite.test[
+        test_h3_dispatch__test_split_response_matches_the_contiguous_encoding
+    ]()
+    suite.test[test_h3_dispatch__test_bad_trailer_queues_nothing]()
     suite.test[test_h3_dispatch__test_extended_connect_follows_the_config]()
     suite.test[test_h3_dispatch__test_stream_frames_are_reassembled_by_offset]()
     suite.test[

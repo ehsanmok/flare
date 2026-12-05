@@ -65,15 +65,13 @@ struct _StreamTx(Copyable):
     """Response bytes queued on one request stream, and how far they
     have gone out.
 
-    ``head[head_pos:]`` then ``buf[pos:]`` is queued but not yet framed;
-    its first byte sits at QUIC stream offset ``off``. ``head`` carries
-    a buffered response's HEADERS and DATA frame header so the body
-    list can be moved into ``buf`` as is; later bytes (streamed DATA
-    frames, trailers, tunnel data) are appended to ``buf``. The 1-RTT drain frames no further than
-    the peer's MAX_STREAM_DATA / MAX_DATA and the congestion window
-    allow, so the rest waits here for credit (RFC 9000 sec 4.1,
-    RFC 9002 sec 7). ``done`` means nothing more will be queued: the
-    FIN goes out with the last byte.
+    ``head[head_pos:]`` then ``buf[pos:]`` is queued but not yet framed,
+    from QUIC stream offset ``off``; ``head`` holds a buffered response's
+    HEADERS and DATA frame header so its body moves into ``buf`` uncopied.
+    The 1-RTT drain frames no further than the peer's MAX_STREAM_DATA /
+    MAX_DATA and the congestion window allow, so the rest waits here for
+    credit (RFC 9000 sec 4.1, RFC 9002 sec 7). ``done`` means nothing
+    more will be queued: the FIN goes out with the last byte.
 
     A streaming response also keeps its chunk source, boxed in a
     ``Pool[ChunkSourceBox]`` at ``src_addr`` (0 once freed), and its
@@ -108,10 +106,8 @@ struct _StreamTx(Copyable):
         return len(self.head) - self.head_pos + len(self.buf) - self.pos
 
     def append_range(self, mut out: List[UInt8], start: Int, n: Int) raises:
-        """Append ``n`` queued bytes, starting ``start`` bytes past the
-        first unframed one, to ``out``; the range may span ``head`` and
-        ``buf``. Raises, appending nothing, on a range outside what is
-        queued."""
+        """Append ``n`` queued bytes from ``start`` (past the first unframed
+        one) to ``out``; raises, appending nothing, if out of range."""
         if start < 0 or n < 0 or start + n > self.pending():
             raise Error("quic: stream send range out of bounds")
         var head_left = len(self.head) - self.head_pos
@@ -125,16 +121,11 @@ struct _StreamTx(Copyable):
             out.extend(Span[UInt8, _](self.buf)[b : b + n - from_head])
 
     def consume(mut self, n: Int):
-        """Mark ``n`` queued bytes framed, ``head`` first. The head is
-        freed once framed. A buffer whose sent prefix is at least 64 KiB
-        and half of it is compacted, so a long streaming response does
-        not keep everything it ever sent, while a buffered body is not
-        copied at all."""
+        """Mark ``n`` queued bytes framed, ``head`` first. A buffer whose
+        sent prefix is at least 64 KiB and half of it is compacted, so a
+        long streaming response does not keep everything it ever sent."""
         var from_head = min(n, len(self.head) - self.head_pos)
         self.head_pos += from_head
-        if from_head > 0 and self.head_pos == len(self.head):
-            self.head = List[UInt8]()
-            self.head_pos = 0
         self.pos += n - from_head
         self.off += UInt64(n)
         if self.pos == len(self.buf):

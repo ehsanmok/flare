@@ -363,6 +363,81 @@ def test_buffered_response_carries_its_trailers() raises:
     assert_equal(tr[0].value, "0")
 
 
+def _open_stream_0() raises -> Http3Connection:
+    var c = Http3Connection()
+    c.feed_stream_chunk(0, _build_get_request_bytes("/"))
+    c.signal_end_of_stream(0)
+    _ = c.take_request(0)
+    return c^
+
+
+def _response(body: String, with_trailers: Bool) raises -> Response:
+    var r = ok(body)
+    r.headers.set("x-test", "1")
+    if with_trailers:
+        r.trailers.set("grpc-status", "0")
+    return r^
+
+
+def test_split_response_matches_the_contiguous_encoding() raises:
+    """emit_response_split queues HEADERS and the DATA frame header and
+    hands back the body (then any trailers); together they are the same
+    bytes emit_response queues in one piece."""
+    from flare.http3.response_writer import (
+        encode_response_data,
+        encode_response_head,
+        encode_response_trailers,
+    )
+
+    var bodies: List[String] = ["", "hello", "x" * 70000]
+    for i in range(len(bodies)):
+        for t in range(2):
+            var r = _response(bodies[i], t == 1)
+            var want = List[UInt8]()
+            encode_response_head(r.status, r.headers, want)
+            if len(r.body) > 0:
+                encode_response_data(Span[UInt8, _](r.body), want)
+            if t == 1:
+                var tr = List[QpackHeader]()
+                tr.append(QpackHeader("grpc-status", "0"))
+                encode_response_trailers(tr, want)
+
+            var a = _open_stream_0()
+            a.emit_response(0, _response(bodies[i], t == 1))
+            assert_true(a.take_response_frames(0) == want)
+
+            var b = _open_stream_0()
+            var rest = b.emit_response_split(0, _response(bodies[i], t == 1))
+            var got = b.take_response_frames(0)
+            if t == 0:
+                assert_equal(
+                    len(rest), bodies[i].byte_length(), "only the body"
+                )
+            got.extend(Span[UInt8, _](rest))
+            assert_true(got == want)
+
+
+def test_bad_trailer_queues_nothing() raises:
+    """A trailer that cannot be sent raised after HEADERS and DATA were
+    already in the outbox, so a later response on the stream went out
+    behind a stray HEADERS frame. Nothing is queued now, and the stream
+    can still be answered."""
+    var c = _open_stream_0()
+    var r = ok("body")
+    r.trailers.set(":path", "/x")
+    var raised = False
+    try:
+        c.emit_response(0, r^)
+    except:
+        raised = True
+    assert_true(raised, "a pseudo-header trailer must raise")
+    assert_equal(len(c.take_response_frames(0)), 0, "nothing queued")
+    c.emit_response(0, ok("fine"))
+    var want = _open_stream_0()
+    want.emit_response(0, ok("fine"))
+    assert_true(c.take_response_frames(0) == want.take_response_frames(0))
+
+
 def test_extended_connect_follows_the_config() raises:
     """``:protocol`` is refused unless extended CONNECT is enabled, the
     same setting that advertises it (RFC 9220 sec 3)."""
@@ -505,6 +580,8 @@ def main() raises:
     test_request_without_pseudo_headers_is_refused()
     test_response_drops_connection_specific_fields()
     test_buffered_response_carries_its_trailers()
+    test_split_response_matches_the_contiguous_encoding()
+    test_bad_trailer_queues_nothing()
     test_extended_connect_follows_the_config()
     test_stream_frames_are_reassembled_by_offset()
     test_retransmit_after_the_response_does_not_rerun_the_request()
@@ -513,4 +590,4 @@ def main() raises:
     test_h2_reserved_request_frame_is_a_connection_error()
     test_a_decodable_request_is_not_a_connection_error()
     test_h3_error_codes_are_named_in_error_messages()
-    print("test_h3_dispatch: 22 passed")
+    print("test_h3_dispatch: 24 passed")

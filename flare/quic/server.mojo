@@ -1918,18 +1918,35 @@ struct QuicListener(Movable):
         return req^
 
     def _append_http3_egress(
-        mut self, slot: Int, stream_id: Int, var frames: List[UInt8]
+        mut self,
+        slot: Int,
+        stream_id: Int,
+        var head: List[UInt8],
+        var rest: List[UInt8],
     ) raises:
-        """Queue ``frames`` on ``stream_id``'s response egress, creating
-        the record on first use (the bytes are moved in, not copied).
-        Shared by the buffered emit path and the streaming DATA pump."""
+        """Queue ``head`` then ``rest`` on ``stream_id``'s response
+        egress. A new record takes both lists as its two segments, moved
+        in, not copied; an existing one gets them appended in order."""
         ref txs = self.connections[slot].h3_tx
         if stream_id not in txs:
             var st = _StreamTx()
-            st.buf = frames^
+            st.head = head^
+            st.buf = rest^
             txs[stream_id] = st^
             return
-        txs[stream_id].buf.extend(Span[UInt8, _](frames))
+        ref st = txs[stream_id]
+        st.buf.extend(Span[UInt8, _](head))
+        st.buf.extend(Span[UInt8, _](rest))
+
+    def _emit_http3_split(
+        mut self, slot: Int, stream_id: Int, var response: Response
+    ) raises:
+        """Encode ``response`` through the stream's HTTP/3 driver and
+        queue it, its body moved rather than copied."""
+        ref h3 = self.http3_connections[slot]
+        var rest = h3.emit_response_split(stream_id, response^)
+        var head = h3.take_response_frames(stream_id)
+        self._append_http3_egress(slot, stream_id, head^, rest^)
 
     def emit_http3_response(
         mut self, slot: Int, stream_id: Int, var response: Response
@@ -1953,8 +1970,8 @@ struct QuicListener(Movable):
         if response.body_stream:
             # Take the source out; pre-encode trailers (emitted after the
             # final DATA frame, right before FIN). With body_stream gone
-            # the driver's emit_response frames HEADERS + any inline body
-            # prefix only -- no buffered stream body.
+            # the driver frames HEADERS + any inline body prefix only --
+            # no buffered stream body.
             var src = response.body_stream.take()
             var trailer_bytes = List[UInt8]()
             if len(response.trailers._keys) > 0:
@@ -1968,21 +1985,17 @@ struct QuicListener(Movable):
                     )
                 encode_response_trailers(tr, trailer_bytes)
             self._mark(slot, 1)
-            ref h3 = self.http3_connections[slot]
-            h3.emit_response(stream_id, response^)
-            var frames = h3.take_response_frames(stream_id)
-            self._append_http3_egress(slot, stream_id, frames^)
+            self._emit_http3_split(slot, stream_id, response^)
             ref st = self.connections[slot].h3_tx[stream_id]
             st.src_addr = Pool[ChunkSourceBox].alloc_move(src^)
             st.trailer_bytes = trailer_bytes^
             self._open_sources += 1
             return
         self._mark(slot, 1)
-        ref h3 = self.http3_connections[slot]
-        var early = not h3.stream_fin_received(stream_id)
-        h3.emit_response(stream_id, response^)
-        var frames = h3.take_response_frames(stream_id)
-        self._append_http3_egress(slot, stream_id, frames^)
+        var early = not self.http3_connections[slot].stream_fin_received(
+            stream_id
+        )
+        self._emit_http3_split(slot, stream_id, response^)
         self.connections[slot].h3_tx[stream_id].done = True
         if early:
             self.connections[slot].stop_tx.append(stream_id)
@@ -2032,7 +2045,9 @@ struct QuicListener(Movable):
         try:
             var s = self.connections[slot].conn.streams.get(UInt64(stream_id))
             if s and s.value().send_reset:
-                self._append_http3_egress(slot, stream_id, List[UInt8]())
+                self._append_http3_egress(
+                    slot, stream_id, List[UInt8](), List[UInt8]()
+                )
                 self._mark(slot, 1)
             else:
                 self._reclaim_http3_stream(slot, stream_id)
@@ -2073,11 +2088,7 @@ struct QuicListener(Movable):
         with :meth:`take_http3_request`): queue a 200 HEADERS and keep the
         stream open both ways."""
         self._mark(slot, 1)
-        ref h3 = self.http3_connections[slot]
-        h3.emit_response(stream_id, Response(status=200))
-        self._append_http3_egress(
-            slot, stream_id, h3.take_response_frames(stream_id)
-        )
+        self._emit_http3_split(slot, stream_id, Response(status=200))
         return Http3Tunnel(slot, stream_id, self.connections[slot].serial)
 
     def is_http3_tunnel_request(self, slot: Int, stream_id: Int) -> Bool:
