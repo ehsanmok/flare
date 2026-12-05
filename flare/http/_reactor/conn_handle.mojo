@@ -546,17 +546,21 @@ struct ConnHandle(Movable):
         while True:
             # Receive straight into the spare capacity. ``len`` only ever
             # grows by what ``recv`` wrote, so no byte below it is one the
-            # kernel did not write. ``reserve`` is exact; doubling keeps a
-            # large body from being copied once per read.
+            # kernel did not write. The buffer grows only once it is full,
+            # so the EAGAIN probe after a short read reuses the spare room
+            # and a partial request holds one 8 KiB buffer. ``reserve`` is
+            # exact; doubling keeps a large body from being copied once
+            # per read.
             var old_len = len(self.read_buf)
-            if self.read_buf.capacity() - old_len < 8192:
+            if self.read_buf.capacity() == old_len:
                 self.read_buf.reserve(
                     max(old_len + 8192, 2 * self.read_buf.capacity())
                 )
+            var want = min(self.read_buf.capacity() - old_len, 8192)
             var got = _recv(
                 self.fd(),
                 self.read_buf.unsafe_ptr().unsafe_offset(old_len),
-                c_size_t(8192),
+                c_size_t(want),
                 c_int(0),
             )
             if got > 0:
@@ -573,15 +577,15 @@ struct ConnHandle(Movable):
                     self._note_head_from_buf()
                     self._queue_error(413, "Content Too Large")
                     return Optional[StepResult](self._transition_to_writing())
-                # A read that did not fill the chunk emptied the socket
-                # (``recv`` returns what is queued, up to the chunk), so
+                # A read that did not fill what it asked for emptied the
+                # socket (``recv`` returns what is queued, up to that), so
                 # another call would only report EAGAIN. Registration is
                 # level-triggered: anything that arrives later raises
                 # the next event. A peer shutdown is the exception to
                 # skipping the probe: the response to a request that came
                 # with the FIN must announce ``close``, so a driver sets
                 # ``short_read_ok`` only for an event without HUP.
-                if self.short_read_ok and got_int < 8192:
+                if self.short_read_ok and got_int < want:
                     break
             elif got == 0:
                 self.should_close = True

@@ -285,6 +285,25 @@ def test_partial_tail_is_kept_alone_after_the_pass() raises:
         w.close()
 
 
+def test_partial_head_holds_one_read_buffer() raises:
+    """The first bytes of a request cost one 8 KiB read buffer, whether
+    or not the driver lets a short read skip the EAGAIN probe: the probe
+    reads into the spare room left by the first read."""
+    var tail = String("GET /p HTT")
+    for short_read_ok in [False, True]:
+        var w = _Wire()
+        w.send(tail)
+        w.ch.short_read_ok = short_read_ok
+        w.read_once(_cfg())
+        assert_equal(w.ch.state, STATE_READING)
+        assert_equal(String(unsafe_from_utf8=Span[UInt8](w.ch.read_buf)), tail)
+        assert_true(
+            w.ch.read_buf.capacity() <= 8192,
+            "capacity " + String(w.ch.read_buf.capacity()),
+        )
+        w.close()
+
+
 def _resp() -> Response:
     var r = ok("hello")
     try:

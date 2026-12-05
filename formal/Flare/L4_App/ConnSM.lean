@@ -193,12 +193,12 @@ def parse (P : Params Req) (late : Bool) (s : St Req) : St Req :=
     | .complete r n => dispatch P s r n
 
 /-- The recv loop of `_drain_recv`: move the kernel queue into `read_buf`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv sha=34bec5d83020 at=47af9b53 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv sha=6f292337d929 at=9261f33f -/
 @[simp] def drained (s : St Req) : St Req := { s with rbuf := s.rbuf ++ s.kq, kq := [] }
 
 /-- `on_readable`: ignored outside STATE_READING; drain the socket
 (`_drain_recv`: size cap, FIN handling with the half-close rule), then parse.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle._drain_recv sha=6e748bf4ec3c at=47af9b53 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle._drain_recv sha=cb1b900129f3 at=9261f33f -/
 def onReadable (P : Params Req) (late : Bool) (s : St Req) : St Req :=
   if s.phase ≠ .reading then s
   else if !s.kq.isEmpty && decide (P.cap < (s.rbuf ++ s.kq).length) then

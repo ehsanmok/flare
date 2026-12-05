@@ -176,7 +176,7 @@ def overCapSpec (len maxH maxB : Int) : Bool := decide (len > maxH + maxB)
 /-- The cap test as shipped (fixed, APP-06): `len(self.read_buf) -
 config.max_header_size > config.max_body_size` at all three sites of
 conn_handle.mojo (and `_parse_http_request`).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv+ConnHandle._drain_recv_tls+ConnHandle._append_pre_recv_bytes sha=ac2475556b94 at=47af9b53 (fixed,
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv+ConnHandle._drain_recv_tls+ConnHandle._append_pre_recv_bytes sha=f5576c6a88ff at=9261f33f (fixed,
 APP-06) -/
 def overCapImpl (len maxH maxB : Int64) : Bool := len - maxH > maxB
 
