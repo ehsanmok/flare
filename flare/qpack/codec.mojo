@@ -263,10 +263,8 @@ def _decode_string_literal(
         # growing the backing store byte-by-byte (a top allocator cost
         # under request concurrency).
         var bytes = List[UInt8](capacity=n + (n // 2) + 8)
-        # Cached-table decoder (see hpack_huffman_simd): O(1) per
-        # short code via the comptime _ROOT_TABLE instead of the
-        # scalar codec's per-byte 257-symbol linear scan, which
-        # dominated QPACK decode CPU under request concurrency.
+        # Table-driven decoder shared with HPACK (see
+        # hpack_huffman_simd): one lookup per symbol.
         huffman_decode_simd(payload, bytes)
         var s = _literal_to_string(Span[UInt8, _](bytes))
         return Tuple[String, Int](s^, ip.offset + n)

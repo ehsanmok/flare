@@ -1,40 +1,23 @@
 """HPACK Huffman fast decoder.
 
 Drop-in replacement for
-:func:`flare.http.hpack_huffman.huffman_decode` that runs a
-**256-entry 8-bit fast table** over the leading byte of the bit
-accumulator. Codes whose Huffman length is <= 8 bits resolve in a
-single table lookup; codes of length 9..30 bits fall through to
-the same bit-walking slow path as the scalar codec.
+:func:`flare.http.hpack_huffman.huffman_decode`, used by both the
+HPACK and the QPACK decoders. Despite the module name it uses no
+SIMD intrinsics; it is table-driven:
 
-The table is a canonical-Huffman expansion of the RFC 7541
-Appendix B subset: every 256-entry slot covers the leading bits
-of exactly one short code (the prefix property guarantees no
-collisions), so the lookup encodes ``(symbol << 8) | code_len``
-in one ``UInt16`` per index, with ``code_len == 0`` as the
-"no short match -- fall through to slow path" sentinel.
+* A **256-entry 8-bit root table** over the leading byte of the bit
+  accumulator resolves every code of 8 bits or fewer in one lookup.
+  Each slot covers the leading bits of at most one short code (the
+  prefix property), stored as ``(symbol << 8) | code_len`` with
+  ``code_len == 0`` meaning "no short code".
+* A code of 9..30 bits is found by comparing the next 30 bits
+  against per-length limits (:data:`_LONG_LIMITS`): the HPACK code
+  is canonical, so only one length can match, and one canonical
+  lookup decodes it.
+* The few bits left after the last input byte go through the same
+  per-length walk as the scalar codec.
 
-Why this is the right shape today
----------------------------------
-
-Mojo's stdlib does not yet expose a 1-byte shuffle intrinsic
-(PSHUFB on x86, TBL on ARM NEON) that would let us decode 4-bit
-nibbles in parallel the way ``hyper``'s and ``nghttp2``'s SIMD
-paths do. Falling back to the scalar bit-walker that the
-earlier shim used means a linear scan over all 257 Huffman
-symbols for every output byte -- the gate "is SIMD actually
-faster" turns into "do we have a usable fast table at all". A table-driven
-fast path was always the bar both reference implementations cite
-as their non-SIMD floor (see ``hpack/src/huffman.rs`` in
-``hyperium/hpack`` and ``lib/nghttp2_hd_huffman.c`` in
-``nghttp2/nghttp2``).
-
-The table-build cost is ~256 iterations of trivial work per
-call. The dispatcher threshold (see ``SIMD_HUFFMAN_THRESHOLD_BYTES``)
-keeps tiny inputs on the scalar path so the build never
-dominates; for inputs above the threshold, the table pays for
-itself within ~32 bytes of decoded output and from there
-compounds linearly.
+All tables are compile-time constants, materialized once per call.
 
 Correctness
 -----------
@@ -52,7 +35,11 @@ exactly:
 The fuzz harness in ``fuzz/fuzz_huffman_simd.mojo`` enforces
 byte-for-byte parity with the scalar codec on every randomised
 input; the unit test suite covers RFC 7541 Appendix C.4 fixtures
-plus the three error variants.
+plus the three error variants, and checks :func:`_long_code_lookup`
+against the per-length walk. The Lean model in
+``formal/Flare/L1_Encoding/Huffman.lean`` proves the decoder equal to
+the RFC 7541 decoding (``decodeSimdImpl_eq``) and the single lookup
+equal to the walk (``longLookupImpl_eq``).
 """
 
 from .hpack_huffman import (
@@ -68,14 +55,9 @@ from .hpack_huffman import (
 
 
 comptime SIMD_HUFFMAN_THRESHOLD_BYTES: Int = 32
-"""Below this byte count, dispatch always uses the scalar codec.
-
-The fast-table construction is ~256 trivial iterations per call.
-For inputs at least 32 bytes that cost amortises to roughly
-zero; below 32 bytes the bit-walker's per-byte cost is already
-small enough that the table build is a net loss. The threshold
-matches ``hyper`` and ``nghttp2``'s typical short-string bypass.
-"""
+"""Below this byte count, :func:`huffman_decode_dispatch` uses the
+scalar codec. The HPACK and QPACK decoders call
+:func:`huffman_decode_simd` directly for every length."""
 
 
 @always_inline
@@ -199,8 +181,7 @@ def huffman_decode_simd(
     Table-driven fast-path drop-in for
     :func:`flare.http.hpack_huffman.huffman_decode`. Codes of
     length <= 8 bits resolve in a single 256-entry lookup; codes
-    of length 9..30 bits fall through to the same bit-walking
-    slow path as the scalar codec.
+    of length 9..30 bits in :func:`_long_code_lookup`.
 
     Args:
         input: The Huffman-encoded byte stream.
