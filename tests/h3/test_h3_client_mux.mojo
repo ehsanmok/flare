@@ -19,6 +19,7 @@ from std.testing import assert_equal, assert_true, assert_raises
 
 from flare.http3 import (
     Http3ClientConnection,
+    Http3Response,
     encode_response_headers,
     encode_response_data,
 )
@@ -36,7 +37,9 @@ from flare.quic.frame import (
 )
 from flare.quic.server import QuicListener, QuicServerConfig
 from flare.quic.state import CONN_STATE_DRAINING
+from flare.net import IpAddr, SocketAddr
 from flare.tls import RustlsQuicConnector
+from flare.udp import UdpSocket
 
 
 comptime _FIXDIR: String = "tests/tls/fixtures/rustls-quic-client/"
@@ -318,9 +321,79 @@ def test_1rtt_packet_failure_leaves_buffer_and_state_alone() raises:
     client.close()
 
 
+def test_batched_drain_counts_exactly_the_bytes_sent() raises:
+    """A response large enough to go out as a batched send: the bytes
+    counted in flight equal the bytes of the datagrams that reached the
+    peer, and the peer decrypts every one into the exact body."""
+    var server = _bind_server()
+    var client = _drive_handshake(server)
+    var client_addr = client.local_addr()
+    var h3 = Http3ClientConnection(client^)
+    var sid = h3.request(
+        "GET", "https", "example.com", "/", List[QpackHeader](), List[UInt8]()
+    )
+    var ready = List[Int]()
+    for _ in range(40):
+        _ = server.tick(timeout_ms=20)
+        ready = server.take_http3_completed_streams(0)
+        if len(ready) > 0:
+            break
+    assert_equal(len(ready), 1)
+    _ = server.take_http3_request(0, ready[0])
+    # Point the server at a tap socket for one drain, forwarding what it
+    # receives to the client.
+    var tap = UdpSocket.bind(SocketAddr(IpAddr.localhost(), UInt16(0)))
+    tap.set_recv_buffer(8 << 20)
+    var real_peer = server.peer_addrs[0]
+    server.peer_addrs[0] = tap.local_addr()
+    var size = 100_000
+    var resp = ok("")
+    resp.body = List[UInt8](capacity=size)
+    for i in range(size):
+        resp.body.append(UInt8(i % 251))
+    var before = server.loss[0].bytes_in_flight
+    server.emit_http3_response(0, ready[0], resp^)
+    _ = server.drain_all_egress()
+    var counted = Int(server.loss[0].bytes_in_flight - before)
+    server.peer_addrs[0] = real_peer
+    # PMTU probes are larger than the current path MTU and are kept out
+    # of the congestion window on purpose (RFC 9002 sec 14.4).
+    var mtu = server.connections[0].pmtu.current
+    var buf = List[UInt8](length=65536, fill=0)
+    var received = 0
+    var count = 0
+    for _ in range(4096):
+        try:
+            var r = tap.try_recv_from(Span[UInt8, _](buf))
+            if r[0] <= mtu:
+                received += r[0]
+                count += 1
+            _ = tap.send_to(Span[UInt8, _](buf)[: r[0]], client_addr)
+        except:
+            break
+    assert_true(count >= 2, "several datagrams in one drain")
+    assert_equal(counted, received)
+    var got = Optional[Http3Response]()
+    for _ in range(400):
+        _ = h3.poll_responses(timeout_ms=5)
+        _ = server.tick(timeout_ms=1)
+        _ = server.drain_all_egress()
+        got = h3.take_if_complete(sid)
+        if got:
+            break
+    assert_true(Bool(got), "the response completed")
+    assert_equal(len(got.value().body), size)
+    for i in range(size):
+        if got.value().body[i] != UInt8(i % 251):
+            raise Error("body differs at byte " + String(i))
+    server.close()
+    h3.close()
+
+
 def main() raises:
     test_two_concurrent_requests()
     test_stream_error_preserves_other_responses_in_same_packet()
     test_1rtt_packet_built_in_place_after_existing_bytes()
     test_1rtt_packet_failure_leaves_buffer_and_state_alone()
-    print("test_h3_client_mux: 4 passed")
+    test_batched_drain_counts_exactly_the_bytes_sent()
+    print("test_h3_client_mux: 5 passed")

@@ -91,6 +91,15 @@ from test_h3_client_mux import (
 from test_h3_client_mux import (
     test_stream_error_preserves_other_responses_in_same_packet as test_h3_client_mux__test_stream_error_preserves_other_responses_in_same_packet,
 )
+from test_h3_client_mux import (
+    test_1rtt_packet_built_in_place_after_existing_bytes as test_h3_client_mux__test_1rtt_packet_built_in_place_after_existing_bytes,
+)
+from test_h3_client_mux import (
+    test_1rtt_packet_failure_leaves_buffer_and_state_alone as test_h3_client_mux__test_1rtt_packet_failure_leaves_buffer_and_state_alone,
+)
+from test_h3_client_mux import (
+    test_batched_drain_counts_exactly_the_bytes_sent as test_h3_client_mux__test_batched_drain_counts_exactly_the_bytes_sent,
+)
 from test_h3_client_reasm import (
     test_out_of_order_with_dup_and_gap as test_h3_client_reasm__test_out_of_order_with_dup_and_gap,
 )
@@ -565,6 +574,15 @@ def main() raises:
     suite.test[test_h3_client_mux__test_two_concurrent_requests]()
     suite.test[
         test_h3_client_mux__test_stream_error_preserves_other_responses_in_same_packet
+    ]()
+    suite.test[
+        test_h3_client_mux__test_1rtt_packet_built_in_place_after_existing_bytes
+    ]()
+    suite.test[
+        test_h3_client_mux__test_1rtt_packet_failure_leaves_buffer_and_state_alone
+    ]()
+    suite.test[
+        test_h3_client_mux__test_batched_drain_counts_exactly_the_bytes_sent
     ]()
     # tests/h3/test_h3_client_reasm.mojo
     suite.test[test_h3_client_reasm__test_out_of_order_with_dup_and_gap]()

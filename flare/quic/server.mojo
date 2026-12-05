@@ -3450,13 +3450,8 @@ struct QuicListener(Movable):
                     self.connections[slot].fc_blocked_at = conn_limit
             self.connections[slot].h3_tx[sid] = st^
 
-        if len(plaintext) > 0:
-            var dg = self._build_1rtt_response(
-                slot, plaintext^, ack_eliciting=True
-            )
-            if len(dg) > 0:
-                self._queue_datagram(dg, peer)
-                emitted = True
+        if len(plaintext) > 0 and self._emit_1rtt(slot, plaintext^, peer):
+            emitted = True
         self._flush_gso()
         self._gso_active = False
         if self.handshake_done_sent[slot] and self._probe_pmtu(slot, peer):
@@ -3628,19 +3623,15 @@ struct QuicListener(Movable):
         return emitted
 
     def _send_untracked(
-        mut self, slot: Int, frames: List[UInt8], peer: SocketAddr
+        mut self, slot: Int, mut frames: List[UInt8], peer: SocketAddr
     ) raises -> Bool:
         """Send ``frames`` as an ack-eliciting 1-RTT packet whose frames
-        loss recovery does not keep."""
+        loss recovery does not keep, and leave ``frames`` empty."""
         if len(frames) == 0:
             return False
-        var dg = self._build_1rtt_response(
-            slot, frames.copy(), ack_eliciting=True, keep_frames=False
-        )
-        if len(dg) == 0:
-            return False
-        self._queue_datagram(dg, peer)
-        return True
+        var taken = List[UInt8]()
+        swap(taken, frames)
+        return self._emit_1rtt(slot, taken^, peer, keep_frames=False)
 
     def _reclaim_http3_stream(mut self, slot: Int, sid: Int) raises:
         """Drop the H3 driver's and the QUIC connection's state for a
@@ -3680,70 +3671,100 @@ struct QuicListener(Movable):
             # the same size, which a GSO send requires (RFC 9000 sec
             # 19.1: PADDING frames are zero bytes).
             frames.resize(budget, UInt8(0))
-        var dg = self._build_1rtt_response(slot, frames^, ack_eliciting=True)
-        if len(dg) == 0:
-            return False
-        self._queue_datagram(dg, peer)
-        return True
+        return self._emit_1rtt(slot, frames^, peer)
 
-    def _queue_datagram(mut self, dg: List[UInt8], peer: SocketAddr) raises:
-        """Send ``dg`` now, or queue it for one GSO send with the
-        datagrams around it (same peer, equal size, a shorter one only
-        last). :meth:`_flush_gso` sends what is queued."""
-        if not self._gso_active:
-            _ = self.send_to(Span[UInt8, _](dg), peer)
-            return
-        var ecn = self._tx_ecn
-        self._tx_ecn = 0
+    def _emit_1rtt(
+        mut self,
+        slot: Int,
+        var frames: List[UInt8],
+        peer: SocketAddr,
+        keep_frames: Bool = True,
+    ) raises -> Bool:
+        """Build ``frames`` as one ack-eliciting 1-RTT datagram directly
+        in the send batch, then send it now, or keep it queued for one GSO
+        send with the datagrams around it (same peer and ECN mark, equal
+        size, a shorter one only last). :meth:`_flush_gso` sends what is
+        queued. Returns whether a datagram was built.
+
+        The batch buffer holds only complete sealed datagrams for
+        ``_gso_peer`` between calls: a failed build is truncated away."""
         if self._gso_count > 0 and (
-            self._gso_peer != peer
-            or self._gso_ecn != ecn
-            or len(dg) > self._gso_seg
+            not self._gso_active
+            or self._gso_peer != peer
             or len(self._gso_buf) % self._gso_seg != 0
             or self._gso_count >= _GSO_MAX_SEGMENTS
         ):
             self._flush_gso()
+        var buf = List[UInt8]()
+        swap(buf, self._gso_buf)
+        var start = len(buf)
+        var n: Int
+        try:
+            n = self._seal_1rtt_into(
+                slot, frames^, buf, ack_eliciting=True, keep_frames=keep_frames
+            )
+        except e:
+            buf.resize(start, UInt8(0))
+            swap(buf, self._gso_buf)
+            raise e^
+        swap(buf, self._gso_buf)
+        var ecn = self._tx_ecn
+        self._tx_ecn = 0
+        if n == 0:
+            return False
+        if self._gso_count > 0 and (n > self._gso_seg or ecn != self._gso_ecn):
+            # The size (a longer packet number) or ECN mark is known only
+            # once built: send the batch before it and start a new one.
+            var dg = List[UInt8](Span[UInt8, _](self._gso_buf)[start:])
+            self._gso_buf.resize(start, UInt8(0))
+            self._flush_gso()
+            self._gso_buf.extend(Span[UInt8, _](dg))
         if self._gso_count == 0:
-            self._gso_seg = len(dg)
+            self._gso_seg = n
             self._gso_peer = peer
             self._gso_ecn = ecn
-        self._gso_buf.extend(Span[UInt8, _](dg))
         self._gso_count += 1
+        if not self._gso_active:
+            self._flush_gso()
+        return True
 
     def _flush_gso(mut self) raises:
         """Send the queued datagrams: one ``sendmsg`` with a
         ``UDP_SEGMENT`` size when there are several. If the kernel or NIC
         refuses (EINVAL / EIO / ENOPROTOOPT), GSO is turned off for good
-        and the batch goes out datagram by datagram."""
+        and the batch goes out datagram by datagram. The batch is emptied
+        even when a send raises (loss recovery resends what was lost)."""
         if self._gso_count == 0:
             return
         var peer = self._gso_peer
         var buf = List[UInt8]()
         swap(buf, self._gso_buf)
-        if self._gso_count == 1:
-            self._tx_ecn = self._gso_ecn
-            _ = self.send_to(Span[UInt8, _](buf), peer)
-        else:
-            try:
-                _ = send_segmented(
-                    self._socket.fd(),
-                    peer,
-                    Span[UInt8, _](buf),
-                    self._gso_seg,
-                    self._gso_ecn,
-                )
-            except:
-                self._gso_ok = False
-                self._gso_active = False
-                var pos = 0
-                while pos < len(buf):
-                    var end = min(pos + self._gso_seg, len(buf))
-                    self._tx_ecn = self._gso_ecn
-                    _ = self.send_to(Span[UInt8, _](buf)[pos:end], peer)
-                    pos = end
-        swap(buf, self._gso_buf)
-        self._gso_buf.clear()
-        self._gso_count = 0
+        try:
+            if self._gso_count == 1:
+                self._tx_ecn = self._gso_ecn
+                _ = self.send_to(Span[UInt8, _](buf), peer)
+            else:
+                try:
+                    _ = send_segmented(
+                        self._socket.fd(),
+                        peer,
+                        Span[UInt8, _](buf),
+                        self._gso_seg,
+                        self._gso_ecn,
+                    )
+                except:
+                    self._gso_ok = False
+                    self._gso_active = False
+                    var pos = 0
+                    while pos < len(buf):
+                        var end = min(pos + self._gso_seg, len(buf))
+                        self._tx_ecn = self._gso_ecn
+                        _ = self.send_to(Span[UInt8, _](buf)[pos:end], peer)
+                        pos = end
+        finally:
+            buf.clear()
+            swap(buf, self._gso_buf)
+            self._gso_count = 0
 
     def _take_lh_ack(mut self, slot: Int, space: Int) raises -> List[UInt8]:
         """The ACK frame owed for long-header ``space`` (0 Initial,
