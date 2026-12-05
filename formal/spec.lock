@@ -415,6 +415,10 @@ fad1d3276de9 thm Flare/L1_Encoding/Huffman.lean::CS_complete
 fd4b2b3a7475 thm Flare/L1_Encoding/Huffman.lean::CS_range
 a0c7f59dfa55 thm Flare/L1_Encoding/Huffman.lean::CT_nonneg
 461ab1c20401 spec Flare/L1_Encoding/Huffman.lean::Hit
+acef30884959 thm Flare/L1_Encoding/Huffman.lean::LL_30
+999450bcfcfb thm Flare/L1_Encoding/Huffman.lean::LL_canon
+767afc43f583 thm Flare/L1_Encoding/Huffman.lean::LL_mono
+6bcf0b8a7a01 thm Flare/L1_Encoding/Huffman.lean::LL_mono_aux
 1a85231e2601 thm Flare/L1_Encoding/Huffman.lean::NotPrefix_symm
 1751a22b5b4b thm Flare/L1_Encoding/Huffman.lean::RT_complete
 f387aaa80280 thm Flare/L1_Encoding/Huffman.lean::RT_sound
@@ -422,6 +426,7 @@ bd9644f798ce thm Flare/L1_Encoding/Huffman.lean::bitsOf_val
 5899887402eb thm Flare/L1_Encoding/Huffman.lean::byte_of
 da0591078fe1 thm Flare/L1_Encoding/Huffman.lean::canonSyms_eq
 6aa9fabe9cfd thm Flare/L1_Encoding/Huffman.lean::canonTable_eq
+a1c48b844100 thm Flare/L1_Encoding/Huffman.lean::code_eq
 784d9fecf526 thm Flare/L1_Encoding/Huffman.lean::code_fits
 7029b9744323 thm Flare/L1_Encoding/Huffman.lean::code_inj
 d9806d3e35a1 spec Flare/L1_Encoding/Huffman.lean::decode
@@ -461,6 +466,7 @@ dfdcaff0cd61 thm Flare/L1_Encoding/Huffman.lean::drainFast_spec
 f98c959db66d thm Flare/L1_Encoding/Huffman.lean::encodedLengthImpl_eq
 3ead2ca30893 thm Flare/L1_Encoding/Huffman.lean::extract
 fbc2775e76cf thm Flare/L1_Encoding/Huffman.lean::finalCheck_spec
+28810ad910f9 thm Flare/L1_Encoding/Huffman.lean::findLen_spec
 6e536928318d thm Flare/L1_Encoding/Huffman.lean::flush_spec
 2f982b9a2dd9 thm Flare/L1_Encoding/Huffman.lean::hit_append
 15d6d1a3d349 thm Flare/L1_Encoding/Huffman.lean::hit_codeBits
@@ -473,9 +479,16 @@ d8cd84c43f2f thm Flare/L1_Encoding/Huffman.lean::length_pack
 3f4af2759f4b thm Flare/L1_Encoding/Huffman.lean::length_unpack
 9ff5fc93c5d1 thm Flare/L1_Encoding/Huffman.lean::lens_bounds
 63a02a274a58 thm Flare/L1_Encoding/Huffman.lean::lens_sorted
+388ef0490de8 thm Flare/L1_Encoding/Huffman.lean::longLimits_eq
+f57e182ecedc thm Flare/L1_Encoding/Huffman.lean::longLookupImpl_eq
+fa9abde1c2a2 thm Flare/L1_Encoding/Huffman.lean::longLookupImpl_unpack
+db9d47d6830c thm Flare/L1_Encoding/Huffman.lean::longW_eq
+c822cef3c44d thm Flare/L1_Encoding/Huffman.lean::longW_lt
 c5088746a8a2 thm Flare/L1_Encoding/Huffman.lean::long_bounds
 7f15bd8eed34 thm Flare/L1_Encoding/Huffman.lean::long_sorted
 59d81e3dddcb thm Flare/L1_Encoding/Huffman.lean::lookupImpl_spec
+99a481fc1e0a thm Flare/L1_Encoding/Huffman.lean::lookup_ok
+b655246be273 thm Flare/L1_Encoding/Huffman.lean::mask30
 d58c6955fd5d thm Flare/L1_Encoding/Huffman.lean::maskS_eq
 6f4f36e9f5fe thm Flare/L1_Encoding/Huffman.lean::mask_val
 cc914f628cdd thm Flare/L1_Encoding/Huffman.lean::matchFrom_of_hit
@@ -509,6 +522,8 @@ cd5ae805d6d1 thm Flare/L1_Encoding/Huffman.lean::simdLoop_spec
 8a0401626982 thm Flare/L1_Encoding/Huffman.lean::symOf_of_code
 d782aa47bbfd thm Flare/L1_Encoding/Huffman.lean::symOf_some
 11b556f1c0e7 thm Flare/L1_Encoding/Huffman.lean::tryLens_eq
+219ddeb4851d thm Flare/L1_Encoding/Huffman.lean::tryLens_nonneg
+b856a1961a3e thm Flare/L1_Encoding/Huffman.lean::tryLens_only
 2f9d809aba04 thm Flare/L1_Encoding/Huffman.lean::tryLens_some
 a2af81413eae thm Flare/L1_Encoding/Huffman.lean::two_pow_lt64
 96f5e4a8254b thm Flare/L1_Encoding/Huffman.lean::unpack_append
