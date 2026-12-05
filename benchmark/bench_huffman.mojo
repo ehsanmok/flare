@@ -10,8 +10,7 @@ codes of 9..30 bits separately.
 This bench measures the two paths side by side at four
 representative input sizes, plus two header-shaped cases:
 
-* 16  B -- short header value; even with the table-build cost
-  the fast path should beat scalar by ~3x.
+* 16  B -- short header value.
 * 256 B -- typical h2 header value; fast path scales linearly.
 * 4 KB -- large header bag (concatenated cookie / set-cookie).
 * 64 KB -- pathological header (long opaque token).

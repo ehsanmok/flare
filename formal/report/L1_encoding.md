@@ -381,7 +381,8 @@ Mojo: flare/http/hpack_huffman.mojo (`_hpack_table_code`,
 `_hpack_table_length`, `_make_canon_table`, `_make_canon_syms`,
 `_build_decode_lookup`, `huffman_encode`, `huffman_encoded_length`,
 `huffman_decode`); flare/http/hpack_huffman_simd.mojo (`_make_root_table`,
-`huffman_decode_simd`, `huffman_decode_dispatch`).
+`_make_long_limits`, `_long_code_lookup`, `huffman_decode_simd`,
+`huffman_decode_dispatch`).
 
 | Lean name | Statement | Status |
 |---|---|---|
@@ -391,6 +392,7 @@ Mojo: flare/http/hpack_huffman.mojo (`_hpack_table_code`,
 | `eos_all_ones`, `padding_not_code` | EOS is 30 one-bits; no code is a run of 1-7 one-bits | proved |
 | `canon_covers`, `tableLengthImpl_eq`, `canonSyms_eq`, `lookupImpl_spec` | the canonical decode tables built at compile time look up exactly the Appendix B code for every bit window | proved |
 | `encodeImpl_eq`, `encodedLengthImpl_eq` | the encoder loop computes the spec `encode` and its length | proved |
+| `longLookupImpl_eq`, `longLookupImpl_unpack` | the fast decoder's single lookup for codes of 9..30 bits returns what the per-length walk finds, for every accumulator width up to 63 bits | proved |
 | `decodeImpl_eq`, `decodeSimdImpl_eq` | the scalar and SIMD decoders compute `decodeFull`, including the partial output and error kind on failure | proved |
 | `decodeSimdImpl_eq_decodeImpl`, `decodeDispatch_eq` | the SIMD fast path and the dispatcher agree with the scalar decoder on every input | proved |
 | `okOnly_decodeImpl`, `okOnly_decodeSimdImpl`, `okOnly_decodeDispatch` | keeping only successful results, each decoder is `decode` | proved |
@@ -603,4 +605,5 @@ Status: resolved. `ByteReader._need` now tests `n > len(self.buf) - self.pos`; t
 | `Flare.L1.Huffman.canonTableImpl`, `canonSymsImpl`, `lookupImpl` | flare/http/hpack_huffman.mojo (`_make_canon_table`, `_make_canon_syms`, `_build_decode_lookup`) | `canonSyms_eq`, `canon_covers`, `lookupImpl_spec` | proved |
 | `Flare.L1.Huffman.encodeImpl`, `encodedLengthImpl` | flare/http/hpack_huffman.mojo (`huffman_encode`, `huffman_encoded_length`) | `encodeImpl_eq`, `encodedLengthImpl_eq` | proved |
 | `Flare.L1.Huffman.decodeImpl` | flare/http/hpack_huffman.mojo (`huffman_decode`) | `decodeImpl_eq`, `decodeImpl_encodeImpl`, `okOnly_decodeImpl` | proved |
+| `Flare.L1.Huffman.longLimitsImpl`, `longLookupImpl` | flare/http/hpack_huffman_simd.mojo (`_make_long_limits`, `_long_code_lookup`) | `longLimits_eq`, `longLookupImpl_eq`, `longLookupImpl_unpack` | proved |
 | `Flare.L1.Huffman.decodeSimdImpl`, `decodeDispatch` | flare/http/hpack_huffman_simd.mojo (`_make_root_table`, `huffman_decode_simd`, `huffman_decode_dispatch`) | `decodeSimdImpl_eq`, `decodeSimdImpl_eq_decodeImpl`, `decodeDispatch_eq`, `okOnly_decodeDispatch` | proved |
