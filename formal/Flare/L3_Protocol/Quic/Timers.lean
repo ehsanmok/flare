@@ -249,7 +249,9 @@ CONNECTION_CLOSE (`_answer_closing`; the code answers only the 1st, 2nd, 4th,
 one, which is the stronger obligation); only the closing timer, not any other
 timer of the slot, ends the phase. A dead slot that never sent a
 CONNECTION_CLOSE (no 1-RTT keys) is reclaimed by its next timer. Nothing is
-sent while draining: `_build_1rtt_response`, `_build_initial_response` and
+sent while draining: `_seal_1rtt_into` (which every 1-RTT packet, batched or
+not, goes through) appends nothing, `_build_1rtt_response`,
+`_build_initial_response` and
 `_build_handshake_response` return no datagram and `_drain_and_send` returns
 at once when the connection state is DRAINING, so no ACK, response, PTO probe,
 long-header retransmit or delayed-ACK flush leaves the server at any level.
@@ -257,7 +259,7 @@ A peer CONNECTION_CLOSE enters draining from the open state
 (`apply_connection_close`); the slot then ends with its idle timer. While
 closing, `_handle_inbound` processes nothing, so the peer's CONNECTION_CLOSE
 is answered like any other packet and the closing timer ends the slot.
-mirrors flare/quic/server.mojo#QuicListener._build_1rtt_response+QuicListener._build_initial_response+QuicListener._build_handshake_response+QuicListener._drain_and_send sha=04e6ba9f9fd5 at=4c1f34bc,
+mirrors flare/quic/server.mojo#QuicListener._build_1rtt_response+QuicListener._seal_1rtt_into+QuicListener._build_initial_response+QuicListener._build_handshake_response+QuicListener._drain_and_send sha=7d8c5bedfa78 at=5747dee4,
 flare/quic/state.mojo#apply_connection_close sha=59dee456aa9d at=4c1f34bc,
 flare/quic/server.mojo#QuicListener._close_for+QuicListener._enter_closing+QuicListener._answer_closing+QuicListener._handle_inbound+QuicListener.advance_timers sha=be199d49b02d at=4c1f34bc -/
 def srvStepNow (pto : Nat) (s : SSt) : CEv → SSt
