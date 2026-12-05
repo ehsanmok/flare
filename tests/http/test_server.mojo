@@ -56,7 +56,7 @@ from flare.http.server import (
     _is_field_value_char,
 )
 from flare.http._server.parse_util import (
-    _BYTE_CLASS,
+    _byte_class,
     _C_TCHAR,
     _C_VALUE,
     _C_OBS,
@@ -196,15 +196,17 @@ def test_is_token_char_rejects_separator() raises:
 
 
 def test_byte_class_table_matches_predicates() raises:
-    """Every bit of every entry equals the predicate it stands for."""
-    var t = materialize[_BYTE_CLASS]()
+    """Every bit of every entry, read through the parser's accessor,
+    equals the predicate it stands for."""
     for i in range(256):
         var c = UInt8(i)
-        var bits = t[i]
+        var bits = _byte_class(c)
         var ctx = "byte " + String(i)
         assert_equal(bits & _C_TCHAR != 0, _is_token_char(c), ctx)
         assert_equal(
-            bits & _C_VALUE != 0, i == 9 or i == 32 or (i >= 33 and i <= 126)
+            bits & _C_VALUE != 0,
+            i == 9 or i == 32 or (i >= 33 and i <= 126),
+            ctx,
         )
         assert_equal(bits & _C_OBS != 0, i >= 128, ctx)
         assert_equal(bits & _C_VISIBLE != 0, i >= 33 and i <= 126, ctx)
