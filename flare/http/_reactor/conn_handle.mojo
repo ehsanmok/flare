@@ -550,12 +550,21 @@ struct ConnHandle(Movable):
             # so the EAGAIN probe after a short read reuses the spare room
             # and a partial request holds one 8 KiB buffer. ``reserve`` is
             # exact; doubling keeps a large body from being copied once
-            # per read.
+            # per read, and the doubling stops at the request cap plus one
+            # read, the most ``len`` can reach before the 413 below.
             var old_len = len(self.read_buf)
             if self.read_buf.capacity() == old_len:
-                self.read_buf.reserve(
-                    max(old_len + 8192, 2 * self.read_buf.capacity())
-                )
+                var grow = 2 * self.read_buf.capacity()
+                # The cap sum wraps for an "unlimited" body cap.
+                if (
+                    config.max_body_size
+                    <= Int.MAX - config.max_header_size - 8192
+                ):
+                    grow = min(
+                        grow,
+                        config.max_header_size + config.max_body_size + 8192,
+                    )
+                self.read_buf.reserve(max(old_len + 8192, grow))
             var want = min(self.read_buf.capacity() - old_len, 8192)
             var got = _recv(
                 self.fd(),

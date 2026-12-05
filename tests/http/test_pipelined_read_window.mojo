@@ -304,6 +304,30 @@ def test_partial_head_holds_one_read_buffer() raises:
         w.close()
 
 
+def test_streamed_body_stays_within_the_read_buffer_bound() raises:
+    """A body under the cap arriving over many reads never makes the read
+    buffer hold more than ``max_header_size + max_body_size`` plus one
+    8 KiB read, however the growth rounds."""
+    var cfg = _cfg()
+    cfg.max_header_size = 8192
+    cfg.max_body_size = 100000
+    var bound = cfg.max_header_size + cfg.max_body_size + 8192
+    var w = _Wire()
+    w.send("POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\n")
+    var chunk = String("a") * 4096
+    var max_cap = 0
+    for _ in range(22):
+        w.send(chunk)
+        w.read_once(cfg)
+        assert_equal(w.ch.state, STATE_READING)
+        max_cap = max(max_cap, w.ch.read_buf.capacity())
+    assert_true(
+        max_cap <= bound,
+        "capacity " + String(max_cap) + " > bound " + String(bound),
+    )
+    w.close()
+
+
 def _resp() -> Response:
     var r = ok("hello")
     try:
