@@ -882,38 +882,44 @@ struct Connection(Copyable, Defaultable):
                 self._put_stream(rs^)
             return out^
 
-        var s = self._ensure_stream(sid)
-        var is_trailers = s.headers_complete
+        if sid not in self.streams:
+            self._put_stream(self._ensure_stream(sid))
+        var is_trailers = self.streams[sid].headers_complete
+        var cap = self._header_list_cap()
+        var is_client = self.is_client
+        var valid = is_client or self._validate_request_headers(
+            hdrs, is_trailers
+        )
+        # The record is edited in place from here on. Every exit
+        # finishes writing it before the next call on ``self`` (the
+        # RST_STREAM it queues), and nothing below touches the table.
+        ref s = self.streams.edit(sid)
 
         # Size cap first: it is the DoS guard, so it should fire on an
         # oversized list whether or not the list is also malformed.
-        var cap = self._header_list_cap()
         for j in range(len(hdrs)):
             s.header_list_bytes += (
                 hdrs[j].name.byte_length() + hdrs[j].value.byte_length() + 32
             )
             if s.header_list_bytes > cap:
+                s.state = StreamState.CLOSED()
                 out.append(
                     self._rst_stream_frame(
                         sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
                     )
                 )
-                s.state = StreamState.CLOSED()
-                self._put_stream(s^)
                 return out^
 
-        if not self.is_client:
-            if not self._validate_request_headers(hdrs, is_trailers):
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
+        if not valid:
+            s.state = StreamState.CLOSED()
+            out.append(
+                self._rst_stream_frame(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
                 )
-                s.state = StreamState.CLOSED()
-                self._put_stream(s^)
-                return out^
+            )
+            return out^
 
-        if self.is_client:
+        if is_client:
             # RFC 9113 sec 8.1.1: a malformed response "MUST be treated
             # as a stream error of type PROTOCOL_ERROR". These checks
             # used to raise, and Connection.handle_frame raises straight
@@ -1006,18 +1012,16 @@ struct Connection(Copyable, Defaultable):
                 elif not end_stream:
                     bad = True
             if bad:
+                s.state = StreamState.CLOSED()
+                s.data = List[UInt8]()
+                s.headers = List[HpackHeader]()
                 out.append(
                     self._rst_stream_frame(
                         sid, Http2ErrorCode.PROTOCOL_ERROR().value
                     )
                 )
-                s.state = StreamState.CLOSED()
-                s.data = List[UInt8]()
-                s.headers = List[HpackHeader]()
-                self._put_stream(s^)
                 return out^
             if informational:
-                self._put_stream(s^)
                 return out^
 
         for j in range(len(hdrs)):
@@ -1034,7 +1038,7 @@ struct Connection(Copyable, Defaultable):
             s.headers.extend(hdrs^)
         if not is_trailers:
             s.initial_header_count = len(s.headers)
-            if self.is_client and not s.response_body_allowed:
+            if is_client and not s.response_body_allowed:
                 s.content_length = -1
         s.headers_complete = True
 
@@ -1042,15 +1046,14 @@ struct Connection(Copyable, Defaultable):
             # A malformed content-length (non-digits, overflow, or fields
             # that disagree) makes the request malformed (RFC 9113 sec
             # 8.1.1): stream error, not a body length to trust.
+            s.state = StreamState.CLOSED()
+            s.data = List[UInt8]()
+            s.headers = List[HpackHeader]()
             out.append(
                 self._rst_stream_frame(
                     sid, Http2ErrorCode.PROTOCOL_ERROR().value
                 )
             )
-            s.state = StreamState.CLOSED()
-            s.data = List[UInt8]()
-            s.headers = List[HpackHeader]()
-            self._put_stream(s^)
             return out^
 
         if end_stream:
@@ -1060,17 +1063,16 @@ struct Connection(Copyable, Defaultable):
                 s.content_length >= 0
                 and s.received_body_bytes != s.content_length
             ):
+                s.state = StreamState.CLOSED()
                 out.append(
                     self._rst_stream_frame(
                         sid, Http2ErrorCode.PROTOCOL_ERROR().value
                     )
                 )
-                s.state = StreamState.CLOSED()
-                self._put_stream(s^)
                 return out^
             s.data_complete = True
             if (
-                self.is_client
+                is_client
                 and s.state.value == StreamState.HALF_CLOSED_LOCAL().value
             ):
                 s.state = StreamState.CLOSED()
@@ -1078,13 +1080,12 @@ struct Connection(Copyable, Defaultable):
                 s.state = StreamState.HALF_CLOSED_REMOTE()
         else:
             if (
-                self.is_client
+                is_client
                 and s.state.value == StreamState.HALF_CLOSED_LOCAL().value
             ):
                 pass
             else:
                 s.state = StreamState.OPEN()
-        self._put_stream(s^)
         return out^
 
     def handle_frame(mut self, var f: Frame) raises -> List[Frame]:
@@ -1382,8 +1383,10 @@ struct Connection(Copyable, Defaultable):
             # connection decodes against the wrong table.
             var refuse = 0
             if f.header.stream_id in self.streams:
-                var prev = self.streams[f.header.stream_id].copy()
-                var st = prev.state.value
+                var st = self.streams[f.header.stream_id].state.value
+                var prev_complete = self.streams[
+                    f.header.stream_id
+                ].headers_complete
                 if st == StreamState.CLOSED().value:
                     return self._conn_error(
                         Http2ErrorCode.STREAM_CLOSED().value
@@ -1396,7 +1399,7 @@ struct Connection(Copyable, Defaultable):
                     )
                 if (
                     not self.is_client
-                    and prev.headers_complete
+                    and prev_complete
                     and not f.header.flags.has(FrameFlags.END_STREAM())
                 ):
                     # sec 8.1: trailers must carry END_STREAM.

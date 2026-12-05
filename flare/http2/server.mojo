@@ -489,9 +489,7 @@ struct Http2Connection(Defaultable, Movable):
         """
         if sid not in self.conn.streams:
             return
-        var s = self.conn.streams[sid].copy()
-        s.response_started = True
-        self.conn.streams[sid] = s^
+        self.conn.streams.edit(sid).response_started = True
 
     def take_completed_streams(self) -> List[Int]:
         """Return stream ids whose request is fully buffered.
@@ -533,13 +531,12 @@ struct Http2Connection(Defaultable, Movable):
             raise Error("h2: take_request on unknown stream")
         # The request takes the stream's header list and body, which the
         # stream no longer needs once dispatched.
-        var s = self.conn.streams.pop(sid)
         var fields = List[HpackHeader]()
-        swap(fields, s.headers)
         var req = Request(method="GET", url="/", version="HTTP/2")
+        ref s = self.conn.streams.edit(sid)
+        swap(fields, s.headers)
         swap(req.body, s.data)
         var initial = s.initial_header_count
-        self.conn.streams[sid] = s^
         req.headers.reserve(initial)
         # Fields are appended, not set: a repeated field keeps every
         # value, as on HTTP/1.1. ``set`` kept only the last, and browsers
@@ -619,7 +616,7 @@ struct Http2Connection(Defaultable, Movable):
         # went out as one oversized DATA frame (FRAME_SIZE_ERROR) and
         # ignored the peer's window (FLOW_CONTROL_ERROR).
         if len(resp.body) > 0:
-            var st = self.conn.streams[sid].copy()
+            ref st = self.conn.streams[sid]
             var budget = (
                 self.conn.send_window if self.conn.send_window
                 < st.send_window else st.send_window
@@ -678,16 +675,15 @@ struct Http2Connection(Defaultable, Movable):
                 drop_hop_by_hop=False,
                 end_stream=True,
             )
-        var s = self.conn.streams[sid].copy()
-        s.state = StreamState.CLOSED()
         # The body fit the window, and it still spends it: without this
         # the windows never shrank, so concurrent small responses each
         # passed the check against the same stale budget, and after ~2
         # GiB the peer's WINDOW_UPDATEs pushed the counter past 2^31-1
         # and we sent GOAWAY to a healthy peer.
-        s.send_window -= len(resp.body)
         self.conn.send_window -= len(resp.body)
-        self.conn.streams[sid] = s^
+        ref s = self.conn.streams.edit(sid)
+        s.state = StreamState.CLOSED()
+        s.send_window -= len(resp.body)
 
     def _stream_still_sendable(self, sid: Int) raises -> Bool:
         """``sid`` exists and is not CLOSED, so response frames for it
@@ -867,7 +863,7 @@ struct Http2Connection(Defaultable, Movable):
         """
         if sid not in self.conn.streams:
             return 0
-        var s = self.conn.streams[sid].copy()
+        ref s = self.conn.streams[sid]
         return (
             self.conn.send_window if self.conn.send_window
             < s.send_window else s.send_window
@@ -916,11 +912,7 @@ struct Http2Connection(Defaultable, Movable):
         """
         if sid not in self.conn.streams:
             return 0
-        var s = self.conn.streams[sid].copy()
-        var budget = (
-            self.conn.send_window if self.conn.send_window
-            < s.send_window else s.send_window
-        )
+        var budget = self._send_budget(sid)
         if budget <= 0:
             return 0
         var mfs = self.conn.max_frame_size
@@ -944,8 +936,7 @@ struct Http2Connection(Defaultable, Movable):
             sent += take
             budget -= take
         self.conn.send_window -= sent
-        s.send_window -= sent
-        self.conn.streams[sid] = s^
+        self.conn.streams.edit(sid).send_window -= sent
         return sent
 
     def end_stream_response(
@@ -979,6 +970,4 @@ struct Http2Connection(Defaultable, Movable):
                 0,
                 self.outbox,
             )
-        var s = self.conn.streams[sid].copy()
-        s.state = StreamState.CLOSED()
-        self.conn.streams[sid] = s^
+        self.conn.streams.edit(sid).state = StreamState.CLOSED()

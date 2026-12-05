@@ -4,12 +4,12 @@ import Flare.L3_Protocol.H2.Validate
 # HTTP/2 connection state machine (impl)
 
 An executable transliteration of `Connection.handle_frame`
-(`flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407`) and the code it calls:
+(`flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31`) and the code it calls:
 `_commit_header_block` (781-1003), `_ensure_stream` / pruning (538-566),
 `_rst_stream_frame` (587-605), `_conn_error` (676-688),
 `_strip_pad_and_priority` (690-716), `_declared_content_length` (748-765),
 `_active_stream_count` (767-779), `release_request_credit` (619-633),
-plus the server driver's frame loop (`flare/http2/server.mojo#Http2Connection.feed sha=82d74853067b at=eb27a407`)
+plus the server driver's frame loop (`flare/http2/server.mojo#Http2Connection.feed sha=82d74853067b at=5760fc31`)
 and the local actions that change stream or window state
 (`emit_response` 603-681, `queue_stream_data` 870-921, client
 `send_request` 788-798 and `take_response` 1021).
@@ -242,7 +242,7 @@ def closeIfKnown (c : Conn) (k : Nat) : Conn :=
   | none => c
 
 /-- RST_STREAM, then put `s` back closed (the recurring stream-error tail).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def rstCloseX (c : Conn) (k code : Nat) (s : Stream) (extra : List Out) : Conn × List Out :=
   (put (rstC c k) k { s with state := .closed }, .rst k code :: extra)
 
@@ -309,7 +309,7 @@ def isDigitB (b : UInt8) : Bool := 48 ≤ b && b ≤ 57
 def digitsVal (v : Bytes) : Nat := v.foldl (fun a b => a * 10 + (b.toNat - 48)) 0
 
 /-- Loop state: `(bad, status, regular)`.
-mirrors flare/http2/state.mojo#Connection._commit_header_block sha=509bc5ff6fea at=84596596 -/
+mirrors flare/http2/state.mojo#Connection._commit_header_block sha=84a7a64fb0ed at=5760fc31 -/
 def cliLoop1 (isTr : Bool) : List Header → Nat → Bool → Bool × Nat
   | [], st, _ => (false, st)
   | h :: t, st, reg =>
@@ -323,7 +323,7 @@ def cliLoop1 (isTr : Bool) : List Header → Nat → Bool → Bool × Nat
     else cliLoop1 isTr t st true
 
 /-- The client's own content-length scan (904-928): `true` = bad.
-mirrors flare/http2/state.mojo#Connection._commit_header_block sha=509bc5ff6fea at=84596596 -/
+mirrors flare/http2/state.mojo#Connection._commit_header_block sha=84a7a64fb0ed at=5760fc31 -/
 def cliCLBad : List Header → Int → Bool
   | [], _ => false
   | h :: t, d =>
@@ -336,7 +336,7 @@ def cliCLBad : List Header → Int → Bool
 
 inductive CRes | bad | info | ok (bodyAllowed : Bool)
 
-/-- mirrors flare/http2/state.mojo#Connection._commit_header_block sha=509bc5ff6fea at=84596596 (lowercase test on
+/-- mirrors flare/http2/state.mojo#Connection._commit_header_block sha=84a7a64fb0ed at=5760fc31 (lowercase test on
 ASCII letters only; Mojo's `String.lower` also folds non-ASCII letters). -/
 def clientCheck (hs : List Header) (isTr es bodyAllowed : Bool) : CRes :=
   let (bad, st) := cliLoop1 isTr hs 0 false
@@ -356,7 +356,7 @@ def hlSize (hs : List Header) : Nat := (hs.map (fun h => h.name.length + h.value
 /-- The tail of `_commit_header_block` after validation (958-1003). A
 malformed content-length (-2) is answered with RST_STREAM
 (PROTOCOL_ERROR) and closes the stream.
-mirrors flare/http2/state.mojo#Connection._commit_header_block+Connection.handle_frame sha=45c64ea66bcf at=198cc052 -/
+mirrors flare/http2/state.mojo#Connection._commit_header_block+Connection.handle_frame sha=49ee82e575a0 at=5760fc31 -/
 def commitTail (c : Conn) (k : Nat) (s : Stream) (isTr es : Bool) (hdrs : List Header) :
     Conn × List Out :=
   let cl := if isTr then s.contentLength
@@ -373,7 +373,7 @@ def commitTail (c : Conn) (k : Nat) (s : Stream) (isTr es : Bool) (hdrs : List H
     let st := if c.isClient && s.state == .hcl then s.state else .open_
     (put c k { s with state := st }, [])
 
-/-- mirrors flare/http2/state.mojo#Connection._commit_header_block sha=509bc5ff6fea at=84596596 -/
+/-- mirrors flare/http2/state.mojo#Connection._commit_header_block sha=84a7a64fb0ed at=5760fc31 -/
 def commit (dec : Dec) (c : Conn) (k : Nat) : Conn × List Out :=
   let block := c.block
   let es := c.blockES
@@ -410,7 +410,7 @@ def isIdleId (c : Conn) (k : Nat) : Bool :=
   if c.isClient then decide (k > c.maxLocalSid) || k % 2 == 0
   else decide (k > c.lastPeer) || k % 2 == 0
 
-/-- CONTINUATION while a block is open. mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- CONTINUATION while a block is open. mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def contBranch (dec : Dec) (c : Conn) (f : Fr) : Conn × List Out :=
   if f.ty ≠ tCONT || f.sid ≠ c.continuing then connErr c ePROTOCOL
   else
@@ -424,7 +424,7 @@ def contBranch (dec : Dec) (c : Conn) (f : Fr) : Conn × List Out :=
       else commit dec { c with continuing := 0 } f.sid
 
 /-- Frame-shape validation; `some r` returns early.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def shapeCheck (c : Conn) (f : Fr) : Option (Conn × List Out) :=
   if f.ty = tPING then
     if f.sid ≠ 0 then some (connErr c ePROTOCOL)
@@ -456,7 +456,7 @@ def shapeCheck (c : Conn) (f : Fr) : Option (Conn × List Out) :=
 
 /-- Server-side stream-id monotonicity (`state.mojo:1117-1126`):
 `last_peer_stream_id > 0 and sid <= last_peer_stream_id`; `.inl` returns early.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def idCheck (c : Conn) (f : Fr) : (Conn × List Out) ⊕ Conn :=
   if f.ty = tHEADERS && !c.isClient then
     if f.sid ≠ 0 && f.sid % 2 = 0 then .inl (connErr c ePROTOCOL)
@@ -475,7 +475,7 @@ def settingError (id v : Nat) : Nat :=
 /-- The INITIAL_WINDOW_SIZE delta over the stream table (1158-1174);
 `false` = a stream would pass `_MAX_WINDOW` (the streams before it are
 already updated, as in Mojo).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def applyDelta (delta : Int) : List (Nat × Stream) → List (Nat × Stream) × Bool
   | [] => ([], true)
   | p :: t =>
@@ -487,7 +487,7 @@ def applyDelta (delta : Int) : List (Nat × Stream) → List (Nat × Stream) × 
       let r := applyDelta delta t
       ((p.1, { p.2 with sendW := p.2.sendW + delta }) :: r.1, r.2)
 
-/-- One SETTINGS pair. mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- One SETTINGS pair. mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def applySetting (c : Conn) (id v : Nat) : Conn ⊕ (Conn × List Out) :=
   let bad := settingError id v
   if bad ≠ 0 then .inr (connErr c bad)
@@ -504,7 +504,7 @@ def applySetting (c : Conn) (id v : Nat) : Conn ⊕ (Conn × List Out) :=
   else if id = 8 then .inl { c with peerConnect := v ≠ 0 }
   else .inl c
 
-/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def applySettings (c : Conn) : List (Nat × Nat) → Conn ⊕ (Conn × List Out)
   | [] => .inl c
   | (id, v) :: t =>
@@ -512,14 +512,14 @@ def applySettings (c : Conn) : List (Nat × Nat) → Conn ⊕ (Conn × List Out)
     | .inl c => applySettings c t
     | .inr r => .inr r
 
-/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def settingsH (c : Conn) (f : Fr) : Conn × List Out :=
   if f.f1 then ({ c with settingsAcked := true }, [])
   else match applySettings c f.settings with
     | .inl c => (c, [.settingsAck])
     | .inr r => r
 
-/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def wuH (c : Conn) (f : Fr) : Conn × List Out :=
   let inc := f.word % 2147483648
   if inc = 0 then
@@ -537,7 +537,7 @@ def wuH (c : Conn) (f : Fr) : Conn × List Out :=
 
 /-- Checks against an existing stream (1268-1288): `.inl` is a
 connection error, `.inr code` the refusal code so far (0 = none).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def headersPre (c : Conn) (f : Fr) : (Conn × List Out) ⊕ Nat :=
   match get c f.sid with
   | some p =>
@@ -548,13 +548,13 @@ def headersPre (c : Conn) (f : Fr) : (Conn × List Out) ⊕ Nat :=
   | none => .inr 0
 
 /-- The concurrency refusal (1289-1298).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def headersRefuse (c : Conn) (f : Fr) (refuse0 : Nat) : Nat :=
   if refuse0 = 0 && !c.isClient && !mem c f.sid && activeCount c ≥ c.maxConcurrent
   then eREFUSED else refuse0
 
 /-- Start the header block (1313-1333).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def headersOpen (dec : Dec) (c : Conn) (f : Fr) (refuse : Nat) : Conn × List Out :=
   let c := { c with block := f.frag, blockES := f.f1, blockRefuse := refuse, blockConts := 0 }
   let c := if refuse = 0 then put (ensure c f.sid).1 f.sid (ensure c f.sid).2 else c
@@ -563,7 +563,7 @@ def headersOpen (dec : Dec) (c : Conn) (f : Fr) (refuse : Nat) : Conn × List Ou
 
 /-- In client role an id not in the stream table is a connection error at
 the top of the HEADERS branch.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def headersH (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if f.sid = 0 then .ok (connErr c ePROTOCOL)
   else if c.isClient && !mem c f.sid then .ok (connErr c ePROTOCOL)
@@ -585,7 +585,7 @@ def recount (c : Conn) : Nat :=
 role the frame's connection credit goes out at once; in server role it is
 added to `withheld` (after recounting `buffered` near the cap) and returned
 by the server driver at the end of the read (`Ev.release 0`).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def dataCredit (c : Conn) (f : Fr) (credit : Nat) : Conn × List Out :=
   if f.plen > 0 then
     let o1 : List Out := if credit > 0 then [.wu f.sid credit] else []
@@ -601,7 +601,7 @@ counts the body in `buffered`, `s` has the stream credit restored. The
 content-length mismatch reset returns the frame's connection credit; no
 stream WINDOW_UPDATE goes out for a frame that ends the peer's side
 (END_STREAM), whether it closes the stream or half-closes it.
-mirrors flare/http2/state.mojo#Connection.handle_frame+Connection.make_response+Connection.make_response_with_trailers sha=5051b589506d at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame+Connection.make_response+Connection.make_response_with_trailers sha=3ca0b5334084 at=5760fc31 -/
 def dataFinish (c : Conn) (f : Fr) (s : Stream) (cr : Nat) : Conn × List Out :=
   if f.f1 && (0 : Int) ≤ s.contentLength && (s.received : Int) ≠ s.contentLength then
     rstCloseX c f.sid ePROTOCOL s (wu0If f.plen)
@@ -617,7 +617,7 @@ def deferOf (s : Stream) (body : Nat) : Nat := if s.deferCredit then body else 0
 
 /-- The accepted-body part of the DATA branch (1428-1456); `s` already
 counts the body in `dataLen` and `received`.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def dataAccept (c : Conn) (f : Fr) (s : Stream) (body : Nat) : Conn × List Out :=
   if !c.isClient && (0 : Int) ≤ s.contentLength && (s.received : Int) > s.contentLength then
     rstCloseX c f.sid ePROTOCOL { s with dataLen := 0, buf := [] } (wu0If f.plen)
@@ -629,7 +629,7 @@ def dataAccept (c : Conn) (f : Fr) (s : Stream) (body : Nat) : Conn × List Out 
 /-- The per-stream checks of the DATA branch (1374-1427); `s` already has
 `recvW` debited by the frame length. A stream-window overrun returns the
 connection credit.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def dataBody (c : Conn) (f : Fr) (s : Stream) (body : Nat) : Conn × List Out :=
   if s.recvW < 0 then
     rstCloseX c f.sid eFLOW s (wu0If f.plen)
@@ -642,7 +642,7 @@ def dataBody (c : Conn) (f : Fr) (s : Stream) (body : Nat) : Conn × List Out :=
 
 /-- A closed / half-closed (remote) stream is tested before the client's
 headers-complete test; DATA before the response HEADERS is a stream error.
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def dataH (c : Conn) (f : Fr) : Conn × List Out :=
   if f.sid ∈ c.resetByUs then (c, wu0If f.plen)
   else match get c f.sid with
@@ -656,18 +656,18 @@ def dataH (c : Conn) (f : Fr) : Conn × List Out :=
     | some body => dataBody c f { s with recvW := s.recvW - f.plen } body
 
 /-- The flood check of the RST_STREAM branch (1529-1540).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def rstFlood (c : Conn) (f : Fr) : Conn × List Out :=
   if c.rstCount > RST_FLOOD && !c.goawaySent then
     ({ c with goawaySent := true }, [.goaway f.sid eCALM])
   else (c, [])
 
-/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def rstH (c : Conn) (f : Fr) : Conn × List Out :=
   rstFlood { closeIfKnown c f.sid with rstCount := (closeIfKnown c f.sid).rstCount + 1 } f
 
 /-- Per-type dispatch after the common checks (1128-1547).
-mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def dispatch (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if f.ty = tSETTINGS then .ok (settingsH c f)
   else if f.ty = tPING then .ok (if f.f1 then (c, []) else (c, [.pingAck]))
@@ -679,7 +679,7 @@ def dispatch (dec : Dec) (c : Conn) (f : Fr) : Res :=
   else if f.ty = tRST then .ok (rstH c f)
   else .ok (c, [])
 
-/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=80cb786165c8 at=eb27a407 -/
+/-- mirrors flare/http2/state.mojo#Connection.handle_frame sha=d739f9236c7c at=5760fc31 -/
 def handle (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if c.continuing ≠ 0 then .ok (contBranch dec c f)
   else match shapeCheck c f with
@@ -726,7 +726,7 @@ inductive Ev
 /-- Connection flow control layered on `handle`: account every DATA payload
 against `recvW`, refuse a frame that overruns it, and add back every
 connection-level WINDOW_UPDATE that is emitted.
-mirrors flare/http2/state.mojo#Connection.handle_frame+Connection._conn_window_update sha=fa7ebcc84782 at=eb27a407 -/
+mirrors flare/http2/state.mojo#Connection.handle_frame+Connection._conn_window_update sha=64e7d570beb0 at=5760fc31 -/
 def handleW (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if reachesData c f && decide ((f.plen : Int) > c.recvW) then .ok (connErr c eFLOW)
   else match handle dec c f with
@@ -774,10 +774,10 @@ def release (c : Conn) (n : Nat) : Conn × List Out :=
     ({ c with withheld := 0, recvW := c.recvW + c.withheld }, [.wu 0 c.withheld])
   else (c, [])
 
-/-- mirrors flare/http2/server.mojo#Http2Connection.queue_stream_data sha=7bdf64108236 at=c64f0e0b -/
+/-- mirrors flare/http2/server.mojo#Http2Connection.queue_stream_data sha=fb668986b91b at=5760fc31 -/
 def budget (c : Conn) (s : Stream) : Int := if c.sendW < s.sendW then c.sendW else s.sendW
 
-/-- mirrors flare/http2/server.mojo#Http2Connection.queue_stream_data sha=7bdf64108236 at=c64f0e0b -/
+/-- mirrors flare/http2/server.mojo#Http2Connection.queue_stream_data sha=fb668986b91b at=5760fc31 -/
 def send (c : Conn) (k n : Nat) : Conn × List Out :=
   match get c k with
   | none => (c, [])
@@ -791,7 +791,7 @@ def send (c : Conn) (k n : Nat) : Conn × List Out :=
 
 /-- One-shot response: only when the body fits both windows, otherwise
 flare takes the `queue_stream_data` path (modelled by `send`).
-mirrors flare/http2/server.mojo#Http2Connection.emit_response sha=c07fe3fd23e9 at=8b52b2a3 -/
+mirrors flare/http2/server.mojo#Http2Connection.emit_response sha=0fcd9a6674f1 at=5760fc31 -/
 def respond (c : Conn) (k n : Nat) : Conn × List Out :=
   match get c k with
   | none => (c, [])
