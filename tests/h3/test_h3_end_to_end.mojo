@@ -500,6 +500,40 @@ def test_streaming_response_incremental_data() raises:
         assert_equal(body[i], expect[i])
 
 
+def test_streaming_response_sends_its_trailers_once_at_the_end() raises:
+    """A streaming response's trailers were queued twice: once right
+    after HEADERS, where a client reads DATA after trailers as
+    H3_FRAME_UNEXPECTED (RFC 9114 sec 4.1), and again before FIN."""
+    from flare.quic.varint import decode_varint
+
+    var listener = _bind_listener()
+    var slot = _seed_slot(listener)
+    listener._route_http3_stream_chunks(
+        slot, _make_stream_event(UInt64(0), _build_get_request("/s"))
+    )
+    _ = listener.take_http3_completed_streams(slot)
+    _ = listener.take_http3_request(slot, 0)
+    var chunks = List[List[UInt8]]()
+    chunks.append(_bytes("abc"))
+    var resp = stream_response(_ListSource(chunks^, 0))
+    resp.trailers.set("grpc-status", "0")
+    listener.emit_http3_response(slot, 0, resp^)
+    while listener.pump_http3_streams(Cancel.never()) > 0:
+        pass
+    var out = listener.take_http3_response_egress(slot, 0)
+    var types = List[UInt64]()
+    var pos = 0
+    while pos < len(out):
+        var t = decode_varint(Span[UInt8, _](out)[pos:])
+        var n = decode_varint(Span[UInt8, _](out)[pos + t.consumed :])
+        types.append(t.value)
+        pos += t.consumed + n.consumed + Int(n.value)
+    assert_equal(len(types), 3, "HEADERS, DATA, trailers")
+    assert_equal(types[0], UInt64(0x01))
+    assert_equal(types[1], UInt64(0x00))
+    assert_equal(types[2], UInt64(0x01))
+
+
 def test_buffered_response_not_registered_as_stream() raises:
     """A plain buffered Response keeps no chunk source and
     still emits HEADERS+DATA up front -- the byte-identical original
@@ -704,8 +738,9 @@ def main() raises:
     test_a_raising_handler_is_contained_to_its_stream()
     test_streaming_response_incremental_data()
     test_buffered_response_not_registered_as_stream()
+    test_streaming_response_sends_its_trailers_once_at_the_end()
     test_stream_limits_and_flow_control_are_enforced()
     test_undecodable_field_section_closes_the_connection()
     test_http3_config_reaches_each_connection()
     test_a_gap_within_flow_control_keeps_the_connection()
-    print("test_h3_end_to_end: 13 passed")
+    print("test_h3_end_to_end: 14 passed")

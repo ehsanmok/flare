@@ -221,6 +221,9 @@ from test_h3_end_to_end import (
     test_streaming_response_incremental_data as test_h3_end_to_end__test_streaming_response_incremental_data,
 )
 from test_h3_end_to_end import (
+    test_streaming_response_sends_its_trailers_once_at_the_end as test_h3_end_to_end__test_streaming_response_sends_its_trailers_once_at_the_end,
+)
+from test_h3_end_to_end import (
     test_buffered_response_not_registered_as_stream as test_h3_end_to_end__test_buffered_response_not_registered_as_stream,
 )
 from test_h3_end_to_end import (
@@ -741,6 +744,9 @@ def main() raises:
         test_h3_end_to_end__test_pump_http3_handler_once_zero_when_no_streams_ready
     ]()
     suite.test[test_h3_end_to_end__test_streaming_response_incremental_data]()
+    suite.test[
+        test_h3_end_to_end__test_streaming_response_sends_its_trailers_once_at_the_end
+    ]()
     suite.test[
         test_h3_end_to_end__test_buffered_response_not_registered_as_stream
     ]()

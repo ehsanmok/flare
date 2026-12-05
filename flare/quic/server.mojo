@@ -141,6 +141,7 @@ from ..http3.response_writer import (
     encode_response_trailers,
 )
 from ..http.request import Request
+from ..http.wire import HeaderMap
 from ..http.response import Response
 from ..http.response_stream import ChunkSourceBox
 from ..http.cancel import Cancel
@@ -1984,6 +1985,8 @@ struct QuicListener(Movable):
                         )
                     )
                 encode_response_trailers(tr, trailer_bytes)
+                # They go out after the last chunk, not after HEADERS.
+                response.trailers = HeaderMap()
             self._mark(slot, 1)
             self._emit_http3_split(slot, stream_id, response^)
             ref st = self.connections[slot].h3_tx[stream_id]
