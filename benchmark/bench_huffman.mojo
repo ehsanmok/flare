@@ -1,22 +1,25 @@
-"""Benchmark: HPACK Huffman decode -- scalar vs fast table (Track c08).
+"""Benchmark: HPACK Huffman decode -- scalar vs fast table.
 
 RFC 7541 Appendix B canonical Huffman is the wire compression
-format for HPACK string literals (h2 + h3 header fields). The
-scalar decoder iterates code lengths 5..30 over a 257-entry
-linear scan per output byte; the fast decoder resolves codes of
-length <= 8 in a single 256-entry table lookup (covering most
-ASCII) and falls through to the same bit-walker only for codes
-of length 9..30.
+format for HPACK and QPACK string literals. The scalar decoder
+tries code lengths 5..30 one at a time, each an O(1) canonical
+lookup; the fast decoder resolves codes of length <= 8 in a single
+256-entry table lookup (covering most ASCII) and handles the rarer
+codes of 9..30 bits separately.
 
 This bench measures the two paths side by side at four
-representative input sizes:
+representative input sizes, plus two header-shaped cases:
 
 * 16  B -- short header value; even with the table-build cost
   the fast path should beat scalar by ~3x.
 * 256 B -- typical h2 header value; fast path scales linearly.
 * 4 KB -- large header bag (concatenated cookie / set-cookie).
-* 64 KB -- pathological header (long opaque token); fast path's
-  best case where table-build cost amortises to near-zero.
+* 64 KB -- pathological header (long opaque token).
+* 64 short strings of 8..40 B -- one request's worth of header
+  names and values, each decoded by its own call, as HPACK and
+  QPACK do.
+* 1 KB of punctuation and high bytes -- every symbol has a code of
+  11 bits or more, so every symbol takes the long-code path.
 
 Usage:
     pixi run bench-huffman
@@ -169,6 +172,68 @@ def _bench_simd_64k(mut b: Bencher):
     b.iter(call_fn)
 
 
+def _short_len(k: Int) -> Int:
+    return 8 + (k * 7) % 33
+
+
+def _short_strings() -> List[List[UInt8]]:
+    var out = List[List[UInt8]]()
+    for k in range(64):
+        out.append(_encode(_alloc_pattern(_short_len(k))))
+    return out^
+
+
+def _bench_short_strings[simd: Bool](mut b: Bencher):
+    var encs = _short_strings()
+
+    def call_fn() {imm encs}:
+        var out = List[UInt8](capacity=64)
+        var total = 0
+        for k in range(len(encs)):
+            out.clear()
+            try:
+                comptime if simd:
+                    huffman_decode_simd(Span[UInt8, _](encs[k]), out)
+                else:
+                    huffman_decode(Span[UInt8, _](encs[k]), out)
+            except:
+                pass
+            total += len(out)
+        keep(total)
+
+    b.iter(call_fn)
+
+
+def _long_code_pattern(n: Int) -> List[UInt8]:
+    """Alternates punctuation (11..19-bit codes) with bytes >= 0x80
+    (19..26-bit codes)."""
+    var p = String("#$<>@[\\]^`{|}~").as_bytes()
+    var out = List[UInt8](capacity=n)
+    for i in range(n):
+        if i % 2 == 0:
+            out.append(p[(i // 2) % len(p)])
+        else:
+            out.append(UInt8(0x80 + (i % 0x80)))
+    return out^
+
+
+def _bench_long_codes[simd: Bool](mut b: Bencher):
+    var enc = _encode(_long_code_pattern(1024))
+
+    def call_fn() {imm enc}:
+        var out = List[UInt8]()
+        try:
+            comptime if simd:
+                huffman_decode_simd(Span[UInt8, _](enc), out)
+            else:
+                huffman_decode(Span[UInt8, _](enc), out)
+        except:
+            pass
+        keep(len(out))
+
+    b.iter(call_fn)
+
+
 def main() raises:
     var m16 = List[ThroughputMeasure]()
     m16.append(ThroughputMeasure(BenchMetric.bytes, 16))
@@ -203,5 +268,30 @@ def main() raises:
     )
     bench.bench_function(
         _bench_simd_64k, BenchId("huffman simd  ", " 64 KB"), m64k
+    )
+    var short_bytes = 0
+    for k in range(64):
+        short_bytes += _short_len(k)
+    var mshort = List[ThroughputMeasure]()
+    mshort.append(ThroughputMeasure(BenchMetric.bytes, short_bytes))
+    var mlong = List[ThroughputMeasure]()
+    mlong.append(ThroughputMeasure(BenchMetric.bytes, 1024))
+    bench.bench_function(
+        _bench_short_strings[False],
+        BenchId("huffman scalar", " 64 x short"),
+        mshort,
+    )
+    bench.bench_function(
+        _bench_short_strings[True],
+        BenchId("huffman simd  ", " 64 x short"),
+        mshort,
+    )
+    bench.bench_function(
+        _bench_long_codes[False],
+        BenchId("huffman scalar", "  1 KB long"),
+        mlong,
+    )
+    bench.bench_function(
+        _bench_long_codes[True], BenchId("huffman simd  ", "  1 KB long"), mlong
     )
     print(bench)
