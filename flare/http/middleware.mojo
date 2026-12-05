@@ -333,6 +333,9 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
     (status 206, or any response carrying ``Content-Range``, such as
     ``FileServer`` answering a ``Range:`` request) are passed through
     unencoded so ``Content-Range`` keeps matching the body.
+
+    Whether the brotli library is loadable is checked once at
+    construction, not per request.
     """
 
     var inner: Self.Inner

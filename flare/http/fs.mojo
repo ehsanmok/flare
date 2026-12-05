@@ -382,6 +382,9 @@ struct FileServer(Copyable, Defaultable, Handler):
     ``Vary: Accept-Encoding``. Off by default, so stale ``.gz`` files in
     an existing tree are never served by surprise.
 
+    ``new`` also resolves the libc file-function table once, so serving
+    a request does not repeat that lookup.
+
     Example:
         ```mojo
         var fs = FileServer.new("./public", precompressed=True)
