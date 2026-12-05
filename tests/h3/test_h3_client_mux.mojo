@@ -321,11 +321,56 @@ def test_1rtt_packet_failure_leaves_buffer_and_state_alone() raises:
     client.close()
 
 
-def test_batched_drain_counts_exactly_the_bytes_sent() raises:
-    """A response large enough to go out as a batched send: the bytes
-    counted in flight equal the bytes of the datagrams that reached the
-    peer, and the peer decrypts every one into the exact body."""
+def test_failed_build_leaves_the_send_batch_intact() raises:
+    """A datagram that fails to build leaves the datagrams already
+    queued for one send as they were, and they still go out sealed."""
     var server = _bind_server()
+    var client = _drive_handshake(server)
+    var h3 = Http3ClientConnection(client^)
+    var sid = h3.request(
+        "GET", "https", "example.com", "/", List[QpackHeader](), List[UInt8]()
+    )
+    _ = server.tick(timeout_ms=50)
+    var peer = server.peer_addrs[0]
+    server._gso_active = True
+    assert_true(server._emit_1rtt(0, _bravo_frames(sid), peer))
+    assert_equal(server._gso_count, 1)
+    var queued = len(server._gso_buf)
+    var pn = server.connections[0].tx_1rtt_pn
+    var one: List[UInt8] = [0x01]
+    with assert_raises(contains="too short"):
+        _ = server._emit_1rtt(0, one^, peer)
+    assert_equal(server._gso_count, 1)
+    assert_equal(len(server._gso_buf), queued)
+    assert_equal(server.connections[0].tx_1rtt_pn, pn)
+    server._flush_gso()
+    server._gso_active = False
+    assert_equal(server._gso_count, 0)
+    assert_equal(len(server._gso_buf), 0)
+    for _ in range(20):
+        _ = h3.poll_responses(timeout_ms=50)
+        if h3.head_ready(sid):
+            break
+    var got = h3.take_if_complete(sid)
+    assert_true(Bool(got), "the queued datagram reached the peer")
+    assert_equal(String(unsafe_from_utf8=Span(got.value().body)), "bravo")
+    server.close()
+    h3.close()
+
+
+def test_batched_drain_counts_exactly_the_bytes_sent() raises:
+    """A response large enough to go out as a batched send (and, with
+    GSO off, one datagram at a time): the bytes counted in flight equal
+    the bytes of the datagrams that reached the peer, and the peer
+    decrypts every one into the exact body."""
+    _drain_and_count(gso=True)
+    _drain_and_count(gso=False)
+
+
+def _drain_and_count(gso: Bool) raises:
+    var server = _bind_server()
+    if not gso:
+        server._gso_ok = False
     var client = _drive_handshake(server)
     var client_addr = client.local_addr()
     var h3 = Http3ClientConnection(client^)
@@ -356,6 +401,9 @@ def test_batched_drain_counts_exactly_the_bytes_sent() raises:
     _ = server.drain_all_egress()
     var counted = Int(server.loss[0].bytes_in_flight - before)
     server.peer_addrs[0] = real_peer
+    assert_equal(server._gso_count, 0)
+    assert_equal(len(server._gso_buf), 0)
+    assert_true(server._gso_buf.capacity() > 0, "the send buffer is kept")
     # PMTU probes are larger than the current path MTU and are kept out
     # of the congestion window on purpose (RFC 9002 sec 14.4).
     var mtu = server.connections[0].pmtu.current
@@ -395,5 +443,6 @@ def main() raises:
     test_stream_error_preserves_other_responses_in_same_packet()
     test_1rtt_packet_built_in_place_after_existing_bytes()
     test_1rtt_packet_failure_leaves_buffer_and_state_alone()
+    test_failed_build_leaves_the_send_batch_intact()
     test_batched_drain_counts_exactly_the_bytes_sent()
-    print("test_h3_client_mux: 5 passed")
+    print("test_h3_client_mux: 6 passed")

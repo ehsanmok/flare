@@ -98,6 +98,9 @@ from test_h3_client_mux import (
     test_1rtt_packet_failure_leaves_buffer_and_state_alone as test_h3_client_mux__test_1rtt_packet_failure_leaves_buffer_and_state_alone,
 )
 from test_h3_client_mux import (
+    test_failed_build_leaves_the_send_batch_intact as test_h3_client_mux__test_failed_build_leaves_the_send_batch_intact,
+)
+from test_h3_client_mux import (
     test_batched_drain_counts_exactly_the_bytes_sent as test_h3_client_mux__test_batched_drain_counts_exactly_the_bytes_sent,
 )
 from test_h3_client_reasm import (
@@ -580,6 +583,9 @@ def main() raises:
     ]()
     suite.test[
         test_h3_client_mux__test_1rtt_packet_failure_leaves_buffer_and_state_alone
+    ]()
+    suite.test[
+        test_h3_client_mux__test_failed_build_leaves_the_send_batch_intact
     ]()
     suite.test[
         test_h3_client_mux__test_batched_drain_counts_exactly_the_bytes_sent

@@ -3687,14 +3687,10 @@ struct QuicListener(Movable):
         queued. Returns whether a datagram was built.
 
         The batch buffer holds only complete sealed datagrams for
-        ``_gso_peer`` between calls: a failed build is truncated away."""
-        if self._gso_count > 0 and (
-            not self._gso_active
-            or self._gso_peer != peer
-            or len(self._gso_buf) % self._gso_seg != 0
-            or self._gso_count >= _GSO_MAX_SEGMENTS
-        ):
-            self._flush_gso()
+        ``_gso_peer`` between calls: a failed build is truncated away.
+        Every send happens after the new datagram is recorded in loss
+        recovery, so a send that raises loses nothing that is not resent.
+        """
         var buf = List[UInt8]()
         swap(buf, self._gso_buf)
         var start = len(buf)
@@ -3712,9 +3708,12 @@ struct QuicListener(Movable):
         self._tx_ecn = 0
         if n == 0:
             return False
-        if self._gso_count > 0 and (n > self._gso_seg or ecn != self._gso_ecn):
-            # The size (a longer packet number) or ECN mark is known only
-            # once built: send the batch before it and start a new one.
+        if self._gso_count > 0 and (
+            self._gso_peer != peer or n > self._gso_seg or ecn != self._gso_ecn
+        ):
+            # Another peer, or a size (a longer packet number) or ECN mark
+            # known only once built: send the batch before this datagram
+            # and start a new one with it.
             var dg = List[UInt8](Span[UInt8, _](self._gso_buf)[start:])
             self._gso_buf.resize(start, UInt8(0))
             self._flush_gso()
@@ -3724,7 +3723,13 @@ struct QuicListener(Movable):
             self._gso_peer = peer
             self._gso_ecn = ecn
         self._gso_count += 1
-        if not self._gso_active:
+        # Send now when unbatched, when the batch is full, or when this
+        # datagram is shorter than the rest (it can only be the last).
+        if (
+            not self._gso_active
+            or self._gso_count >= _GSO_MAX_SEGMENTS
+            or n < self._gso_seg
+        ):
             self._flush_gso()
         return True
 
