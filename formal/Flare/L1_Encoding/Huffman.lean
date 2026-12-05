@@ -741,7 +741,10 @@ theorem canonTable_eq : canonTableImpl = CT := by decide +kernel
 
 theorem canonSyms_eq : canonSymsImpl = CS := by decide +kernel
 
-/-- mirrors flare/http/hpack_huffman.mojo#_build_decode_lookup sha=0a17218f960a at=59bda50f (`_build_decode_lookup`) -/
+/-- `_build_decode_lookup`. Every caller passes `_CANON_TABLE` and `_CANON_SYMS`
+(materialized once per decode call) as `canon` and `syms`, so the model reads
+those constants directly.
+mirrors flare/http/hpack_huffman.mojo#_build_decode_lookup sha=5037eae97057 at=29aed004 -/
 def lookupImpl (c : Int) (L : Nat) : Int :=
   if L < 5 ∨ 30 < L then -1
   else
@@ -791,7 +794,7 @@ theorem lookupImpl_spec (c L : Nat) (h1 : 5 ≤ L) (h2 : L ≤ 30) :
 /-! ## Impl: scalar decoder -/
 
 /-- `for clen in Ls: if nbits < clen: break; ...` returning the first match.
-mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=2be33026c518 at=59bda50f -/
+mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=b61ba14c04bb at=29aed004 -/
 def tryLens (bits : UInt64) (nbits : Nat) : List Nat → Option (Int × Nat)
   | [] => none
   | clen :: rest =>
@@ -831,7 +834,7 @@ theorem tryLens_eq (bits : UInt64) (buf : List Bool) (hb : bits.toNat = val buf)
 theorem lens_bounds : ∀ L ∈ LENS, 5 ≤ L ∧ L ≤ 30 := fun L h => (mem_lens L).mp h
 
 /-- The inner `while True` loop: decode symbols while one matches.
-mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=2be33026c518 at=59bda50f -/
+mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=b61ba14c04bb at=29aed004 -/
 def drain (bits : UInt64) (nbits : Nat) (out : Bytes) : UInt64 × Nat × Bytes × Option Error :=
   match _h : tryLens bits nbits LENS with
   | none => (bits, nbits, out, none)
@@ -938,7 +941,7 @@ theorem drain_spec (buf : List Bool) (bits : UInt64) (out : Bytes) (hb : bits.to
           rw [decodeBits_step buf rest s clen hms hs]; exact ih' rest
 
 /-- The final padding checks.
-mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=2be33026c518 at=59bda50f -/
+mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=b61ba14c04bb at=29aed004 -/
 def finalCheck (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes × Option Error :=
   if 7 < nbits then (out, some .paddingTooLong)
   else if 0 < nbits ∧ bits ≠ UInt64.ofNat (2 ^ nbits - 1) then (out, some .invalidPadding)
@@ -966,7 +969,7 @@ theorem finalCheck_spec (buf : List Bool) (bits : UInt64) (out : Bytes) (hb : bi
       rw [if_pos ⟨h0, by rw [eq]; exact ha⟩, if_neg ha]; simp [pre]
 
 /-- The outer `while i < n` loop.
-mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=2be33026c518 at=59bda50f -/
+mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=b61ba14c04bb at=29aed004 -/
 def decodeLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × Option Error
   | [] => finalCheck bits nbits out
   | b :: bs =>
@@ -976,7 +979,7 @@ def decodeLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × 
 
 /-- `huffman_decode(input, output)` with `output` initially empty; returns
 the bytes appended and the `HuffmanError` raised, if any.
-mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=2be33026c518 at=59bda50f -/
+mirrors flare/http/hpack_huffman.mojo#huffman_decode sha=b61ba14c04bb at=29aed004 -/
 def decodeImpl (input : Bytes) : Bytes × Option Error := decodeLoop 0 0 [] input
 
 theorem push_byte (bits : UInt64) (buf : List Bool) (b : UInt8) (hb : bits.toNat = val buf)
@@ -1245,7 +1248,7 @@ def entryAt (bits : UInt64) (nbits : Nat) : Nat :=
 
 /-- The inner `while nbits >= 8` loop: fast-table lookup on the top byte,
 long-code walker over lengths 9..30 otherwise.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=4aa2fedb525d at=59bda50f -/
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
 def drainFast (bits : UInt64) (nbits : Nat) (out : Bytes) : UInt64 × Nat × Bytes × Option Error :=
   if nbits < 8 then (bits, nbits, out, none)
   else
@@ -1438,7 +1441,7 @@ theorem drainFast_spec (buf : List Bool) (bits : UInt64) (out : Bytes) (hb : bit
 /-- The main `while i < n` loop, the tail walker (the scalar inner loop,
 with the mask written `(UInt64(1) << nbits) - 1`, equal by `maskS_eq`), and
 the padding checks.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=4aa2fedb525d at=59bda50f -/
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
 def simdLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × Option Error
   | [] =>
     match drain bits nbits out with
@@ -1450,7 +1453,7 @@ def simdLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × Op
     | (bits', nbits', out', none) => simdLoop bits' nbits' out' bs
 
 /-- `huffman_decode_simd(input, output)` with `output` initially empty.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=4aa2fedb525d at=59bda50f -/
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
 def decodeSimdImpl (input : Bytes) : Bytes × Option Error :=
   if input.length = 0 then ([], none) else simdLoop 0 0 [] input
 

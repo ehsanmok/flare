@@ -780,10 +780,21 @@ comptime _CANON_TABLE = _make_canon_table()
 comptime _CANON_SYMS = _make_canon_syms()
 
 
-def _build_decode_lookup(target_code: Int, target_len: Int) -> Int:
+@always_inline
+def _build_decode_lookup(
+    canon: Array[Int32, 93],
+    syms: Array[Int16, 257],
+    target_code: Int,
+    target_len: Int,
+) -> Int:
     """Helper for the canonical decoder — for a given prefix
     ``(code, len)`` accumulated by the bit-walker, return the
     matching symbol or -1 if no match.
+
+    ``canon`` and ``syms`` are :data:`_CANON_TABLE` and
+    :data:`_CANON_SYMS`, materialized once by the caller per decode
+    call: materializing them here would copy the tables on every
+    candidate length.
 
     O(1): canonical codes of one length are consecutive, so the symbol
     is an offset from that length's first code. This was a linear scan
@@ -795,16 +806,12 @@ def _build_decode_lookup(target_code: Int, target_len: Int) -> Int:
     """
     if target_len < 5 or target_len > 30:
         return -1
-    var first = Int(materialize[_CANON_TABLE]()[target_len])
-    var count = Int(materialize[_CANON_TABLE]()[31 + target_len])
+    var first = Int(canon[target_len])
+    var count = Int(canon[31 + target_len])
     var off = target_code - first
     if off < 0 or off >= count:
         return -1
-    return Int(
-        materialize[_CANON_SYMS]()[
-            Int(materialize[_CANON_TABLE]()[62 + target_len]) + off
-        ]
-    )
+    return Int(syms[Int(canon[62 + target_len]) + off])
 
 
 def huffman_decoded_length(input: Span[UInt8, _]) -> Int:
@@ -836,6 +843,8 @@ def huffman_decode(
         HuffmanError(INVALID_PADDING): The padding bits don't
             match the high bits of EOS (all 1s).
     """
+    var canon = materialize[_CANON_TABLE]()
+    var syms = materialize[_CANON_SYMS]()
     var bits = UInt64(0)
     var nbits = 0
     var i = 0
@@ -857,7 +866,7 @@ def huffman_decode(
                 var code = Int(
                     (bits >> UInt64(nbits - clen)) & UInt64((1 << clen) - 1)
                 )
-                var sym = _build_decode_lookup(code, clen)
+                var sym = _build_decode_lookup(canon, syms, code, clen)
                 if sym >= 0:
                     if sym == 256:
                         raise HuffmanError(HuffmanError.EOS_IN_INPUT)

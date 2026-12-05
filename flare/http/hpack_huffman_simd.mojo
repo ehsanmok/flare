@@ -57,6 +57,8 @@ plus the three error variants.
 
 from .hpack_huffman import (
     HuffmanError,
+    _CANON_SYMS,
+    _CANON_TABLE,
     _build_decode_lookup,
     _hpack_table_code,
     _hpack_table_length,
@@ -163,6 +165,11 @@ def huffman_decode_simd(
     # Pre-size the output buffer with the same upper bound the
     # scalar codec uses (one output byte costs >=5 input bits).
     output.reserve(len(output) + ((n * 8) + 4) // 5)
+    # Materialize each table once per call: inside the loops every
+    # read would copy the whole table.
+    var root = materialize[_ROOT_TABLE]()
+    var canon = materialize[_CANON_TABLE]()
+    var syms = materialize[_CANON_SYMS]()
     var bits = UInt64(0)
     var nbits = 0
     var i = 0
@@ -174,7 +181,7 @@ def huffman_decode_simd(
         # accumulator currently holds.
         while nbits >= 8:
             var top = Int((bits >> UInt64(nbits - 8)) & UInt64(0xFF))
-            var entry = Int(materialize[_ROOT_TABLE]()[top])
+            var entry = Int(root[top])
             var clen = entry & 0xFF
             if clen > 0:
                 var sym = entry >> 8
@@ -193,7 +200,7 @@ def huffman_decode_simd(
                 var code = Int(
                     (bits >> UInt64(nbits - clen2)) & UInt64((1 << clen2) - 1)
                 )
-                var sym = _build_decode_lookup(code, clen2)
+                var sym = _build_decode_lookup(canon, syms, code, clen2)
                 if sym >= 0:
                     if sym == 256:
                         raise HuffmanError(HuffmanError.EOS_IN_INPUT)
@@ -224,7 +231,7 @@ def huffman_decode_simd(
             var code = Int(
                 (bits >> UInt64(nbits - clen)) & UInt64((1 << clen) - 1)
             )
-            var sym = _build_decode_lookup(code, clen)
+            var sym = _build_decode_lookup(canon, syms, code, clen)
             if sym >= 0:
                 if sym == 256:
                     raise HuffmanError(HuffmanError.EOS_IN_INPUT)
