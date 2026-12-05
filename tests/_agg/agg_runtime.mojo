@@ -135,6 +135,15 @@ from test_compact_read_buf import (
 from test_compact_read_buf import (
     test_drop_long_buffer_preserves_byte_order as test_compact_read_buf__test_drop_long_buffer_preserves_byte_order,
 )
+from test_compact_read_buf import (
+    test_tail_shifts_in_place_for_every_overlap as test_compact_read_buf__test_tail_shifts_in_place_for_every_overlap,
+)
+from test_compact_read_buf import (
+    test_tail_kept_in_place_at_the_retention_cap as test_compact_read_buf__test_tail_kept_in_place_at_the_retention_cap,
+)
+from test_compact_read_buf import (
+    test_tail_behind_large_body_releases_capacity as test_compact_read_buf__test_tail_behind_large_body_releases_capacity,
+)
 from test_cross_worker_ttl_cache import (
     test_put_then_get_hits_with_exact_value as test_cross_worker_ttl_cache__test_put_then_get_hits_with_exact_value,
 )
@@ -955,6 +964,15 @@ def main() raises:
     suite.test[test_compact_read_buf__test_drop_from_empty_is_noop]()
     suite.test[
         test_compact_read_buf__test_drop_long_buffer_preserves_byte_order
+    ]()
+    suite.test[
+        test_compact_read_buf__test_tail_shifts_in_place_for_every_overlap
+    ]()
+    suite.test[
+        test_compact_read_buf__test_tail_kept_in_place_at_the_retention_cap
+    ]()
+    suite.test[
+        test_compact_read_buf__test_tail_behind_large_body_releases_capacity
     ]()
     # tests/runtime/test_cross_worker_ttl_cache.mojo
     suite.test[

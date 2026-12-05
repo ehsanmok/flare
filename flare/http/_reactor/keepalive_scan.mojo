@@ -22,7 +22,7 @@ References:
 
 from std.collections import List
 from std.ffi import c_int, external_call
-from std.memory import unsafe_memcpy, stack_allocation
+from std.memory import unsafe_memcpy, unsafe_memmove, stack_allocation
 from std.sys.info import CompilationTarget
 
 from flare.http.headers import HeaderMap
@@ -307,6 +307,9 @@ def _is_transfer_encoding(k: String) -> Bool:
 
 # ── Read buffer compaction ────────────────────────────────────────────────────
 
+comptime _READ_RETAINED_BYTES = 16 * 1024
+"""Largest read buffer kept in place behind a pipelined tail."""
+
 
 @always_inline
 def _compact_read_buf_drop_prefix(
@@ -317,18 +320,17 @@ def _compact_read_buf_drop_prefix(
     arrived in the same recv as the just-handled request).
 
     Hot path: called once per processed request from every reader
-    entry point AND from the static fast path. Uses a single
-    ``memcpy`` from the old buffer into a freshly-sized
-    replacement, preserving the prior allocation pattern (still
-    one List[UInt8] alloc per request) while collapsing the
-    per-byte append loop the earlier implementation used.
+    entry point AND from the static fast path. An empty result frees
+    the buffer, so an idle keep-alive connection holds none. A kept
+    tail is shifted to the front of the same allocation while its
+    capacity is at most ``_READ_RETAINED_BYTES``; a larger buffer (one
+    that held a big body) is replaced by an exact-size copy of the
+    tail, so a peer cannot pin body-sized memory behind a small tail.
 
-    Pre-conditions enforced by the callers:
-    * ``drop_n > 0`` -- if no bytes to drop, callers skip this
-      helper.
-    * ``drop_n <= len(read_buf)`` -- otherwise the math below
-      under-flows.
+    ``drop_n <= 0`` is a no-op.
     """
+    if drop_n <= 0:
+        return
     var n = len(read_buf)
     if drop_n >= n:
         # Either exactly consumed (drop_n == n) or over-consumed
@@ -338,20 +340,23 @@ def _compact_read_buf_drop_prefix(
         read_buf = List[UInt8]()
         return
     var keep = n - drop_n
-    # Non-overlapping memcpy from old buffer into a fresh
-    # capacity-sized List. The old buffer's drop is implicit when
-    # we move the new one into ``read_buf`` (the caller's previous
-    # storage drops at scope-end). This matches the prior shape
-    # (one List alloc per request, prior bytes freed after) but
-    # replaces the O(N) per-byte append loop with a single memcpy.
-    var leftover = List[UInt8](capacity=keep)
-    leftover.resize(keep, UInt8(0))
-    unsafe_memcpy(
-        dest=leftover.unsafe_ptr(),
-        src=read_buf.unsafe_ptr().unsafe_offset(drop_n),
+    var p = read_buf.unsafe_ptr()
+    if read_buf.capacity() > _READ_RETAINED_BYTES:
+        var leftover = List[UInt8](capacity=keep)
+        leftover.resize(unsafe_uninit_length=keep)
+        unsafe_memcpy(
+            dest=leftover.unsafe_ptr(), src=p.unsafe_offset(drop_n), count=keep
+        )
+        read_buf = leftover^
+        return
+    # The ranges overlap when keep > drop_n: memmove, not memcpy. The
+    # origin cast only lets the two views of one buffer be passed together.
+    unsafe_memmove(
+        dest=p,
+        src=p.unsafe_offset(drop_n).unsafe_origin_cast[MutAnyOrigin](),
         count=keep,
     )
-    read_buf = leftover^
+    read_buf.resize(unsafe_uninit_length=keep)
 
 
 # ── HTTP/1.1 keep-alive policy ────────────────────────────────────────────────
