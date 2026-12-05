@@ -548,6 +548,9 @@ from test_quic_handshake_loss import (
     test_lost_server_flight_is_resent as test_quic_handshake_loss__test_lost_server_flight_is_resent,
 )
 from test_quic_handshake_loss import (
+    test_lost_flight_recovers_when_handshake_probe_is_due_first as test_quic_handshake_loss__test_lost_flight_recovers_when_handshake_probe_is_due_first,
+)
+from test_quic_handshake_loss import (
     test_ack_eliciting_initial_datagram_is_padded as test_quic_handshake_loss__test_ack_eliciting_initial_datagram_is_padded,
 )
 from test_quic_handshake_loss import (
@@ -1463,6 +1466,9 @@ def main() raises:
     suite.test[test_quic_handshake_bridge__test_listener_teardown_no_leak]()
     # tests/quic/test_quic_handshake_loss.mojo
     suite.test[test_quic_handshake_loss__test_lost_server_flight_is_resent]()
+    suite.test[
+        test_quic_handshake_loss__test_lost_flight_recovers_when_handshake_probe_is_due_first
+    ]()
     suite.test[
         test_quic_handshake_loss__test_ack_eliciting_initial_datagram_is_padded
     ]()

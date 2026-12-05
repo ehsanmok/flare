@@ -4503,16 +4503,19 @@ struct QuicListener(Movable):
                 self._resend(slot, lost[i], peer)
             self._rearm_pto_timer(slot)
             return
-        # A handshake still in flight probes its earliest space first
-        # (RFC 9002 sec 6.2.1): re-send that space's oldest CRYPTO.
+        # A handshake still in flight re-sends the oldest CRYPTO of every
+        # space with data in flight, not only the one whose timer fired
+        # (RFC 9002 sec 6.2.4). The Initial goes first: a client without
+        # the ServerHello cannot read a Handshake packet, and a Handshake
+        # probe sent alone would spend the anti-amplification budget.
         if slot < len(self.loss_hs):
             var di = self.loss_init[slot].pto_deadline()
             var dh = self.loss_hs[slot].pto_deadline()
             if di != 0 or dh != 0:
-                if di != 0 and (dh == 0 or di <= dh):
+                if di != 0:
                     var lost = self.loss_init[slot].fire_pto()
                     self._resend_lh(slot, QuicEncryptionLevel.INITIAL, lost)
-                else:
+                if dh != 0:
                     var lost = self.loss_hs[slot].fire_pto()
                     self._resend_lh(slot, QuicEncryptionLevel.HANDSHAKE, lost)
                 self._rearm_pto_timer(slot)

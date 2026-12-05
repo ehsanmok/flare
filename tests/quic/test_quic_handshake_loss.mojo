@@ -75,6 +75,38 @@ def test_lost_server_flight_is_resent() raises:
     server.close()
 
 
+def test_lost_flight_recovers_when_handshake_probe_is_due_first() raises:
+    """The first flight's Initial and Handshake packets share a datagram,
+    and the Handshake one is recorded first, so its PTO can be due a
+    millisecond earlier. A probe of the Handshake space alone is useless
+    to a client without the ServerHello, and the Initial probe after it
+    left too little anti-amplification budget for another Handshake
+    probe: the handshake stalled. The probe must also re-send the
+    Initial, ahead of the Handshake packet (RFC 9002 sec 6.2.4)."""
+    var server = _server()
+    var client = _client(server)
+    _ = server.tick(timeout_ms=50)
+    var dropped = _drop_inbound(client)
+    assert_true(len(dropped) > 0, "the server answered the ClientHello")
+    # Make the Initial packet younger than the Handshake one, as when
+    # building the datagram crossed a millisecond.
+    ref li = server.loss_init[0]
+    for i in range(len(li.sent)):
+        if li.sent[i].live:
+            li.sent[i].time_ms += 2
+    assert_true(
+        server.loss_hs[0].pto_deadline() < server.loss_init[0].pto_deadline(),
+        "the Handshake probe is due first",
+    )
+    var deadline = _monotonic_ms() + 5_000
+    while _monotonic_ms() < deadline and not client.is_established():
+        _ = server.tick(timeout_ms=5)
+        _ = server.advance_timers(_monotonic_ms())
+        _ = client.poll(timeout_ms=5)
+    assert_true(client.is_established(), "handshake recovered from the loss")
+    server.close()
+
+
 def test_ack_eliciting_initial_datagram_is_padded() raises:
     var server = _server()
     var client = _client(server)
