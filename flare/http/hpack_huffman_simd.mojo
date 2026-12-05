@@ -60,6 +60,7 @@ from .hpack_huffman import (
     _CANON_SYMS,
     _CANON_TABLE,
     _build_decode_lookup,
+    _make_canon_table,
     _hpack_table_code,
     _hpack_table_length,
     huffman_decode,
@@ -136,6 +137,60 @@ comptime _ROOT_TABLE = _make_root_table()
 """The 256-entry 8-bit fast lookup, built once at compile time."""
 
 
+def _make_long_limits() -> Array[Int32, 31]:
+    """``[L]`` is one past the last code of length <= ``L``, left-aligned
+    to 30 bits: ``(first + count) << (30 - L)`` of the longest non-empty
+    length <= ``L``. The HPACK code is canonical, so left-aligned codes
+    grow with their length and the limits are non-decreasing."""
+    var canon = _make_canon_table()
+    var t = Array[Int32, 31](fill=Int32(0))
+    var limit = 0
+    for L in range(31):
+        var count = Int(canon[31 + L])
+        if count > 0:
+            limit = (Int(canon[L]) + count) << (30 - L)
+        t[L] = Int32(limit)
+    return t^
+
+
+comptime _LONG_LIMITS = _make_long_limits()
+"""Per-length code limits for :func:`_long_code_lookup`."""
+
+
+@always_inline
+def _long_code_lookup(
+    bits: UInt64,
+    nbits: Int,
+    limits: Array[Int32, 31],
+    canon: Array[Int32, 93],
+    syms: Array[Int16, 257],
+) -> Int:
+    """Decode the code of 9..30 bits at the top of the ``nbits``-bit
+    accumulator ``bits``.
+
+    Returns ``(symbol << 8) | length``, or -1 when no code of 9..30 bits
+    fits in ``nbits`` (more input is needed, or the bits start with a
+    code of 8 bits or fewer). Same result as trying lengths 9..30 one at
+    a time: the only length that can match is the first ``L`` whose
+    limit exceeds the next 30 bits, and the canonical lookup's range
+    check rejects everything else.
+    """
+    var w: Int
+    if nbits >= 30:
+        w = Int((bits >> UInt64(nbits - 30)) & UInt64(0x3FFFFFFF))
+    else:
+        w = Int((bits << UInt64(30 - nbits)) & UInt64(0x3FFFFFFF))
+    var L = 9
+    while L < 30 and w >= Int(limits[L]):
+        L += 1
+    if L > nbits:
+        return -1
+    var sym = _build_decode_lookup(canon, syms, w >> (30 - L), L)
+    if sym < 0:
+        return -1
+    return (sym << 8) | L
+
+
 def huffman_decode_simd(
     input: Span[UInt8, _], mut output: List[UInt8]
 ) raises HuffmanError:
@@ -170,6 +225,7 @@ def huffman_decode_simd(
     var root = materialize[_ROOT_TABLE]()
     var canon = materialize[_CANON_TABLE]()
     var syms = materialize[_CANON_SYMS]()
+    var limits = materialize[_LONG_LIMITS]()
     var bits = UInt64(0)
     var nbits = 0
     var i = 0
@@ -192,29 +248,20 @@ def huffman_decode_simd(
                 else:
                     bits = UInt64(0)
                 continue
-            # Long-code path: bit-walker covers codes >= 9 bits.
-            var matched = False
-            for clen2 in range(9, 31):
-                if nbits < clen2:
-                    break
-                var code = Int(
-                    (bits >> UInt64(nbits - clen2)) & UInt64((1 << clen2) - 1)
-                )
-                var sym = _build_decode_lookup(canon, syms, code, clen2)
-                if sym >= 0:
-                    if sym == 256:
-                        raise HuffmanError(HuffmanError.EOS_IN_INPUT)
-                    output.append(UInt8(sym))
-                    nbits -= clen2
-                    if nbits > 0:
-                        bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
-                    else:
-                        bits = UInt64(0)
-                    matched = True
-                    break
-            if not matched:
+            # Code of 9..30 bits: one canonical lookup.
+            var hit = _long_code_lookup(bits, nbits, limits, canon, syms)
+            if hit < 0:
                 # Need more input bytes to disambiguate.
                 break
+            var sym = hit >> 8
+            if sym == 256:
+                raise HuffmanError(HuffmanError.EOS_IN_INPUT)
+            output.append(UInt8(sym))
+            nbits -= hit & 0xFF
+            if nbits > 0:
+                bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
+            else:
+                bits = UInt64(0)
     # Tail bit-walker: drain any trailing short codes that the
     # fast-table inner loop couldn't see because it required
     # ``nbits >= 8``. The HPACK Huffman table has codes as short

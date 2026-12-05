@@ -20,11 +20,18 @@ from std.testing import assert_equal, assert_raises, assert_true
 
 from flare.http.hpack_huffman import (
     HuffmanError,
+    _CANON_SYMS,
+    _CANON_TABLE,
+    _build_decode_lookup,
+    _hpack_table_code,
+    _hpack_table_length,
     huffman_decode,
     huffman_encode,
 )
 from flare.http.hpack_huffman_simd import (
     SIMD_HUFFMAN_THRESHOLD_BYTES,
+    _LONG_LIMITS,
+    _long_code_lookup,
     huffman_decode_dispatch,
     huffman_decode_simd,
 )
@@ -170,6 +177,63 @@ def test_dispatch_above_threshold_routes_simd() raises:
         assert_equal(Int(simd_out[i]), Int(scalar_out[i]))
 
 
+def _walk_long(bits: UInt64, nbits: Int) -> Int:
+    """Try lengths 9..30 one at a time: the reference for
+    ``_long_code_lookup``."""
+    var canon = materialize[_CANON_TABLE]()
+    var syms = materialize[_CANON_SYMS]()
+    for L in range(9, 31):
+        if nbits < L:
+            break
+        var code = Int((bits >> UInt64(nbits - L)) & UInt64((1 << L) - 1))
+        var sym = _build_decode_lookup(canon, syms, code, L)
+        if sym >= 0:
+            return (sym << 8) | L
+    return -1
+
+
+def test_long_code_lookup_matches_length_walk() raises:
+    """Every code (short, long and EOS) followed by random bits, cut to
+    every accumulator width from 8 to 37 bits (so long codes are also seen
+    truncated), with junk above the accumulator, plus all-ones runs, gives
+    the same result as the per-length walk."""
+    var limits = materialize[_LONG_LIMITS]()
+    var canon = materialize[_CANON_TABLE]()
+    var syms = materialize[_CANON_SYMS]()
+    var seed = UInt64(0x9E3779B97F4A7C15)
+    var long_hits = 0
+    for sym in range(257):
+        var L = _hpack_table_length(sym)
+        var code = UInt64(_hpack_table_code(sym))
+        for rep in range(4):
+            seed = seed * 6364136223846793005 + 1442695040888963407
+            # The code followed by 40 random bits, so a 70-bit stream
+            # never needs more than the low 64 bits kept below.
+            var tail = (seed >> 24) & ((UInt64(1) << 40) - 1)
+            for nbits in range(8, 38):
+                var bits: UInt64
+                if nbits >= L:
+                    bits = (code << UInt64(nbits - L)) | (
+                        tail >> UInt64(40 - (nbits - L))
+                    )
+                else:
+                    bits = code >> UInt64(L - nbits)
+                if rep % 2 == 1:
+                    bits = bits | (seed << UInt64(nbits))
+                var got = _long_code_lookup(bits, nbits, limits, canon, syms)
+                assert_equal(got, _walk_long(bits, nbits))
+                if L >= 9 and nbits >= L:
+                    assert_equal(got, (sym << 8) | L)
+                    long_hits += 1
+    for nbits in range(8, 38):
+        var ones = (UInt64(1) << UInt64(nbits)) - 1
+        assert_equal(
+            _long_code_lookup(ones, nbits, limits, canon, syms),
+            _walk_long(ones, nbits),
+        )
+    assert_true(long_hits > 0)
+
+
 def main() raises:
     test_simd_parity_on_appendix_c4_www_example_com()
     test_simd_round_trip_on_random_ascii()
@@ -178,4 +242,5 @@ def main() raises:
     test_dispatch_above_threshold_routes_simd()
     test_fast_path_decodes_all_byte_values()
     test_fast_path_handles_repeated_short_code_tail()
-    print("test_huffman_simd: 7 passed")
+    test_long_code_lookup_matches_length_walk()
+    print("test_huffman_simd: 8 passed")

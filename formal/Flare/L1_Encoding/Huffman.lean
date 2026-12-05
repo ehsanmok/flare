@@ -1228,6 +1228,245 @@ theorem long_bounds : ∀ L ∈ LONG, 5 ≤ L ∧ L ≤ 30 := by
 
 theorem long_sorted : LONG.Pairwise (· < ·) := by decide
 
+/-! ## Impl: the single canonical lookup for codes of 9..30 bits -/
+
+/-- mirrors flare/http/hpack_huffman_simd.mojo#_make_long_limits sha=fc9e12483dd8 at=82105901 -/
+def longLimitsImpl : List Int :=
+  let step (acc : List Int × Int) (L : Nat) : List Int × Int :=
+    let count := canonTableImpl.getD (31 + L) 0
+    let lim := if 0 < count then (canonTableImpl.getD L 0 + count) * 2 ^ (30 - L) else acc.2
+    (acc.1.set L lim, lim)
+  ((List.range 31).foldl step (List.replicate 31 0, 0)).1
+
+/-- `longLimitsImpl` computed from `CT`. -/
+def LL : List Int :=
+  let step (acc : List Int × Int) (L : Nat) : List Int × Int :=
+    let count := CT.getD (31 + L) 0
+    let lim := if 0 < count then (CT.getD L 0 + count) * 2 ^ (30 - L) else acc.2
+    (acc.1.set L lim, lim)
+  ((List.range 31).foldl step (List.replicate 31 0, 0)).1
+
+theorem longLimits_eq : longLimitsImpl = LL := by
+  unfold longLimitsImpl LL; rw [canonTable_eq]
+
+/-- The limits never decrease (the code is canonical). -/
+theorem LL_mono_aux : ∀ b, b < 31 → ∀ a, a < b + 1 → LL.getD a 0 ≤ LL.getD b 0 := by decide +kernel
+
+theorem LL_mono (a b : Nat) (h : a ≤ b) (hb : b < 31) : LL.getD a 0 ≤ LL.getD b 0 :=
+  LL_mono_aux b hb a (by omega)
+
+theorem LL_30 : LL.getD 30 0 = 2 ^ 30 := by decide +kernel
+
+/-- For a non-empty length `L ≥ 9`, its codes left-aligned to 30 bits fill
+exactly `[LL[L-1], LL[L])`. -/
+theorem LL_canon : ∀ L, L < 31 → 9 ≤ L → 0 < CT.getD (31 + L) 0 →
+    LL.getD (L - 1) 0 = ((CT.getD L 0).toNat * 2 ^ (30 - L) : Nat) ∧
+    LL.getD L 0 = (((CT.getD L 0).toNat + (CT.getD (31 + L) 0).toNat) * 2 ^ (30 - L) : Nat) := by
+  decide +kernel
+
+/-- The next 30 bits of the accumulator, left-aligned and zero-filled. -/
+def longW (bits : UInt64) (nbits : Nat) : Nat :=
+  if 30 ≤ nbits then ((bits >>> UInt64.ofNat (nbits - 30)) &&& 0x3FFFFFFF).toNat
+  else ((bits <<< UInt64.ofNat (30 - nbits)) &&& 0x3FFFFFFF).toNat
+
+/-- `L = 9; while L < 30 and w >= limits[L]: L += 1`. -/
+def findLen (lim : List Int) (w : Nat) (L : Nat) : Nat :=
+  if h : L < 30 ∧ lim.getD L 0 ≤ (w : Int) then findLen lim w (L + 1) else L
+termination_by 30 - L
+decreasing_by have := h.1; omega
+
+/-- `(symbol << 8) | length`, or -1.
+mirrors flare/http/hpack_huffman_simd.mojo#_long_code_lookup sha=77f02d7c021a at=82105901 -/
+def longLookupImpl (bits : UInt64) (nbits : Nat) : Int :=
+  let w := longW bits nbits
+  let L := findLen longLimitsImpl w 9
+  if nbits < L then -1
+  else
+    let sym := lookupImpl ((w / 2 ^ (30 - L) : Nat) : Int) L
+    if sym < 0 then -1 else sym * 256 + L
+
+theorem mask30 : (0x3FFFFFFF : UInt64).toNat = 2 ^ 30 - 1 := rfl
+
+theorem longW_eq (bits : UInt64) (nbits : Nat) (hn : nbits ≤ 63) :
+    longW bits nbits = if 30 ≤ nbits then bits.toNat / 2 ^ (nbits - 30) % 2 ^ 30
+      else bits.toNat * 2 ^ (30 - nbits) % 2 ^ 30 := by
+  have h64 := two_pow_lt64 6 (by omega)
+  unfold longW
+  split
+  · rw [UInt64.toNat_and, UInt64.toNat_shiftRight, ofNat_toNat_lt _ (by omega),
+      Nat.mod_eq_of_lt (show nbits - 30 < 64 by omega), Nat.shiftRight_eq_div_pow, mask30,
+      Nat.and_two_pow_sub_one_eq_mod]
+  · rw [UInt64.toNat_and, UInt64.toNat_shiftLeft, ofNat_toNat_lt _ (by omega),
+      Nat.mod_eq_of_lt (show 30 - nbits < 64 by omega), Nat.shiftLeft_eq, mask30, Nat.and_two_pow_sub_one_eq_mod,
+      Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 (by omega))]
+
+theorem longW_lt (bits : UInt64) (nbits : Nat) (hn : nbits ≤ 63) : longW bits nbits < 2 ^ 30 := by
+  rw [longW_eq bits nbits hn]; split <;> exact Nat.mod_lt _ (by omega)
+
+/-- For `L ≤ nbits`, the walker's `L`-bit code is the top `L` bits of `w`. -/
+theorem code_eq (bits : UInt64) (nbits L : Nat) (hn : nbits ≤ 63) (hL : L ≤ 30) (hLn : L ≤ nbits) :
+    ((bits >>> UInt64.ofNat (nbits - L)) &&& UInt64.ofNat (2 ^ L - 1)).toNat =
+      longW bits nbits / 2 ^ (30 - L) := by
+  have h64 := two_pow_lt64 6 (by omega)
+  have h2 : 2 ^ L - 1 < 2 ^ 64 := by have := two_pow_lt64 L (by omega); omega
+  rw [UInt64.toNat_and, UInt64.toNat_shiftRight, ofNat_toNat_lt _ (by omega), ofNat_toNat_lt _ h2,
+    Nat.mod_eq_of_lt (show nbits - L < 64 by omega), Nat.shiftRight_eq_div_pow,
+    Nat.and_two_pow_sub_one_eq_mod,
+    longW_eq bits nbits hn]
+  have e30 : (2 : Nat) ^ 30 = 2 ^ (30 - L) * 2 ^ L := by rw [← Nat.pow_add]; congr 1; omega
+  split
+  · rw [e30, Nat.mod_mul_right_div_self, Nat.div_div_eq_div_mul, ← Nat.pow_add]
+    congr 3; omega
+  · rw [e30, Nat.mod_mul_right_div_self]
+    have e : (2 : Nat) ^ (30 - L) = 2 ^ (nbits - L) * 2 ^ (30 - nbits) := by
+      rw [← Nat.pow_add]; congr 1; omega
+    rw [e, Nat.mul_div_mul_right _ _ (Nat.two_pow_pos _)]
+
+/-- A successful lookup at `L ≥ 9` puts `w` in `[LL[L-1], LL[L])`. -/
+theorem lookup_ok (w L : Nat) (h1 : 9 ≤ L) (h2 : L ≤ 30)
+    (h : 0 ≤ lookupImpl ((w / 2 ^ (30 - L) : Nat) : Int) L) :
+    LL.getD (L - 1) 0 ≤ (w : Int) ∧ (w : Int) < LL.getD L 0 := by
+  rw [lookupImpl, canonTable_eq, if_neg (by omega)] at h
+  simp only at h
+  split at h
+  · omega
+  · next hr =>
+    obtain ⟨f, hf⟩ : ∃ f : Nat, CT.getD L 0 = f :=
+      ⟨_, (Int.toNat_of_nonneg (CT_nonneg L (by omega))).symm⟩
+    obtain ⟨c, hc⟩ : ∃ c : Nat, CT.getD (31 + L) 0 = c :=
+      ⟨_, (Int.toNat_of_nonneg (CT_nonneg (31 + L) (by omega))).symm⟩
+    have hP := Nat.two_pow_pos (30 - L)
+    have q1 : f ≤ w / 2 ^ (30 - L) := by omega
+    have q2 : w / 2 ^ (30 - L) < f + c := by omega
+    obtain ⟨e1, e2⟩ := LL_canon L (by omega) h1 (by omega)
+    rw [hf, hc, Int.toNat_natCast, Int.toNat_natCast] at *
+    rw [e1, e2]
+    exact ⟨Int.ofNat_le.mpr ((Nat.le_div_iff_mul_le hP).mp q1),
+      Int.ofNat_lt.mpr ((Nat.div_lt_iff_lt_mul hP).mp q2)⟩
+
+theorem findLen_spec (lim : List Int) (w : Nat) : ∀ k L, L + k = 30 →
+    L ≤ findLen lim w L ∧ findLen lim w L ≤ 30 ∧
+    (∀ j, L ≤ j → j < findLen lim w L → lim.getD j 0 ≤ (w : Int)) ∧
+    (findLen lim w L < 30 → (w : Int) < lim.getD (findLen lim w L) 0) := by
+  intro k
+  induction k with
+  | zero =>
+    intro L hL
+    rw [findLen, dif_neg (by omega)]
+    exact ⟨Nat.le_refl _, by omega, fun j h1 h2 => by omega, fun h => by omega⟩
+  | succ k ih =>
+    intro L hL
+    by_cases hc : lim.getD L 0 ≤ (w : Int)
+    · rw [findLen, dif_pos ⟨by omega, hc⟩]
+      obtain ⟨a, b, c, d⟩ := ih (L + 1) (by omega)
+      refine ⟨by omega, b, fun j h1 h2 => ?_, d⟩
+      by_cases hj : j = L
+      · subst hj; exact hc
+      · exact c j (by omega) h2
+    · rw [findLen, dif_neg (fun h => hc h.2)]
+      exact ⟨Nat.le_refl _, by omega, fun j h1 h2 => by omega, fun _ => by omega⟩
+
+/-- A sorted walk in which no length other than `L0` can match returns the
+`L0` lookup, if `L0` is in the list and fits in `nbits`. -/
+theorem tryLens_only (bits : UInt64) (nbits L0 : Nat) : ∀ Ls : List Nat, Ls.Pairwise (· < ·) →
+    (∀ L ∈ Ls, L ≤ nbits → L ≠ L0 →
+      lookupImpl ((bits >>> UInt64.ofNat (nbits - L)) &&& UInt64.ofNat (2 ^ L - 1)).toNat L < 0) →
+    tryLens bits nbits Ls =
+      if L0 ∈ Ls ∧ L0 ≤ nbits ∧
+          0 ≤ lookupImpl ((bits >>> UInt64.ofNat (nbits - L0)) &&& UInt64.ofNat (2 ^ L0 - 1)).toNat L0
+      then some (lookupImpl ((bits >>> UInt64.ofNat (nbits - L0)) &&& UInt64.ofNat (2 ^ L0 - 1)).toNat L0, L0)
+      else none := by
+  intro Ls
+  induction Ls with
+  | nil => intro _ _; simp [tryLens]
+  | cons L rest ih =>
+    intro hs hf
+    have hrest := List.pairwise_cons.mp hs
+    have ih' := ih hrest.2 (fun L' h' => hf L' (List.mem_cons_of_mem _ h'))
+    simp only [tryLens]
+    by_cases hnL : nbits < L
+    · rw [if_pos hnL, if_neg]
+      intro ⟨hm, hle, _⟩
+      rcases List.mem_cons.mp hm with e | e
+      · omega
+      · have := hrest.1 L0 e; omega
+    · rw [if_neg hnL]
+      by_cases hL0 : L = L0
+      · subst hL0
+        have hnot : L ∉ rest := fun h => by have := hrest.1 L h; omega
+        by_cases hs0 : 0 ≤ lookupImpl ((bits >>> UInt64.ofNat (nbits - L)) &&& UInt64.ofNat (2 ^ L - 1)).toNat L
+        · rw [if_pos hs0, if_pos ⟨List.mem_cons_self, by omega, hs0⟩]
+        · rw [if_neg hs0, ih', if_neg (fun h => hnot h.1), if_neg (fun h => hs0 h.2.2)]
+      · have hneg := hf L List.mem_cons_self (by omega) hL0
+        rw [if_neg (by omega), ih']
+        have hm : L0 ∈ L :: rest ↔ L0 ∈ rest := by
+          constructor
+          · intro h; rcases List.mem_cons.mp h with e | e
+            · exact absurd e.symm hL0
+            · exact e
+          · exact List.mem_cons_of_mem _
+        simp only [hm]
+
+/-- The single lookup decodes exactly what the per-length walk over `LONG`
+finds, packed as `(symbol << 8) | length`. -/
+theorem longLookupImpl_eq (bits : UInt64) (nbits : Nat) (hn : nbits ≤ 63) :
+    longLookupImpl bits nbits =
+      match tryLens bits nbits LONG with
+      | none => -1
+      | some (s, L) => s * 256 + L := by
+  have hw := longW_lt bits nbits hn
+  obtain ⟨hL9, hL30, hbelow, habove⟩ := findLen_spec LL (longW bits nbits) 21 9 rfl
+  obtain ⟨L0, hL0⟩ : ∃ L0, findLen LL (longW bits nbits) 9 = L0 := ⟨_, rfl⟩
+  rw [hL0] at hL9 hL30 hbelow habove
+  have hlt : (longW bits nbits : Int) < LL.getD L0 0 := by
+    by_cases h : L0 < 30
+    · exact habove h
+    · rw [show L0 = 30 by omega, LL_30]; omega
+  have hfail : ∀ L ∈ LONG, L ≤ nbits → L ≠ L0 →
+      lookupImpl ((bits >>> UInt64.ofNat (nbits - L)) &&& UInt64.ofNat (2 ^ L - 1)).toNat L < 0 := by
+    intro L hL hLn hne
+    have hb : 9 ≤ L ∧ L ≤ 30 := by simp only [LONG, List.mem_range'_1] at hL; omega
+    rw [code_eq bits nbits L hn hb.2 hLn]
+    refine Int.not_le.mp fun hge => ?_
+    obtain ⟨i1, i2⟩ := lookup_ok _ L hb.1 hb.2 hge
+    rcases Nat.lt_or_gt_of_ne hne with h | h
+    · have := hbelow L hb.1 h; omega
+    · have := LL_mono L0 (L - 1) (by omega) (by omega); omega
+  rw [tryLens_only bits nbits L0 LONG long_sorted hfail]
+  unfold longLookupImpl
+  simp only [longLimits_eq, hL0]
+  have hm : L0 ∈ LONG := by simp only [LONG, List.mem_range'_1]; omega
+  by_cases hnl : nbits < L0
+  · rw [if_pos hnl, if_neg (by omega)]
+  · rw [if_neg hnl, code_eq bits nbits L0 hn hL30 (by omega)]
+    by_cases hs : lookupImpl ((longW bits nbits / 2 ^ (30 - L0) : Nat) : Int) L0 < 0
+    · rw [if_pos hs, if_neg (by omega)]
+    · rw [if_neg hs, if_pos ⟨hm, by omega, by omega⟩]
+
+theorem tryLens_nonneg (bits : UInt64) (nbits : Nat) (Ls : List Nat) (sym : Int) (clen : Nat)
+    (h : tryLens bits nbits Ls = some (sym, clen)) : 0 ≤ sym := by
+  induction Ls with
+  | nil => simp [tryLens] at h
+  | cons L Ls ih =>
+    simp only [tryLens] at h
+    split at h
+    · cases h
+    · split at h
+      · next hs => cases h; exact hs
+      · exact ih h
+
+/-- The caller's unpacking: `hit < 0` is "no match", otherwise `hit >> 8`
+is the symbol and `hit & 0xFF` the length. -/
+theorem longLookupImpl_unpack (bits : UInt64) (nbits : Nat) (hn : nbits ≤ 63) :
+    (tryLens bits nbits LONG = none → longLookupImpl bits nbits < 0) ∧
+    (∀ s L, tryLens bits nbits LONG = some (s, L) → 0 ≤ longLookupImpl bits nbits ∧
+      longLookupImpl bits nbits / 256 = s ∧ longLookupImpl bits nbits % 256 = L) := by
+  rw [longLookupImpl_eq bits nbits hn]
+  refine ⟨fun h => by rw [h]; simp only; omega, fun s L h => ?_⟩
+  have := tryLens_nonneg _ _ _ _ _ h
+  have := long_bounds L (tryLens_some _ _ _ _ _ h).1
+  rw [h]; simp only; omega
+
 def maskS (nb : Nat) : UInt64 := ((1 : UInt64) <<< UInt64.ofNat nb) - 1
 
 theorem maskS_eq (nb : Nat) (h : nb < 64) : maskS nb = UInt64.ofNat (2 ^ nb - 1) := by
@@ -1247,8 +1486,11 @@ def entryAt (bits : UInt64) (nbits : Nat) : Nat :=
   rootTableImpl.getD ((bits >>> UInt64.ofNat (nbits - 8)) &&& 0xFF).toNat 0
 
 /-- The inner `while nbits >= 8` loop: fast-table lookup on the top byte,
-long-code walker over lengths 9..30 otherwise.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
+otherwise the code of 9..30 bits. The code finds that with the single lookup
+`_long_code_lookup` (`longLookupImpl`); it is written here as the per-length
+walk `tryLens … LONG`, which `longLookupImpl_eq` and `longLookupImpl_unpack`
+show equal for every `nbits ≤ 63` (the loop keeps `nbits ≤ 37`).
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=fac94ae91bd6 at=82105901 -/
 def drainFast (bits : UInt64) (nbits : Nat) (out : Bytes) : UInt64 × Nat × Bytes × Option Error :=
   if nbits < 8 then (bits, nbits, out, none)
   else
@@ -1441,7 +1683,7 @@ theorem drainFast_spec (buf : List Bool) (bits : UInt64) (out : Bytes) (hb : bit
 /-- The main `while i < n` loop, the tail walker (the scalar inner loop,
 with the mask written `(UInt64(1) << nbits) - 1`, equal by `maskS_eq`), and
 the padding checks.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=fac94ae91bd6 at=82105901 -/
 def simdLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × Option Error
   | [] =>
     match drain bits nbits out with
@@ -1453,7 +1695,7 @@ def simdLoop (bits : UInt64) (nbits : Nat) (out : Bytes) : Bytes → Bytes × Op
     | (bits', nbits', out', none) => simdLoop bits' nbits' out' bs
 
 /-- `huffman_decode_simd(input, output)` with `output` initially empty.
-mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=c03879085237 at=29aed004 -/
+mirrors flare/http/hpack_huffman_simd.mojo#huffman_decode_simd sha=fac94ae91bd6 at=82105901 -/
 def decodeSimdImpl (input : Bytes) : Bytes × Option Error :=
   if input.length = 0 then ([], none) else simdLoop 0 0 [] input
 

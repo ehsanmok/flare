@@ -2634,6 +2634,9 @@ from test_huffman_simd import (
 from test_huffman_simd import (
     test_dispatch_above_threshold_routes_simd as test_huffman_simd__test_dispatch_above_threshold_routes_simd,
 )
+from test_huffman_simd import (
+    test_long_code_lookup_matches_length_walk as test_huffman_simd__test_long_code_lookup_matches_length_walk,
+)
 from test_idle_timer_reap import (
     test_collecting_fired_timers_closes_nothing as test_idle_timer_reap__test_collecting_fired_timers_closes_nothing,
 )
@@ -7283,6 +7286,7 @@ def main() raises:
         test_huffman_simd__test_fast_path_handles_repeated_short_code_tail
     ]()
     suite.test[test_huffman_simd__test_dispatch_above_threshold_routes_simd]()
+    suite.test[test_huffman_simd__test_long_code_lookup_matches_length_walk]()
     # tests/http/test_idle_timer_reap.mojo
     suite.test[
         test_idle_timer_reap__test_collecting_fired_timers_closes_nothing
