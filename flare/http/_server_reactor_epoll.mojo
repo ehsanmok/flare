@@ -95,11 +95,13 @@ from flare.runtime.scheduler import (
 )
 
 
+from ._reactor.idle_rearm import _rearm_unexpired
 from ._reactor.lifecycle import (
     _poll_timeout_ms,
     _collect_fired_timers,
     _expired_idle_conns,
     _spare_waiting_requests,
+    _h1_addr,
     _h1_reading,
     _conn_alloc_addr,
     _conn_free_addr,
@@ -187,6 +189,7 @@ def _run_handler_loop_impl[
         var fired_fds = List[Int]()
         var fired_ids = List[UInt64]()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
+        _rearm_unexpired[_h1_addr](wheel, timers, conns, fired_fds, fired_ids)
 
         for i in range(len(events)):
             var evt = events[i]
@@ -410,6 +413,7 @@ def _run_static_loop_impl[
         var fired_fds = List[Int]()
         var fired_ids = List[UInt64]()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
+        _rearm_unexpired[_h1_addr](wheel, timers, conns, fired_fds, fired_ids)
 
         for i in range(len(events)):
             var evt = events[i]
@@ -657,6 +661,7 @@ def run_reactor_loop_cancel[
         var fired_fds = List[Int]()
         var fired_ids = List[UInt64]()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
+        _rearm_unexpired[_h1_addr](wheel, timers, conns, fired_fds, fired_ids)
 
         for i in range(len(events)):
             var evt = events[i]
@@ -815,6 +820,7 @@ def run_reactor_loop_view[
         var fired_fds = List[Int]()
         var fired_ids = List[UInt64]()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
+        _rearm_unexpired[_h1_addr](wheel, timers, conns, fired_fds, fired_ids)
 
         for i in range(len(events)):
             var evt = events[i]

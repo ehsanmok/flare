@@ -115,6 +115,7 @@ from ._park import (
     park_table_new,
     park_take_ready,
 )
+from ._reactor.idle_rearm import _rearm_unexpired, _settle_idle_timer
 from ._reactor.lifecycle import (
     _collect_fired_timers,
     _expired_idle_conns,
@@ -221,6 +222,9 @@ def _drive_h1[
                 step_done = last_step.done
             else:
                 break
+        if (last_step.ws_upgrade or last_step.h2c_upgrade) and not step_done:
+            # The next handle takes over ``timers[fd]`` as it stands.
+            _settle_idle_timer(fd, wheel, timers, ch_ptr)
         if last_step.ws_upgrade and not step_done:
             return _migrate_h1_to_ws(
                 fd, config.ws.reactor.value(), conns, reactor, wheel, timers
@@ -453,6 +457,12 @@ def _cleanup_conn_unified(
             _ws_conn_free_addr(a)
     except:
         pass
+
+
+def _unified_h1_addr(packed: Int) -> Int:
+    """The ``ConnHandle`` address behind ``packed``, or 0 when the
+    connection is not HTTP/1.1 (for ``_rearm_unexpired``)."""
+    return _addr(packed) if _kind(packed) == KIND_H1 else 0
 
 
 def _unified_reading(packed: Int) -> Bool:
@@ -1427,6 +1437,9 @@ def _run_unified_loop_for_fd[
         var fired_fds = List[Int]()
         var fired_ids = List[UInt64]()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
+        _rearm_unexpired[_unified_h1_addr](
+            wheel, timers, conns, fired_fds, fired_ids
+        )
 
         for i in range(len(events)):
             var evt = events[i]

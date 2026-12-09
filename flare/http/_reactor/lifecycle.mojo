@@ -27,6 +27,7 @@ from flare.runtime.reactor import _DEFAULT_MAX_EVENTS
 from flare.tcp import TcpStream, TcpListener, accept_fd
 
 from .conn_handle import ConnHandle
+from .idle_rearm import _set_idle_timer
 from .keepalive_scan import StepResult, _monotonic_ms
 
 
@@ -69,7 +70,9 @@ def _collect_fired_timers(
 
     ``fired_fds[i]`` is the connection; ``fired_ids[i]`` is the timer id
     ``timers`` held for it when it fired (0 if none), the baseline for
-    "was it re-armed since".
+    "was it re-armed since". The loop passes both lists through
+    ``_rearm_unexpired`` next, which takes out the HTTP/1.1 connections
+    whose timer fired ahead of a deadline that later requests had moved.
     """
     var fired = List[UInt64]()
     wheel.advance(now_ms, fired)
@@ -102,6 +105,12 @@ def _expired_idle_conns(
         if current == fired_ids[i]:
             out.append(fd)
     return out^
+
+
+def _h1_addr(addr: Int) -> Int:
+    """The ``ConnHandle`` address behind an HTTP/1.1 loop's ``conns`` value
+    (the value itself), for ``_rearm_unexpired``."""
+    return addr
 
 
 def _h1_reading(addr: Int) -> Bool:
@@ -197,6 +206,11 @@ def _apply_step(
     previously-registered ones — ``reactor.modify`` is a syscall
     (epoll_ctl / kevent), so avoiding no-op transitions on keep-alive
     connections is a measurable win.
+
+    A positive ``idle_timeout_ms`` moves the connection's idle deadline;
+    the timer in the wheel is replaced only when it would fire after the
+    new deadline (``_set_idle_timer``), so a keep-alive request does not
+    cancel and schedule a timer. ``0`` drops the timer and the deadline.
     """
     var interest: Int = 0
     if step.want_read:
@@ -210,14 +224,12 @@ def _apply_step(
         except:
             pass
     if step.idle_timeout_ms == 0:
+        conn_ptr[].idle.clear()
         if fd in timers:
             _ = wheel.cancel(timers[fd])
             _ = timers.pop(fd)
     elif step.idle_timeout_ms > 0:
-        if fd in timers:
-            _ = wheel.cancel(timers[fd])
-        var tid = wheel.schedule(step.idle_timeout_ms, UInt64(fd))
-        timers[fd] = tid
+        _set_idle_timer(fd, step.idle_timeout_ms, wheel, timers, conn_ptr)
 
 
 def _cleanup_conn(

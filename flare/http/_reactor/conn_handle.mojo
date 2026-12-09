@@ -77,6 +77,7 @@ from flare.net._libc import _recv, _send, MSG_NOSIGNAL
 from flare.tcp import TcpStream
 from flare.runtime import DateCache
 
+from .idle_deadline import IdleDeadline
 from .keepalive_scan import (
     STATE_CLOSING,
     STATE_PARKED,
@@ -308,6 +309,9 @@ struct ConnHandle(Movable):
     var idle_timer_id: UInt64
     """ID of the currently-armed idle timer, 0 if none. The caller (reactor
     wrapper) manages the actual TimerWheel entry."""
+    var idle: IdleDeadline
+    """Idle deadline and the fire time of the timer armed for it; the
+    reactor wrapper re-arms lazily through it (``_reactor/idle_rearm``)."""
     var should_close: Bool
     """True once we've decided this connection must close after writing."""
     var last_interest: Int
@@ -485,6 +489,7 @@ struct ConnHandle(Movable):
         self.batch_base = 0
         self.keepalive_count = 0
         self.idle_timer_id = UInt64(0)
+        self.idle = IdleDeadline()
         self.should_close = False
         # Accept registers with INTEREST_READ only.
         self.last_interest = 1  # INTEREST_READ
