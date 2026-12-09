@@ -154,33 +154,31 @@ struct _AcceptEncodingPick(Copyable, Defaultable):
         self.quality = 1000
 
 
-def _parse_q(value: String) -> Int:
-    """Parse a ``q=`` value into a 0-1000 integer (3-decimal scaled).
+def _parse_q(src: Span[UInt8, _], start: Int, end: Int) -> Int:
+    """Parse the ``q=`` value ``src[start:end]`` into a 0-1000 integer
+    (3-decimal scaled).
 
     Accepts ``q=0``, ``q=0.5``, ``q=0.999``, ``q=1.0``. Out-of-range
     or malformed values fall back to 1000 (max).
     """
-    var n = value.byte_length()
-    if n == 0:
-        return 1000
-    var src = value.unsafe_ptr()
-    var i = 0
-    while i < n and (src[unsafe_offset=i] == 32 or src[unsafe_offset=i] == 9):
+    var n = end
+    var i = start
+    while i < n and (src[i] == 32 or src[i] == 9):
         i += 1
     if i >= n:
         return 1000
-    if src[unsafe_offset=i] == 49:  # '1'
+    if src[i] == 49:  # '1'
         return 1000
-    if src[unsafe_offset=i] != 48:  # '0'
+    if src[i] != 48:  # '0'
         return 1000
     i += 1
-    if i >= n or src[unsafe_offset=i] != 46:  # '.'
+    if i >= n or src[i] != 46:  # '.'
         return 0
     i += 1
     var places = 0
     var q = 0
     while i < n and places < 3:
-        var c = src[unsafe_offset=i]
+        var c = src[i]
         if c < 48 or c > 57:
             break
         q = q * 10 + (Int(c) - 48)
@@ -205,7 +203,8 @@ def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:
     content coding not explicitly listed"), so the result does not
     depend on entry order and ``identity;q=0, *`` never selects the
     refused identity (APP-20). When every weight is 0 the pick is
-    ``identity`` with quality 0.
+    ``identity`` with quality 0. The header is parsed in place, with
+    no allocation per entry.
 
     Args:
         accept: Raw ``Accept-Encoding`` header value.
@@ -215,74 +214,112 @@ def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:
         ``_AcceptEncodingPick`` with the chosen encoding (defaults
         to ``identity`` / q=1000 when the header is absent).
     """
-    var pick = _AcceptEncodingPick()
     if accept.byte_length() == 0:
-        return pick^
-    var n = accept.byte_length()
-    var src = accept.unsafe_ptr()
+        return _AcceptEncodingPick()
+    return _pick_encoding(_accept_encoding_weights(accept), brotli_ok)
+
+
+@fieldwise_init
+struct _AcceptWeights(Copyable):
+    """Largest weight (0-1000) of an ``Accept-Encoding`` entry naming
+    each coding; -1 when no entry names it."""
+
+    var br: Int
+    var gzip: Int
+    var identity: Int
+    var star: Int
+
+
+@always_inline
+def _is_strip_ws(c: UInt8) -> Bool:
+    """The octets ``String.strip`` removes: SP, HTAB, LF, VT, FF, CR and
+    0x1C-0x1E."""
+    return c == 32 or (c >= 9 and c <= 13) or (c >= 28 and c <= 30)
+
+
+def _is_coding(
+    src: Span[UInt8, _], a: Int, b: Int, coding: StaticString
+) -> Bool:
+    """Whether ``src[a:b]`` is the lowercase ``coding``, ignoring ASCII
+    case."""
+    var t = coding.as_bytes()
+    if b - a != len(t):
+        return False
+    for k in range(len(t)):
+        var c = src[a + k]
+        if c >= 65 and c <= 90:
+            c += 32
+        if c != t[k]:
+            return False
+    return True
+
+
+def _accept_encoding_weights(accept: String) -> _AcceptWeights:
+    """Parse ``accept`` once, in place, into the per-coding weights.
+
+    Entries split on ``,``; each is trimmed, its name (before ``;``)
+    trimmed again and matched against ``*``, ``br``, ``gzip`` and
+    ``identity`` ignoring ASCII case; the first ``q=`` / ``Q=`` in its
+    parameters gives the weight (default 1000). Builds no ``String``.
+    """
+    var w = _AcceptWeights(br=-1, gzip=-1, identity=-1, star=-1)
+    var src = accept.as_bytes()
+    var n = len(src)
     var pos = 0
-    # Per-coding maxima over the explicit entries; -1 = no entry.
-    var br_q = -1
-    var gzip_q = -1
-    var id_q = -1
-    var star_q = -1
     while pos < n:
         var end = n
         for i in range(pos, n):
-            if src[unsafe_offset=i] == 44:  # ','
+            if src[i] == 44:  # ','
                 end = i
                 break
-        var entry = String(unsafe_from_utf8=accept.as_bytes()[pos:end]).strip()
+        var a = pos
+        var b = end
         pos = end + 1
-        if entry.byte_length() == 0:
+        while a < b and _is_strip_ws(src[a]):
+            a += 1
+        while b > a and _is_strip_ws(src[b - 1]):
+            b -= 1
+        if a == b:
             continue
-        # Split entry into name + params.
-        var sc = entry.byte_length()
-        var sp = entry.unsafe_ptr()
-        var semi = sc
-        for i in range(sc):
-            if sp[unsafe_offset=i] == 59:  # ';'
+        var semi = b
+        for i in range(a, b):
+            if src[i] == 59:  # ';'
                 semi = i
                 break
-        var name = String(unsafe_from_utf8=entry.as_bytes()[:semi]).strip()
-        var lower = String(capacity_bytes=name.byte_length() + 1)
-        for i in range(name.byte_length()):
-            var c = name.unsafe_ptr()[unsafe_offset=i]
-            if c >= 65 and c <= 90:
-                lower += chr(Int(c) + 32)
-            else:
-                lower += chr(Int(c))
+        var ne = semi
+        while ne > a and _is_strip_ws(src[ne - 1]):
+            ne -= 1
         var q = 1000
-        if semi < sc:
-            var rest = String(unsafe_from_utf8=entry.as_bytes()[semi + 1 :])
-            var pos_q = -1
-            for i in range(rest.byte_length()):
-                var c = rest.unsafe_ptr()[unsafe_offset=i]
-                if c == 113 or c == 81:  # 'q' or 'Q'
-                    if (
-                        i + 1 < rest.byte_length()
-                        and rest.unsafe_ptr()[unsafe_offset=i + 1] == 61
-                    ):
-                        pos_q = i + 2
-                        break
-            if pos_q >= 0:
-                q = _parse_q(String(unsafe_from_utf8=rest.as_bytes()[pos_q:]))
-        if lower == "*":
-            star_q = max(star_q, q)
-        elif lower == "br":
-            br_q = max(br_q, q)
-        elif lower == "gzip":
-            gzip_q = max(gzip_q, q)
-        elif lower == "identity":
-            id_q = max(id_q, q)
-    # A coding with no entry of its own takes the weight of ``*``
-    # (none = 0). Brotli counts only when it is linkable.
-    var star_w = max(star_q, 0)
+        for i in range(semi + 1, b):
+            if (
+                (src[i] == 113 or src[i] == 81)
+                and i + 1 < b
+                and src[i + 1] == 61
+            ):  # 'q' / 'Q' then '='
+                q = _parse_q(src, i + 2, b)
+                break
+        if ne - a == 1 and src[a] == 42:  # '*'
+            w.star = max(w.star, q)
+        elif _is_coding(src, a, ne, "br"):
+            w.br = max(w.br, q)
+        elif _is_coding(src, a, ne, "gzip"):
+            w.gzip = max(w.gzip, q)
+        elif _is_coding(src, a, ne, "identity"):
+            w.identity = max(w.identity, q)
+    return w^
+
+
+def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
+    """The coding ``w`` prefers. A coding with no entry of its own takes
+    the weight of ``*`` (none = 0); brotli counts only when
+    ``brotli_ok``."""
+    var pick = _AcceptEncodingPick()
+    var star_w = max(w.star, 0)
     var w_br = 0
     if brotli_ok:
-        w_br = br_q if br_q >= 0 else star_w
-    var w_gzip = gzip_q if gzip_q >= 0 else star_w
-    var w_id = id_q if id_q >= 0 else star_w
+        w_br = w.br if w.br >= 0 else star_w
+    var w_gzip = w.gzip if w.gzip >= 0 else star_w
+    var w_id = w.identity if w.identity >= 0 else star_w
     var best_q = max(w_br, max(w_gzip, w_id))
     if best_q == 0:
         # No acceptable encoding found.

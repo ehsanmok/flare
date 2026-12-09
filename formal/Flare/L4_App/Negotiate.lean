@@ -3,7 +3,10 @@ import Flare.Core.Bytes
 /-!
 # Content-coding negotiation (`Accept-Encoding`, RFC 9110 §12.5.3)
 
-Models `_parse_q` and `negotiate_encoding` from `flare/http/middleware.mojo`.
+Models `_parse_q`, `_accept_encoding_weights`, `_pick_encoding` and
+`negotiate_encoding` from `flare/http/middleware.mojo`. The code walks the
+header in place by index; the model's byte lists are the slices those
+indices bound.
 
 * Byte layer: the header is split on `,`, each entry is stripped, the name
   (before the first `;`) is stripped and ASCII-lowercased, and the weight is
@@ -47,10 +50,8 @@ def splitComma : Bytes → List Bytes
     | [] => [[b]]  -- unreachable
     | seg :: segs => if b == 44 then [] :: seg :: segs else (b :: seg) :: segs
 
-/-- Byte-wise ASCII lowercase. Mojo appends `chr(Int(c))`, which re-encodes
-bytes `≥ 128` as two non-ASCII bytes; that never changes the outcome of a
-comparison against the ASCII tokens below, so the byte-preserving map is an
-equivalent model for classification. -/
+/-- Byte-wise ASCII lowercase, as `_is_coding` folds each name byte before
+comparing it with the lowercase token. -/
 def lowerByte (c : UInt8) : UInt8 := if 65 ≤ c ∧ c ≤ 90 then c + 32 else c
 def upperByte (c : UInt8) : UInt8 := if 97 ≤ c ∧ c ≤ 122 then c - 32 else c
 def lowerAscii (s : Bytes) : Bytes := s.map lowerByte
@@ -76,7 +77,7 @@ def frac : Bytes → Nat → Nat → Nat
     else q * 10 ^ (3 - p)
   | [], p, q => q * 10 ^ (3 - p)
 
-/-- mirrors flare/http/middleware.mojo#_parse_q sha=5c46c237a141 at=59bda50f -/
+/-- mirrors flare/http/middleware.mojo#_parse_q sha=cecd52d165bf at=1d23776d -/
 def parseQ (v : Bytes) : Nat :=
   match v.dropWhile (fun b => b == 32 || b == 9) with
   | [] => 1000
@@ -88,13 +89,15 @@ def parseQ (v : Bytes) : Nat :=
       | _ => 0
 
 /-- First `q=` / `Q=` in the parameter text; returns what follows `=`.
-mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=98b092d2 -/
+mirrors flare/http/middleware.mojo#_accept_encoding_weights sha=6dd69bf2ef30 at=1d23776d -/
 def findQ : Bytes → Option Bytes
   | c :: d :: r => if (c = 113 ∨ c = 81) ∧ d = 61 then some r else findQ (d :: r)
   | _ => none
 
-/-- One stripped, non-empty entry → `(token, q)`.
-mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=98b092d2 -/
+/-- One stripped, non-empty entry → `(token, q)`. The code keeps indices
+into the header: the name is `[a, semi)` right-trimmed (the entry is
+already left-trimmed) and the parameters are `[semi + 1, b)`.
+mirrors flare/http/middleware.mojo#_accept_encoding_weights+_is_coding+_is_strip_ws sha=e24329e8ebe2 at=1d23776d -/
 def parseEntry (entry : Bytes) : Tok × Nat :=
   let name := strip (entry.takeWhile (· ≠ 59))
   let rest := entry.dropWhile (· ≠ 59)
@@ -105,7 +108,7 @@ def parseEntry (entry : Bytes) : Tok × Nat :=
       | none => 1000
   (classify name, q)
 
-/-- mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=98b092d2 -/
+/-- mirrors flare/http/middleware.mojo#_accept_encoding_weights sha=6dd69bf2ef30 at=1d23776d -/
 def parseHeader (h : Bytes) : List (Tok × Nat) :=
   ((splitComma h).map strip).filter (· ≠ []) |>.map parseEntry
 
@@ -116,7 +119,7 @@ def nc (x : UInt8) : Bool := x != 44
 
 /-- `for i in range(pos, n): if src[i] == 44: end = i; break` (with
 `end = n` when no comma follows).
-mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=98b092d2 -/
+mirrors flare/http/middleware.mojo#_accept_encoding_weights sha=6dd69bf2ef30 at=1d23776d -/
 def scanComma (s : Bytes) (i : Nat) : Nat :=
   if h : i < s.length then
     if s[i] = 44 then i else scanComma s (i + 1)
@@ -147,7 +150,7 @@ theorem scanComma_ge (s : Bytes) (i : Nat) (hi : i ≤ s.length) : i ≤ scanCom
 /-- The `while pos < n` loop: the entry is `accept[pos:end]`, then
 `pos = end + 1`. Returns the raw entries in order (stripping and the
 empty-entry `continue` are applied by `parseHeaderMojo`).
-mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=98b092d2 -/
+mirrors flare/http/middleware.mojo#_accept_encoding_weights sha=6dd69bf2ef30 at=1d23776d -/
 def mojoLoop (s : Bytes) (pos : Nat) : List Bytes :=
   if h : pos < s.length then
     (s.drop pos).take (scanComma s pos - pos) :: mojoLoop s (scanComma s pos + 1)
@@ -439,8 +442,9 @@ def stepFixed (s : Option Nat × Option Nat × Option Nat × Option Nat) (e : To
   (updE .br b e, updE .gzip g e, updE .identity i e, updE .star w e)
 
 /-- `negotiate_encoding`'s decision as shipped (fixed, APP-20): the running
-maxima for br, gzip, identity and `*` over all entries, then the pick.
-mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=1f8487cd (fixed, APP-20) -/
+maxima for br, gzip, identity and `*` over all entries
+(`_AcceptWeights`, folded by `_accept_encoding_weights`), then the pick.
+mirrors flare/http/middleware.mojo#_pick_encoding+_AcceptWeights sha=dfbe153e43b0 at=1d23776d (fixed, APP-20) -/
 def decide' (brOk : Bool) (es : List (Tok × Nat)) : Enc × Nat :=
   let (b, g, i, w) := es.foldl stepFixed (none, none, none, none)
   let eff := fun (o : Option Nat) => (match o with | some q => some q | none => w).getD 0
@@ -460,7 +464,7 @@ theorem decide'_eq_spec (brOk : Bool) (es : List (Tok × Nat)) :
   unfold decide' specPick qOf explicitQ
   rw [foldl_stepFixed]; rfl
 
-/-- `negotiate_encoding` as shipped. mirrors flare/http/middleware.mojo#negotiate_encoding sha=e9b3c8932b97 at=1f8487cd
+/-- `negotiate_encoding` as shipped. mirrors flare/http/middleware.mojo#negotiate_encoding sha=47455a0b2abd at=1d23776d
 (fixed, APP-20) -/
 def negotiate (brOk : Bool) (accept : Bytes) : Enc × Nat :=
   if accept = [] then (.identity, 1000) else decide' brOk (parseHeader accept)

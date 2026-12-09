@@ -38,7 +38,7 @@ from std.memory import (
 from std.os import getenv
 
 from .handler import Handler
-from .middleware import negotiate_encoding
+from .middleware import _accept_encoding_weights, _pick_encoding
 from .request import Request
 from .response import Response
 from ..utils.dylib import dl_sym, pinned_flare_lib
@@ -478,13 +478,14 @@ struct FileServer(Copyable, Defaultable, Handler):
         check as the identity file.
         """
         # The bytes are already encoded, so brotli need not be linkable.
-        var pick = negotiate_encoding(accept, True)
+        var w = _accept_encoding_weights(accept)
+        var pick = _pick_encoding(w, True)
         if pick.quality > 0 and pick.encoding == "br":
             var o = self._open(fns, path + ".br")
             if o[0] >= 0:
                 return (o[0], o[1], o[2], String("br"))
             # No .br: the best of gzip and identity.
-            pick = negotiate_encoding(accept, False)
+            pick = _pick_encoding(w, False)
         if pick.quality > 0 and pick.encoding == "gzip":
             var o = self._open(fns, path + ".gz")
             if o[0] >= 0:
