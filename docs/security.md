@@ -77,9 +77,10 @@ runs at every release tag.
 
 ## Fuzz / property-test budget
 
-74 harnesses today (66 fuzz + 8 property), covering:
+75 harnesses today (67 fuzz + 8 property), covering:
 
-- HTTP parsing (request, response, headers, URL, cookies, auth)
+- HTTP parsing (request, response, headers, URL, cookies, auth,
+  Accept-Encoding negotiation)
 - WebSocket frames (mask, opcode, close codes)
 - Router paths (linear scan)
 - Comptime route trie (oracle: 500K-run check that
@@ -104,7 +105,7 @@ runs at every release tag.
   round-trip, PostgreSQL result round-trip, the pool ledger, RESP
   reply and command round-trip and the Redis sub-pool
 
-74 harnesses, 9M+ runs combined, zero crashes to date.
+75 harnesses, 9M+ runs combined, zero crashes to date.
 
 **All 63 run nightly.** Until v0.11 the scheduled job ran ten of
 them by name, so the entire QUIC, HTTP/3 and QPACK family and both
