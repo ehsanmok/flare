@@ -162,7 +162,9 @@ int flare_fs_open_under_realpath(const char* path, const char* real_root,
  * fails the same way. Any other refusal (an absolute link, a link out
  * and back in, a magic link, a rename elsewhere racing a ``..``, a full
  * descriptor table, no openat2) is no verdict: the realpath check
- * decides, exactly as it did alone. */
+ * decides, exactly as it did alone. One difference: a file beneath the
+ * root whose resolved path is PATH_MAX or longer, which realpath cannot
+ * report, is served when a shorter request path reaches it. */
 int flare_fs_open_under(const char* path, const char* real_root,
                         const char* root, int64_t* size_out,
                         int64_t* mtime_out) {
@@ -172,6 +174,11 @@ int flare_fs_open_under(const char* path, const char* real_root,
     if (rl > 0 && strlen(path) < PATH_MAX && strncmp(path, root, rl) == 0
         && (path[rl] == '/' || root[rl - 1] == '/')
         && !__atomic_load_n(&flare_fs_no_openat2, __ATOMIC_RELAXED)) {
+        /* shortcut: the root is opened per call (two syscalls) rather
+         * than held by FileServer; hold it, checked against the root's
+         * device and inode, when a profile shows the pair matters.
+         * Only ENOSYS is remembered, so a seccomp profile answering
+         * EPERM pays the failed attempt on every open. */
         int dirfd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
         if (dirfd >= 0) {
             const char* rel = path + rl;

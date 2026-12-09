@@ -12,7 +12,9 @@ Features:
   paragraph 14.2 / 14.4. Multi-range responses are out of scope —
   servers may reject them per spec.
 - Path safety: rejects any URL whose normalised path escapes the
-  base directory (``..`` components, absolute paths, NUL bytes).
+  base directory (``..`` components, absolute paths, NUL bytes), and
+  serves only regular files that resolve under the root (on Linux,
+  opened with ``openat2(RESOLVE_BENEATH)``).
 - ``Content-Type`` from a small built-in extension table (covers
   the common web shapes: HTML/CSS/JS/JSON/PNG/JPG/SVG/WOFF/TXT).
 - Sets ``Last-Modified`` from the file's mtime so caches /
@@ -479,8 +481,8 @@ struct FileServer(Copyable, Defaultable, Handler):
 
         ``(fd, size, mtime, coding)``; fd -1 when no accepted sibling is
         a regular file under root. The suffix is fixed, never taken from
-        the request, and the open applies the same realpath-under-root
-        check as the identity file.
+        the request, and the open goes through ``_open`` like the
+        identity file.
         """
         # The bytes are already encoded, so brotli need not be linkable.
         var w = _accept_encoding_weights(accept)
