@@ -284,6 +284,19 @@ small `StepResult` per call telling the reactor how to update its
 interest mask, whether to re-arm the idle timer, and whether the
 connection is finished. The reactor owns the lifecycle.
 
+Re-arming the idle timer of an HTTP/1.1 connection does not touch the
+wheel on every request. The connection keeps its idle deadline next to the
+fire time of the timer already in the wheel
+([`IdleDeadline`](../flare/http/_reactor/idle_deadline.mojo)). A step only
+moves the deadline while the armed timer fires at or before it. When that
+timer fires early it is armed once more for the remainder, and when the
+deadline moves earlier (a write or body timeout shorter than the idle
+timeout) the timer is replaced at once. A connection is therefore closed
+at the same time as if every step had cancelled and scheduled a timer,
+and the wheel holds one live entry per connection instead of one dead
+entry per request. HTTP/2, WebSocket and TLS-handshake connections re-arm
+on every step.
+
 A 3-cycle inline fast path in the HTTP reactor loop lets a single
 readable event drive the next writable + the next readable in
 sequence (without going back through `kqueue.kevent` / `epoll_wait`)
