@@ -196,6 +196,7 @@ comptime _REFUSED = [
     "/cwd/pixi.toml",
     "/../outside/s.txt",
     "/sub/up/../../outside/s.txt",
+    "/sub/../../outside/s.txt",
 ]
 
 
