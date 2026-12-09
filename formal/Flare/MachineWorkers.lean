@@ -41,8 +41,10 @@ theorem dispatchAt_batch (P : Params) (c : Cfg M.S) (f : Fd) (i : M.I) :
   · split
     · simp [cleanup, setConn]; split <;> simp
     · unfold applyStep; split
-      · simp [setConn]
-      · split <;> simp [schedule, setConn]
+      · simp [setIdleSt, setConn]
+      · split
+        · unfold setIdle; split <;> simp [setIdleSt, schedule, setConn]
+        · simp [setConn]
 
 /-- A step adds a live connection on `x` only by accepting `x`. -/
 theorem step_dom (P : Params) (c c' : Cfg M.S) (lab : Label M.I)
@@ -58,8 +60,9 @@ theorem step_dom (P : Params) (c c' : Cfg M.S) (lab : Label M.I)
       cases e' : (pollStep P.cancelOnCleanup c now toks).conns x with
       | none => rw [e'] at hx; cases hx
       | some l =>
-        unfold pollStep at e'
+        unfold pollStep pollStepOn at e'
         have h1 := fireAll_conns_sub P.cancelOnCleanup now _ _ x l e'
+        rw [rearmAll_conns] at h1
         simp only at h1; rw [e] at h1; cases h1
     · cases hs
   | accept fd regOk =>

@@ -62,12 +62,12 @@ def onWritable (s : St) : St × Bool :=
 
 /-- `_migrate_h1_to_h2` followed by the first `_drive_h2`: the h2 handle
 queues its SETTINGS frame and arms write interest.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=6001dd107a8a at=59bda50f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=0cb723f97518 at=fa35843f -/
 def migrate (s : St) : St := { s with kind := .h2, pending := false, armedW := true }
 
 /-- `_drive_h1` on a connection whose request is already parsed: the
 inline `on_writable`, then migration on the `h2c_upgrade` cue.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=6001dd107a8a at=59bda50f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=0cb723f97518 at=fa35843f -/
 def driveH1 (s : St) : St :=
   let (s', up) := onWritable s
   if up then migrate s' else s'

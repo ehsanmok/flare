@@ -42,7 +42,7 @@ def pollCap : Nat := 100
 /-- Bytes of an in-flight response delivered when the stop flag is set
 `stopDelay` ms after the `drain` call and the reactor notices it `lag` ms
 later, then closes every live connection.
-mirrors flare/http/_unified_reactor_impl.mojo#_run_unified_loop_for_fd+_drain_remaining_conns_unified sha=98ff58d68296 at=69c6fae5 -/
+mirrors flare/http/_unified_reactor_impl.mojo#_run_unified_loop_for_fd+_drain_remaining_conns_unified sha=d3815f556f80 at=fa35843f -/
 def delivered (stopDelay lag rate pending : Nat) : Nat :=
   min pending (rate * (stopDelay + lag))
 

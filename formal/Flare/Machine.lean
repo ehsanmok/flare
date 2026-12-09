@@ -1,4 +1,5 @@
 import Flare.Core
+import Flare.Kernels.IdleDeadline
 /-!
 # The top-level network abstract machine (one reactor worker)
 
@@ -151,6 +152,10 @@ structure Cfg (S : Type) where
   batch : List Fd
   kills : List Kill
   fired : List Fired
+  /-- each connection's `ConnHandle.idle`: its idle deadline and the fire
+  time of the timer armed for it (`Flare.Kernels.IdleDeadline`). Kept per fd
+  like `timers`; a newly accepted connection starts from `init`. -/
+  idle : Fd → Kernels.IdleDeadline.St
 
 def upd {α : Type} (f : Fd → α) (k : Fd) (v : α) : Fd → α :=
   fun x => if x = k then v else f x
@@ -176,7 +181,8 @@ variable {S : Type}
 
 def initCfg : Cfg S :=
   { now := 0, conns := fun _ => none, timers := fun _ => none, wheel := [],
-    nextTid := 1, nextGen := 0, batch := [], kills := [], fired := [] }
+    nextTid := 1, nextGen := 0, batch := [], kills := [], fired := [],
+    idle := fun _ => Kernels.IdleDeadline.St.init }
 
 def setConn (c : Cfg S) (f : Fd) (v : Option (Live S)) : Cfg S :=
   { c with conns := upd c.conns f v }
@@ -207,11 +213,24 @@ def interestOf (r : StepResult) (old : Nat) : Nat :=
 def liveAfter (l : Live S) (st : S) (r : StepResult) : Live S :=
   { l with st := st, interest := interestOf r l.interest }
 
-/-- mirrors flare/http/_reactor/lifecycle.mojo#_apply_step sha=be67fb7132af at=59bda50f -/
+def setIdleSt (c : Cfg S) (f : Fd) (v : Kernels.IdleDeadline.St) : Cfg S :=
+  { c with idle := upd c.idle f v }
+
+/-- A step that gives connection `f` `ms` more milliseconds: the deadline
+moves; the timer is cancelled and scheduled again only when `extend` asks
+for it (none tracked, or the tracked one is due after the new deadline).
+mirrors flare/http/_reactor/idle_rearm.mojo#_set_idle_timer sha=187a3f5d1b1c at=fa35843f -/
+def setIdle (c : Cfg S) (f : Fd) (ms gen : Nat) : Cfg S :=
+  if ((c.idle f).extend c.now ms).2 = true then
+    setIdleSt (schedule (cancelFd c f) f ms gen) f ((c.idle f).extend c.now ms).1
+  else setIdleSt c f ((c.idle f).extend c.now ms).1
+
+/-- mirrors flare/http/_reactor/lifecycle.mojo#_apply_step sha=0bbb44a3708d at=fa35843f -/
 def applyStep (c : Cfg S) (f : Fd) (l : Live S) (st : S) (r : StepResult) : Cfg S :=
-  if r.idleMs = 0 then cancelFd (setConn c f (some (liveAfter l st r))) f
+  if r.idleMs = 0 then
+    setIdleSt (cancelFd (setConn c f (some (liveAfter l st r))) f) f (c.idle f).clear
   else if 0 < r.idleMs then
-    schedule (cancelFd (setConn c f (some (liveAfter l st r))) f) f r.idleMs.toNat l.gen
+    setIdle (setConn c f (some (liveAfter l st r))) f r.idleMs.toNat l.gen
   else setConn c f (some (liveAfter l st r))
 
 def logKill (c : Cfg S) (k : Kill) : Cfg S := { c with kills := c.kills ++ [k] }
@@ -238,13 +257,50 @@ timer firing now is on it. -/
 def fireAll (cancel : Bool) (tm : Nat) (c : Cfg S) (ts : List Timer) : Cfg S :=
   reapList cancel { c with fired := ts.map (fun t => ⟨t, c.timers t.tok, tm⟩) } c.fired
 
-/-- The reap after the previous batch, then `reactor.poll` returned `toks`
-and `_collect_fired_timers` (`wheel.advance(now)`). The poll guard in `step`
-checks `toks` against the connections left after the reap.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=c738a911 -/
+/-- One fired timer in `_rearm_unexpired`: a live connection whose deadline
+has not passed (`on_fire` returns the remainder) gets a timer for exactly
+that long and is not a reap candidate (`false`); any other fired timer stays
+one (`true`), and its connection tracks no timer any more. -/
+def rearmOne (c : Cfg S) (t : Timer) : Cfg S × Bool :=
+  match c.conns t.tok with
+  | some l =>
+    if 0 < ((c.idle t.tok).onFire c.now).2 then
+      (setIdleSt (schedule c t.tok ((c.idle t.tok).onFire c.now).2 l.gen) t.tok
+        ((c.idle t.tok).onFire c.now).1, false)
+    else (setIdleSt c t.tok ((c.idle t.tok).onFire c.now).1, true)
+  | none => (c, true)
+
+/-- mirrors flare/http/_reactor/idle_rearm.mojo#_rearm_unexpired sha=051e48c911b7 at=fa35843f
+The state after re-arming, and the fired timers that stay reap candidates,
+in firing order. -/
+def rearmAll : Cfg S → List Timer → Cfg S × List Timer
+  | c, [] => (c, [])
+  | c, t :: ts =>
+    ((rearmAll (rearmOne c t).1 ts).1,
+      if (rearmOne c t).2 = true then t :: (rearmAll (rearmOne c t).1 ts).2
+      else (rearmAll (rearmOne c t).1 ts).2)
+
+/-- A poll at `now` in which the wheel fires `fired` (the due timers, in
+some order): the wheel drops them, `_rearm_unexpired` re-arms the
+connections whose deadline has not passed, and the rest are recorded by
+`fireAll`. Like `fireAll`, the model re-arms before it reaps the previous
+iteration's candidates; a reaped fd has no timer left in the wheel, so no
+timer firing now (and no re-arm) is on it. -/
+def pollStepOn (cancel : Bool) (c : Cfg S) (now : Nat) (toks : List Fd) (fired : List Timer) :
+    Cfg S :=
+  fireAll cancel now
+    (rearmAll { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }
+      fired).1
+    (rearmAll { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }
+      fired).2
+
+/-- The reap after the previous batch, then `reactor.poll` returned `toks`,
+`_collect_fired_timers` (`wheel.advance(now)`) and `_rearm_unexpired`. The
+poll guard in `step` checks `toks` against the connections left after the
+reap.
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
 def pollStep (cancel : Bool) (c : Cfg S) (now : Nat) (toks : List Fd) : Cfg S :=
-  fireAll cancel now { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }
-    (c.wheel.filter (fun t => t.due ≤ now))
+  pollStepOn cancel c now toks (c.wheel.filter (fun t => t.due ≤ now))
 
 end Defs
 
@@ -252,8 +308,10 @@ end Defs
 (lifecycle.mojo:214-244). -/
 def acceptStep (M : ConnModel) (c : Cfg M.S) (fd : Fd) : Cfg M.S :=
   if 0 < M.idleMs then
-    schedule { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with nextGen := c.nextGen + 1 } fd M.idleMs c.nextGen
-  else { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with nextGen := c.nextGen + 1 }
+    schedule { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with
+      nextGen := c.nextGen + 1, idle := upd c.idle fd .init } fd M.idleMs c.nextGen
+  else { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with
+    nextGen := c.nextGen + 1, idle := upd c.idle fd .init }
 
 /-- `register` succeeded (`true`) or failed and the socket was dropped (`false`). -/
 def acceptOr (M : ConnModel) (c : Cfg M.S) (fd : Fd) : Bool → Cfg M.S
@@ -331,28 +389,161 @@ theorem cleanup_wheel_sub {b : Bool} {c : Cfg S} {f : Fd} : ∀ t ∈ (cleanup b
   · exact ht
   · exact cancelFd_wheel_sub c f t ht
 
+theorem setIdle_conns (c : Cfg S) (f : Fd) (ms g : Nat) : (setIdle c f ms g).conns = c.conns := by
+  unfold setIdle; split
+  · exact cancelFd_conns c f
+  · rfl
+
+theorem setIdle_kills (c : Cfg S) (f : Fd) (ms g : Nat) : (setIdle c f ms g).kills = c.kills := by
+  unfold setIdle; split
+  · exact cancelFd_kills c f
+  · rfl
+
+theorem setIdle_timers_other (c : Cfg S) {f x : Fd} (ms g : Nat) (hx : x ≠ f) :
+    (setIdle c f ms g).timers x = c.timers x := by
+  unfold setIdle; split
+  · show upd (cancelFd c f).timers f _ x = c.timers x
+    rw [upd_other _ _ hx, cancelFd_timers_other _ hx]
+  · rfl
+
 theorem applyStep_conns_self (c : Cfg S) (f : Fd) (l : Live S) (st : S) (r : StepResult) :
     (applyStep c f l st r).conns f = some (liveAfter l st r) := by
   unfold applyStep
   split
-  · simp [setConn]
-  · split <;> simp [schedule, setConn]
+  · simp [setIdleSt, setConn]
+  · split
+    · rw [setIdle_conns]; simp [setConn]
+    · simp [setConn]
 
 theorem applyStep_conns_other (c : Cfg S) {f x : Fd} (l : Live S) (st : S) (r : StepResult) (hx : x ≠ f) :
     (applyStep c f l st r).conns x = c.conns x := by
   unfold applyStep
   split
-  · simp [setConn, upd, hx]
-  · split <;> simp [schedule, setConn, upd, hx]
+  · simp [setIdleSt, setConn, upd, hx]
+  · split
+    · rw [setIdle_conns]; simp [setConn, upd, hx]
+    · simp [setConn, upd, hx]
 
 theorem applyStep_timers_other (c : Cfg S) {f x : Fd} (l : Live S) (st : S) (r : StepResult) (hx : x ≠ f) :
     (applyStep c f l st r).timers x = c.timers x := by
   unfold applyStep
   split
-  · rw [cancelFd_timers_other _ hx]; rfl
+  · show (cancelFd _ f).timers x = c.timers x
+    rw [cancelFd_timers_other _ hx]; rfl
   · split
-    · simp only [schedule]; rw [upd_other _ _ hx, cancelFd_timers_other _ hx]; rfl
+    · rw [setIdle_timers_other _ _ _ hx]; rfl
     · rfl
+
+/-! ### The re-arm pass -/
+
+theorem rearmOne_conns (c : Cfg S) (t : Timer) : (rearmOne c t).1.conns = c.conns := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l => simp only [rearmOne, hc]; split <;> rfl
+
+theorem rearmOne_now (c : Cfg S) (t : Timer) : (rearmOne c t).1.now = c.now := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l => simp only [rearmOne, hc]; split <;> rfl
+
+/-- A timer in the wheel after a re-arm was there before, or is the new one:
+on the fired timer's fd and due after `now`. -/
+theorem rearmOne_wheel (c : Cfg S) (t : Timer) :
+    ∀ u ∈ (rearmOne c t).1.wheel, u ∈ c.wheel ∨ (u.tok = t.tok ∧ c.now < u.due) := by
+  intro u hu
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc] at hu; exact .inl hu
+  | some l =>
+    simp only [rearmOne, hc] at hu
+    split at hu
+    · rename_i hp
+      simp only [setIdleSt, schedule, List.mem_append, List.mem_singleton] at hu
+      rcases hu with hu | rfl
+      · exact .inl hu
+      · exact .inr ⟨rfl, by show c.now < c.now + _; omega⟩
+    · exact .inl hu
+
+theorem rearmOne_timers_other (c : Cfg S) (t : Timer) {x : Fd} (hx : x ≠ t.tok) :
+    (rearmOne c t).1.timers x = c.timers x := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l =>
+    simp only [rearmOne, hc]
+    split
+    · exact upd_other _ _ hx
+    · rfl
+
+/-- A fired timer that stays a reap candidate leaves `timers` alone. -/
+theorem rearmOne_timers_kept (c : Cfg S) (t : Timer) (hk : (rearmOne c t).2 = true) :
+    (rearmOne c t).1.timers = c.timers := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l =>
+    simp only [rearmOne, hc] at hk ⊢
+    split
+    · rename_i hp; rw [if_pos hp] at hk; cases hk
+    · rfl
+
+theorem rearmAll_conns : ∀ (ts : List Timer) (c : Cfg S), (rearmAll c ts).1.conns = c.conns
+  | [], _ => rfl
+  | t :: ts, c => by simp only [rearmAll]; rw [rearmAll_conns ts, rearmOne_conns]
+
+theorem rearmAll_now : ∀ (ts : List Timer) (c : Cfg S), (rearmAll c ts).1.now = c.now
+  | [], _ => rfl
+  | t :: ts, c => by simp only [rearmAll]; rw [rearmAll_now ts, rearmOne_now]
+
+theorem rearmAll_wheel : ∀ (ts : List Timer) (c : Cfg S),
+    ∀ u ∈ (rearmAll c ts).1.wheel, u ∈ c.wheel ∨ c.now < u.due
+  | [], _ => fun _ hu => .inl hu
+  | t :: ts, c => by
+    intro u hu
+    simp only [rearmAll] at hu
+    rcases rearmAll_wheel ts _ u hu with h | h
+    · rcases rearmOne_wheel c t u h with h' | h'
+      · exact .inl h'
+      · exact .inr h'.2
+    · rw [rearmOne_now] at h; exact .inr h
+
+/-- The reap candidates are some of the fired timers, in the same order. -/
+theorem rearmAll_sublist : ∀ (ts : List Timer) (c : Cfg S), (rearmAll c ts).2.Sublist ts
+  | [], _ => List.Sublist.refl _
+  | t :: ts, c => by
+    simp only [rearmAll]
+    split
+    · exact (rearmAll_sublist ts _).cons_cons t
+    · exact (rearmAll_sublist ts _).cons t
+
+theorem rearmAll_timers_other : ∀ (ts : List Timer) (c : Cfg S) (x : Fd),
+    (∀ t ∈ ts, x ≠ t.tok) → (rearmAll c ts).1.timers x = c.timers x
+  | [], _, _, _ => rfl
+  | t :: ts, c, x, h => by
+    simp only [rearmAll]
+    rw [rearmAll_timers_other ts _ x (fun u hu => h u (List.mem_cons_of_mem _ hu)),
+      rearmOne_timers_other c t (h t (List.mem_cons_self ..))]
+
+/-- The `timers` entry of every reap candidate is the one it had when the
+wheel fired it. -/
+theorem rearmAll_timers_kept : ∀ (ts : List Timer) (c : Cfg S),
+    ts.Pairwise (fun a b => a.tok ≠ b.tok) →
+    ∀ t ∈ (rearmAll c ts).2, (rearmAll c ts).1.timers t.tok = c.timers t.tok
+  | [], _, _ => fun _ ht => by cases ht
+  | t :: ts, c, hpw => by
+    rw [List.pairwise_cons] at hpw
+    have ih := rearmAll_timers_kept ts (rearmOne c t).1 hpw.2
+    have hrest : ∀ u ∈ (rearmAll (rearmOne c t).1 ts).2,
+        (rearmAll (rearmOne c t).1 ts).1.timers u.tok = c.timers u.tok := by
+      intro u hu
+      have hne : u.tok ≠ t.tok :=
+        fun e => hpw.1 u ((rearmAll_sublist ts _).subset hu) e.symm
+      rw [ih u hu, rearmOne_timers_other c t hne]
+    intro u hu
+    simp only [rearmAll] at hu ⊢
+    split at hu
+    · rename_i hk
+      rcases List.mem_cons.1 hu with rfl | hu
+      · rw [rearmAll_timers_other ts _ u.tok (fun x hx => hpw.1 x hx), rearmOne_timers_kept c u hk]
+      · exact hrest u hu
+    · exact hrest u hu
 
 theorem reapList_wheel_sub (b : Bool) :
     ∀ (es : List Fired) (c : Cfg S), ∀ t ∈ (reapList b c es).wheel, t ∈ c.wheel
@@ -405,7 +596,10 @@ theorem pollGuard_pre (b : Bool) (c : Cfg S) (now : Nat) (toks : List Fd)
   · right
     cases hp : (pollStep b c now toks).conns k with
     | none => rw [hp] at e; cases e
-    | some l => have := fireAll_conns_sub b now _ _ k l hp; simp only at this; rw [this]; rfl
+    | some l =>
+      unfold pollStep pollStepOn at hp
+      have := fireAll_conns_sub b now _ _ k l hp
+      rw [rearmAll_conns] at this; simp only at this; rw [this]; rfl
 
 theorem dispatchAt_conns_other (M : ConnModel) (P : Params) (c : Cfg M.S) {f x : Fd} (i : M.I)
     (hx : x ≠ f) : (dispatchAt M P c f i).conns x = c.conns x := by
@@ -651,6 +845,19 @@ theorem setConn_inv {c : Cfg S} (h : Inv c) (f : Fd) (l l' : Live S) (hl : c.con
     · simp [setConn, e] at hx
     · exact h.live x (by simpa [setConn, upd, e] using hx)
 
+/-- `Inv` does not read the idle deadlines. -/
+theorem Inv.setIdleSt {c : Cfg S} (h : Inv c) (f : Fd) (v : Kernels.IdleDeadline.St) :
+    Inv (setIdleSt c f v) :=
+  ⟨h.own, h.fresh, h.nodup, h.kills, h.tfresh, h.live, fun e he => (h.pend e he).mv rfl rfl rfl⟩
+
+theorem setIdle_inv {c : Cfg S} (h : Inv c) (f : Fd) (ms : Nat) (l : Live S)
+    (hl : c.conns f = some l) : Inv (setIdle c f ms l.gen) := by
+  unfold setIdle
+  split
+  · exact (schedule_inv (cancelFd_inv h f) f ms l (by rw [cancelFd_conns]; exact hl)
+      (cancelFd_clear h f)).setIdleSt _ _
+  · exact h.setIdleSt _ _
+
 theorem applyStep_inv {c : Cfg S} (h : Inv c) (f : Fd) (l : Live S) (st : S) (r : StepResult)
     (hl : c.conns f = some l) : Inv (applyStep c f l st r) := by
   have h1 := setConn_inv h f l (liveAfter l st r) hl rfl
@@ -658,10 +865,9 @@ theorem applyStep_inv {c : Cfg S} (h : Inv c) (f : Fd) (l : Live S) (st : S) (r 
     simp [setConn]
   unfold applyStep
   split
-  · exact cancelFd_inv h1 f
+  · exact (cancelFd_inv h1 f).setIdleSt _ _
   · split
-    · exact schedule_inv (cancelFd_inv h1 f) f r.idleMs.toNat (liveAfter l st r)
-        (by rw [cancelFd_conns]; exact hl1) (cancelFd_clear h1 f)
+    · exact setIdle_inv h1 f r.idleMs.toNat (liveAfter l st r) hl1
     · exact h1
 
 theorem pend_cleanup {c : Cfg S} {e : Fired} (h : Pend c e) (f : Fd) : Pend (cleanup true c f) e :=
@@ -708,23 +914,87 @@ theorem fireAll_inv (tm : Nat) :
     rw [a] at hl; cases hl; exact b
   · intro e he; exact (h.pend e he).mv rfl rfl rfl
 
-theorem pollStep_inv {c : Cfg S} (h : Inv c) (now : Nat) (toks : List Fd) :
-    Inv (pollStep true c now toks) := by
-  unfold pollStep
-  have hsub : ∀ t ∈ c.wheel.filter (fun t => t.due ≤ now), t ∈ c.wheel :=
-    fun t ht => (List.mem_filter.1 ht).1
+/-- Two timers with the same id in a list of pairwise distinct ids are the
+same timer. -/
+theorem wheel_id_unique : ∀ {w : List Timer}, w.Pairwise (fun a b => a.id ≠ b.id) →
+    ∀ {a b : Timer}, a ∈ w → b ∈ w → a.id = b.id → a = b
+  | [], _, _, _, ha, _, _ => by cases ha
+  | x :: xs, h, a, b, ha, hb, hab => by
+    rw [List.pairwise_cons] at h
+    rcases List.mem_cons.1 ha with ea | ha'
+    · rcases List.mem_cons.1 hb with eb | hb'
+      · rw [ea, eb]
+      · subst ea; exact absurd hab (h.1 b hb')
+    · rcases List.mem_cons.1 hb with eb | hb'
+      · subst eb; exact absurd hab.symm (h.1 a ha')
+      · exact wheel_id_unique h.2 ha' hb' hab
+
+/-- Re-arming a fired timer's connection keeps the invariant, provided no
+active timer is on that fd (the fired one was its only timer). -/
+theorem rearmOne_inv {c : Cfg S} (h : Inv c) (t : Timer) (hclear : ∀ u ∈ c.wheel, u.tok ≠ t.tok) :
+    Inv (rearmOne c t).1 := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]; exact h
+  | some l =>
+    simp only [rearmOne, hc]
+    split
+    · exact (schedule_inv h t.tok _ l hc hclear).setIdleSt _ _
+    · exact h.setIdleSt _ _
+
+theorem rearmAll_inv : ∀ (ts : List Timer) (c : Cfg S), Inv c →
+    (∀ t ∈ ts, ∀ u ∈ c.wheel, u.tok ≠ t.tok) → ts.Pairwise (fun a b => a.tok ≠ b.tok) →
+    Inv (rearmAll c ts).1
+  | [], _, h, _, _ => h
+  | t :: ts, c, h, hcl, hpw => by
+    rw [List.pairwise_cons] at hpw
+    simp only [rearmAll]
+    refine rearmAll_inv ts _ (rearmOne_inv h t (hcl t (List.mem_cons_self ..))) ?_ hpw.2
+    intro x hx u hu
+    rcases rearmOne_wheel c t u hu with h' | h'
+    · exact hcl x (List.mem_cons_of_mem _ hx) u h'
+    · rw [h'.1]; exact hpw.1 x hx
+
+/-- A poll keeps the invariant whenever the timers it fires are active, due,
+and pairwise distinct. -/
+theorem pollStepOn_inv {c : Cfg S} (h : Inv c) (now : Nat) (toks : List Fd) (fired : List Timer)
+    (hsub : ∀ t ∈ fired, t ∈ c.wheel ∧ t.due ≤ now)
+    (hpw : fired.Pairwise (fun a b => a.id ≠ b.id)) :
+    Inv (pollStepOn true c now toks fired) := by
+  have h0 : Inv { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) } :=
+    ⟨fun t ht => h.own t (List.mem_filter.1 ht).1, fun t ht => h.fresh t (List.mem_filter.1 ht).1,
+      h.nodup.sublist List.filter_sublist, h.kills, h.tfresh, h.live,
+      fun e he => (h.pend e he).mv rfl rfl rfl⟩
+  have htok : fired.Pairwise (fun a b => a.tok ≠ b.tok) :=
+    List.Pairwise.imp_of_mem
+      (fun ha hb hab e => hab (h.tok_unique (hsub _ ha).1 (hsub _ hb).1 e)) hpw
+  have hclear : ∀ t ∈ fired, ∀ u ∈ c.wheel.filter (fun t => now < t.due), u.tok ≠ t.tok := by
+    intro t ht u hu e
+    obtain ⟨hu1, hu2⟩ := List.mem_filter.1 hu
+    have hut := wheel_id_unique h.nodup hu1 (hsub t ht).1 (h.tok_unique hu1 (hsub t ht).1 e)
+    subst hut
+    have := (hsub u ht).2
+    simp only [decide_eq_true_eq] at hu2
+    omega
+  unfold pollStepOn
+  have hmem := fun t ht => (rearmAll_sublist fired { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }).subset (a := t) ht
   apply fireAll_inv
-  · exact ⟨fun t ht => h.own t (List.mem_filter.1 ht).1, fun t ht => h.fresh t (List.mem_filter.1 ht).1,
-      h.nodup.sublist List.filter_sublist, h.kills, h.tfresh, h.live, fun e he => (h.pend e he).mv rfl rfl rfl⟩
-  · intro t ht; simpa using (List.mem_filter.1 ht).2
+  · exact rearmAll_inv fired _ h0 hclear htok
+  · intro t ht; exact (hsub t (hmem t ht)).2
   · intro t ht
-    obtain ⟨l, a, b, _⟩ := h.own t (hsub t ht)
+    rw [rearmAll_conns]
+    obtain ⟨l, a, b, _⟩ := h.own t (hsub t (hmem t ht)).1
     exact ⟨l, a, b⟩
   · intro t ht
-    obtain ⟨_, _, _, d⟩ := h.own t (hsub t ht)
+    rw [rearmAll_timers_kept fired _ htok t ht]
+    obtain ⟨_, _, _, d⟩ := h.own t (hsub t (hmem t ht)).1
     exact d
-  · have hn := h.nodup.sublist (List.filter_sublist (p := fun t => decide (t.due ≤ now)))
-    exact List.Pairwise.imp_of_mem (fun ha hb hab e => hab (h.tok_unique (hsub _ ha) (hsub _ hb) e)) hn
+  · exact htok.sublist (rearmAll_sublist fired _)
+
+theorem pollStep_inv {c : Cfg S} (h : Inv c) (now : Nat) (toks : List Fd) :
+    Inv (pollStep true c now toks) :=
+  pollStepOn_inv h now toks _
+    (fun t ht => ⟨(List.mem_filter.1 ht).1, by simpa using (List.mem_filter.1 ht).2⟩)
+    (h.nodup.sublist List.filter_sublist)
 
 theorem acceptStep_inv (M : ConnModel) {c : Cfg M.S} (h : Inv c) (fd : Fd) (hnone : c.conns fd = none) :
     Inv (acceptStep M c fd) := by
@@ -732,7 +1002,8 @@ theorem acceptStep_inv (M : ConnModel) {c : Cfg M.S} (h : Inv c) (fd : Fd) (hnon
     intro t ht e
     obtain ⟨_, a, _, _⟩ := h.own t ht
     rw [e, hnone] at a; cases a
-  have h1 : Inv { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with nextGen := c.nextGen + 1 } := by
+  have h1 : Inv { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with
+      nextGen := c.nextGen + 1, idle := upd c.idle fd .init } := by
     refine ⟨?_, h.fresh, h.nodup, h.kills, h.tfresh, ?_, ?_⟩
     · intro t ht
       obtain ⟨l, a, b, d⟩ := h.own t ht
@@ -832,8 +1103,10 @@ theorem no_late_close (M : ConnModel) (P : Params) (c c' : Cfg M.S) (now : Nat) 
   split at hs
   · cases hs
     intro t ht
-    have := fireAll_wheel_sub _ _ _ _ t ht
-    simpa using (List.mem_filter.1 this).2
+    unfold pollStep pollStepOn at ht
+    rcases rearmAll_wheel _ _ t (fireAll_wheel_sub _ _ _ _ t ht) with h | h
+    · simpa using (List.mem_filter.1 h).2
+    · exact h
   · cases hs
 
 /-- **Isolation.** Dispatching an event for fd `f` leaves every other
@@ -887,7 +1160,9 @@ theorem liveReach_step (P : Params) (c c' : Cfg M.S) (lab : Label M.I)
   cases lab with
   | poll now toks =>
     simp only [step] at hs; split at hs
-    · cases hs; exact liveReach_fireAll _ _ _ _ (fun x l hx => h x l hx)
+    · cases hs
+      unfold pollStep pollStepOn
+      exact liveReach_fireAll _ _ _ _ (fun x l hx => h x l (by rw [rearmAll_conns] at hx; exact hx))
     · cases hs
   | accept fd regOk =>
     simp only [step] at hs; split at hs
@@ -961,7 +1236,9 @@ theorem routing_ok (M : ConnModel) (P : Params)
         cases e : (pollStep P.cancelOnCleanup s now toks).conns listenerToken with
         | none => rfl
         | some l =>
+          unfold pollStep pollStepOn at e
           have := fireAll_conns_sub _ _ _ _ listenerToken l e
+          rw [rearmAll_conns] at this
           change s.conns listenerToken = some l at this
           rw [h] at this; cases this
       · cases hs
@@ -994,6 +1271,554 @@ theorem routing_ok (M : ConnModel) (P : Params)
           cases hs
           rw [dispatchAt_conns_other M P _ i (Ne.symm hf0)]; exact h
   exact hind.reachable c hr
+
+/-! ## Idle deadlines under the lazy re-arm
+
+A step that sets an idle timeout moves the connection's deadline and leaves
+the armed timer alone while it is due no later than the deadline
+(`setIdle`); a timer that fires ahead of the deadline is re-armed for the
+remainder (`rearmOne`). `IdleInv` relates the deadlines to the wheel, and the
+theorems after it say that this changes no close time: a connection is only
+ever a reap candidate once its deadline has passed, and its timer is never
+due after the deadline. -/
+
+section Idle
+variable {S : Type}
+
+@[simp] theorem cancelFd_idle (c : Cfg S) (f : Fd) : (cancelFd c f).idle = c.idle := by
+  unfold cancelFd; split <;> rfl
+
+@[simp] theorem cancelFd_now (c : Cfg S) (f : Fd) : (cancelFd c f).now = c.now := by
+  unfold cancelFd; split <;> rfl
+
+@[simp] theorem cancelFd_fired (c : Cfg S) (f : Fd) : (cancelFd c f).fired = c.fired := by
+  unfold cancelFd; split <;> rfl
+
+@[simp] theorem cancelFd_nextTid (c : Cfg S) (f : Fd) : (cancelFd c f).nextTid = c.nextTid := by
+  unfold cancelFd; split <;> rfl
+
+@[simp] theorem setIdleSt_idle_self (c : Cfg S) (f : Fd) (v : Kernels.IdleDeadline.St) :
+    (setIdleSt c f v).idle f = v := by simp [setIdleSt]
+
+theorem setIdleSt_idle_other (c : Cfg S) {f x : Fd} (v : Kernels.IdleDeadline.St) (hx : x ≠ f) :
+    (setIdleSt c f v).idle x = c.idle x := by simp [setIdleSt, upd, hx]
+
+theorem rearmOne_fired (c : Cfg S) (t : Timer) : (rearmOne c t).1.fired = c.fired := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l => simp only [rearmOne, hc]; split <;> rfl
+
+theorem rearmOne_idle_other (c : Cfg S) (t : Timer) {x : Fd} (hx : x ≠ t.tok) :
+    (rearmOne c t).1.idle x = c.idle x := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]
+  | some l =>
+    simp only [rearmOne, hc]
+    split <;> exact upd_other _ _ hx
+
+theorem rearmAll_idle_other : ∀ (ts : List Timer) (c : Cfg S) (x : Fd),
+    (∀ t ∈ ts, x ≠ t.tok) → (rearmAll c ts).1.idle x = c.idle x
+  | [], _, _, _ => rfl
+  | t :: ts, c, x, h => by
+    simp only [rearmAll]
+    rw [rearmAll_idle_other ts _ x (fun u hu => h u (List.mem_cons_of_mem _ hu)),
+      rearmOne_idle_other c t (h t (List.mem_cons_self ..))]
+
+theorem rearmOne_nextTid_le (c : Cfg S) (t : Timer) : c.nextTid ≤ (rearmOne c t).1.nextTid := by
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]; exact Nat.le_refl _
+  | some l =>
+    simp only [rearmOne, hc]
+    split
+    · exact Nat.le_succ _
+    · exact Nat.le_refl _
+
+/-- A timer in the wheel after the re-arm pass was there before or has a
+fresh id. -/
+theorem rearmAll_wheel_id : ∀ (ts : List Timer) (c : Cfg S),
+    ∀ u ∈ (rearmAll c ts).1.wheel, u ∈ c.wheel ∨ c.nextTid ≤ u.id
+  | [], _ => fun _ hu => .inl hu
+  | t :: ts, c => by
+    intro u hu
+    simp only [rearmAll] at hu
+    rcases rearmAll_wheel_id ts _ u hu with h | h
+    · cases hc : c.conns t.tok with
+      | none => simp only [rearmOne, hc] at h; exact .inl h
+      | some l =>
+        simp only [rearmOne, hc] at h
+        split at h
+        · simp only [setIdleSt, schedule, List.mem_append, List.mem_singleton] at h
+          rcases h with h | rfl
+          · exact .inl h
+          · exact .inr (Nat.le_refl _)
+        · exact .inl h
+    · exact .inr (Nat.le_trans (rearmOne_nextTid_le c t) h)
+
+/-- The idle deadlines agree with the timer wheel. -/
+structure IdleInv (c : Cfg S) : Prop where
+  /-- a tracked timer is the fd's active timer, due at the tracked time and
+  no later than the deadline -/
+  arm : ∀ t ∈ c.wheel, (c.idle t.tok).armed ≠ 0 →
+    t.due = (c.idle t.tok).armed ∧ t.due ≤ (c.idle t.tok).deadline
+  /-- a connection that tracks no timer has no deadline in the future -/
+  zero : ∀ f, (c.idle f).armed = 0 → (c.idle f).deadline ≤ c.now
+  /-- a connection the next reap would close tracks no timer, and its
+  deadline had passed at the poll that fired its timer -/
+  cand : ∀ e ∈ c.fired, ∀ l, c.conns e.t.tok = some l → c.timers e.t.tok = e.snap →
+    (c.idle e.t.tok).armed = 0 ∧ (c.idle e.t.tok).deadline ≤ e.time
+  /-- the `timers` entry recorded with a fired timer is not an active timer -/
+  gone : ∀ e ∈ c.fired, ∀ t ∈ c.wheel, e.snap ≠ some t.id
+
+theorem idleInv_init : IdleInv (initCfg : Cfg S) where
+  arm := by simp [initCfg]
+  zero := fun _ _ => Nat.zero_le _
+  cand := by simp [initCfg]
+  gone := by simp [initCfg]
+
+theorem idle_setConn {c : Cfg S} (h : IdleInv c) {f : Fd} {l : Live S} (hl : c.conns f = some l)
+    (l' : Live S) : IdleInv (setConn c f (some l')) := by
+  refine ⟨h.arm, h.zero, ?_, h.gone⟩
+  intro e he l0 h0 ht
+  by_cases hx : e.t.tok = f
+  · exact h.cand e he l (by rw [hx]; exact hl) ht
+  · exact h.cand e he l0 (by simpa [setConn, upd, hx] using h0) ht
+
+theorem idle_logKill {c : Cfg S} (h : IdleInv c) (k : Kill) : IdleInv (logKill c k) :=
+  ⟨h.arm, h.zero, h.cand, h.gone⟩
+
+theorem idle_cleanup {c : Cfg S} (h : IdleInv c) (f : Fd) : IdleInv (cleanup true c f) := by
+  have hi : (cleanup true c f).idle = c.idle := by simp [cleanup, setConn]
+  have hn : (cleanup true c f).now = c.now := by simp [cleanup, setConn]
+  have hf : (cleanup true c f).fired = c.fired := by simp [cleanup, setConn]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro t ht; rw [hi]; exact h.arm t (cleanup_wheel_sub t ht)
+  · intro x; rw [hi, hn]; exact h.zero x
+  · intro e he l0 h0 ht
+    rw [hf] at he
+    by_cases hx : e.t.tok = f
+    · rw [hx, cleanup_conns_self] at h0; cases h0
+    · rw [cleanup_conns_other hx] at h0; rw [cleanup_timers_other hx] at ht
+      rw [hi]; exact h.cand e he l0 h0 ht
+  · intro e he t ht
+    rw [hf] at he
+    exact h.gone e he t (cleanup_wheel_sub t ht)
+
+theorem idle_reapList : ∀ (es : List Fired) (c : Cfg S), IdleInv c → IdleInv (reapList true c es)
+  | [], _, h => h
+  | e :: es, c, h => by
+    cases hc : c.conns e.t.tok with
+    | none => simp only [reapList, hc]; exact idle_reapList es c h
+    | some l =>
+      simp only [reapList, hc]
+      split
+      · exact idle_reapList es _ (idle_cleanup (idle_logKill h _) _)
+      · exact idle_reapList es c h
+
+/-- Cancelling `f`'s timer: no recorded snapshot can match its (now empty)
+`timers` entry. -/
+theorem idle_cancelFd {c : Cfg S} (h : IdleInv c)
+    (hsnap : ∀ e ∈ c.fired, ∃ id, e.snap = some id ∧ id < c.nextTid) (f : Fd) :
+    IdleInv (cancelFd c f) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro t ht; rw [cancelFd_idle]; exact h.arm t (cancelFd_wheel_sub c f t ht)
+  · intro x; rw [cancelFd_idle, cancelFd_now]; exact h.zero x
+  · intro e he l0 h0 ht
+    rw [cancelFd_fired] at he
+    rw [cancelFd_conns] at h0
+    by_cases hx : e.t.tok = f
+    · obtain ⟨id, hs, _⟩ := hsnap e he
+      rw [hx, cancelFd_timers_self, hs] at ht; cases ht
+    · rw [cancelFd_timers_other c hx] at ht
+      rw [cancelFd_idle]; exact h.cand e he l0 h0 ht
+  · intro e he t ht
+    rw [cancelFd_fired] at he
+    exact h.gone e he t (cancelFd_wheel_sub c f t ht)
+
+/-- Replacing `f`'s idle state by `v`. -/
+theorem idle_setIdleSt {c : Cfg S} (h : IdleInv c) (f : Fd) (v : Kernels.IdleDeadline.St)
+    (harm : ∀ t ∈ c.wheel, t.tok = f → v.armed ≠ 0 → t.due = v.armed ∧ t.due ≤ v.deadline)
+    (hzero : v.armed = 0 → v.deadline ≤ c.now)
+    (hcand : ∀ e ∈ c.fired, e.t.tok = f → ∀ l, c.conns f = some l → c.timers f = e.snap →
+      v.armed = 0 ∧ v.deadline ≤ e.time) :
+    IdleInv (setIdleSt c f v) := by
+  refine ⟨?_, ?_, ?_, h.gone⟩
+  · intro t ht
+    by_cases hx : t.tok = f
+    · rw [hx, setIdleSt_idle_self]; exact harm t ht hx
+    · rw [setIdleSt_idle_other c v hx]; exact h.arm t ht
+  · intro x
+    by_cases hx : x = f
+    · rw [hx, setIdleSt_idle_self]; exact hzero
+    · rw [setIdleSt_idle_other c v hx]; exact h.zero x
+  · intro e he l0 h0 ht
+    by_cases hx : e.t.tok = f
+    · rw [hx, setIdleSt_idle_self]
+      exact hcand e he hx l0 (by rw [← hx]; exact h0) (by rw [← hx]; exact ht)
+    · rw [setIdleSt_idle_other c v hx]; exact h.cand e he l0 h0 ht
+
+/-- Scheduling a timer for `f` that agrees with what `f` tracks. -/
+theorem idle_schedule {c : Cfg S} (h : IdleInv c)
+    (hsnap : ∀ e ∈ c.fired, ∃ id, e.snap = some id ∧ id < c.nextTid) (f : Fd) (ms g : Nat)
+    (hnew : (c.idle f).armed ≠ 0 →
+      c.now + ms = (c.idle f).armed ∧ c.now + ms ≤ (c.idle f).deadline) :
+    IdleInv (schedule c f ms g) := by
+  refine ⟨?_, h.zero, ?_, ?_⟩
+  · intro t ht
+    simp only [schedule, List.mem_append, List.mem_singleton] at ht
+    rcases ht with ht | rfl
+    · exact h.arm t ht
+    · exact hnew
+  · intro e he l0 h0 ht
+    by_cases hx : e.t.tok = f
+    · obtain ⟨id, hs, hlt⟩ := hsnap e he
+      simp only [schedule, hx, upd_same, hs, Option.some.injEq] at ht
+      omega
+    · simp only [schedule, upd_other _ _ hx] at ht
+      exact h.cand e he l0 h0 ht
+  · intro e he t ht
+    simp only [schedule, List.mem_append, List.mem_singleton] at ht
+    rcases ht with ht | rfl
+    · exact h.gone e he t ht
+    · obtain ⟨id, hs, hlt⟩ := hsnap e he
+      rw [hs]; intro heq
+      have : id = c.nextTid := Option.some.inj heq
+      omega
+
+theorem idle_applyStep {c : Cfg S} (hI : Inv c) (h : IdleInv c) (f : Fd) (l : Live S) (st : S)
+    (r : StepResult) (hl : c.conns f = some l) : IdleInv (applyStep c f l st r) := by
+  have hI1 := setConn_inv hI f l (liveAfter l st r) hl rfl
+  have h1 := idle_setConn h hl (liveAfter l st r)
+  have hsnap : ∀ e ∈ c.fired, ∃ id, e.snap = some id ∧ id < c.nextTid :=
+    fun e he => (hI.pend e he).snap
+  have hsnap2 : ∀ e ∈ (cancelFd (setConn c f (some (liveAfter l st r))) f).fired,
+      ∃ id, e.snap = some id ∧
+        id < (cancelFd (setConn c f (some (liveAfter l st r))) f).nextTid := by
+    rw [cancelFd_fired, cancelFd_nextTid]; exact hsnap
+  have h2 := idle_cancelFd h1 hsnap f
+  have hclr := cancelFd_clear hI1 f
+  have hnone : ∀ e ∈ (cancelFd (setConn c f (some (liveAfter l st r))) f).fired,
+      (cancelFd (setConn c f (some (liveAfter l st r))) f).timers f ≠ e.snap := by
+    intro e he heq
+    obtain ⟨id, hs, _⟩ := hsnap2 e he
+    rw [cancelFd_timers_self, hs] at heq; cases heq
+  unfold applyStep
+  split
+  · exact idle_setIdleSt h2 f _ (fun t ht hx => absurd hx (hclr t ht)) (fun _ => Nat.zero_le _)
+      (fun e he _ _ _ ht => absurd ht (hnone e he))
+  · split
+    · rename_i hpos
+      have hext := Kernels.IdleDeadline.extend_ok (c.idle f) c.now r.idleMs.toNat
+      unfold setIdle
+      split
+      · rename_i htrue
+        have ha := hext.2.2 htrue
+        have hd := hext.1
+        show IdleInv (schedule (setIdleSt (cancelFd (setConn c f (some (liveAfter l st r))) f) f
+          ((c.idle f).extend c.now r.idleMs.toNat).1) f r.idleMs.toNat l.gen)
+        refine idle_schedule
+          (idle_setIdleSt h2 f _ (fun t ht hx => absurd hx (hclr t ht)) ?_
+            (fun e he _ _ _ ht => absurd ht (hnone e he)))
+          hsnap2 f _ _ ?_
+        · intro h0; rw [cancelFd_now]; show _ ≤ c.now; omega
+        · intro _
+          rw [setIdleSt_idle_self]
+          show (cancelFd _ f).now + _ = _ ∧ (cancelFd _ f).now + _ ≤ _
+          rw [cancelFd_now]
+          show c.now + _ = _ ∧ c.now + _ ≤ _
+          omega
+      · rename_i hfalse
+        have hf := hext.2.1 (by
+          cases hb : ((c.idle f).extend c.now r.idleMs.toNat).2 with
+          | false => rfl
+          | true => exact absurd hb hfalse)
+        have hd := hext.1
+        show IdleInv (setIdleSt (setConn c f (some (liveAfter l st r))) f
+          ((c.idle f).extend c.now r.idleMs.toNat).1)
+        refine idle_setIdleSt h1 f _ ?_ ?_ ?_
+        · intro t ht hx _
+          have := h.arm t ht (by rw [hx]; exact hf.1)
+          rw [hx] at this
+          omega
+        · intro h0; exact absurd (hf.2.2 ▸ h0) hf.1
+        · intro e he hx l0 _ ht
+          have := (h.cand e he l (by rw [hx]; exact hl) (by rw [hx]; exact ht)).1
+          rw [hx] at this
+          exact absurd this hf.1
+    · exact h1
+
+theorem idle_acceptStep (M : ConnModel) {c : Cfg M.S} (hI : Inv c) (h : IdleInv c) (fd : Fd)
+    (hnone : c.conns fd = none) : IdleInv (acceptStep M c fd) := by
+  have hclear : ∀ t ∈ c.wheel, t.tok ≠ fd := by
+    intro t ht e
+    obtain ⟨_, a, _, _⟩ := hI.own t ht
+    rw [e, hnone] at a; cases a
+  have htn : c.timers fd = none := hI.live fd hnone
+  have h1 : IdleInv { setConn c fd (some ⟨M.init, c.nextGen, 1⟩) with
+      nextGen := c.nextGen + 1, idle := upd c.idle fd .init } := by
+    refine ⟨?_, ?_, ?_, h.gone⟩
+    · intro t ht
+      show (upd c.idle fd _ t.tok).armed ≠ 0 →
+        t.due = (upd c.idle fd _ t.tok).armed ∧ t.due ≤ (upd c.idle fd _ t.tok).deadline
+      rw [upd_other _ _ (hclear t ht)]; exact h.arm t ht
+    · intro x
+      show (upd c.idle fd _ x).armed = 0 → (upd c.idle fd _ x).deadline ≤ c.now
+      by_cases e : x = fd
+      · rw [e, upd_same]; exact fun _ => Nat.zero_le _
+      · rw [upd_other _ _ e]; exact h.zero x
+    · intro e he l0 h0 ht
+      by_cases hx : e.t.tok = fd
+      · obtain ⟨id, hs, _⟩ := (hI.pend e he).snap
+        change c.timers e.t.tok = e.snap at ht
+        rw [hx, htn, hs] at ht; cases ht
+      · show (upd c.idle fd _ e.t.tok).armed = 0 ∧ (upd c.idle fd _ e.t.tok).deadline ≤ e.time
+        rw [upd_other _ _ hx]
+        exact h.cand e he l0 (by simpa [setConn, upd, hx] using h0) ht
+  unfold acceptStep
+  split
+  · refine idle_schedule h1 (fun e he => (hI.pend e he).snap) fd M.idleMs c.nextGen ?_
+    intro ha
+    exact absurd (by show (upd c.idle fd _ fd).armed = 0; rw [upd_same]; rfl) ha
+  · exact h1
+
+/-- Re-arming for one fired timer whose fd has no other active timer and
+whose `timers` entry no earlier fired timer recorded. A timer that stays a
+reap candidate leaves its live connection tracking nothing, with the
+deadline passed. -/
+theorem idle_rearmOne {c : Cfg S} (h : IdleInv c)
+    (hsnap : ∀ e ∈ c.fired, ∃ id, e.snap = some id ∧ id < c.nextTid) (t : Timer)
+    (hclear : ∀ u ∈ c.wheel, u.tok ≠ t.tok) (hfr : ∀ e ∈ c.fired, c.timers t.tok ≠ e.snap) :
+    IdleInv (rearmOne c t).1 ∧
+      ((rearmOne c t).2 = true → ∀ l, c.conns t.tok = some l →
+        ((rearmOne c t).1.idle t.tok).armed = 0 ∧
+          ((rearmOne c t).1.idle t.tok).deadline ≤ c.now) := by
+  have hfire := Kernels.IdleDeadline.onFire_ok (c.idle t.tok) c.now
+  cases hc : c.conns t.tok with
+  | none => simp only [rearmOne, hc]; exact ⟨h, fun _ l hl => by cases hl⟩
+  | some l =>
+    by_cases hp : 0 < ((c.idle t.tok).onFire c.now).2
+    · simp only [rearmOne, hc, if_pos hp]
+      obtain ⟨_, hrem, harm'⟩ := hfire.2.2 hp
+      refine ⟨?_, fun hk => by cases hk⟩
+      show IdleInv (schedule (setIdleSt c t.tok ((c.idle t.tok).onFire c.now).1) t.tok
+        ((c.idle t.tok).onFire c.now).2 l.gen)
+      refine idle_schedule
+        (idle_setIdleSt h t.tok _ (fun u hu e => absurd e (hclear u hu)) (fun h0 => by omega)
+          (fun e he _ _ _ ht => absurd ht (hfr e he)))
+        hsnap t.tok _ _ ?_
+      intro _
+      rw [setIdleSt_idle_self]
+      show c.now + _ = _ ∧ c.now + _ ≤ _
+      have := hfire.1
+      omega
+    · simp only [rearmOne, hc, if_neg hp]
+      obtain ⟨hor, ha0⟩ := hfire.2.1 (by omega)
+      have hdl : ((c.idle t.tok).onFire c.now).1.deadline ≤ c.now := by
+        rw [hfire.1]
+        rcases hor with h0 | h0
+        · exact h.zero _ h0
+        · exact h0
+      refine ⟨idle_setIdleSt h t.tok _ (fun u hu e => absurd e (hclear u hu)) (fun _ => hdl)
+        (fun e he _ _ _ ht => absurd ht (hfr e he)), fun _ _ _ => ?_⟩
+      rw [setIdleSt_idle_self]; exact ⟨ha0, hdl⟩
+
+theorem idle_rearmAll : ∀ (ts : List Timer) (c : Cfg S), Inv c → IdleInv c →
+    (∀ t ∈ ts, ∀ u ∈ c.wheel, u.tok ≠ t.tok) → ts.Pairwise (fun a b => a.tok ≠ b.tok) →
+    (∀ t ∈ ts, ∀ e ∈ c.fired, c.timers t.tok ≠ e.snap) →
+    IdleInv (rearmAll c ts).1 ∧ ∀ t ∈ (rearmAll c ts).2, ∀ l, c.conns t.tok = some l →
+      ((rearmAll c ts).1.idle t.tok).armed = 0 ∧ ((rearmAll c ts).1.idle t.tok).deadline ≤ c.now
+  | [], _, _, h, _, _, _ => ⟨h, fun _ ht => by cases ht⟩
+  | t :: ts, c, hI, h, hcl, hpw, hfr => by
+    rw [List.pairwise_cons] at hpw
+    obtain ⟨h1, hk1⟩ := idle_rearmOne h (fun e he => (hI.pend e he).snap) t
+      (hcl t (List.mem_cons_self ..)) (hfr t (List.mem_cons_self ..))
+    have hI1 := rearmOne_inv hI t (hcl t (List.mem_cons_self ..))
+    have hcl1 : ∀ x ∈ ts, ∀ u ∈ (rearmOne c t).1.wheel, u.tok ≠ x.tok := by
+      intro x hx u hu
+      rcases rearmOne_wheel c t u hu with h' | h'
+      · exact hcl x (List.mem_cons_of_mem _ hx) u h'
+      · rw [h'.1]; exact hpw.1 x hx
+    have hfr1 : ∀ x ∈ ts, ∀ e ∈ (rearmOne c t).1.fired, (rearmOne c t).1.timers x.tok ≠ e.snap := by
+      intro x hx e he
+      rw [rearmOne_fired] at he
+      rw [rearmOne_timers_other c t (fun e' => hpw.1 x hx e'.symm)]
+      exact hfr x (List.mem_cons_of_mem _ hx) e he
+    obtain ⟨ih1, ih2⟩ := idle_rearmAll ts _ hI1 h1 hcl1 hpw.2 hfr1
+    have hrest : ∀ u ∈ (rearmAll (rearmOne c t).1 ts).2, ∀ l, c.conns u.tok = some l →
+        ((rearmAll (rearmOne c t).1 ts).1.idle u.tok).armed = 0 ∧
+          ((rearmAll (rearmOne c t).1 ts).1.idle u.tok).deadline ≤ c.now := by
+      intro u hu l hl
+      have := ih2 u hu l (by rw [rearmOne_conns]; exact hl)
+      rw [rearmOne_now] at this; exact this
+    simp only [rearmAll]
+    refine ⟨ih1, ?_⟩
+    intro u hu
+    split at hu
+    · rename_i hk
+      rcases List.mem_cons.1 hu with rfl | hu
+      · intro l hl
+        rw [rearmAll_idle_other ts _ u.tok (fun x hx => hpw.1 x hx)]
+        exact hk1 hk l hl
+      · exact hrest u hu
+    · exact hrest u hu
+
+theorem idle_pollStepOn {c : Cfg S} (hI : Inv c) (h : IdleInv c) (now : Nat) (toks : List Fd)
+    (fired : List Timer) (hnow : c.now ≤ now) (hsub : ∀ t ∈ fired, t ∈ c.wheel ∧ t.due ≤ now)
+    (hpw : fired.Pairwise (fun a b => a.id ≠ b.id)) :
+    IdleInv (pollStepOn true c now toks fired) := by
+  have hI0 : Inv { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) } :=
+    ⟨fun t ht => hI.own t (List.mem_filter.1 ht).1, fun t ht => hI.fresh t (List.mem_filter.1 ht).1,
+      hI.nodup.sublist List.filter_sublist, hI.kills, hI.tfresh, hI.live,
+      fun e he => (hI.pend e he).mv rfl rfl rfl⟩
+  have h0 : IdleInv { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) } :=
+    ⟨fun t ht => h.arm t (List.mem_filter.1 ht).1, fun f hf => Nat.le_trans (h.zero f hf) hnow,
+      h.cand, fun e he t ht => h.gone e he t (List.mem_filter.1 ht).1⟩
+  have htok : fired.Pairwise (fun a b => a.tok ≠ b.tok) :=
+    List.Pairwise.imp_of_mem
+      (fun ha hb hab e => hab (hI.tok_unique (hsub _ ha).1 (hsub _ hb).1 e)) hpw
+  have hclear : ∀ t ∈ fired, ∀ u ∈ c.wheel.filter (fun t => now < t.due), u.tok ≠ t.tok := by
+    intro t ht u hu e
+    obtain ⟨hu1, hu2⟩ := List.mem_filter.1 hu
+    have hut := wheel_id_unique hI.nodup hu1 (hsub t ht).1 (hI.tok_unique hu1 (hsub t ht).1 e)
+    subst hut
+    have := (hsub u ht).2
+    simp only [decide_eq_true_eq] at hu2
+    omega
+  have hown : ∀ t ∈ fired, c.timers t.tok = some t.id := by
+    intro t ht
+    obtain ⟨_, _, _, d⟩ := hI.own t (hsub t ht).1
+    exact d
+  have hfr : ∀ t ∈ fired, ∀ e ∈ c.fired, c.timers t.tok ≠ e.snap := by
+    intro t ht e he heq
+    rw [hown t ht] at heq
+    exact h.gone e he t (hsub t ht).1 heq.symm
+  obtain ⟨h2, hk2⟩ := idle_rearmAll fired _ hI0 h0 hclear htok hfr
+  have hmem := fun t ht => (rearmAll_sublist fired { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }).subset (a := t) ht
+  unfold pollStepOn fireAll
+  apply idle_reapList
+  refine ⟨h2.arm, h2.zero, ?_, ?_⟩
+  · intro e he l hl _
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.1 he
+    exact hk2 t ht l (by rw [rearmAll_conns] at hl; exact hl)
+  · intro e he u hu
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.1 he
+    show (rearmAll _ fired).1.timers t.tok ≠ some u.id
+    rw [rearmAll_timers_kept fired _ htok t ht]
+    show c.timers t.tok ≠ some u.id
+    rw [hown t (hmem t ht)]
+    intro heq
+    have hid : t.id = u.id := Option.some.inj heq
+    rcases rearmAll_wheel_id fired _ u hu with hu' | hu'
+    · obtain ⟨hu1, hu2⟩ := List.mem_filter.1 hu'
+      have hut := wheel_id_unique hI.nodup (hsub t (hmem t ht)).1 hu1 hid
+      subst hut
+      have := (hsub t (hmem t ht)).2
+      simp only [decide_eq_true_eq] at hu2
+      omega
+    · have := hI.fresh t (hsub t (hmem t ht)).1
+      have hu'' : c.nextTid ≤ u.id := hu'
+      omega
+
+theorem idle_step (M : ConnModel) (P : Params) (hP : P.cancelOnCleanup = true)
+    (c c' : Cfg M.S) (lab : Label M.I) (hI : Inv c) (h : IdleInv c)
+    (hs : step M P c lab = some c') : IdleInv c' := by
+  cases lab with
+  | poll now toks =>
+    simp only [step] at hs
+    split at hs
+    · rename_i hg
+      cases hs; rw [hP]
+      exact idle_pollStepOn hI h now toks _ hg.2.1
+        (fun t ht => ⟨(List.mem_filter.1 ht).1, by simpa using (List.mem_filter.1 ht).2⟩)
+        (hI.nodup.sublist List.filter_sublist)
+    · cases hs
+  | accept fd regOk =>
+    simp only [step] at hs
+    split at hs
+    · rename_i hc
+      cases hs
+      cases regOk
+      · exact h
+      · simp only [acceptOr]
+        exact idle_acceptStep M hI h fd (Option.isNone_iff_eq_none.1 hc.2.1)
+    · cases hs
+  | acceptDone =>
+    simp only [step] at hs
+    split at hs
+    · cases hs; exact ⟨h.arm, h.zero, h.cand, h.gone⟩
+    · cases hs
+  | dispatch i =>
+    simp only [step] at hs
+    cases hb : c.batch with
+    | nil => simp [hb] at hs
+    | cons f rest =>
+      simp only [hb] at hs
+      split at hs
+      · cases hs
+      · cases hs
+        have hb' : IdleInv { c with batch := rest } := ⟨h.arm, h.zero, h.cand, h.gone⟩
+        cases e : c.conns f with
+        | none => simp only [dispatchAt, e]; exact hb'
+        | some l =>
+          simp only [dispatchAt, e]
+          split
+          · rw [hP]; exact idle_cleanup hb' f
+          · exact idle_applyStep (hI.batch rest) hb' f l _ _ e
+
+end Idle
+
+/-- `Inv` and `IdleInv` together are an inductive invariant of the worker. -/
+theorem idle_reachable (M : ConnModel) (P : Params) (hP : P.cancelOnCleanup = true) :
+    (lts M P).Inductive (fun c => Inv c ∧ IdleInv c) :=
+  { init := fun s hs => by subst hs; exact ⟨inv_init, idleInv_init⟩
+    step := fun s l s' h hs =>
+      ⟨inv_step M P hP s s' l h.1 hs, idle_step M P hP s s' l h.1 h.2 hs⟩ }
+
+/-- **No close before the idle deadline.** A connection the reap is about to
+close (it is live and its `timers` entry is still the one recorded when its
+timer fired) had its timer fire at a poll at or after the timer's due time
+and at or after the connection's idle deadline: moving the deadline without
+re-arming the timer never closes a connection early. -/
+theorem no_close_before_deadline (M : ConnModel) (P : Params) (hP : P.cancelOnCleanup = true)
+    (c : Cfg M.S) (hr : (lts M P).Reachable c) :
+    ∀ e ∈ c.fired, ∀ l, c.conns e.t.tok = some l → c.timers e.t.tok = e.snap →
+      e.t.due ≤ e.time ∧ (c.idle e.t.tok).deadline ≤ e.time := by
+  intro e he l hl ht
+  obtain ⟨hI, h⟩ := (idle_reachable M P hP).reachable c hr
+  exact ⟨(hI.pend e he).due, (h.cand e he l hl ht).2⟩
+
+/-- **The armed timer is never after the deadline.** A connection that
+tracks a timer has its active timer due exactly at the tracked time, which
+is at or before its idle deadline. (That a tracking connection always has an
+active timer is not stated here; `Kernels.IdleDeadline.timer_not_late` proves
+it for the kernel next to its one timer.) -/
+theorem armed_not_after_deadline (M : ConnModel) (P : Params) (hP : P.cancelOnCleanup = true)
+    (c : Cfg M.S) (hr : (lts M P).Reachable c) :
+    ∀ t ∈ c.wheel, (c.idle t.tok).armed ≠ 0 →
+      t.due = (c.idle t.tok).armed ∧ t.due ≤ (c.idle t.tok).deadline :=
+  ((idle_reachable M P hP).reachable c hr).2.arm
+
+/-- **A keep-alive step does not touch the wheel.** When the connection
+tracks a timer due at or before the new deadline, a step with a positive
+idle timeout changes neither the wheel nor `timers`; only the deadline
+moves, to `now + idleMs`. -/
+theorem keepalive_step_keeps_timer {S : Type} (c : Cfg S) (f : Fd) (l : Live S) (st : S)
+    (r : StepResult) (hpos : 0 < r.idleMs) (ha : (c.idle f).armed ≠ 0)
+    (hle : (c.idle f).armed ≤ c.now + r.idleMs.toNat) :
+    (applyStep c f l st r).wheel = c.wheel ∧ (applyStep c f l st r).timers = c.timers ∧
+      ((applyStep c f l st r).idle f).deadline = c.now + r.idleMs.toNat := by
+  have hne : r.idleMs ≠ 0 := by omega
+  have hext : ((c.idle f).extend c.now r.idleMs.toNat) = (⟨c.now + r.idleMs.toNat, (c.idle f).armed⟩, false) := by
+    unfold Kernels.IdleDeadline.St.extend; rw [if_pos ⟨ha, hle⟩]
+  have happ : applyStep c f l st r =
+      setIdleSt (setConn c f (some (liveAfter l st r))) f ⟨c.now + r.idleMs.toNat, (c.idle f).armed⟩ := by
+    unfold applyStep
+    rw [if_neg hne, if_pos hpos]
+    unfold setIdle
+    show (if ((c.idle f).extend c.now r.idleMs.toNat).2 = true then _ else
+      setIdleSt _ f ((c.idle f).extend c.now r.idleMs.toNat).1) = _
+    rw [hext]; rfl
+  rw [happ]
+  exact ⟨rfl, rfl, by rw [setIdleSt_idle_self]⟩
 
 /-! ## Concrete traces -/
 

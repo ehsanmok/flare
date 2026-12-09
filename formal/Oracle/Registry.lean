@@ -7,6 +7,7 @@ import Flare.Kernels.BufLedger
 import Flare.Kernels.ParkLedger
 import Flare.Kernels.CStr
 import Flare.Kernels.RateTable
+import Flare.Kernels.IdleDeadline
 import Flare.L3_Protocol.H1.Chunked
 import Oracle.H2
 import Oracle.Ws
@@ -248,6 +249,51 @@ def rateTrace (check : Bool) : Bytes → String
 
 end RateTable
 
+section IdleDeadline
+open Flare.Kernels.IdleDeadline
+
+/-- Each byte `b` is one event on one `IdleDeadline`, after the clock (from
+1000 ms) advances `b / 4 % 8 * 50` ms: `b % 4` picks `extend` (0, with a
+timeout of `(b / 32 + 1) * 100` ms), `on_fire` (1), `clear` (2) or `settle`
+(3). Output per event: `E0`/`E1` (keep / replace the timer), `F<remainder>`,
+`C` or `S<remainder>`, then `:<deadline>,<armed>;`. With `check`, the answer
+turns into `VIOLATION` when an operation misses what `extend_ok`,
+`onFire_ok` or `settle_ok` state of it, or leaves a tracked timer due after
+the deadline (`WF`). -/
+def idleTrace (check : Bool) (evs : Bytes) : String :=
+  let st := evs.foldl (fun (acc : St × Nat × String × Bool) b =>
+    let (s, now0, out, ok0) := acc
+    let now := now0 + b.toNat / 4 % 8 * 50
+    let (s', tok, ok) : St × String × Bool :=
+      match b.toNat % 4 with
+      | 0 =>
+        let ms := (b.toNat / 32 + 1) * 100
+        let r := s.extend now ms
+        (r.1, if r.2 then "E1" else "E0",
+          decide (r.1.deadline = now + ms) &&
+          (if r.2 then decide (r.1.armed = now + ms)
+           else decide (s.armed ≠ 0 ∧ s.armed ≤ now + ms ∧ r.1.armed = s.armed)))
+      | 1 =>
+        let r := s.onFire now
+        (r.1, s!"F{r.2}",
+          decide (r.1.deadline = s.deadline) &&
+          (if r.2 = 0 then decide ((s.armed = 0 ∨ s.deadline ≤ now) ∧ r.1.armed = 0)
+           else decide (s.armed ≠ 0 ∧ now + r.2 = s.deadline ∧ r.1.armed = s.deadline)))
+      | 2 => (s.clear, "C", true)
+      | _ =>
+        let r := s.settle now
+        (r.1, s!"S{r.2}",
+          decide (r.1 = St.init) &&
+          decide ((0 < r.2) = (s.armed ≠ 0 ∧ s.armed < s.deadline)) &&
+          (decide (r.2 = 0) || decide (s.deadline ≤ now) || decide (now + r.2 = s.deadline)))
+    (s', now, out ++ tok ++ s!":{s'.deadline},{s'.armed};",
+      ok0 && ok && decide (s'.armed = 0 ∨ s'.armed ≤ s'.deadline)))
+    (St.init, 1000, "", true)
+  let (_, _, out, ok) := st
+  if check && !ok then "VIOLATION" else s!"OK:{out}"
+
+end IdleDeadline
+
 /-- byte 0: bits 0-1 pick what an empty value means, `% 3` (refused, NULL,
 `""`); bits 2-3 only change how the Mojo driver builds the string. The rest
 is the string. Output: what C reads (`PASS:<hex>`), `NULL`, or `REJECT`. The
@@ -285,6 +331,7 @@ def targets : List Target := [
   { name := "park_ledger.trace", impl := parkTrace false, spec := some (parkTrace true) },
   { name := "cstr.cross", impl := cstrCross false, spec := some (cstrCross true) },
   { name := "rate_table.trace", impl := rateTrace false, spec := some (rateTrace true) },
+  { name := "idle_deadline.trace", impl := idleTrace false, spec := some (idleTrace true) },
   { name := "h1_chunked.resume", impl := chunkedResume },
   { name := "h2_conn.frames", impl := Oracle.H2.frames },
   { name := "ws_protocol.trace", impl := Oracle.Ws.trace },

@@ -39,8 +39,7 @@ variable {S : Type}
 
 /-- `pollStep` with the fired timers given explicitly, in any order. -/
 def pollStepWith (c : Cfg S) (now : Nat) (toks : List Fd) (fired : List Timer) : Cfg S :=
-  fireAll true now { c with now := now, batch := toks, wheel := c.wheel.filter (fun t => now < t.due) }
-    fired
+  pollStepOn true c now toks fired
 
 theorem pollStep_eq_with (c : Cfg S) (now : Nat) (toks : List Fd) :
     pollStep true c now toks = pollStepWith c now toks (c.wheel.filter (fun t => t.due ≤ now)) := rfl
@@ -51,22 +50,8 @@ def FiredOk (c : Cfg S) (now : Nat) (fired : List Timer) : Prop :=
 
 theorem pollStepWith_inv {c : Cfg S} (h : Machine.Inv c) (now : Nat) (toks : List Fd)
     (fired : List Timer) (hf : FiredOk c now fired) :
-    Machine.Inv (pollStepWith c now toks fired) := by
-  have hmem : ∀ t ∈ fired, t ∈ c.wheel ∧ t.due ≤ now := fun t ht => (hf.2 t).1 ht
-  unfold pollStepWith
-  apply fireAll_inv
-  · exact ⟨fun t ht => h.own t (List.mem_filter.1 ht).1, fun t ht => h.fresh t (List.mem_filter.1 ht).1,
-      h.nodup.sublist List.filter_sublist, h.kills, h.tfresh, h.live,
-      fun e he => (h.pend e he).mv rfl rfl rfl⟩
-  · intro t ht; exact (hmem t ht).2
-  · intro t ht
-    obtain ⟨l, a, b, _⟩ := h.own t (hmem t ht).1
-    exact ⟨l, a, b⟩
-  · intro t ht
-    obtain ⟨_, _, _, d⟩ := h.own t (hmem t ht).1
-    exact d
-  · exact List.Pairwise.imp_of_mem
-      (fun ha hb hab e => hab (h.tok_unique (hmem _ ha).1 (hmem _ hb).1 e)) hf.1
+    Machine.Inv (pollStepWith c now toks fired) :=
+  pollStepOn_inv h now toks fired (fun t ht => (hf.2 t).1 ht) hf.1
 
 theorem filter_firedOk {c : Cfg S} (h : Machine.Inv c) (now : Nat) :
     FiredOk c now (c.wheel.filter (fun t => t.due ≤ now)) :=

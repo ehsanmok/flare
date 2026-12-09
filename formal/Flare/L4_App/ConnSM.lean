@@ -135,7 +135,7 @@ inductive Ev where
 variable {Req : Type}
 
 /-- `ConnHandle.__init__`: STATE_READING, empty buffers.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=0c5bc7b1f82a at=85b7b826 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=4a61e51dcc2e at=fa35843f -/
 def init : St Req :=
   { phase := .reading, kq := [], kfin := false, rbuf := [], wbuf := [], wpos := 0,
     ka := 0, shouldClose := false, peerEof := false, done := false,

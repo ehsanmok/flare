@@ -1,0 +1,46 @@
+# Verified kernel: the idle deadline of an HTTP/1.1 keep-alive connection.
+# A step moves the deadline and leaves the armed wheel timer alone; a timer
+# that fires ahead of the deadline is re-armed for the remainder.
+id = "idle-deadline"
+issue = ""
+summary = "Moving a connection's idle deadline without re-arming its timer changes no close time: a timer fire reports the connection expired exactly when a timer re-armed on every step would be due, an early fire arms that very timer, and the tracked timer is never due after the deadline."
+
+# Anchor refs (no sha): the kernel, and the code that must route its decisions through it.
+kernel = [
+    "flare/http/_reactor/idle_deadline.mojo#IdleDeadline+IdleDeadline.__init__+IdleDeadline.extend+IdleDeadline.clear+IdleDeadline.on_fire+IdleDeadline.settle",
+]
+call_sites = [
+    "flare/http/_reactor/idle_rearm.mojo#_set_idle_timer+_rearm_unexpired+_settle_idle_timer",
+    "flare/http/_reactor/lifecycle.mojo#_apply_step",
+    "flare/http/_unified_reactor_impl.mojo#_drive_h1",
+]
+
+model = "Flare/Kernels/IdleDeadline.lean"
+# No [spec]-tagged definition: the claims are the theorem statements below.
+specs = []
+theorems = [
+    "extend_ok",
+    "onFire_ok",
+    "settle_ok",
+    "wf_extend",
+    "wf_onFire",
+    "coupled_step",
+    "fire_agrees",
+    "timer_not_late",
+]
+difftest = ["idle_deadline.trace"]
+tests = [
+    "tests/http/test_idle_deadline.mojo",
+    "tests/http/test_keepalive_idle_deadline.mojo",
+]
+
+# draft | spec-approved | proved. Draft until the spec is reviewed and locked.
+status = "draft"
+
+# What the proof does not cover, so nobody reads more into it.
+out_of_scope = [
+    "The wheel and the timers table: the kernel only decides. That the reactor applies the decisions (replace on True, re-arm the remainder, drop expired candidates into the reap) is modelled in Flare/Machine.lean (setIdle, rearmAll; theorems no_close_before_deadline, armed_not_after_deadline, keepalive_step_keeps_timer) and tested in tests/http/test_idle_deadline.mojo.",
+    "UInt64 wrap-around: times are naturals in the model; the wheel clock is monotonic milliseconds and does not wrap.",
+    "HTTP/2, WebSocket, TLS-handshake and pending connections: they re-arm on every step and never reach the kernel.",
+    "settle's one-millisecond timer when the deadline has already passed: the spec only fixes the remainder while the deadline is ahead.",
+]

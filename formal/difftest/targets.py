@@ -130,6 +130,16 @@ TARGETS = {
         gen="bytes",
         max_len=48,
     ),
+    "idle_deadline.trace": dict(
+        driver="dt_idle_deadline",
+        symbols=[
+            "flare/http/_reactor/idle_deadline.mojo#IdleDeadline+IdleDeadline.__init__+IdleDeadline.extend+IdleDeadline.clear+IdleDeadline.on_fire+IdleDeadline.settle",
+        ],
+        models=["Flare/Kernels/IdleDeadline.lean"],
+        fuzz=[],
+        gen="bytes",
+        max_len=48,
+    ),
     "cstr.cross": dict(
         driver="dt_cstr",
         symbols=["flare/net/cstr.mojo#c_str_verdict+c_str_addr+CSTR_PASS+CSTR_NULL+CSTR_REJECT"],

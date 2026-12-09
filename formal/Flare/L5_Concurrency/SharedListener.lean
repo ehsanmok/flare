@@ -49,7 +49,7 @@ interleaving of `close`, `reuse` and `accept` is sequentially consistent.
 namespace Flare.L5.SharedListener
 
 /-- Worker program counter.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=12630564 -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
 inductive WPc where
   | reg    -- :155-156 `register_exclusive(listener_fd, ...)`
   | check  -- :163 `while not load_stop_flag(stopping_addr)`
@@ -98,7 +98,7 @@ spawned, none registered yet. -/
 def init (n : Nat) : St := ⟨List.replicate n w0, false, .lis, .signal, false⟩
 
 /-- One worker step: the new worker and whether it used the fd number.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=12630564 -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
 def wStep (stop : Bool) (w : W) : Option (W × Bool) :=
   match w.pc with
   | .reg => some ({ w with pc := .check }, true)
@@ -132,8 +132,8 @@ def mStep (hard : Bool) (s : St) : Option St :=
   | .free => some { s with fd := freeFd s, m := .fin }
   | .fin => none
 
-/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=c738a911 and
-flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.drain sha=0d9bc4a3ee5b at=c738a911 -/
+/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f and
+flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.drain sha=0d9bc4a3ee5b at=fa35843f -/
 def step (hard : Bool) (s : St) : Lbl → Option St
   | .w i =>
     match s.ws[i]? with

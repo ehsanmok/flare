@@ -436,7 +436,7 @@ def flush (s : St) (e : Edge) : St :=
 
 /-- `_drive_h1`: `on_readable` drains while reading; while writing it
 returns `want_write` and the inline cycle runs `on_writable`.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=6001dd107a8a at=98b092d2,
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=0cb723f97518 at=fa35843f,
 flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=5f85dfb8b98a at=98b092d2 -/
 def readDriver (s : St) (e : Edge) : St :=
   match s.phase with

@@ -69,8 +69,8 @@ theorem pollTimeout_pos (nf now cap : Nat) (h : 1 ≤ cap) : 1 ≤ pollTimeout n
   · split <;> omega
 
 /-- Worker phase.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=504cca92 and
-flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=504cca92 -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f and
+flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=fa35843f -/
 inductive TPc where
   | reg | check | poll | ready | batch | clean | done
   deriving DecidableEq, Repr
@@ -128,7 +128,7 @@ def allDone (s : TS) : Bool := s.ws.all isDone
 def init (n : Nat) : TS := ⟨0, none, List.replicate n ⟨.reg, 0⟩, .sig, []⟩
 
 /-- Next phase on a worker's own step (`poll` is ended by the kernel).
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=12630564 -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
 def wNext (stop : Option Nat) : TPc → Option TPc
   | .reg => some .check
   | .check => some (if stop.isSome then .clean else .poll)
@@ -159,10 +159,10 @@ def mStep (c : Cfg) (s : TS) : Option TS :=
   | .free _ => some { s with m := .fin s.now }
   | .fin _ => none
 
-/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=2f9bbe6a6bd1 at=504cca92,
-flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=504cca92 (fixed, CONC-07: `poll` takes
+/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f,
+flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=fa35843f (fixed, CONC-07: `poll` takes
 `URING_STOP_POLL_MS`) and
-flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.shutdown+Scheduler.drain sha=fce0ba997edc at=504cca92 -/
+flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.shutdown+Scheduler.drain sha=fce0ba997edc at=fa35843f -/
 def step (c : Cfg) (s : TS) : Lbl → Option TS
   | .tick => some { s with now := s.now + 1 }
   | .w i =>
