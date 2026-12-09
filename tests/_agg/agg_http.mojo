@@ -3010,6 +3010,15 @@ from test_middleware import (
     test_negotiate_identity_refused_with_wildcard as test_middleware__test_negotiate_identity_refused_with_wildcard,
 )
 from test_middleware import (
+    test_negotiate_strips_ascii_whitespace_around_names as test_middleware__test_negotiate_strips_ascii_whitespace_around_names,
+)
+from test_middleware import (
+    test_negotiate_other_octets_are_not_stripped as test_middleware__test_negotiate_other_octets_are_not_stripped,
+)
+from test_middleware import (
+    test_negotiate_whitespace_only_entry_is_not_wildcard as test_middleware__test_negotiate_whitespace_only_entry_is_not_wildcard,
+)
+from test_middleware import (
     test_logger_passthrough as test_middleware__test_logger_passthrough,
 )
 from test_middleware import (
@@ -7708,6 +7717,13 @@ def main() raises:
     ]()
     suite.test[test_middleware__test_negotiate_wildcard_is_order_independent]()
     suite.test[test_middleware__test_negotiate_identity_refused_with_wildcard]()
+    suite.test[
+        test_middleware__test_negotiate_strips_ascii_whitespace_around_names
+    ]()
+    suite.test[test_middleware__test_negotiate_other_octets_are_not_stripped]()
+    suite.test[
+        test_middleware__test_negotiate_whitespace_only_entry_is_not_wildcard
+    ]()
     suite.test[test_middleware__test_logger_passthrough]()
     suite.test[test_middleware__test_logger_propagates_raise]()
     suite.test[test_middleware__test_request_id_echoes_inbound]()
