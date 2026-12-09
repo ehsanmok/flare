@@ -203,6 +203,49 @@ def test_negotiate_identity_refused_with_wildcard() raises:
     assert_equal(t.quality, 0)
 
 
+def test_negotiate_strips_ascii_whitespace_around_names() raises:
+    """Entries and names are trimmed of SP, HTAB, LF, VT, FF, CR and
+    0x1C-0x1E, the octets ``String.strip`` removes; h2/h3 values may hold
+    all of them except LF and CR."""
+    for b in [0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E]:
+        var w = chr(b)
+        for s in [
+            "gzip" + w,
+            w + "gzip",
+            "gzip" + w + ";q=0.5",
+            "br, " + w + "gzip" + w + ";q=0.5" + w,
+        ]:
+            var p = negotiate_encoding(s, False)
+            assert_equal(p.encoding, "gzip", s)
+    var p = negotiate_encoding("gzip" + chr(0x0C) + ";q=0.5", False)
+    assert_equal(p.quality, 500)
+
+
+def test_negotiate_other_octets_are_not_stripped() raises:
+    """Other controls and non-ASCII spaces stay part of the name, so the
+    coding is not recognised."""
+    for s in [
+        chr(0x1F) + "gzip",
+        "gzip" + chr(0x1F),
+        chr(0x01) + "gzip",
+        "gzip" + chr(0x7F),
+        "gzip" + chr(0xA0),
+        chr(0x85) + "gzip",
+        "gzip" + chr(0x3000),
+    ]:
+        var p = negotiate_encoding(s, False)
+        assert_equal(p.encoding, "identity", s)
+        assert_equal(p.quality, 0, s)
+
+
+def test_negotiate_whitespace_only_entry_is_not_wildcard() raises:
+    """A lone LF trims to an empty entry; it must not count as ``*``."""
+    for s in ["\n", " ", "\t,\x0b", ",,"]:
+        var p = negotiate_encoding(s, True)
+        assert_equal(p.encoding, "identity")
+        assert_equal(p.quality, 0)
+
+
 # ── Logger / RequestId ────────────────────────────────────────────────────
 
 
@@ -439,6 +482,9 @@ def main() raises:
     test_negotiate_wildcard_weight_applies_to_unlisted_codings()
     test_negotiate_wildcard_is_order_independent()
     test_negotiate_identity_refused_with_wildcard()
+    test_negotiate_strips_ascii_whitespace_around_names()
+    test_negotiate_other_octets_are_not_stripped()
+    test_negotiate_whitespace_only_entry_is_not_wildcard()
     test_logger_passthrough()
     test_logger_propagates_raise()
     test_request_id_echoes_inbound()
@@ -456,4 +502,4 @@ def main() raises:
     test_catch_panic_returns_500()
     test_catch_panic_passthrough_when_ok()
     test_middleware_wraps_a_handler_without_a_default()
-    print("test_middleware: 27 passed")
+    print("test_middleware: 30 passed")
