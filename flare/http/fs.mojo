@@ -13,8 +13,8 @@ Features:
   servers may reject them per spec.
 - Path safety: rejects any URL whose normalised path escapes the
   base directory (``..`` components, absolute paths, NUL bytes), and
-  serves only regular files that resolve under the root (on Linux,
-  opened with ``openat2(RESOLVE_BENEATH)``).
+  serves only regular files that resolve under the root (on Linux, a
+  link-free path is opened with ``openat2(RESOLVE_NO_SYMLINKS)``).
 - ``Content-Type`` from a small built-in extension table (covers
   the common web shapes: HTML/CSS/JS/JSON/PNG/JPG/SVG/WOFF/TXT).
 - Sets ``Last-Modified`` from the file's mtime so caches /
@@ -433,10 +433,10 @@ struct FileServer(Copyable, Defaultable, Handler):
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
         """Open ``path`` if it is a regular file under ``root``.
 
-        On Linux the file is opened with ``openat2(RESOLVE_BENEATH)``
-        against ``root`` opened afresh; links the kernel refuses to follow
-        beneath the root fall back to the realpath check below, which
-        alone decides whether they are served.
+        On Linux, when the path after ``root`` has no ``..`` component, the
+        file is opened with ``openat2(RESOLVE_NO_SYMLINKS)``; a path through
+        any symlink (``root``'s own included) falls back to the realpath
+        check below, which alone decides whether it is served.
 
         In the fallback the request path is resolved. The root resolved in
         ``new`` stands in for realpath(``root``) only while it is still the

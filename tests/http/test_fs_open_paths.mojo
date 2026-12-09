@@ -1,7 +1,8 @@
 """The two ``libflare_fs`` open paths agree on every link shape.
 
-``flare_fs_open_under`` opens beneath the root with ``openat2`` where the
-kernel has it and falls back to ``flare_fs_open_under_realpath``, the
+``flare_fs_open_under`` opens a link-free path with
+``openat2(RESOLVE_NO_SYMLINKS)`` where the kernel has it and falls back to
+``flare_fs_open_under_realpath``, the
 user-space realpath-under-root check. Whatever the path, both must give
 the same answer: the same file (size and mtime) or the same refusal.
 """
@@ -222,7 +223,13 @@ def test_both_paths_agree_on_other_root_spellings() raises:
     _symlink(root, base + "/link")
     # ``FileServer`` joins the root and the URL path as strings; with
     # root ``/`` the site is a URL prefix.
-    var spellings = [base + "/link", root + "/", base + "/./site", "/"]
+    var spellings = [
+        base + "/link",
+        root + "/",
+        base + "/./site",
+        base + "/outside/../site",
+        "/",
+    ]
     for r in spellings:
         var prefix = r + root if r == "/" else r
         for u in materialize[_SERVED]():

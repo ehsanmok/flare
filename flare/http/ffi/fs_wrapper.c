@@ -32,16 +32,13 @@
 #ifndef SYS_openat2
 #define SYS_openat2 437
 #endif
-#ifndef O_PATH
-#define O_PATH 010000000
-#endif
 struct flare_open_how {
     uint64_t flags;
     uint64_t mode;
     uint64_t resolve;
 };
-#define FLARE_RESOLVE_NO_MAGICLINKS 0x02
-#define FLARE_RESOLVE_BENEATH 0x08
+/* Also refuses magic links (/proc/<pid>/fd/..., /proc/self/root). */
+#define FLARE_RESOLVE_NO_SYMLINKS 0x04
 /* Set once openat2 reports ENOSYS (kernel before 5.6, or seccomp). */
 static int flare_fs_no_openat2 = 0;
 #endif
@@ -150,50 +147,56 @@ int flare_fs_open_under_realpath(const char* path, const char* real_root,
                             mtime_out);
 }
 
+#ifdef __linux__
+/* Whether ``rel`` has a ``..`` component. */
+static int flare_fs_has_dotdot(const char* rel) {
+    for (const char* c = rel; *c; ) {
+        if (c[0] == '.' && c[1] == '.' && (c[2] == '/' || c[2] == '\0'))
+            return 1;
+        while (*c && *c != '/') c++;
+        while (*c == '/') c++;
+    }
+    return 0;
+}
+#endif
+
 /* Open ``path`` (``root`` followed by the request path) for serving from
  * ``root``, with the result ``flare_fs_open_under_realpath`` gives.
  *
- * On Linux the file is first opened with openat2(RESOLVE_BENEATH |
- * RESOLVE_NO_MAGICLINKS) relative to ``root`` opened afresh: the kernel
- * refuses any resolution that leaves the root, with no gap between check
- * and open, for five syscalls instead of a realpath walk and two stats.
- * Success is final. ENOENT and ENOTDIR are final too: both walks visit
- * the same components up to the first step out of the root, so realpath
- * fails the same way. Any other refusal (an absolute link, a link out
- * and back in, a magic link, a rename elsewhere racing a ``..``, a full
- * descriptor table, no openat2) is no verdict: the realpath check
- * decides, exactly as it did alone. One difference: a file beneath the
- * root whose resolved path is PATH_MAX or longer, which realpath cannot
- * report, is served when a shorter request path reaches it. */
+ * On Linux, when the part of ``path`` after ``root`` has no ``..``
+ * component, the file is first opened with openat2(RESOLVE_NO_SYMLINKS),
+ * which refuses to follow any symlink (magic links included) anywhere in
+ * the path. Without a link to follow, ``path`` names a file under the
+ * directory ``root`` names, with no gap between check and open, for two
+ * syscalls (openat2, fstat) instead of a realpath walk, two stats, open
+ * and fstat. Success is final. ENOENT and ENOTDIR are final too: up to
+ * the first link both walks visit the same components, so realpath fails
+ * the same way. Any other refusal (a link anywhere in the path, the
+ * root's own spelling included, no openat2) is no verdict: the realpath
+ * check decides, exactly as it did alone, one failed syscall later. One
+ * difference: a file under the root whose resolved path is PATH_MAX or
+ * longer, which realpath cannot report, is served when a shorter request
+ * path reaches it. */
 int flare_fs_open_under(const char* path, const char* real_root,
                         const char* root, int64_t* size_out,
                         int64_t* mtime_out) {
 #ifdef __linux__
     size_t rl = strlen(root);
-    /* A path realpath would refuse for its length stays its call. */
+    /* A path realpath would refuse for its length stays its call. Only
+     * ENOSYS is remembered, so a seccomp profile answering EPERM pays the
+     * failed attempt on every open. */
     if (rl > 0 && strlen(path) < PATH_MAX && strncmp(path, root, rl) == 0
         && (path[rl] == '/' || root[rl - 1] == '/')
+        && !flare_fs_has_dotdot(path + rl)
         && !__atomic_load_n(&flare_fs_no_openat2, __ATOMIC_RELAXED)) {
-        /* shortcut: the root is opened per call (two syscalls) rather
-         * than held by FileServer; hold it, checked against the root's
-         * device and inode, when a profile shows the pair matters.
-         * Only ENOSYS is remembered, so a seccomp profile answering
-         * EPERM pays the failed attempt on every open. */
-        int dirfd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
-        if (dirfd >= 0) {
-            const char* rel = path + rl;
-            while (*rel == '/') rel++;
-            struct flare_open_how how = {
-                O_RDONLY | O_CLOEXEC, 0,
-                FLARE_RESOLVE_BENEATH | FLARE_RESOLVE_NO_MAGICLINKS};
-            int fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
-            int e = errno;
-            close(dirfd);
-            if (fd >= 0) return flare_fs_regular(fd, size_out, mtime_out);
-            if (e == ENOENT || e == ENOTDIR) return -1;
-            if (e == ENOSYS)
-                __atomic_store_n(&flare_fs_no_openat2, 1, __ATOMIC_RELAXED);
-        }
+        struct flare_open_how how = {O_RDONLY | O_CLOEXEC, 0,
+                                     FLARE_RESOLVE_NO_SYMLINKS};
+        int fd = (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
+        int e = errno;
+        if (fd >= 0) return flare_fs_regular(fd, size_out, mtime_out);
+        if (e == ENOENT || e == ENOTDIR) return -1;
+        if (e == ENOSYS)
+            __atomic_store_n(&flare_fs_no_openat2, 1, __ATOMIC_RELAXED);
     }
 #endif
     return flare_fs_open_under_realpath(path, real_root, root, size_out,
