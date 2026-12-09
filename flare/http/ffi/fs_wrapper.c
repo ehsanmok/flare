@@ -9,6 +9,7 @@
  * stdlib's internal FFI bindings.
  */
 
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -22,6 +23,27 @@
 
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 0
+#endif
+
+#ifdef __linux__
+#include <sys/syscall.h>
+/* Local copies so older build headers without <linux/openat2.h> or a
+ * libc wrapper still compile; the values are the kernel ABI. */
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
+struct flare_open_how {
+    uint64_t flags;
+    uint64_t mode;
+    uint64_t resolve;
+};
+#define FLARE_RESOLVE_NO_MAGICLINKS 0x02
+#define FLARE_RESOLVE_BENEATH 0x08
+/* Set once openat2 reports ENOSYS (kernel before 5.6, or seccomp). */
+static int flare_fs_no_openat2 = 0;
 #endif
 
 int flare_fs_open_rdonly(const char* path) {
@@ -79,6 +101,20 @@ static int flare_fs_under(const char* real_path, const char* real_root) {
     return 1;
 }
 
+/* ``fd`` when it is open on a regular file, with its size and mtime (Unix
+ * seconds) written out; otherwise -1, with ``fd`` closed. */
+static int flare_fs_regular(int fd, int64_t* size_out, int64_t* mtime_out) {
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    *size_out = (int64_t)st.st_size;
+    *mtime_out = (int64_t)st.st_mtime;
+    return fd;
+}
+
 /* Open ``path`` for serving from ``root``. Returns an fd, or -1 when
  * the file does not exist, is not a regular file (directories used to
  * reach read() and fail with EISDIR, a 500), or resolves -- through
@@ -110,21 +146,49 @@ int flare_fs_open_under_realpath(const char* path, const char* real_root,
         if (realpath(root, fresh_root) == NULL) return -1;
         if (!flare_fs_under(real_path, fresh_root)) return -1;
     }
-    int fd = open(real_path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        close(fd);
-        return -1;
-    }
-    *size_out = (int64_t)st.st_size;
-    *mtime_out = (int64_t)st.st_mtime;
-    return fd;
+    return flare_fs_regular(open(real_path, O_RDONLY | O_CLOEXEC), size_out,
+                            mtime_out);
 }
 
+/* Open ``path`` (``root`` followed by the request path) for serving from
+ * ``root``, with the result ``flare_fs_open_under_realpath`` gives.
+ *
+ * On Linux the file is first opened with openat2(RESOLVE_BENEATH |
+ * RESOLVE_NO_MAGICLINKS) relative to ``root`` opened afresh: the kernel
+ * refuses any resolution that leaves the root, with no gap between check
+ * and open, for five syscalls instead of a realpath walk and two stats.
+ * Success is final. ENOENT and ENOTDIR are final too: both walks visit
+ * the same components up to the first step out of the root, so realpath
+ * fails the same way. Any other refusal (an absolute link, a link out
+ * and back in, a magic link, a rename elsewhere racing a ``..``, a full
+ * descriptor table, no openat2) is no verdict: the realpath check
+ * decides, exactly as it did alone. */
 int flare_fs_open_under(const char* path, const char* real_root,
                         const char* root, int64_t* size_out,
                         int64_t* mtime_out) {
+#ifdef __linux__
+    size_t rl = strlen(root);
+    /* A path realpath would refuse for its length stays its call. */
+    if (rl > 0 && strlen(path) < PATH_MAX && strncmp(path, root, rl) == 0
+        && (path[rl] == '/' || root[rl - 1] == '/')
+        && !__atomic_load_n(&flare_fs_no_openat2, __ATOMIC_RELAXED)) {
+        int dirfd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (dirfd >= 0) {
+            const char* rel = path + rl;
+            while (*rel == '/') rel++;
+            struct flare_open_how how = {
+                O_RDONLY | O_CLOEXEC, 0,
+                FLARE_RESOLVE_BENEATH | FLARE_RESOLVE_NO_MAGICLINKS};
+            int fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+            int e = errno;
+            close(dirfd);
+            if (fd >= 0) return flare_fs_regular(fd, size_out, mtime_out);
+            if (e == ENOENT || e == ENOTDIR) return -1;
+            if (e == ENOSYS)
+                __atomic_store_n(&flare_fs_no_openat2, 1, __ATOMIC_RELAXED);
+        }
+    }
+#endif
     return flare_fs_open_under_realpath(path, real_root, root, size_out,
                                         mtime_out);
 }
