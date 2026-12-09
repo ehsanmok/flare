@@ -431,7 +431,12 @@ struct FileServer(Copyable, Defaultable, Handler):
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
         """Open ``path`` if it is a regular file under ``root``.
 
-        The request path is resolved every time. The root resolved in
+        On Linux the file is opened with ``openat2(RESOLVE_BENEATH)``
+        against ``root`` opened afresh; links the kernel refuses to follow
+        beneath the root fall back to the realpath check below, which
+        alone decides whether they are served.
+
+        In the fallback the request path is resolved. The root resolved in
         ``new`` stands in for realpath(``root``) only while it is still the
         directory ``root`` names (same device and inode); otherwise (root
         created, moved or re-pointed since, or ``root`` reassigned) the
