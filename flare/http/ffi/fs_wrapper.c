@@ -93,10 +93,12 @@ static int flare_fs_under(const char* real_path, const char* real_root) {
  * instead of a readlink per component. Otherwise (root created, moved
  * or re-pointed since) ``root`` is resolved again. A directory
  * bind-mounted at two places has one inode, so there either place
- * counts as the root; both show the same directory. */
-int flare_fs_open_under(const char* path, const char* real_root,
-                        const char* root, int64_t* size_out,
-                        int64_t* mtime_out) {
+ * counts as the root; both show the same directory.
+ *
+ * This is the user-space check ``flare_fs_open_under`` falls back to. */
+int flare_fs_open_under_realpath(const char* path, const char* real_root,
+                                 const char* root, int64_t* size_out,
+                                 int64_t* mtime_out) {
     char real_path[PATH_MAX];
     if (realpath(path, real_path) == NULL) return -1;
     struct stat cached_st, root_st;
@@ -118,6 +120,13 @@ int flare_fs_open_under(const char* path, const char* real_root,
     *size_out = (int64_t)st.st_size;
     *mtime_out = (int64_t)st.st_mtime;
     return fd;
+}
+
+int flare_fs_open_under(const char* path, const char* real_root,
+                        const char* root, int64_t* size_out,
+                        int64_t* mtime_out) {
+    return flare_fs_open_under_realpath(path, real_root, root, size_out,
+                                        mtime_out);
 }
 
 int flare_fs_access(const char* path) {
