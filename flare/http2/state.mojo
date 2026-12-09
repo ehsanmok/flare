@@ -35,6 +35,7 @@ Connection-level concerns *not* implemented :
 # over the 1000-line Pass-B cap. The enums and the ``Stream`` record
 # could move out, but they are only ~200 lines and would not bring it
 # under. Allowlisted in tests/tools/check_reactor_size.sh until then.
+from std.builtin.globals import global_constant
 from std.collections import Dict, Optional
 
 from .frame import (
@@ -66,6 +67,37 @@ comptime _RESET_BY_US_REMEMBERED: Int = 1024
 peer's in-flight frames. Bounded so a reset flood cannot grow it."""
 
 
+comptime _F_NAME: UInt8 = 1
+"""An octet a field name may hold after its first byte (RFC 9113 sec
+8.2.1): 0x21-0x7E except ``A``-``Z`` and ``:``."""
+comptime _F_VALUE: UInt8 = 2
+"""An octet a field value may hold: anything but NUL, LF and CR."""
+
+
+def _make_field_class_table() -> Array[UInt8, 256]:
+    """Build the ``_F_NAME`` / ``_F_VALUE`` bits of every octet."""
+    var t = Array[UInt8, 256](fill=UInt8(0))
+    for i in range(256):
+        var bits = UInt8(0)
+        if i >= 0x21 and i <= 0x7E and not (i >= 65 and i <= 90) and i != 58:
+            bits |= _F_NAME
+        if i != 0 and i != 10 and i != 13:
+            bits |= _F_VALUE
+        t[i] = bits
+    return t^
+
+
+comptime _FIELD_CLASS = _make_field_class_table()
+"""Class bits of every octet, built once at compile time."""
+
+
+@always_inline
+def _field_class(c: UInt8) -> UInt8:
+    """The ``_FIELD_CLASS`` bits of ``c``: one load from the read-only
+    global."""
+    return global_constant[_FIELD_CLASS]()[Int(c)]
+
+
 def _is_valid_field_value(v: String) -> Bool:
     """RFC 9113 sec 8.2.1: no NUL / CR / LF, no leading or trailing SP
     or HTAB."""
@@ -78,8 +110,7 @@ def _is_valid_field_value(v: String) -> Bool:
     if first == 32 or first == 9 or last == 32 or last == 9:
         return False
     for k in range(n):
-        var c = p[unsafe_offset=k]
-        if c == 0 or c == 10 or c == 13:
+        if not (_field_class(p[unsafe_offset=k]) & _F_VALUE):
             return False
     return True
 
@@ -1899,17 +1930,13 @@ def validate_request_fields(
         # take_request, where HeaderMap raised and took the whole
         # connection down.
         var np = name.unsafe_ptr()
-        for k in range(name.byte_length()):
-            var c = np[unsafe_offset=k]
-            if c >= UInt8(ord("A")) and c <= UInt8(ord("Z")):
-                return False
-            if c <= 32 or c >= 127:
-                return False
-            if k > 0 and c == UInt8(ord(":")):
+        var is_pseudo = np[unsafe_offset=0] == UInt8(ord(":"))
+        for k in range(1 if is_pseudo else 0, name.byte_length()):
+            if not (_field_class(np[unsafe_offset=k]) & _F_NAME):
                 return False
         if not _is_valid_field_value(hdrs[i].value):
             return False
-        if name.unsafe_ptr()[unsafe_offset=0] == UInt8(ord(":")):
+        if is_pseudo:
             # sec 8.3: pseudo-headers never appear in trailers, and
             # sec 8.1.2.1 puts them all before the regular fields.
             if is_trailers or seen_regular:
