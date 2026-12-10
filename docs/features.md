@@ -1537,6 +1537,17 @@ synchronous handler (it runs on the worker thread); it now bounds a
 [deferred response](#deferred-responses) (504 past it). The streaming (`serve_streaming`) and io_uring
 loops are unchanged.
 
+A keep-alive HTTP/1.1 connection does not cancel and re-schedule its idle
+timer on every request. It keeps its idle deadline next to the fire time of
+the timer already in the wheel
+([`IdleDeadline`](../flare/http/_reactor/idle_deadline.mojo)): a step moves
+the deadline in place, a timer that fires early is re-armed once for the
+remainder, and the timer is replaced only when the deadline moves earlier
+(a write or body timeout shorter than the idle timeout). The connection
+closes at the same moment either way, and the wheel holds one live entry
+per connection instead of one dead entry per request. HTTP/2, WebSocket and
+TLS-handshake connections still re-arm on every step.
+
 WebSocket on the same port: set `ServerConfig.ws` to a
 `WsUpgrade(ws_fn)` and any request that arrives with a valid RFC 6455
 upgrade is handed to `ws_fn`, while everything else goes to the
@@ -1850,7 +1861,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 
 | | Count |
 |---|---|
-| Unit + integration tests | 4331 across `tests/`, run as 20 per-area aggregate binaries |
+| Unit + integration tests | 4379 across `tests/`, run as 20 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 79 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
 | Fuzz harnesses | 75 under [`fuzz/`](../fuzz/) (67 fuzz + 8 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |

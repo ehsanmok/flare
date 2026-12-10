@@ -159,6 +159,11 @@ auditing the buffering chain.
 | `keep_alive_idle_ms` | 60 s | Keep-alive-heavy clients (browsers) -- consider 120 s; CDN -- 300 s; never above 600 s. |
 | `max_connections` | 0 (unlimited) | Per-worker accept-path cap. Set it to bound the file-descriptor / connection-flood surface; at the cap the worker takes its listener out of the reactor, so it sleeps instead of spinning, and the surplus waits in the listen backlog until a slot frees and the listener is put back. With per-worker `SO_REUSEPORT` listeners the kernel assigns each connection to a worker, so one worker can be at its cap while another has room. |
 
+A busy keep-alive connection does not add one timer-wheel entry per request:
+it moves its idle deadline in place and re-arms the single entry only when
+that timer fires before the deadline, so the connection rate does not grow
+the timer table ([architecture.md](architecture.md#timer-wheel)).
+
 The corresponding HTTP/2 limits live on `Http2ServerConfig`:
 
 | Limit | Default | Notes |
