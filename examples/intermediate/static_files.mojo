@@ -5,6 +5,8 @@ Wires ``FileServer`` to a temporary directory and demonstrates:
 - ``GET /index.html`` and ``HEAD /index.html``.
 - ``Range: bytes=0-9`` returning 206 + ``Content-Range``.
 - Path traversal (``..``) rejection.
+- Symlink confinement: a link that resolves under the root is served,
+  one that escapes it is a 404.
 - 404 for missing files; 405 for non-GET/HEAD methods.
 - Opt-in ``precompressed=True`` serving ``index.html.gz``.
 
@@ -12,7 +14,8 @@ Pure construction — no live network. Run:
     pixi run example-static-files
 """
 
-from std.os import mkdir, path as os_path
+from std.ffi import c_int, external_call
+from std.os import mkdir, path as os_path, remove
 
 from flare.http import (
     FileServer,
@@ -30,6 +33,18 @@ def _write(p: String, body: String) raises:
     var f = open(p, "w")
     f.write(body)
     f.close()
+
+
+def _symlink(target: String, link: String) raises:
+    if os_path.exists(link) or os_path.islink(link):
+        remove(link)
+    var t = target.copy()
+    var l = link.copy()
+    var rc = external_call["symlink", c_int](
+        t.as_c_string_span(), l.as_c_string_span()
+    )
+    if Int(rc) != 0:
+        raise Error("symlink " + link + " -> " + target)
 
 
 def main() raises:
@@ -85,14 +100,27 @@ def main() raises:
     print(" status :", fs.serve(trv).status)
     print()
 
-    print("── 6. PUT /index.html ──")
+    print("── 6. Symlink confinement ──")
+    # A link whose target stays under the root is served.
+    _symlink(root + "/big.txt", root + "/inside_link.txt")
+    var inside = Request.test_get("/inside_link.txt")
+    print(" link inside root :", fs.serve(inside).status)
+    # A link that resolves outside the root is refused.
+    var secret = String("/tmp/flare_static_secret.txt")
+    _write(secret, "not under the root")
+    _symlink(secret, root + "/escape.txt")
+    var escape = Request.test_get("/escape.txt")
+    print(" link out of root :", fs.serve(escape).status)
+    print()
+
+    print("── 7. PUT /index.html ──")
     var put = Request(method=Method.PUT, url="/index.html")
     var presp = fs.serve(put)
     print(" status :", presp.status)
     print(" Allow :", presp.headers.get("allow"))
     print()
 
-    print("── 7. Precompressed sibling (opt-in) ──")
+    print("── 8. Precompressed sibling (opt-in) ──")
     _write(root + "/index.html.gz", "<gzip bytes>")
     var pfs = FileServer.new(root, precompressed=True)
     var gz = Request.test_get("/index.html")

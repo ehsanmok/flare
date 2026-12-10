@@ -384,6 +384,12 @@ struct FileServer(Copyable, Defaultable, Handler):
     ``Vary: Accept-Encoding``. Off by default, so stale ``.gz`` files in
     an existing tree are never served by surprise.
 
+    A path is served only when it ends at a regular file under ``root``.
+    On Linux a path with no ``..`` after the root is opened with one
+    ``openat2(RESOLVE_NO_SYMLINKS)``, which refuses every symlink; a path
+    through one is served only when ``realpath`` places the target under
+    ``root``.
+
     ``new`` also resolves the libc file-function table once, so serving
     a request does not repeat that lookup.
 
@@ -418,6 +424,24 @@ struct FileServer(Copyable, Defaultable, Handler):
         index_file: String = "index.html",
         precompressed: Bool = False,
     ) -> FileServer:
+        """Build a file server rooted at ``root``.
+
+        Args:
+            root: Directory to serve from. It is resolved once here; a
+                request whose path escapes it is answered 404.
+            index_file: File served for a URL whose path ends in ``/``.
+            precompressed: Serve an accepted ``.br`` / ``.gz`` sibling of
+                ``<file>`` when one is a regular file under ``root``, with
+                ``Content-Encoding`` set.
+
+        Returns:
+            A ``FileServer`` ready for ``HttpServer.serve``.
+
+        Example:
+            ```mojo
+            var fs = FileServer.new("./public", precompressed=True)
+            ```
+        """
         var fs = FileServer()
         fs.root = root
         fs.index_file = index_file
