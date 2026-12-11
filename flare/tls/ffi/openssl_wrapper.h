@@ -92,6 +92,15 @@ int flare_ssl_write(flare_ssl_t ssl, const uint8_t* buf, int len);
 int flare_ssl_read_ex(flare_ssl_t ssl, uint8_t* buf, int len);
 
 /**
+ * Decrypted application bytes already buffered inside ``SSL`` and
+ * readable without touching the socket (``SSL_pending``). A reactor
+ * read loop uses it to tell "the record layer is dry" from "this read
+ * stopped short of a whole record": only the former means an empty
+ * socket can wait for a readiness edge without stranding plaintext.
+ */
+int flare_ssl_pending(flare_ssl_t ssl);
+
+/**
  * Non-blocking ``SSL_write``. Returns the number of plaintext bytes
  * consumed (>0), or a ``FLARE_SSL_IO_*`` sentinel. WANT_READ is
  * possible here for the symmetric reason (a write can need to read a

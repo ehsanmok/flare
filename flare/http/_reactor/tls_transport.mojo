@@ -35,6 +35,7 @@ from flare.tls._server_ffi import (
     SSL_IO_FATAL,
     _do_ssl_do_handshake,
     _do_ssl_read_ex,
+    _do_ssl_pending,
     _do_ssl_write_ex,
     _do_ssl_get_alpn_selected,
     _do_ssl_get_sni_host,
@@ -177,6 +178,17 @@ struct TlsTransport(Movable):
         if n == SSL_IO_CLOSED or n == SSL_IO_FATAL:
             self.phase = TLS_CLOSED
         return n
+
+    def pending(imm self) raises -> Int:
+        """Decrypted application bytes buffered inside ``SSL``.
+
+        This counts plaintext already lifted out of the record layer
+        and not yet returned by :meth:`recv` -- not ciphertext waiting
+        on the socket. A read loop that stops with ``pending() > 0``
+        leaves those bytes unreachable until more ciphertext arrives,
+        because a level-triggered reactor has no socket edge to wake on.
+        """
+        return _do_ssl_pending(self._lib, self.ssl_addr)
 
     def send(mut self, bytes: Span[UInt8, _], off: Int = 0) raises -> Int:
         """Non-blocking ``SSL_write`` of ``bytes[off:]``.

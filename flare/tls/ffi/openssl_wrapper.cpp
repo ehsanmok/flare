@@ -354,6 +354,11 @@ int flare_ssl_read_ex(flare_ssl_t ssl, uint8_t* buf, int len) {
     return flare_ssl_io_classify(s, n);
 }
 
+int flare_ssl_pending(flare_ssl_t ssl) {
+    if (!ssl) return 0;
+    return SSL_pending(static_cast<SSL*>(ssl));
+}
+
 int flare_ssl_read_blocking(flare_ssl_t ssl, uint8_t* buf, int len) {
     ERR_clear_error();
     SSL* s = static_cast<SSL*>(ssl);
