@@ -1004,6 +1004,12 @@ def _unified_handle_conn_event[
                     _addr(conns[fd])
                 )[].has_buffered_request()
             ):
+                # This event carries its own HUP status: the buffered
+                # request may be served now, but the drain must not skip
+                # the close_notify on a HUP event.
+                _conn_ptr_from_int(
+                    _addr(conns[fd])
+                )[].short_read_ok = not peer_hup
                 done3 = _drive_h1(
                     fd,
                     _addr(conns[fd]),

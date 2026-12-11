@@ -646,6 +646,18 @@ struct ConnHandle(Movable):
                     self._note_head_from_buf()
                     self._queue_error(413, "Content Too Large")
                     return Optional[StepResult](self._transition_to_writing())
+                # A short read with nothing buffered inside OpenSSL means
+                # the socket supplied all it had: a further SSL_read
+                # could only issue the recv(2) that returns EAGAIN.
+                # Registration is level-triggered, so later bytes raise
+                # the next event. A HUP event leaves ``short_read_ok``
+                # false and still drains to the close_notify.
+                if (
+                    self.short_read_ok
+                    and got < 8192
+                    and not self.tls.value().has_pending()
+                ):
+                    break
                 continue
             if got == SSL_IO_WANT_READ:
                 break
