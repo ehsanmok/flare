@@ -17,15 +17,15 @@ to counting: the allocator shim observes this process from outside, so
 the server is an ordinary flare server.
 
 HTTP/3 is measured in this process instead. For ``FF_PROTO=h3`` the
-server builds the request stream before ``FF_READY_FILE`` appears, then
-after ``FF_GO_FILE`` appears feeds it through :class:`Http3Connection`,
-dispatches each request to the same handler, and drains the response
-frames, writing ``FF_DONE_FILE`` at the end. A live QUIC exchange
-cannot produce the same per-request allocation count twice: ACK
-coalescing, packet batching and the peer's pacing all move allocator
-calls between requests. The in-memory driver keeps the HTTP/3 and
-handler work and drops that transport timing, which makes the count
-reproducible.
+server builds the request stream, feeds it through
+:class:`Http3Connection`, dispatches each request to the same handler,
+and drains the response frames. ``FF_REPLAY_LOOP=0`` skips the loop;
+the driver runs both and subtracts, so process startup and setup cancel
+and only the per-request work remains. A live QUIC exchange cannot
+produce the same per-request allocation count twice: ACK coalescing,
+packet batching and the peer's pacing all move allocator calls between
+requests. The in-memory driver keeps the HTTP/3 and handler work and
+drops that transport timing, which makes the count reproducible.
 
 ``FF_CENSUS_SELFTEST=1`` runs a fixed allocation loop and exits;
 ``FF_CENSUS_SELFTEST=2`` exits without the loop. The driver uses the
@@ -49,7 +49,6 @@ from flare.http3 import (
 )
 from flare.net import SocketAddr
 from flare.qpack import QpackHeader, encode_field_section
-from flare.utils import usleep
 
 
 def _dynamic(req: Request) raises -> Response:
@@ -78,19 +77,6 @@ def _selftest():
     print("alloc census selftest", acc)
 
 
-def _wait_for(path: String, timeout_ms: Int) raises:
-    var waited = 0
-    while not Path(path).exists():
-        if waited >= timeout_ms:
-            raise Error("alloc census server: timed out waiting for " + path)
-        usleep(1000)
-        waited += 1
-
-
-def _touch(path: String) raises:
-    Path(path).write_text("1\n")
-
-
 def _h3_request_frame(path: String) raises -> List[UInt8]:
     """One GET request as an H3 HEADERS frame (QPACK static table)."""
     var headers = List[QpackHeader]()
@@ -107,25 +93,16 @@ def _h3_request_frame(path: String) raises -> List[UInt8]:
 
 def _h3_replay[
     H: Handler
-](
-    var handler: H,
-    path: String,
-    requests: Int,
-    ready: String,
-    go: String,
-    done: String,
-    stop: String,
-) raises:
+](var handler: H, path: String, requests: Int, run_loop: Bool) raises:
     """Drive ``requests`` through the real HTTP/3 server driver.
 
-    Setup (QPACK encoding, connection construction) happens before the
-    ready file, so the allocator counters the driver snapshots around
-    the go/done window cover only the per-request work.
+    With ``run_loop=False`` the caller measures only process startup and
+    setup, so subtracting that run leaves the per-request work.
     """
     var frame = _h3_request_frame(path)
     var conn = Http3Connection()
-    _write_ready(ready, 0, 0)
-    _wait_for(go, 120_000)
+    if not run_loop:
+        return
     for i in range(requests):
         var sid = i * 4  # client-initiated bidirectional stream
         conn.feed_stream_chunk(sid, frame.copy())
@@ -137,8 +114,6 @@ def _h3_replay[
             var resp = handler.serve(req).lower()
             conn.emit_response(rid, resp^)
             _ = conn.take_response_frames(rid)
-    _touch(done)
-    _wait_for(stop, 120_000)
 
 
 def main() raises:
@@ -162,23 +137,13 @@ def main() raises:
     if proto == "h3":
         var path = getenv("FF_PATH", "/")
         var requests = Int(getenv("FF_REQUESTS", "200"))
-        if requests < 1 or requests > 1000:
+        if requests < 0 or requests > 1000:
             raise Error("alloc census server: FF_REQUESTS out of range")
-        var go = getenv("FF_GO_FILE", "")
-        var done = getenv("FF_DONE_FILE", "")
-        var stop = getenv("FF_STOP_FILE", "")
+        var run_loop = getenv("FF_REPLAY_LOOP", "1") == "1"
         if use_files:
-            _h3_replay(
-                FileServer.new(static_root),
-                path,
-                requests,
-                ready,
-                go,
-                done,
-                stop,
-            )
+            _h3_replay(FileServer.new(static_root), path, requests, run_loop)
         else:
-            _h3_replay(Dynamic(), path, requests, ready, go, done, stop)
+            _h3_replay(Dynamic(), path, requests, run_loop)
         return
 
     var srv = HttpServer.bind(SocketAddr.localhost(UInt16(0)), cfg^)

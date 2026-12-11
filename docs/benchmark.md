@@ -1212,7 +1212,10 @@ per-request count, because ACK coalescing, packet batching and pacing
 move calls between requests. The replay keeps the request headers,
 dispatch and response encoding and drops that transport timing, so the
 HTTP/3 number is not on the same transport layer as the h1/h2 rows. The
-other two rows include the TCP reactor's per-request work.
+other two rows include the TCP reactor's per-request work. The driver
+runs the replay twice, once with the request loop and once with setup
+only, and subtracts the second total from the first, so process startup
+and setup cancel instead of racing the measurement window.
 
 The shim first proves itself: one fresh server process exits
 immediately and one runs a fixed allocation loop, three times each. The

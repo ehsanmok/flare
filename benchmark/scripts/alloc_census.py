@@ -167,10 +167,26 @@ def _wait_until_done(proc, done, deadline, log_path, what):
         time.sleep(0.001)
 
 
+def _replay_total(args, static, run_loop, counter):
+    env = shim_env(args.shim, counter)
+    env.update(
+        FF_PROTO="h3",
+        FF_STATIC_ROOT=str(args.static_root) if static else "",
+        FF_PATH="/file.txt" if static else "/",
+        FF_REQUESTS=str(args.requests),
+        FF_REPLAY_LOOP="1" if run_loop else "0",
+    )
+    proc = subprocess.run(
+        [str(args.server)], env=env, capture_output=True, text=True, timeout=600
+    )
+    if proc.returncode != 0:
+        fail("h3 replay exited %d: %s" % (proc.returncode, proc.stderr[-400:]))
+    return read_counters(counter)
+
+
 def run_workload(name, proto, static, args):
     workdir = args.workdir / name
     workdir.mkdir(parents=True, exist_ok=True)
-    counter = fresh_counter(workdir / "counters.bin")
     ready = workdir / "server.ready"
     client_ready = workdir / "client.ready"
     go = workdir / "go"
@@ -179,51 +195,38 @@ def run_workload(name, proto, static, args):
     for p in (ready, client_ready, go, done, stop_file):
         p.unlink(missing_ok=True)
 
-    server_env = shim_env(args.shim, counter)
-    server_env["FF_PROTO"] = proto
-    server_env["FF_READY_FILE"] = str(ready)
-    server_env["FF_STATIC_ROOT"] = str(args.static_root) if static else ""
     # HTTP/3 is driven in the server process itself (see
     # docs/benchmark.md): a live QUIC exchange does not repeat the same
-    # per-request allocator count. h1/h2 stay on the wire.
-    replay = proto == "h3"
-    if replay:
-        server_env.update(
-            FF_PATH="/file.txt" if static else "/",
-            FF_REQUESTS=str(args.requests),
-            FF_GO_FILE=str(go),
-            FF_DONE_FILE=str(done),
-            FF_STOP_FILE=str(stop_file),
-        )
-    server = spawn([str(args.server)], server_env, workdir / "server.log")
+    # per-request allocator count. One process runs the loop and one
+    # runs only startup/setup; the difference is the per-request work
+    # with no snapshot race. h1/h2 stay on the wire.
+    server = None
     client = None
     try:
-        wait_for_file(ready, 30, "server ready file", workdir / "server.log")
-        ports = ready.read_text().split()
-        if len(ports) != 2:
-            fail("%s: malformed ready file %r" % (name, ready.read_text()))
-        tcp_port = int(ports[0])
-        time.sleep(0.1)
-
-        if replay:
-            before = read_counters(counter)
-            go.write_text("1\n")
-            _wait_until_done(server, done, time.monotonic() + 600,
-                             workdir / "server.log", "%s: replay" % name)
-            time.sleep(0.02)
-            after = read_counters(counter)
-            stop_file.write_text("1\n")
-            try:
-                rc = server.wait(timeout=120)
-            except subprocess.TimeoutExpired:
-                fail("%s: replay server did not exit after the stop signal" % name)
-            if rc != 0:
-                err = (workdir / "server.log").read_text(errors="replace")
-                fail("%s: replay server exited %d: %s" % (name, rc, err[-400:]))
-            server = None
+        if proto == "h3":
+            base = _replay_total(
+                args, static, False, fresh_counter(workdir / "base.counters")
+            )
+            looped = _replay_total(
+                args, static, True, fresh_counter(workdir / "loop.counters")
+            )
+            before, after = base, looped
         else:
+            counter = fresh_counter(workdir / "counters.bin")
+            server_env = shim_env(args.shim, counter)
+            server_env["FF_PROTO"] = proto
+            server_env["FF_READY_FILE"] = str(ready)
+            server_env["FF_STATIC_ROOT"] = str(args.static_root) if static else ""
+            server = spawn([str(args.server)], server_env, workdir / "server.log")
+            wait_for_file(ready, 30, "server ready file", workdir / "server.log")
+            ports = ready.read_text().split()
+            if len(ports) != 2:
+                fail("%s: malformed ready file %r" % (name, ready.read_text()))
+            tcp_port = int(ports[0])
             if tcp_port <= 0:
                 fail("%s: server reported no TCP port" % name)
+            time.sleep(0.1)
+
             client_env = dict(os.environ)
             client_env.pop("FLARE_BUFRING_HANDLER", None)
             client_env.update(
