@@ -181,6 +181,29 @@ def test_binary_message_bytes_survive_the_round_trip() raises:
         assert_equal(Int(got[i]), i)
 
 
+def test_large_binary_message_survives_the_round_trip() raises:
+    # Larger than 65535 bytes, so both directions use the 64-bit length
+    # header and the payload spans many reads.
+    var s = _serve()
+    var sent = List[UInt8](capacity=70_000)
+    for i in range(70_000):
+        sent.append(UInt8((i * 13 + 5) & 0xFF))
+    var got = List[UInt8]()
+    try:
+        var ws = WsClient.connect(_url(s[1]))
+        ws.send_binary(sent)
+        var reply = ws.recv_message()
+        assert_false(reply.is_text)
+        got = reply.as_binary()
+        ws.close()
+    finally:
+        _ = kill(s[0], SIGKILL)
+        _ = waitpid(s[0])
+    assert_equal(len(got), 70_000)
+    for i in range(70_000):
+        assert_equal(Int(got[i]), Int(sent[i]))
+
+
 def test_fragmented_text_message_is_delivered_whole() raises:
     var s = _serve()
     var got = String("")
