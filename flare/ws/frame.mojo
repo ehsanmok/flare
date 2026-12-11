@@ -104,6 +104,64 @@ struct WsProtocolError(Copyable, Writable):
         writer.write("WsProtocolError: ", self.message)
 
 
+def _append_frame_header(
+    mut out: List[UInt8],
+    fin: Bool,
+    rsv1: Bool,
+    opcode: UInt8,
+    masked: Bool,
+    plen: Int,
+) -> Int:
+    """Append a frame's header (everything up to the masking key).
+
+    The single writer of the FIN/RSV1/opcode byte and the 7/16/64-bit
+    length encoding, shared by :meth:`WsFrame.encode_with_key` and the
+    direct send path in :class:`flare.ws.WsProtocol`, so the two cannot
+    disagree on the wire.
+
+    Args:
+        out: Destination list.
+        fin: Whether this is the final fragment.
+        rsv1: The RSV1 extension bit.
+        opcode: The frame opcode.
+        masked: Whether the MASK bit is set (the key itself is appended by
+            the caller).
+        plen: Payload length in bytes.
+
+    Returns:
+        The number of header bytes appended (2, 4 or 10), excluding the
+        masking key.
+    """
+    var byte0 = UInt8(opcode)
+    if fin:
+        byte0 |= 0x80
+    if rsv1:
+        byte0 |= 0x40
+    var byte1 = UInt8(0)
+    if masked:
+        byte1 |= 0x80
+    out.append(byte0)
+    if plen < 126:
+        out.append(byte1 | UInt8(plen))
+        return 2
+    if plen < 65536:
+        out.append(byte1 | 126)
+        out.append(UInt8((plen >> 8) & 0xFF))
+        out.append(UInt8(plen & 0xFF))
+        return 4
+    out.append(byte1 | 127)
+    var n = UInt64(plen)
+    out.append(UInt8((n >> 56) & 0xFF))
+    out.append(UInt8((n >> 48) & 0xFF))
+    out.append(UInt8((n >> 40) & 0xFF))
+    out.append(UInt8((n >> 32) & 0xFF))
+    out.append(UInt8((n >> 24) & 0xFF))
+    out.append(UInt8((n >> 16) & 0xFF))
+    out.append(UInt8((n >> 8) & 0xFF))
+    out.append(UInt8(n & 0xFF))
+    return 10
+
+
 struct _DecodeResult(Movable):
     var frame: WsFrame
     var consumed: Int
@@ -288,53 +346,15 @@ struct WsFrame(Movable, Writable):
         """
         var plen = len(self.payload)
 
-        # ── Header byte 0: FIN | RSV1 | RSV2 | RSV3 | opcode ─────────────────
-        var byte0 = UInt8(self.opcode)
-        if self.fin:
-            byte0 |= 0x80
-        if self.rsv1:
-            byte0 |= 0x40
-
-        # ── Header byte 1: MASK | payload_len(7) ─────────────────────────────
-        var byte1 = UInt8(0)
-        if mask:
-            byte1 |= 0x80
-
         # Pre-compute header size for capacity estimate
-        var header_size: Int
-        if plen < 126:
-            byte1 |= UInt8(plen)
-            header_size = 2
-        elif plen < 65536:
-            byte1 |= 126
-            header_size = 4  # 2 + 2 extended
-        else:
-            byte1 |= 127
-            header_size = 10  # 2 + 8 extended
-
+        var header_size = 2 if plen < 126 else (4 if plen < 65536 else 10)
         if mask:
             header_size += 4
 
         var out = List[UInt8](capacity=header_size + plen)
-        out.append(byte0)
-        out.append(byte1)
-
-        # ── Extended length ───────────────────────────────────────────────────
-        if plen >= 65536:
-            # 8-byte big-endian uint64
-            var n = UInt64(plen)
-            out.append(UInt8((n >> 56) & 0xFF))
-            out.append(UInt8((n >> 48) & 0xFF))
-            out.append(UInt8((n >> 40) & 0xFF))
-            out.append(UInt8((n >> 32) & 0xFF))
-            out.append(UInt8((n >> 24) & 0xFF))
-            out.append(UInt8((n >> 16) & 0xFF))
-            out.append(UInt8((n >> 8) & 0xFF))
-            out.append(UInt8(n & 0xFF))
-        elif plen >= 126:
-            # 2-byte big-endian uint16
-            out.append(UInt8((plen >> 8) & 0xFF))
-            out.append(UInt8(plen & 0xFF))
+        _ = _append_frame_header(
+            out, self.fin, self.rsv1, self.opcode, mask, plen
+        )
 
         # ── Masking key ───────────────────────────────────────────────────────
         if mask:
@@ -348,8 +368,7 @@ struct WsFrame(Movable, Writable):
             key[0] == 0 and key[1] == 0 and key[2] == 0 and key[3] == 0
         ):
             # No masking: copy payload bytes directly
-            for b in self.payload:
-                out.append(b)
+            out.extend(Span[UInt8, _](self.payload))
         else:
             _append_masked(out, self.payload, key)
 
@@ -519,13 +538,16 @@ struct WsFrame(Movable, Writable):
             unsafe_memcpy(dest=dst, src=src, count=plen)
 
         var consumed = pos + plen
+        # The freshly unmasked list becomes the frame's payload by swap;
+        # the constructor would copy it a second time for nothing.
         var frame = WsFrame(
             opcode=opcode,
-            payload=payload,
+            payload=List[UInt8](),
             fin=fin,
             rsv1=rsv1,
             masked=is_masked,
         )
+        swap(frame.payload, payload)
         return _DecodeResult(frame^, consumed)
 
     # ── Helpers ───────────────────────────────────────────────────────────────

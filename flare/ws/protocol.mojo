@@ -31,6 +31,7 @@ from .frame import (
     WsCloseCode,
     WsFrame,
     WsOpcode,
+    _append_frame_header,
     _is_valid_utf8,
     ws_frame_length,
 )
@@ -162,10 +163,10 @@ struct WsProtocol(Copyable, Movable):
         self.outbox = rest^
 
     def send_text(mut self, msg: String) raises:
-        self._send(WsFrame.text(msg))
+        self._send_payload(WsOpcode.TEXT, msg.as_bytes())
 
     def send_binary(mut self, data: List[UInt8]) raises:
-        self._send(WsFrame.binary(data))
+        self._send_payload(WsOpcode.BINARY, Span[UInt8, _](data))
 
     def send_frame(mut self, frame: WsFrame) raises:
         """Queue any server frame; a CLOSE goes through :meth:`close` so at
@@ -213,6 +214,29 @@ struct WsProtocol(Copyable, Movable):
                 " (RFC 6455 sec 5.5.1)"
             )
         self.outbox.extend(Span[UInt8, _](frame.encode(mask=False)))
+        if len(self.outbox) > self.max_outbox:
+            self._fail(Int(WsCloseCode.POLICY_VIOLATION))
+            raise Error("WebSocket: peer is not reading; closed with 1008")
+
+    def _send_payload(mut self, opcode: UInt8, payload: Span[UInt8, _]) raises:
+        """Queue one unmasked data frame without building a ``WsFrame``.
+
+        The header goes straight into ``outbox`` and the payload is
+        copied once. Byte-for-byte the frame :meth:`_send` would encode:
+        same close-sent guard, same ``max_outbox`` check after the
+        append, same 1008 on overflow. Control frames stay on
+        :meth:`_send`, whose encoder refuses RSV1 and oversized
+        control payloads.
+        """
+        if self.close_sent:
+            raise Error(
+                "WebSocket: CLOSE already sent; no more frames may be sent"
+                " (RFC 6455 sec 5.5.1)"
+            )
+        _ = _append_frame_header(
+            self.outbox, True, False, opcode, False, len(payload)
+        )
+        self.outbox.extend(payload)
         if len(self.outbox) > self.max_outbox:
             self._fail(Int(WsCloseCode.POLICY_VIOLATION))
             raise Error("WebSocket: peer is not reading; closed with 1008")
