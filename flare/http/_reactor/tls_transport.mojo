@@ -36,6 +36,7 @@ from flare.tls._server_ffi import (
     _do_ssl_do_handshake,
     _do_ssl_read_ex,
     _do_ssl_pending,
+    _do_ssl_has_pending,
     _do_ssl_write_ex,
     _do_ssl_get_alpn_selected,
     _do_ssl_get_sni_host,
@@ -189,6 +190,17 @@ struct TlsTransport(Movable):
         because a level-triggered reactor has no socket edge to wake on.
         """
         return _do_ssl_pending(self._lib, self.ssl_addr)
+
+    def has_pending(imm self) raises -> Bool:
+        """True when the next :meth:`recv` can return plaintext without
+        reading the socket: buffered plaintext or a complete record
+        already inside OpenSSL.
+
+        False means only the fd can supply more, so a drain that has
+        read what the current readiness event offered may return to the
+        reactor. Never reads the socket, so it costs no syscall.
+        """
+        return _do_ssl_has_pending(self._lib, self.ssl_addr) != 0
 
     def send(mut self, bytes: Span[UInt8, _], off: Int = 0) raises -> Int:
         """Non-blocking ``SSL_write`` of ``bytes[off:]``.

@@ -23,7 +23,7 @@ h1-vs-h2 dispatch, and moves application bytes both ways -- all without a
 blocking handshake thread.
 """
 
-from std.testing import assert_equal, assert_true, TestSuite
+from std.testing import assert_equal, assert_false, assert_true, TestSuite
 from std.memory import stack_allocation
 
 from flare.utils import exit, fork, usleep, waitpid
@@ -161,6 +161,89 @@ def test_tls_conn_handle_handshake_alpn_sni_roundtrip() raises:
         else:
             break
     assert_true(sent_ok, "did not send the full response")
+
+    _ = conn^
+    listener.close()
+    waitpid(pid)
+
+
+comptime _PENDING_BYTES: Int = 300
+
+
+def _run_pending_client(port: Int) -> None:
+    """Child: write 300 bytes in one TLS record, then wait so the
+    server can read the record in 100-byte steps before the close."""
+    usleep(60000)
+    try:
+        var cfg = TlsConfig.insecure()
+        var stream = TlsStream.connect("localhost", UInt16(port), cfg)
+        var payload = List[UInt8](capacity=_PENDING_BYTES)
+        for i in range(_PENDING_BYTES):
+            payload.append(UInt8(i % 251))
+        stream.write_all(Span[UInt8, _](payload))
+        usleep(300000)
+        stream.close()
+    except:
+        pass
+    exit()
+
+
+def test_tls_transport_has_pending_tracks_record_remainder() raises:
+    """A record read in 100-byte steps reports buffered plaintext after
+    the first two reads and none after the third.
+
+    The receive loop may only stop after a short read when nothing is
+    buffered, so this predicate turning false early would strand the
+    rest of the record; turning false late would keep the EAGAIN probe
+    this drain stop exists to remove.
+    """
+    var ctx = ServerCtx.new(_SERVER_CRT, _SERVER_KEY)
+    var listener = TcpListener.bind(
+        SocketAddr(IpAddr.parse("127.0.0.1"), UInt16(0))
+    )
+    var port = listener.local_addr().port
+
+    var pid = fork()
+    if pid == 0:
+        listener.close()
+        _run_pending_client(Int(port))
+        return  # unreachable; _run_pending_client calls exit()
+
+    var stream = listener.accept()
+    var conn = TlsConnHandle(stream^, ctx)
+    for _ in range(20000):
+        var sr = conn.drive_handshake()
+        if conn.handshake_done():
+            break
+        if sr.done:
+            break
+        usleep(200)
+    assert_true(conn.handshake_done(), "handshake did not complete")
+
+    var buf = List[UInt8](capacity=_PENDING_BYTES)
+    var reads = 0
+    for _ in range(20000):
+        var n = conn.recv(buf, 100)
+        if n > 0:
+            reads += 1
+            if len(buf) < _PENDING_BYTES:
+                assert_true(
+                    conn.transport.has_pending(),
+                    "unread plaintext in the record reported as absent",
+                )
+            elif len(buf) == _PENDING_BYTES:
+                break
+            continue
+        if n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
+            usleep(200)
+            continue
+        break
+    assert_equal(len(buf), _PENDING_BYTES)
+    assert_equal(reads, 3)
+    assert_false(
+        conn.transport.has_pending(),
+        "a fully drained record must report no buffered plaintext",
+    )
 
     _ = conn^
     listener.close()

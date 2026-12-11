@@ -359,6 +359,11 @@ int flare_ssl_pending(flare_ssl_t ssl) {
     return SSL_pending(static_cast<SSL*>(ssl));
 }
 
+int flare_ssl_has_pending(flare_ssl_t ssl) {
+    if (ssl == NULL) return 0;
+    return SSL_has_pending(static_cast<SSL*>(ssl));
+}
+
 int flare_ssl_read_blocking(flare_ssl_t ssl, uint8_t* buf, int len) {
     ERR_clear_error();
     SSL* s = static_cast<SSL*>(ssl);

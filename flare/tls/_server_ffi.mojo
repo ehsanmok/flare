@@ -233,6 +233,13 @@ def _do_ssl_pending(imm lib: OwnedDLHandle, ssl_addr: Int) raises -> Int:
     return Int(f(ssl_addr))
 
 
+def _do_ssl_has_pending(imm lib: OwnedDLHandle, ssl_addr: Int) raises -> Int:
+    var f = dl_sym[def(Int) thin abi("C") -> c_int](
+        lib, "flare_ssl_has_pending"
+    )
+    return Int(f(ssl_addr))
+
+
 def _do_ssl_write_ex(
     imm lib: OwnedDLHandle, ssl_addr: Int, buf_ptr: Int, buf_len: Int
 ) raises -> Int:

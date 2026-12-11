@@ -101,6 +101,16 @@ int flare_ssl_read_ex(flare_ssl_t ssl, uint8_t* buf, int len);
 int flare_ssl_pending(flare_ssl_t ssl);
 
 /**
+ * Whether a further ``SSL_read`` can return plaintext without touching
+ * the socket: buffered processed data or a complete record already read
+ * from the fd (``SSL_pending`` covers only the former). Returns 0 when
+ * nothing is buffered -- which includes the case where the socket itself
+ * holds unread ciphertext -- and for a null handle. Reads no socket and
+ * touches no error queue.
+ */
+int flare_ssl_has_pending(flare_ssl_t ssl);
+
+/**
  * Non-blocking ``SSL_write``. Returns the number of plaintext bytes
  * consumed (>0), or a ``FLARE_SSL_IO_*`` sentinel. WANT_READ is
  * possible here for the symmetric reason (a write can need to read a
