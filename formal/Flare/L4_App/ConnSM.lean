@@ -25,7 +25,9 @@ flare/http/_reactor/keepalive_scan.mojo, as an LTS over socket events.
 * **Handler.** `handlerOk r` says whether the handler returns or raises;
   `closeAfter r` is the request's own close verdict (`_compute_close_after`
   or `_wants_close`, modelled in `Flare.L4.KeepAlive`); `wsMismatch r`
-  is `config.ws.handler and not self.tls and _is_ws_version_mismatch(req)`.
+  is the WebSocket branch (`config.ws.handler or config.ws.reactor`, and
+  not TLS) answering a handshake whose version is not 13, which
+  `_handle_ws_upgrade` reports through `_scan_ws_handshake`.
 * **Kernel.** `kq` is the socket receive queue and `kfin` a pending FIN.
   `on_readable` drains `kq` completely: the recv loop runs to EAGAIN, or,
   with `short_read_ok` (set only for an event without HUP), stops at a
@@ -910,7 +912,7 @@ theorem serialize_spec (status : Int) (bodyLen : Nat) (declared : Option Nat)
 the normal handler path passes `self.head_request`
 (conn_handle.mojo:747-754); `_queue_error` → `_serialize_response` passes
 the flag too (fixed, APP-05).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete+ConnHandle._handle_ws_upgrade sha=fa3ca96a5581 at=77222e47
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete+ConnHandle._handle_ws_upgrade sha=0a8063db3f43 at=d514a1a3
 (fixed, APP-05) -/
 inductive Path | handler | errorReply
   deriving DecidableEq, Repr

@@ -21,6 +21,6 @@ status = "proved"
 
 out_of_scope = [
     "The frame decoder (WsFrame.decode_one): the model takes its output, with the guarantees it makes stated as the WF hypothesis (payload within max_message, control payloads within 125 bytes and unfragmented). Its own model is Flare.L3.Ws.",
-    "Application sends (send_text / send_binary) and close(): they go through the same _send check, so the outbox bound becomes max_outbox plus the largest application frame plus the 4-byte CLOSE; the theorem covers frames the core queues itself.",
+    "Application sends (send_text / send_binary) and close(): they apply the same close-sent guard and the same post-append outbox bound as _send (send_text / send_binary write the frame header and payload straight into the outbox), so the outbox bound becomes max_outbox plus the largest application frame plus the 4-byte CLOSE; the theorem covers frames the core queues itself.",
     "consumed(): the carriers drain the outbox, which only lowers the queued length the bound is about.",
 ]

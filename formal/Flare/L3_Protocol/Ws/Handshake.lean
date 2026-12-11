@@ -270,13 +270,13 @@ inductive ROut where
 
 def hdr (r : Req) (k : Bytes) : Bytes := (firstVal r.fields k).getD []
 
-/-- mirrors flare/http/_reactor/conn_handle.mojo#_is_ws_version_mismatch sha=95de6018d19a at=59bda50f -/
+/-- mirrors flare/ws/server.mojo#_scan_ws_handshake sha=7363ee9fdb3c at=7d4e864e -/
 def versionMismatch (r : Req) : Bool :=
   r.method == GET && lowerB (hdr r UPGRADE) == WEBSOCKET && !(hdr r N_KEY).isEmpty &&
   pyStrip (hdr r N_VERSION) != V13
 
 /-- The reactor's handshake decision: the 426 branch, then
-`_ws_handshake_problem` (`qual`). `reactorCapped` adds the thread cap. -/
+`_scan_ws_handshake` (`qual`). `reactorCapped` adds the thread cap. -/
 def reactor (r : Req) : ROut :=
   if versionMismatch r then .reject426
   else match vals r.fields N_KEY with
@@ -300,7 +300,7 @@ theorem reactor_ok {r : Req} {key : Bytes} (h : reactor r = .upgrade key) :
 
 /-- What `_handle_ws_upgrade` does with a handshake when every detached
 WebSocket thread is in use (`full`): refused, answered 503.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._handle_ws_upgrade sha=9803a814d899 at=77222e47 (fixed, WS-07) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._handle_ws_upgrade sha=9e16833f2c10 at=d514a1a3 (fixed, WS-07) -/
 def reactorCapped (full : Bool) (r : Req) : Option ROut :=
   match reactor r with
   | .upgrade key => if full then none else some (.upgrade key)
