@@ -120,22 +120,35 @@ def _compute_accept_srv(key: String) raises -> String:
 # ── Handshake request reader ──────────────────────────────────────────────────
 
 
-def _read_line_srv(mut stream: TcpStream) raises -> String:
+def _read_line_srv(mut stream: TcpStream, mut remaining: Int) raises -> String:
     """Read one CRLF-terminated line from ``stream``.
+
+    Every byte counts against ``remaining``, the head budget the caller
+    owns and shares across the whole head: exhausting it before the LF
+    means the head is past ``_WS_MAX_HEAD_BYTES``. A peer that closes
+    mid-head is a closed connection, never the end of a line.
 
     Args:
         stream: Open TCP stream.
+        remaining: Bytes of head budget left; decremented per byte read.
 
     Returns:
         Line content without the terminator.
+
+    Raises:
+        NetworkError: If the head passes the cap, or the peer closed
+            before the line ended.
     """
     var line = String(capacity_bytes=256)
     var buf = List[UInt8](capacity=1)
     buf.append(UInt8(0))
     while True:
+        if remaining == 0:
+            raise NetworkError(_WS_HEAD_TOO_LARGE)
         var n = stream.read(buf.unsafe_ptr(), 1)
         if n == 0:
-            return line^
+            raise NetworkError(_WS_HEAD_CLOSED)
+        remaining -= 1
         var c = buf[0]
         if c == 13:
             continue
@@ -194,6 +207,25 @@ struct _WsUpgradeRequest(Movable):
 comptime _WS_VERSION_REJECTED = "unsupported Sec-WebSocket-Version"
 """Start of the error for a handshake that fails only on its version; the
 standalone server answers it with 426 (RFC 6455 sec 4.2.2 point 4)."""
+
+
+comptime _WS_MAX_HEAD_BYTES: Int = 8_192
+"""The upgrade head -- request line, every header line and the blank
+line -- is bounded like the HTTP/1.1 ``max_header_size``
+(docs/security.md), so a WebSocket peer cannot ask the server to buffer
+without limit before any framing exists."""
+
+
+comptime _WS_HEAD_TOO_LARGE = "WebSocket upgrade head is over 8192 bytes"
+"""A head that passed ``_WS_MAX_HEAD_BYTES``; the standalone server
+answers it with 431 (RFC 6585 sec 5) and closes the connection."""
+
+
+comptime _WS_HEAD_CLOSED = (
+    "WebSocket connection closed before the upgrade head ended"
+)
+"""The peer hung up mid-head: a closed connection, never the empty line
+that terminates the headers."""
 
 
 def _field_has_token(values: List[String], token: String) -> Bool:
@@ -354,13 +386,19 @@ def _send_handshake_rejection(mut stream: TcpStream, reason: String):
     """Best-effort HTTP answer to a refused handshake before the close.
 
     RFC 6455 sec 4.2.2 point 4: a version the server does not speak gets
-    426 with the supported version; anything else refused is a 400.
+    426 with the supported version; a head over ``_WS_MAX_HEAD_BYTES``
+    gets 431 (RFC 6585 sec 5); anything else refused is a 400.
     """
     var resp: String
     if _WS_VERSION_REJECTED in reason:
         resp = String(
             "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version:"
             " 13\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    elif _WS_HEAD_TOO_LARGE in reason:
+        resp = String(
+            "HTTP/1.1 431 Request Header Fields Too Large\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n"
         )
     else:
         resp = String(
@@ -415,7 +453,11 @@ def _parse_ws_upgrade_bytes(data: Span[UInt8, _]) raises -> _WsUpgradeRequest:
 def _read_upgrade_request(mut stream: TcpStream) raises -> _WsUpgradeRequest:
     """Read an HTTP upgrade request and return the retained fields.
 
-    Reads until the blank line terminating HTTP headers.
+    Reads until the blank line terminating HTTP headers. The request
+    line and every header line share one ``_WS_MAX_HEAD_BYTES`` budget,
+    so neither an endless line nor an endless run of lines grows the
+    reader's buffers without limit: a head past the cap is refused, and
+    so is a peer that closes before the blank line.
 
     Args:
         stream: Accepted TCP stream.
@@ -424,11 +466,13 @@ def _read_upgrade_request(mut stream: TcpStream) raises -> _WsUpgradeRequest:
         The retained handshake fields (``Sec-WebSocket-Key`` + ``Origin``).
 
     Raises:
-        NetworkError: If the upgrade request is malformed or missing the key.
+        NetworkError: If the upgrade request is malformed, missing the
+            key, over the head cap, or closed before the blank line.
     """
-    var fields = _UpgradeFields(_read_line_srv(stream))
+    var remaining = _WS_MAX_HEAD_BYTES
+    var fields = _UpgradeFields(_read_line_srv(stream, remaining))
     while True:
-        var line = _read_line_srv(stream)
+        var line = _read_line_srv(stream, remaining)
         if line.byte_length() == 0:
             break
         fields.observe(line)
