@@ -17,6 +17,7 @@ of truth (this used to ship as three near-identical private
 encoders).
 """
 
+from std.builtin.debug_assert import debug_assert
 from std.ffi import OwnedDLHandle, c_int
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -26,6 +27,7 @@ from .frame import (
     WsCloseCode,
     WsProtocolError,
     _DecodeResult,
+    _is_valid_utf8,
 )
 from ..crypto.base64 import base64_encode as _base64_encode
 from ..http.header_view import _is_token_char
@@ -504,6 +506,12 @@ struct WsMessage(Movable):
     var is_text: Bool
     var _text: String
     var _binary: List[UInt8]
+    var _text_bytes: List[UInt8]
+    """Received text payload, empty on a message built from a ``String``.
+
+    A message from the wire keeps its validated UTF-8 bytes here instead
+    of copying them into a ``String`` that most handlers never read.
+    :meth:`as_text` builds the ``String`` on first use."""
 
     def __init__(out self, text: String):
         """Initialise a text ``WsMessage``.
@@ -514,6 +522,7 @@ struct WsMessage(Movable):
         self.is_text = True
         self._text = text
         self._binary = List[UInt8]()
+        self._text_bytes = List[UInt8]()
 
     def __init__(out self, binary: List[UInt8]):
         """Initialise a binary ``WsMessage``.
@@ -524,6 +533,29 @@ struct WsMessage(Movable):
         self.is_text = False
         self._text = ""
         self._binary = binary.copy()
+        self._text_bytes = List[UInt8]()
+
+    @staticmethod
+    def _take_payload(is_text: Bool, var data: List[UInt8]) -> WsMessage:
+        """A message that owns ``data`` instead of copying it.
+
+        Internal: ``is_text`` payloads must already be validated UTF-8
+        (the carriers check the whole message before calling this), so
+        no second scan runs per frame. The public constructors keep
+        their copying value semantics.
+        """
+        if is_text:
+            debug_assert(
+                _is_valid_utf8(data),
+                "WsMessage._take_payload: payload is not valid UTF-8",
+            )
+            var m = WsMessage("")
+            m._text_bytes = data^
+            return m^
+        var none = List[UInt8]()
+        var m = WsMessage(none^)
+        m._binary = data^
+        return m^
 
     def as_text(self) -> String:
         """Return the message payload as a UTF-8 string.
@@ -532,6 +564,8 @@ struct WsMessage(Movable):
             The text payload when ``is_text`` is ``True``; an empty string
             otherwise.
         """
+        if self.is_text and len(self._text_bytes) > 0:
+            return String(unsafe_from_utf8=Span[UInt8, _](self._text_bytes))
         return self._text
 
     def as_binary(self) -> List[UInt8]:
@@ -1001,10 +1035,12 @@ struct WsClient(Movable):
             payload.extend(Span[UInt8, _](next.payload))
             fin = next.fin
         if not is_text:
-            return WsMessage(payload)
-        return WsMessage(
-            WsFrame(opcode=WsOpcode.TEXT, payload=payload).text_payload()
-        )
+            return WsMessage._take_payload(False, payload^)
+        if not _is_valid_utf8(payload):
+            raise WsProtocolError("TEXT frame payload is not valid UTF-8")
+        # Validated above; hand the bytes over rather than rebuilding a
+        # frame and scanning them a second time.
+        return WsMessage._take_payload(True, payload^)
 
     # ── Context manager ───────────────────────────────────────────────────────
 

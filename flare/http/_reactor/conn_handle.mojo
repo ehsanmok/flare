@@ -146,6 +146,8 @@ comptime _WS_NOT_HANDSHAKE: Int = 0
 comptime _WS_UPGRADED: Int = 1
 comptime _WS_REFUSED: Int = 2
 comptime _WS_ON_REACTOR: Int = 3
+comptime _WS_VERSION_MISMATCH: Int = 4
+"""RFC 6455 sec 4.4: a handshake for a version we do not speak gets 426."""
 
 comptime PIPELINE_BATCH_REQUESTS: Int = 32
 """Pipelined requests already in ``read_buf`` served before one flush."""
@@ -164,18 +166,6 @@ def _close_after_parsed(req: Request) -> Bool:
     if req._h1_no_connection:
         return req.version == "HTTP/1.0"
     return _compute_close_after(req.headers, req.version)
-
-
-def _is_ws_version_mismatch(req: Request) -> Bool:
-    """A WebSocket handshake (GET, ``Upgrade: websocket``, a key) whose
-    ``Sec-WebSocket-Version`` is not 13."""
-    if req.method != "GET":
-        return False
-    if req.headers.get("upgrade").lower() != "websocket":
-        return False
-    if req.headers.get("sec-websocket-key").byte_length() == 0:
-        return False
-    return String(req.headers.get("sec-websocket-version").strip()) != "13"
 
 
 def _starts_with_head(buf: Span[UInt8, _]) -> Bool:
@@ -1243,21 +1233,6 @@ struct ConnHandle(Movable):
             var ws_here = (
                 config.ws.handler or config.ws.reactor
             ) and not self.tls
-            if ws_here and _is_ws_version_mismatch(req):
-                # RFC 6455 sec 4.4: a handshake for a version we do not
-                # speak gets 426 with the version we do, rather than
-                # falling through to the HTTP handler as if it were a
-                # plain GET.
-                var r426 = build_error_response(426, "Upgrade Required")
-                try:
-                    r426.headers.set("Sec-WebSocket-Version", "13")
-                except:
-                    pass
-                # The 426 says ``Connection: close``, so the connection
-                # must close after it (RFC 9112 sec 9.6): without this
-                # a pipelined request behind it would still be served.
-                self.should_close = True
-                return self._finalise_response(r426^, True)
             if ws_here:
                 var upgraded: Int
                 try:
@@ -1270,6 +1245,22 @@ struct ConnHandle(Movable):
                     return StepResult(
                         want_read=False, want_write=False, done=True
                     )
+                if upgraded == _WS_VERSION_MISMATCH:
+                    # RFC 6455 sec 4.4: a handshake for a version we do
+                    # not speak gets 426 with the version we do, rather
+                    # than falling through to the HTTP handler as if it
+                    # were a plain GET.
+                    var r426 = build_error_response(426, "Upgrade Required")
+                    try:
+                        r426.headers.set("Sec-WebSocket-Version", "13")
+                    except:
+                        pass
+                    # The 426 says ``Connection: close``, so the
+                    # connection must close after it (RFC 9112 sec 9.6):
+                    # without this a pipelined request behind it would
+                    # still be served.
+                    self.should_close = True
+                    return self._finalise_response(r426^, True)
                 if upgraded == _WS_ON_REACTOR:
                     return self._transition_to_writing()
                 if upgraded == _WS_REFUSED:
@@ -2036,12 +2027,14 @@ struct ConnHandle(Movable):
     ) raises -> Int:
         """Perform an RFC 6455 upgrade on this connection, if it is one.
 
-        Returns ``False`` -- cheaply and with no side effects -- when
-        the request is not a WebSocket handshake, so the caller falls
-        through to the ordinary unary handler path.
+        Returns ``_WS_NOT_HANDSHAKE`` -- cheaply and with no side effects
+        -- when the request is not a WebSocket handshake, so the caller
+        falls through to the ordinary unary handler path, and
+        ``_WS_VERSION_MISMATCH`` when it is a handshake for a version
+        other than 13 (the caller answers 426).
 
-        Returns ``True`` once the handshake has been answered. By then
-        this method has:
+        Otherwise the handshake has been answered, by which point this
+        method has:
 
         1. Computed ``Sec-WebSocket-Accept`` and written ``101
            Switching Protocols`` straight to the socket.
@@ -2069,30 +2062,24 @@ struct ConnHandle(Movable):
         from flare.ws.server import (
             WsConnection,
             _compute_accept_srv,
+            _scan_ws_handshake,
             _send_upgrade_response,
             _spawn_ws_offload,
             _upgrade_response,
-            _ws_handshake_problem,
             ws_offload_try_acquire,
         )
         from flare.net.socket import RawSocket
         from flare.net._libc import AF_INET, SOCK_STREAM
 
-        # RFC 6455 4.2.1 qualification: the same rule the standalone
-        # ``WsServer`` applies (``_ws_handshake_problem``), so the two
-        # cannot disagree on what a handshake is. A request that fails it
-        # is served as ordinary HTTP.
-        if (
-            _ws_handshake_problem(
-                req.method,
-                req.version,
-                req.headers.get_all("upgrade"),
-                req.headers.get_all("connection"),
-                req.headers.get_all("sec-websocket-key"),
-                req.headers.get_all("sec-websocket-version"),
-            ).byte_length()
-            != 0
-        ):
+        # RFC 6455 4.2.1 qualification in one pass over the fields: the
+        # same rule the standalone ``WsServer`` applies, so the two
+        # cannot disagree on what a handshake is. A version problem is
+        # answered 426; any other failure serves the request as ordinary
+        # HTTP.
+        var hs = _scan_ws_handshake(req.method, req.version, req.headers)
+        if hs.version_mismatch:
+            return _WS_VERSION_MISMATCH
+        if hs.problem.byte_length() != 0:
             return _WS_NOT_HANDSHAKE
         if config.ws.reactor and self.h2c_upgrade_allowed:
             self._ws_prebuf = List[UInt8]()
@@ -2103,19 +2090,12 @@ struct ConnHandle(Movable):
                 )
             self.read_buf.clear()
             self.read_off = 0
-            var reactor_origins = req.headers.get_all("origin")
-            self._ws_origin = String("")
-            if len(reactor_origins) > 0:
-                self._ws_origin = reactor_origins[
-                    len(reactor_origins) - 1
-                ].copy()
             self.write_buf.clear()
             self.write_buf.extend(
-                _upgrade_response(
-                    _compute_accept_srv(req.headers.get("sec-websocket-key"))
-                ).as_bytes()
+                _upgrade_response(_compute_accept_srv(hs.key)).as_bytes()
             )
             self.write_pos = 0
+            swap(self._ws_origin, hs.origin)
             self._ws_upgrade_pending = True
             return _WS_ON_REACTOR
         if not config.ws.handler:
@@ -2124,9 +2104,8 @@ struct ConnHandle(Movable):
             config.ws.max_offloaded
         ):
             return _WS_REFUSED
-        var ws_key = req.headers.get("sec-websocket-key")
 
-        var accept = _compute_accept_srv(ws_key)
+        var accept = _compute_accept_srv(hs.key)
 
         # A client is allowed to send its first frame in the same
         # segment as the handshake. Those bytes are already sitting in
@@ -2151,12 +2130,9 @@ struct ConnHandle(Movable):
 
         _send_upgrade_response(stream, accept)
         # Same rule as WsServer's handshake reader: a repeated Origin
-        # keeps the last value. This path used to pass nothing, so an
-        # allow-list check in the handler saw "" for every client.
-        var origins = req.headers.get_all("origin")
+        # keeps the last value.
         var origin = String("")
-        if len(origins) > 0:
-            origin = origins[len(origins) - 1].copy()
+        swap(origin, hs.origin)
         var conn = WsConnection(stream^, peer, prebuf^, origin^)
         if config.ws.offload:
             # Off-reactor: the connection gets its own detached thread so

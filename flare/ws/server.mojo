@@ -32,6 +32,8 @@ from .client import WsMessage
 from .protocol import _close_reply_payload
 from ..crypto.base64 import base64_decode as _b64_decode_srv
 from ..crypto.base64 import base64_encode as _b64_encode_srv
+from ..http.headers import HeaderMap
+from ..http.proto.ascii import ascii_eq_ignore_case
 from ..http.response import Status
 from ..tcp import TcpListener, TcpStream
 from ..net import SocketAddr, NetworkError, _find_flare_lib
@@ -232,14 +234,68 @@ comptime _WS_HEAD_CLOSED = (
 that terminates the headers."""
 
 
+def _value_has_token(value: String, token: String) -> Bool:
+    """Whether one comma-separated, case-insensitive token of ``value`` is
+    ``token`` (``token`` is lower case).
+
+    The token is trimmed of surrounding SP/HTAB and compared in place, so
+    a header field costs no ``String`` or ``List`` allocation.
+    """
+    var bytes = value.as_bytes()
+    var tok = token.as_bytes()
+    var n = len(bytes)
+    var tn = len(tok)
+    var i = 0
+    while i < n:
+        while i < n and (bytes[i] == 44 or bytes[i] == 32 or bytes[i] == 9):
+            i += 1
+        var start = i
+        while i < n and bytes[i] != 44:
+            i += 1
+        var stop = i
+        while stop > start and (bytes[stop - 1] == 32 or bytes[stop - 1] == 9):
+            stop -= 1
+        if stop - start == tn:
+            var eq = True
+            for j in range(tn):
+                var c = bytes[start + j]
+                if c >= 65 and c <= 90:
+                    c += 32
+                if c != tok[j]:
+                    eq = False
+                    break
+            if eq:
+                return True
+        i += 1
+    return False
+
+
 def _field_has_token(values: List[String], token: String) -> Bool:
     """Whether any comma-separated, case-insensitive token of ``values`` is
     ``token`` (``token`` is lower case)."""
     for v in values:
-        for t in v.split(","):
-            if _lower_srv(String(String(t).strip())) == token:
-                return True
+        if _value_has_token(v, token):
+            return True
     return False
+
+
+def _value_trimmed_eq(value: String, literal: String) -> Bool:
+    """Whether ``value`` with SP/HTAB trimmed is exactly ``literal``."""
+    var bytes = value.as_bytes()
+    var n = len(bytes)
+    var start = 0
+    while start < n and (bytes[start] == 32 or bytes[start] == 9):
+        start += 1
+    var stop = n
+    while stop > start and (bytes[stop - 1] == 32 or bytes[stop - 1] == 9):
+        stop -= 1
+    var lit = literal.as_bytes()
+    if stop - start != len(lit):
+        return False
+    for j in range(len(lit)):
+        if bytes[start + j] != lit[j]:
+            return False
+    return True
 
 
 def _ws_key_is_valid(key: String) -> Bool:
@@ -248,6 +304,69 @@ def _ws_key_is_valid(key: String) -> Bool:
         return len(_b64_decode_srv(key)) == 16
     except:
         return False
+
+
+@fieldwise_init
+struct _WsHandshakeFacts(Movable):
+    """What the handshake fields say, before any RFC rule is applied."""
+
+    var has_upgrade_token: Bool
+    var has_connection_token: Bool
+    var key_count: Int
+    var key_empty: Bool
+    var key_valid: Bool
+    var version_count: Int
+    var version_13: Bool
+
+
+def _ws_handshake_verdict(
+    method: String, version: String, facts: _WsHandshakeFacts
+) -> String:
+    """Why a handshake fails, from its method, HTTP version and fields.
+
+    The one rule both servers apply (RFC 6455 sec 4.2.1, sec 11.3.1,
+    sec 11.3.5):
+
+    * a ``GET`` request over ``HTTP/1.1``;
+    * an ``Upgrade`` field with the token ``websocket``;
+    * a ``Connection`` field with the token ``upgrade`` (a token, not a
+      substring: ``noupgrade`` does not count);
+    * exactly one ``Sec-WebSocket-Key``, base64 of 16 bytes;
+    * exactly one ``Sec-WebSocket-Version``, ``13``. A version problem is
+      reported last and starts with ``_WS_VERSION_REJECTED``.
+
+    Returns:
+        The empty string if the handshake is valid, else the reason.
+    """
+    if method != "GET":
+        return "WebSocket upgrade request is not a GET"
+    if version != "HTTP/1.1":
+        return "WebSocket upgrade request is not HTTP/1.1"
+    if not facts.has_upgrade_token:
+        return (
+            "WebSocket upgrade request missing Upgrade: websocket or"
+            " Connection: Upgrade headers"
+        )
+    if not facts.has_connection_token:
+        return (
+            "WebSocket upgrade request missing Upgrade: websocket or"
+            " Connection: Upgrade headers"
+        )
+    if facts.key_count == 0 or (facts.key_count == 1 and facts.key_empty):
+        return "WebSocket upgrade request missing Sec-WebSocket-Key"
+    if facts.key_count > 1:
+        return "WebSocket upgrade request repeats Sec-WebSocket-Key"
+    if not facts.key_valid:
+        return (
+            "WebSocket upgrade request has a Sec-WebSocket-Key that is not"
+            " base64 of 16 bytes"
+        )
+    if facts.version_count != 1 or not facts.version_13:
+        return (
+            String(_WS_VERSION_REJECTED)
+            + " (RFC 6455 sec 4.2.1): only 13 is supported"
+        )
+    return String("")
 
 
 def _ws_handshake_problem(
@@ -260,58 +379,131 @@ def _ws_handshake_problem(
 ) -> String:
     """Why a request is not a valid WebSocket opening handshake, or "".
 
-    The one rule both servers apply -- the standalone ``WsServer`` parsers
-    and the reactor's ``_handle_ws_upgrade`` -- so they cannot disagree
-    (RFC 6455 sec 4.2.1, sec 11.3.1, sec 11.3.5):
-
-    * a ``GET`` request over ``HTTP/1.1``;
-    * an ``Upgrade`` field with the token ``websocket``;
-    * a ``Connection`` field with the token ``upgrade`` (a token, not a
-      substring: ``noupgrade`` does not count);
-    * exactly one ``Sec-WebSocket-Key``, base64 of 16 bytes;
-    * exactly one ``Sec-WebSocket-Version``, ``13``. A version problem is
-      reported last and starts with ``_WS_VERSION_REJECTED``.
-
-    Args:
-        method: The request method.
-        version: The request's HTTP version, e.g. ``HTTP/1.1``.
-        upgrades: Every ``Upgrade`` field value.
-        connections: Every ``Connection`` field value.
-        keys: Every ``Sec-WebSocket-Key`` field value.
-        versions: Every ``Sec-WebSocket-Version`` field value.
-
-    Returns:
-        The empty string if the handshake is valid, else the reason.
+    The list-based form of :func:`_ws_handshake_verdict`, kept for the
+    standalone byte reader. Args as in the RFC rule above.
     """
-    if method != "GET":
-        return "WebSocket upgrade request is not a GET"
-    if version != "HTTP/1.1":
-        return "WebSocket upgrade request is not HTTP/1.1"
-    if not _field_has_token(upgrades, "websocket"):
-        return (
-            "WebSocket upgrade request missing Upgrade: websocket or"
-            " Connection: Upgrade headers"
+    var key_empty = False
+    var key_valid = False
+    if len(keys) == 1:
+        key_empty = keys[0].byte_length() == 0
+        if not key_empty:
+            key_valid = _ws_key_is_valid(keys[0])
+    var version_13 = False
+    if len(versions) == 1:
+        version_13 = versions[0] == "13"
+    var facts = _WsHandshakeFacts(
+        _field_has_token(upgrades, "websocket"),
+        _field_has_token(connections, "upgrade"),
+        len(keys),
+        key_empty,
+        key_valid,
+        len(versions),
+        version_13,
+    )
+    return _ws_handshake_verdict(method, version, facts)
+
+
+@fieldwise_init
+struct _WsHandshake(Movable):
+    """One pass over an upgrade request's header fields."""
+
+    var version_mismatch: Bool
+    """``Sec-WebSocket-Version`` is not 13, so the request gets 426
+    (RFC 6455 sec 4.4) before anything else is decided."""
+    var problem: String
+    """Why the handshake fails, or "" when it is valid."""
+    var key: String
+    """The single valid ``Sec-WebSocket-Key``, else ""."""
+    var origin: String
+    """The last ``Origin`` field, else ""."""
+
+
+def _scan_ws_handshake(
+    method: String, version: String, headers: HeaderMap
+) raises -> _WsHandshake:
+    """Apply the handshake rule in one pass over ``headers``.
+
+    Borrows the stored names and values through
+    :meth:`HeaderMap.name_at` / :meth:`HeaderMap.value_at`; copies only
+    the key (when it is the single valid one) and the last ``Origin``.
+    The decision is :func:`_ws_handshake_verdict`, the same one the
+    standalone reader applies.
+    """
+    var has_upgrade = False
+    var has_connection = False
+    var key_count = 0
+    var version_count = 0
+    var first_upgrade = -1
+    var first_key = -1
+    var first_version = -1
+    var last_origin = -1
+    for i in range(headers.len()):
+        ref name = headers.name_at(i)
+        if ascii_eq_ignore_case(name, "upgrade"):
+            if first_upgrade < 0:
+                first_upgrade = i
+            if not has_upgrade and _value_has_token(
+                headers.value_at(i), "websocket"
+            ):
+                has_upgrade = True
+        elif ascii_eq_ignore_case(name, "connection"):
+            if not has_connection and _value_has_token(
+                headers.value_at(i), "upgrade"
+            ):
+                has_connection = True
+        elif ascii_eq_ignore_case(name, "sec-websocket-key"):
+            if first_key < 0:
+                first_key = i
+            key_count += 1
+        elif ascii_eq_ignore_case(name, "sec-websocket-version"):
+            if first_version < 0:
+                first_version = i
+            version_count += 1
+        elif ascii_eq_ignore_case(name, "origin"):
+            last_origin = i
+    var key_empty = False
+    var key_valid = False
+    var key = String("")
+    if key_count == 1:
+        ref k = headers.value_at(first_key)
+        key_empty = k.byte_length() == 0
+        if not key_empty:
+            key_valid = _ws_key_is_valid(k)
+            if key_valid:
+                key = k.copy()
+    var version_13 = False
+    if version_count == 1:
+        version_13 = headers.value_at(first_version) == "13"
+    var facts = _WsHandshakeFacts(
+        has_upgrade,
+        has_connection,
+        key_count,
+        key_empty,
+        key_valid,
+        version_count,
+        version_13,
+    )
+    # The 426 pre-check (RFC 6455 sec 4.4) looks only at the first
+    # matching field of each name, and strips the version value.
+    var mismatch = method == "GET"
+    if mismatch:
+        mismatch = first_upgrade >= 0 and ascii_eq_ignore_case(
+            headers.value_at(first_upgrade), "websocket"
         )
-    if not _field_has_token(connections, "upgrade"):
-        return (
-            "WebSocket upgrade request missing Upgrade: websocket or"
-            " Connection: Upgrade headers"
+    if mismatch:
+        mismatch = (
+            first_key >= 0 and headers.value_at(first_key).byte_length() != 0
         )
-    if len(keys) == 0 or (len(keys) == 1 and keys[0].byte_length() == 0):
-        return "WebSocket upgrade request missing Sec-WebSocket-Key"
-    if len(keys) > 1:
-        return "WebSocket upgrade request repeats Sec-WebSocket-Key"
-    if not _ws_key_is_valid(keys[0]):
-        return (
-            "WebSocket upgrade request has a Sec-WebSocket-Key that is not"
-            " base64 of 16 bytes"
+    if mismatch:
+        mismatch = not (
+            first_version >= 0
+            and _value_trimmed_eq(headers.value_at(first_version), "13")
         )
-    if len(versions) != 1 or versions[0] != "13":
-        return (
-            String(_WS_VERSION_REJECTED)
-            + " (RFC 6455 sec 4.2.1): only 13 is supported"
-        )
-    return String("")
+    var problem = _ws_handshake_verdict(method, version, facts)
+    var origin = String("")
+    if problem.byte_length() == 0 and last_origin >= 0:
+        origin = headers.value_at(last_origin).copy()
+    return _WsHandshake(mismatch, problem, key, origin)
 
 
 struct _UpgradeFields(Movable):
@@ -826,16 +1018,15 @@ struct WsConnection(Movable):
             payload.extend(Span[UInt8, _](next.payload))
             fin = next.fin
         if not is_text:
-            return WsMessage(payload)
+            return WsMessage._take_payload(False, payload^)
         if not _is_valid_utf8(payload):
             self._fail_connection(WsCloseCode.INVALID_PAYLOAD)
             raise WsProtocolError(
                 "TEXT message is not valid UTF-8 (RFC 6455 sec 8.1); closed"
                 " with 1007"
             )
-        return WsMessage(
-            WsFrame(opcode=WsOpcode.TEXT, payload=payload).text_payload()
-        )
+        # Validated above; the bytes become the message payload.
+        return WsMessage._take_payload(True, payload^)
 
     def _recv_data_frame(mut self) raises -> WsFrame:
         """The next TEXT, BINARY or CONTINUATION frame; PONG is skipped

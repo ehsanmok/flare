@@ -127,9 +127,11 @@ struct WsConnHandle(Movable):
             if ev.kind != WS_EVENT_MESSAGE:
                 self.close_code = ev.code
                 break
-            var msg = WsMessage(
-                String(unsafe_from_utf8=ev.payload)
-            ) if ev.is_text else WsMessage(ev.payload)
+            # The event owns the payload and, for text, it has already
+            # been validated as UTF-8: move it straight into the message.
+            var payload = List[UInt8]()
+            swap(payload, ev.payload)
+            var msg = WsMessage._take_payload(ev.is_text, payload^)
             try:
                 self.hooks.msg_thunk(self.handler_addr, self.session, msg^)
             except:
