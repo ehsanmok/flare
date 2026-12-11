@@ -383,11 +383,11 @@ struct Http2ConnHandle(Movable):
         """Pull plaintext frames into ``inbound`` through ``SSL_read``.
 
         Applies the same per-event bound as the cleartext recv loop, but
-        stops only at a TLS record boundary at or after it. ``SSL_read``
+        never stops with bytes still buffered inside ``SSL``: ``SSL_read``
         lifts a whole record into ``SSL`` even when it returns less than
         the caller asked for, so stopping mid-record with the socket
         drained would strand the rest with no readiness edge to fetch
-        it. Draining that one record keeps the stop lossless.
+        it. Draining what OpenSSL already holds keeps the stop lossless.
 
         Returns ``TLS_FILL_DRAINED`` when the record layer needs more
         ciphertext (the normal EAGAIN-equivalent stop),
@@ -396,13 +396,19 @@ struct Http2ConnHandle(Movable):
         which callers treat exactly like a cleartext peer FIN.
         """
         while True:
-            if (
-                len(inbound) >= _INBOUND_BOUND
-                and self.tls.value().pending() == 0
-            ):
-                return TLS_FILL_DRAINED
             var got = self.tls.value().recv(inbound, 8192)
             if got > 0:
+                # A short read, or the per-event bound, ends the fill
+                # once OpenSSL has nothing buffered: further bytes can
+                # only come from the fd, and level-triggered readiness
+                # raises the next event. While OpenSSL does hold bytes
+                # (a record the socket read already delivered), keep
+                # going -- the socket may be empty, so no later edge
+                # would carry them.
+                if (
+                    got < 8192 or len(inbound) >= _INBOUND_BOUND
+                ) and not self.tls.value().has_pending():
+                    return TLS_FILL_DRAINED
                 continue
             if got == SSL_IO_WANT_READ:
                 return TLS_FILL_DRAINED
@@ -1305,7 +1311,12 @@ client connection preface."""
 
 
 comptime _INBOUND_BOUND: Int = 1024 * 1024
-"""Largest plaintext one reactor event pulls into an h2 inbound list."""
+"""Per-event stop level for an h2 inbound fill: the cleartext recv
+loops stop as soon as a read takes the list to it, while the TLS fill
+stops at it, or after a short read, only once OpenSSL holds nothing
+buffered -- draining what it does hold needs no socket read and no
+readiness edge, so the bound only defers what the socket still has to
+the next event."""
 
 comptime TLS_FILL_DRAINED: Int = 0
 """``_tls_fill_inbound``: record layer wants more ciphertext (EAGAIN)."""

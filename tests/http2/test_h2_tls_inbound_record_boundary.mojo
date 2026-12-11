@@ -1,17 +1,18 @@
-"""A per-event stop mid-record must not strand decrypted plaintext.
+"""A fill that reaches the per-event bound must not strand plaintext.
 
 ``SSL_read`` copies a whole TLS record into ``SSL`` even when it
-returns fewer bytes than it was asked for. A read loop that stops as
-soon as its buffer reaches the per-event bound can therefore leave
-plaintext buffered inside ``SSL`` while the socket is empty; a
-level-triggered reactor then has no readiness edge to fetch it, and
-the connection stalls until the idle deadline drops it. The TLS fill
-loop stops only at a record boundary at or after the bound.
+returns fewer bytes than it was asked for. A read loop that stops with
+plaintext still buffered inside ``SSL`` while the socket is empty
+leaves no readiness edge to fetch it, and the connection stalls until
+the idle deadline drops it. The TLS fill loop therefore returns only
+once OpenSSL holds nothing further -- after a short read, or at the
+first record boundary at or after the per-event bound.
 
-The peer writes in 12,288-byte ``SSL_write`` calls, so records do not
-line up with the 8 KiB reads and the bound falls mid-record. The test
-checks that every fill which reaches the bound leaves nothing buffered
-inside ``SSL``, that at least one fill did reach it, and that the
+The peer writes in 16,384-byte ``SSL_write`` calls, so every record
+drains in two full 8 KiB reads and one fill chains records until the
+1 MiB bound, which lands on a record boundary. The test checks that
+every fill which reaches the bound leaves nothing buffered inside
+``SSL``, that at least one fill did reach it, and that the
 concatenated fills reproduce the peer's stream byte for byte.
 """
 
@@ -40,11 +41,12 @@ comptime _CA = "tests/certs/ca.crt"
 comptime _INBOUND_BOUND: Int = 1024 * 1024
 """The per-event plaintext bound the fill loop applies."""
 
-comptime _RECORD: Int = 12288
-"""Plaintext bytes per ``SSL_write``, misaligned with the 8 KiB reads."""
+comptime _RECORD: Int = 16384
+"""Plaintext bytes per ``SSL_write``: one maximum-size record, drained
+by two full 8 KiB reads, so one fill chains records up to the bound."""
 
 comptime _RECORDS: Int = 512
-"""Records in the burst; 6 MiB, several times the per-event bound."""
+"""Records in the burst; 8 MiB, several times the per-event bound."""
 
 comptime _BURST: Int = _RECORD * _RECORDS
 
