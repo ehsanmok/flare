@@ -58,13 +58,7 @@ comptime SOCK_DGRAM: c_int = 2
 comptime IPPROTO_IP: c_int = 0
 comptime IPPROTO_TCP: c_int = 6
 comptime IPPROTO_UDP: c_int = 17
-
-# ── IPv4 options ──────────────────────────────────────────────────────────────
-# Linux's ``IP_MTU_DISCOVER`` at ``IP_PMTUDISC_PROBE`` sets the
-# don't-fragment bit *and* ignores the kernel's PMTU cache, so a stale
-# cached path size cannot clamp a datagram that is meant to test a
-# larger one. ``IP_DONTFRAG`` is the portable fallback (and the option
-# the BSDs provide).
+# IPv4 DF: ``IP_PMTUDISC_PROBE`` ignores the kernel PMTU cache (Linux).
 comptime IP_MTU_DISCOVER: c_int = 10
 comptime IP_PMTUDISC_PROBE: c_int = 3
 comptime IP_DONTFRAG: c_int = c_int(_pm["IP_DONTFRAG", linux=67, macos=28]())
