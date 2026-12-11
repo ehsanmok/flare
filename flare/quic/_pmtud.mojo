@@ -10,6 +10,11 @@ of loss recovery, so their loss is never taken for congestion (RFC 9002
 sec 14.4). Two consecutive PTOs above the base are a black hole (RFC
 8899 sec 4.3): the size falls back to the base, lost frames are re-split
 to fit it (:func:`split_frames`), and probing resumes a minute later.
+Probes must leave with the IPv4 don't-fragment bit set (see
+:meth:`flare.udp.UdpSocket.try_set_dont_fragment`), or a probe the path
+cannot carry is fragmented, delivered and falsely acknowledged; when the
+platform offers no such control, probing is disabled and the path stays
+at the base size.
 """
 
 from .frame import (
@@ -57,6 +62,10 @@ struct PmtuDiscovery(Copyable, Defaultable):
     var probe_sent_ms: UInt64
     var fails: Int
     var next_ms: UInt64
+    var probing: Bool
+    """Whether probes may be sent at all. Cleared when the socket has no
+    don't-fragment control, so egress cannot be fragmented into a false
+    acknowledgement; the path then stays at :data:`PMTU_BASE`."""
 
     def __init__(out self):
         self.current = PMTU_BASE
@@ -67,14 +76,31 @@ struct PmtuDiscovery(Copyable, Defaultable):
         self.probe_sent_ms = 0
         self.fails = 0
         self.next_ms = 0
+        self.probing = True
 
     def set_ceiling(mut self, ceiling: Int):
         """The most the path may carry, once the peer's limit is known."""
         self.ceiling = max(ceiling, PMTU_BASE)
         self.hi = self.ceiling
 
+    def set_probing(mut self, enabled: Bool):
+        """Enable or disable probing above the base size.
+
+        Disabling drops any probe in flight and stops the search where it
+        is; ``current`` keeps the largest validated size, so egress still
+        uses it. Enabling restarts the search from ``current``.
+        """
+        self.probing = enabled
+        if enabled:
+            self.hi = self.ceiling
+        else:
+            self.probe_size = 0
+            self.hi = self.current
+
     def want_probe(self, now_ms: UInt64) -> Int:
         """The size to probe now, or 0."""
+        if not self.probing:
+            return 0
         if self.probe_size != 0 or now_ms < self.next_ms:
             return 0
         if self.hi - self.current < _SEARCH_DONE:
@@ -100,16 +126,30 @@ struct PmtuDiscovery(Copyable, Defaultable):
                 self.fails = 0
                 return
 
-    def check_lost(mut self, now_ms: UInt64, pto_ms: UInt64):
-        """A probe unanswered for three PTOs is lost; three losses at one
-        size rule it, and everything above it, out."""
-        if self.probe_size == 0 or now_ms < self.probe_sent_ms + 3 * pto_ms:
-            return
+    def _count_lost_probe(mut self):
+        """Count one lost probe: three losses at one size rule it, and
+        everything above it, out."""
         self.fails += 1
         if self.fails >= _MAX_PROBES:
             self.hi = self.probe_size - 1
             self.fails = 0
         self.probe_size = 0
+
+    def check_lost(mut self, now_ms: UInt64, pto_ms: UInt64):
+        """A probe unanswered for three PTOs is lost; three losses at one
+        size rule it, and everything above it, out."""
+        if self.probe_size == 0 or now_ms < self.probe_sent_ms + 3 * pto_ms:
+            return
+        self._count_lost_probe()
+
+    def on_probe_failed(mut self):
+        """The probe could not be sent at all (for example ``EMSGSIZE``
+        on a don't-fragment socket). Count it as lost: an occasional
+        send failure may rule a good size out, but it can never validate
+        a bad one."""
+        if self.probe_size == 0:
+            return
+        self._count_lost_probe()
 
     def on_black_hole(mut self, now_ms: UInt64):
         """Packets above the base are not getting through: fall back to

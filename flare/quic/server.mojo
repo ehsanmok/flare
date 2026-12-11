@@ -515,6 +515,11 @@ struct QuicListener(Movable):
     every minted token and validates every replayed one."""
     var _socket: UdpSocket
     var _local_addr: SocketAddr
+    var _pmtu_probing: Bool
+    """Whether this listener's socket carries an IPv4 don't-fragment
+    control. Cleared when the platform refuses one, or when
+    ``FLARE_QUIC_NO_DF=1`` forces that state; every slot's
+    :class:`PmtuDiscovery` then stops at the base datagram size."""
     var _stopping: Bool
     """Set by :meth:`shutdown`. Read by :meth:`run` at the top of
     every loop iteration so the event loop exits cleanly after
@@ -613,6 +618,9 @@ struct QuicListener(Movable):
             self._retry_key = hmac_sha256(
                 config.cid_route_key, List[UInt8]("flare token key".as_bytes())
             )
+        self._pmtu_probing = sock.try_set_dont_fragment() and (
+            getenv("FLARE_QUIC_NO_DF", "0") != "1"
+        )
         self._socket = sock^
         self._local_addr = addr
         self._stopping = False
@@ -2481,6 +2489,7 @@ struct QuicListener(Movable):
             self.config.max_idle_timeout_ms * UInt64(1_000),
             self.config.initial_max_data,
         )
+        qc.pmtu.set_probing(self._pmtu_probing)
         qc.initial_dcid = lh.dcid.copy()
         qc.fc_adv_max_data = self.config.initial_max_data
         qc.fc_adv_max_bidi = self.config.initial_max_streams_bidi
@@ -3479,7 +3488,13 @@ struct QuicListener(Movable):
         if len(dg) == 0:
             return False
         self.connections[slot].pmtu.on_probe_sent(pn, len(dg), now)
-        _ = self.send_to(Span[UInt8, _](dg), peer)
+        try:
+            _ = self.send_to(Span[UInt8, _](dg), peer)
+        except:
+            # A probe is best-effort (RFC 9002 sec 14.4); a local send
+            # failure rules the size out instead of failing the drain.
+            self.connections[slot].pmtu.on_probe_failed()
+            return False
         return True
 
     def send_datagram(mut self, slot: Int, payload: Span[UInt8, _]) -> Bool:
