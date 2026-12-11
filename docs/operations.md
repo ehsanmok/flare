@@ -185,7 +185,12 @@ The corresponding HTTP/2 limits live on `Http2ServerConfig`:
 - Memory: a flare worker steady-states around 30-80 MiB
   resident for HTTP/1.1 only; +30-50 MiB if `permessage-deflate`
   contexts are negotiated heavily (each `PermessageDeflateContext`
-  carries ~256 KiB of zlib state per connection).
+  carries ~256 KiB of zlib state per connection). Per-connection cost
+  scales with the connection count, not the worker count: measure it on
+  your own host with `pixi run --environment bench bench-conn-memory`
+  (resident KiB per held idle connection, cleartext and TLS) and
+  `bench-alloc-census` for allocator calls per request; see
+  [benchmark.md](benchmark.md#allocation-census-and-held-connection-memory).
 
 ## Failure modes and what to do
 
