@@ -71,6 +71,7 @@ References:
 from std.collections import Dict, List, Optional
 from std.memory import Pointer
 from std.collections.span import Span
+from std.os import getenv
 
 from ..net.address import IpAddr, SocketAddr
 from ..udp import UdpSocket
@@ -550,6 +551,9 @@ struct QuicClientConnection(Movable):
         # socket (no connect(2)) is enough.
         var local = SocketAddr(IpAddr.parse("0.0.0.0"), UInt16(0))
         var sock = UdpSocket.bind(local)
+        var pmtu_probing = sock.try_set_dont_fragment() and (
+            getenv("FLARE_QUIC_NO_DF", "0") != "1"
+        )
         var conn = new_connection(
             max_idle_timeout_ms * UInt64(1_000), initial_max_data
         )
@@ -566,6 +570,7 @@ struct QuicClientConnection(Movable):
         )
         self.enable_0rtt = enable_0rtt
         self.retry_token = token.copy()
+        self._pmtu.set_probing(pmtu_probing)
         if ecn and udp_batch_supported():
             self.sock.set_ecn(2)
             self._ecn_mark = True
@@ -943,7 +948,12 @@ struct QuicClientConnection(Movable):
         var dg = self._build_1rtt(frames^, pn_length=4)
         if len(dg) > 0:
             self._pmtu.on_probe_sent(pn, len(dg), now)
-            _ = self.sock.send_to(Span[UInt8, _](dg), self.peer)
+            try:
+                _ = self.sock.send_to(Span[UInt8, _](dg), self.peer)
+            except:
+                # A probe is best-effort (RFC 9002 sec 14.4); a local send
+                # failure rules the size out instead of failing the poll.
+                self._pmtu.on_probe_failed()
 
     def _send_padded_1rtt(
         mut self, var payload: List[UInt8], ack_eliciting: Bool = False
@@ -2040,10 +2050,14 @@ struct QuicClientConnection(Movable):
         if rebind:
             var local = SocketAddr(IpAddr.parse("0.0.0.0"), UInt16(0))
             var newsock = UdpSocket.bind(local)
+            var pmtu_probing = newsock.try_set_dont_fragment() and (
+                getenv("FLARE_QUIC_NO_DF", "0") != "1"
+            )
             if self._rx:
                 newsock.set_ecn(2 if self._ecn_mark else 0)
             self.sock.close()
             self.sock = newsock^
+            self._pmtu.set_probing(pmtu_probing)
         var probe = _random_cid(8)
         var challenge = probe.bytes.copy()
         self.conn.outgoing_path_challenge = challenge.copy()
