@@ -40,6 +40,10 @@ from ..net._libc import (
     SO_BROADCAST,
     SOCKADDR_IN6_SIZE,
     MSG_DONTWAIT,
+    IPPROTO_IP,
+    IP_MTU_DISCOVER,
+    IP_PMTUDISC_PROBE,
+    IP_DONTFRAG,
 )
 
 
@@ -434,6 +438,39 @@ struct UdpSocket(Movable):
             NetworkError: If ``setsockopt(2)`` fails.
         """
         self._socket._set_bool_opt(SOL_SOCKET, SO_BROADCAST, enabled)
+
+    def try_set_dont_fragment(mut self) -> Bool:
+        """Put the IPv4 don't-fragment bit on every datagram this socket
+        sends, when the platform provides a control for it.
+
+        A QUIC path-MTU probe must reach the path as one datagram: one
+        the kernel fragments is delivered and acknowledged, so the search
+        validates a size the path cannot carry. Linux uses
+        ``IP_MTU_DISCOVER = IP_PMTUDISC_PROBE`` (which also ignores the
+        kernel PMTU cache); other platforms fall back to ``IP_DONTFRAG``.
+        IPv6 sockets are left alone.
+
+        Returns:
+            ``True`` when a don't-fragment control is in effect (also
+            for non-IPv4 sockets), ``False`` when the platform refuses
+            both. With ``False`` the caller must not probe above the base
+            datagram size.
+        """
+        if self._socket.family != AF_INET:
+            return True
+        comptime if CompilationTarget.is_linux():
+            try:
+                self._socket._set_int_opt(
+                    IPPROTO_IP, IP_MTU_DISCOVER, Int(IP_PMTUDISC_PROBE)
+                )
+                return True
+            except:
+                pass
+        try:
+            self._socket._set_int_opt(IPPROTO_IP, IP_DONTFRAG, 1)
+            return True
+        except:
+            return False
 
     def local_addr(self) -> SocketAddr:
         """Return the local address the socket is bound to.
