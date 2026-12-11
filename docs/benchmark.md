@@ -1172,6 +1172,85 @@ meet that bar; the harnesses above produce the tables unchanged once run
 on such a host. The headline plaintext tables in this doc were captured
 on the EPYC 7R32 dev-box under those conditions.
 
+### Allocation census and held-connection memory
+
+Two measurement tasks report cost that throughput numbers do not:
+heap allocator calls per request, and resident memory per idle held
+connection.
+
+```bash
+pixi run --environment bench bench-alloc-census   # six workloads, ~1 min
+pixi run --environment bench bench-conn-memory    # 10k idle connections, cleartext + TLS
+```
+
+**Allocation census** ([`benchmark/scripts/alloc_census.sh`](../benchmark/scripts/alloc_census.sh)).
+A C interposition shim (`benchmark/alloc_shim.c`, loaded with
+`LD_PRELOAD`) wraps `malloc`/`calloc`/`realloc` and the aligned
+allocator family in the **server process only** and bumps counters in a
+small shared file. The AOT server and client processes are built by the
+task; each of the six workloads (HTTP/1.1, HTTP/2 via h2c prior
+knowledge, and HTTP/3, each serving a dynamic `Hello, World!` body and a
+static file) runs a warmup, then the driver snapshots the counters
+while the server is idle, releases a fixed number of measured requests
+over one reused connection, and snapshots again. The difference divided
+by the request count is `allocations_per_request`. `free` calls are
+counted for balance but not in the total.
+
+The shim first proves itself: three fresh server processes run a fixed
+allocation loop, must report the same non-zero call count, and the run
+aborts otherwise. A run is all-or-nothing: any non-2xx, missing
+snapshot, short counter file or negative delta writes no JSON. Since the
+count is a call count, it does not depend on the assert mode, but the
+record states the build flags it used (`-D ASSERT=none`).
+
+Each workload appends one flat record to
+`benchmark/results/alloc_census.jsonl`:
+
+```json
+{"tool":"alloc_census","workload":"h1-dynamic","protocol":"HTTP/1.1",
+ "static":false,"requests":200,"allocations_total":N,
+ "allocations_per_request":X,"malloc_calls":a,"calloc_calls":b,
+ "realloc_calls":c,"aligned_calls":d,"free_calls":e,
+ "build_flags":"-D ASSERT=none"}
+```
+
+**Held-connection memory** ([`benchmark/scripts/conn_memory.sh`](../benchmark/scripts/conn_memory.sh)).
+The task builds the benchmark server ([`benchmark/baselines/flare/main.mojo`](../benchmark/baselines/flare/main.mojo))
+and holds 10 000 idle connections against it, once cleartext and once
+with TLS terminated in-process. No request bytes are sent, so this
+measures accept-path state plus, for TLS, the session state: the
+*held-idle* cost, deliberately distinct from the census's
+active-request cost.
+
+Per connection it reports the server's resident-KiB growth
+(`VmRSS` after the ramp minus a settled baseline, divided by the
+connection count) and, separately, the kernel's TCP-buffer share from
+`/proc/net/sockstat` (`TCP: ... mem`, pages). That counter covers both
+loopback endpoints, so the table labels the pair total and the record
+carries a half share as `kernel_kib_per_conn` with
+`kernel_method:"sockstat_tcp_mem_pages/2"`. It does not include
+socket-slab or file-descriptor-table memory. The task fails without
+writing JSON if fewer than the requested connections are accepted or
+the server's RSS does not grow.
+
+The run appends one flat record to
+`benchmark/results/conn_memory.jsonl`:
+
+```json
+{"tool":"conn_memory","connections":10000,
+ "cleartext_kib_per_conn":C,"tls_kib_per_conn":T,
+ "cleartext_rss_kib":...,"tls_rss_kib":...,
+ "kernel_method":"sockstat_tcp_mem_pages/2",
+ "kernel_pair_kib_per_conn":P,"kernel_kib_per_conn":K,"fd_limit":...}
+```
+
+Both tools run entirely in the benchmark tree and change nothing under
+`flare/`; the census server keeps the default parser, limits and
+error policy, with only the benchmark timeouts disabled. The memory
+tool is Linux-only (it reads `/proc`); the census runs anywhere
+`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES` and a C compiler are available.
+Raw records land under `benchmark/results/` and are not tracked.
+
 ### Production / bench build flags
 
 The headline numbers above use the same compiler posture as

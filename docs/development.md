@@ -13,7 +13,7 @@ flare uses six pixi environments:
 | `default` | nothing | `tests`, `examples`, microbenchmarks, `format-check` |
 | `dev` | `mojodoc`, `pre-commit` | `docs`, `docs-build`, `format` (with hook install) |
 | `fuzz` | `dev` + `mozz` | `fuzz-*` / `prop-*` |
-| `bench` | `dev` + `go`, `nginx`, `wrk`, `wrk2`, `rust` | `bench-vs-baseline*`, `bench-tail-quick`, `bench-mixed-keepalive`, `bench-soak-*` |
+| `bench` | `dev` + `go`, `nginx`, `wrk`, `wrk2`, `rust` | `bench-vs-baseline*`, `bench-tail-quick`, `bench-mixed-keepalive`, `bench-soak-*`, `bench-alloc-census`, `bench-conn-memory` |
 | `metrics` | `lizard` | `complexity`, `coverage`, `metrics` |
 | `formal` | `lean4` | `formal-build`, `formal-check`, `formal-status`, `formal-trust`, `difftest*` (see [`formal/`](../formal/)) |
 
@@ -36,6 +36,8 @@ Common tasks (run with `pixi run [--environment <env>] <task>`):
 | `bench-mixed-keepalive` | `bench` | Mixed keepalive / non-keepalive workload |
 | `bench-soak-{slow_clients,churn,mixed,smoke,extended}` | `bench` | 24 h soak harnesses for long-running operational gates |
 | `bench-tls-setup` | `bench` | Generate self-signed cert + key for the TLS benches |
+| `bench-alloc-census` | `bench` | Heap allocator calls per request for h1 / h2c / h3, dynamic and static-file, measured in the server process |
+| `bench-conn-memory` | `bench` (Linux) | Resident memory per held idle connection at 10k connections, cleartext and TLS, with the kernel TCP-buffer share reported separately |
 | `perf-server-alloc` | `dev` (Linux) | Repeatable allocation + CPU profile of the bench server (heaptrack + `strace -c` + `perf record`) - outputs land under `build/perf-profile/` |
 
 ```bash
