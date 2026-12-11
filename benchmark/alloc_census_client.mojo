@@ -6,25 +6,22 @@ Drives one server process over a single reused connection:
 its first counter snapshot in between), then issues ``FF_REQUESTS``
 requests and exits. Any non-2xx or transport failure is fatal.
 
-The wire comes from ``FF_PROTO``. HTTP/1.1 uses the pooled keep-alive
+The wire comes from ``FF_PROTO``: HTTP/1.1 uses the pooled keep-alive
 path and HTTP/2 uses h2c prior knowledge, both through
-:class:`flare.http.HttpClient`. HTTP/3 drives
-:class:`flare.http3.Http3ClientConnection` directly: the goal is one
-plain request/response over QUIC, and the convenience client's
-happy-eyeballs race would probe the server's unserved TCP listener on
-every request, adding a client-side timeout that says nothing about the
-server's h3 allocation cost.
+:class:`flare.http.HttpClient`. Between measured requests the client
+waits ``FF_REQUEST_GAP_US`` microseconds, so each request starts from a
+quiet connection instead of racing the previous response's tail; that
+is what makes the server-side allocator count reproducible.
+
+HTTP/3 is not driven from here: its transport moves allocator calls
+between requests with ACK coalescing, packet batching and pacing, so
+the census replays the server's HTTP/3 driver in-process instead.
 """
 
 from std.os import getenv
 from std.pathlib import Path
 
 from flare.http import HttpClient
-from flare.http3 import Http3ClientConnection
-from flare.net import IpAddr, SocketAddr
-from flare.qpack import QpackHeader
-from flare.quic.client import QuicClientConnection
-from flare.tls import RustlsQuicConnector
 from flare.utils import usleep
 
 
@@ -57,6 +54,7 @@ def _drive_tcp(
     path: String,
     warmup: Int,
     measured: Int,
+    gap_us: Int,
     ready: String,
     go: String,
     done: String,
@@ -76,6 +74,8 @@ def _drive_tcp(
             raise Error(
                 "alloc census client: measured status " + String(r.status)
             )
+        if gap_us > 0:
+            usleep(gap_us)
     # Keep the connection open until the driver has taken its second
     # snapshot: a teardown racing the snapshot would vary the count.
     _touch(done)
@@ -91,63 +91,13 @@ def main() raises:
     var stop = getenv("FF_STOP_FILE", "")
     var warmup = _env_int("FF_WARMUP", 50)
     var measured = _env_int("FF_REQUESTS", 200)
+    var gap_us = _env_int("FF_REQUEST_GAP_US", 0)
     if warmup < 0 or warmup > 100:
         raise Error("alloc census client: FF_WARMUP out of range")
     if measured < 1 or measured > 1000:
         raise Error("alloc census client: FF_REQUESTS out of range")
-
-    if proto == "h3":
-        var udp_port = _env_int("FF_UDP_PORT", 0)
-        if udp_port <= 0 or udp_port > 65535:
-            raise Error("alloc census client: bad FF_UDP_PORT")
-        var ca = Path(
-            getenv(
-                "FF_TLS_CA",
-                "tests/tls/fixtures/rustls-quic-client/ca.pem",
-            )
-        ).read_text()
-        var alpn = List[String]()
-        alpn.append(String("h3"))
-        var connector = RustlsQuicConnector(ca, alpn^)
-        var quic = QuicClientConnection.connect(
-            SocketAddr(IpAddr.localhost(), UInt16(udp_port)),
-            connector,
-            String("localhost"),
-        )
-        var h3 = Http3ClientConnection(quic^)
-        var authority = "localhost:" + String(udp_port)
-        for _ in range(warmup):
-            var r = h3.fetch(
-                "GET",
-                "https",
-                authority,
-                path,
-                List[QpackHeader](),
-                List[UInt8](),
-            )
-            if not _ok(r.status):
-                raise Error(
-                    "alloc census client: warmup status " + String(r.status)
-                )
-        _touch(ready)
-        _wait_for(go, 120_000)
-        for _ in range(measured):
-            var r = h3.fetch(
-                "GET",
-                "https",
-                authority,
-                path,
-                List[QpackHeader](),
-                List[UInt8](),
-            )
-            if not _ok(r.status):
-                raise Error(
-                    "alloc census client: measured status " + String(r.status)
-                )
-        _touch(done)
-        _wait_for(stop, 120_000)
-        h3.close()
-        return
+    if gap_us < 0 or gap_us > 1_000_000:
+        raise Error("alloc census client: FF_REQUEST_GAP_US out of range")
 
     var tcp_port = _env_int("FF_TCP_PORT", 0)
     if tcp_port <= 0 or tcp_port > 65535:
@@ -155,7 +105,11 @@ def main() raises:
     var base = "http://127.0.0.1:" + String(tcp_port)
     if proto == "h2":
         var client = HttpClient(base_url=base, prefer_h2c=True)
-        _drive_tcp(client, path, warmup, measured, ready, go, done, stop)
+        _drive_tcp(
+            client, path, warmup, measured, gap_us, ready, go, done, stop
+        )
     else:
         var client = HttpClient(base_url=base).with_pool()
-        _drive_tcp(client, path, warmup, measured, ready, go, done, stop)
+        _drive_tcp(
+            client, path, warmup, measured, gap_us, ready, go, done, stop
+        )

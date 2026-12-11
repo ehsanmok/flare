@@ -29,7 +29,11 @@ import sys
 import time
 from pathlib import Path
 
-RAMP_CONCURRENCY = 256
+# The listener's accept backlog is 128 (TcpListener default). Keep the
+# in-flight ramp well below it: a deeper burst overflows the queue and
+# the kernel silently drops the established-but-unaccepted tail, so the
+# server ends up holding fewer sockets than the client believes.
+RAMP_CONCURRENCY = 32
 
 
 def fail(message):

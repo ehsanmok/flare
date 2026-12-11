@@ -3,13 +3,20 @@
 
 For each workload the driver creates a fresh counter file, starts the
 server under the allocator shim, runs a warmup, takes a counter
-snapshot while the server is idle, releases the client for the measured
-phase, and takes a second snapshot. The difference is the server-side
-allocator calls made by the measured requests; dividing by the request
-count gives allocations per request.
+snapshot while the server is idle, releases the measured phase, and
+takes a second snapshot. The difference is the server-side allocator
+calls made by the measured requests; dividing by the request count
+gives allocations per request.
 
 Six workloads: HTTP/1.1, HTTP/2 (h2c) and HTTP/3, each serving a
-dynamic ``Hello, World!`` body and a static file.
+dynamic ``Hello, World!`` body and a static file. HTTP/1.1 and HTTP/2
+run over a real loopback connection, with each measured request
+starting from a quiet connection. HTTP/3 is replayed through the
+server's in-process ``Http3Connection``: a live QUIC exchange does not
+repeat the same allocator call count (ACK coalescing, packet batching
+and pacing move calls between requests), while the request headers,
+dispatch and response encoding are the same work. Both variants count
+allocator calls in the server process only.
 
 A run is all-or-nothing: any failed request, missing snapshot, short
 counter file or negative delta aborts without writing JSON.
@@ -111,30 +118,53 @@ def spawn(cmd, env, log_path):
 def selftest(server, shim, workdir):
     """Prove the preload shim observes this binary's allocations.
 
-    Three fresh processes must report the same non-zero call count; a
-    zero count means the shim is not interposing and no measurement it
-    produces would mean anything.
+    The binary exits immediately in mode 2 and runs a fixed allocation
+    loop in mode 1. Both are run three times. Each mode must be stable,
+    and the loop must add allocator calls on top of startup: a zero
+    difference means the runtime allocates through a path the shim does
+    not intercept, so no measurement it produces would mean anything.
     """
-    counts = []
-    for i in range(3):
-        counter = fresh_counter(workdir / ("selftest-%d.counters" % i))
+
+    def run(mode, tag):
+        counter = fresh_counter(workdir / ("selftest-%s-%s.counters" % (mode, tag)))
         env = shim_env(shim, counter)
-        env["FF_CENSUS_SELFTEST"] = "1"
+        env["FF_CENSUS_SELFTEST"] = mode
         proc = subprocess.run(
             [str(server)], env=env, capture_output=True, text=True, timeout=120
         )
         if proc.returncode != 0:
             fail("shim selftest exited %d: %s" % (proc.returncode, proc.stderr[-400:]))
-        total = read_counters(counter)[TOTAL]
-        if total == 0:
-            fail(
-                "the allocator shim saw no allocations; LD_PRELOAD is not"
-                " interposing on this binary (no measurement is possible)"
-            )
-        counts.append(total)
-    if len(set(counts)) != 1:
-        fail("shim selftest is not stable across runs: %s" % (counts,))
-    print("shim selftest: %d allocator calls, stable over 3 runs" % counts[0])
+        return read_counters(counter)[TOTAL]
+
+    startup = [run("2", i) for i in range(3)]
+    looped = [run("1", i) for i in range(3)]
+    if len(set(startup)) != 1 or len(set(looped)) != 1:
+        fail(
+            "shim selftest is not stable across runs: startup=%s loop=%s"
+            % (startup, looped)
+        )
+    delta = looped[0] - startup[0]
+    if delta <= 0:
+        fail(
+            "the shim saw no allocator calls from the selftest loop"
+            " (startup=%d, with loop=%d): the runtime is not allocating"
+            " through the interposed libc symbols, so no measurement is"
+            " possible" % (startup[0], looped[0])
+        )
+    print(
+        "shim selftest: startup=%d, selftest loop adds %d allocator calls,"
+        " stable over 3 runs" % (startup[0], delta)
+    )
+
+
+def _wait_until_done(proc, done, deadline, log_path, what):
+    while not done.exists():
+        if proc.poll() is not None:
+            err = Path(log_path).read_text(errors="replace")
+            fail("%s exited %d: %s" % (what, proc.returncode, err[-400:]))
+        if time.monotonic() >= deadline:
+            fail("%s did not finish within the phase deadline" % what)
+        time.sleep(0.001)
 
 
 def run_workload(name, proto, static, args):
@@ -144,8 +174,8 @@ def run_workload(name, proto, static, args):
     ready = workdir / "server.ready"
     client_ready = workdir / "client.ready"
     go = workdir / "go"
-    done = workdir / "client.done"
-    stop_file = workdir / "client.stop"
+    done = workdir / "done"
+    stop_file = workdir / "stop"
     for p in (ready, client_ready, go, done, stop_file):
         p.unlink(missing_ok=True)
 
@@ -153,8 +183,18 @@ def run_workload(name, proto, static, args):
     server_env["FF_PROTO"] = proto
     server_env["FF_READY_FILE"] = str(ready)
     server_env["FF_STATIC_ROOT"] = str(args.static_root) if static else ""
-    server_env["FF_TLS_CERT"] = str(args.cert)
-    server_env["FF_TLS_KEY"] = str(args.key)
+    # HTTP/3 is driven in the server process itself (see
+    # docs/benchmark.md): a live QUIC exchange does not repeat the same
+    # per-request allocator count. h1/h2 stay on the wire.
+    replay = proto == "h3"
+    if replay:
+        server_env.update(
+            FF_PATH="/file.txt" if static else "/",
+            FF_REQUESTS=str(args.requests),
+            FF_GO_FILE=str(go),
+            FF_DONE_FILE=str(done),
+            FF_STOP_FILE=str(stop_file),
+        )
     server = spawn([str(args.server)], server_env, workdir / "server.log")
     client = None
     try:
@@ -162,55 +202,63 @@ def run_workload(name, proto, static, args):
         ports = ready.read_text().split()
         if len(ports) != 2:
             fail("%s: malformed ready file %r" % (name, ready.read_text()))
-        tcp_port, udp_port = int(ports[0]), int(ports[1])
-        if proto == "h3" and udp_port <= 0:
-            fail("%s: h3 server reported no UDP port" % name)
-        # Let the serve loop enter its wait before the first datagram.
+        tcp_port = int(ports[0])
         time.sleep(0.1)
 
-        client_env = dict(os.environ)
-        client_env.pop("FLARE_BUFRING_HANDLER", None)
-        client_env.update(
-            FF_PROTO=proto,
-            FF_PATH="/file.txt" if static else "/",
-            FF_TCP_PORT=str(tcp_port),
-            FF_UDP_PORT=str(udp_port),
-            FF_READY_FILE_CLIENT=str(client_ready),
-            FF_GO_FILE=str(go),
-            FF_DONE_FILE=str(done),
-            FF_STOP_FILE=str(stop_file),
-            FF_WARMUP=str(args.warmup),
-            FF_REQUESTS=str(args.requests),
-            FF_TLS_CA=str(args.ca),
-        )
-        client = spawn([str(args.client)], client_env, workdir / "client.log")
-        wait_for_file(client_ready, 120, "client warmup", workdir / "client.log")
-        time.sleep(0.05)  # let the last warmup response drain
-        before = read_counters(counter)
-        go.write_text("1\n")
-
-        # Wait for the measured phase, then snapshot while the client
-        # still holds its connection open: a teardown racing the
-        # snapshot would move allocations across the boundary.
-        deadline = time.monotonic() + 600
-        while not done.exists():
-            if client.poll() is not None:
+        if replay:
+            before = read_counters(counter)
+            go.write_text("1\n")
+            _wait_until_done(server, done, time.monotonic() + 600,
+                             workdir / "server.log", "%s: replay" % name)
+            time.sleep(0.02)
+            after = read_counters(counter)
+            stop_file.write_text("1\n")
+            try:
+                rc = server.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                fail("%s: replay server did not exit after the stop signal" % name)
+            if rc != 0:
+                err = (workdir / "server.log").read_text(errors="replace")
+                fail("%s: replay server exited %d: %s" % (name, rc, err[-400:]))
+            server = None
+        else:
+            if tcp_port <= 0:
+                fail("%s: server reported no TCP port" % name)
+            client_env = dict(os.environ)
+            client_env.pop("FLARE_BUFRING_HANDLER", None)
+            client_env.update(
+                FF_PROTO=proto,
+                FF_PATH="/file.txt" if static else "/",
+                FF_TCP_PORT=str(tcp_port),
+                FF_READY_FILE_CLIENT=str(client_ready),
+                FF_GO_FILE=str(go),
+                FF_DONE_FILE=str(done),
+                FF_STOP_FILE=str(stop_file),
+                FF_WARMUP=str(args.warmup),
+                FF_REQUESTS=str(args.requests),
+                # Start every measured request from a quiescent
+                # connection so its allocations do not depend on how
+                # the client and server happened to overlap.
+                FF_REQUEST_GAP_US="2000",
+            )
+            client = spawn([str(args.client)], client_env, workdir / "client.log")
+            wait_for_file(client_ready, 120, "client warmup", workdir / "client.log")
+            time.sleep(0.05)
+            before = read_counters(counter)
+            go.write_text("1\n")
+            _wait_until_done(client, done, time.monotonic() + 600,
+                             workdir / "client.log", "%s: client" % name)
+            time.sleep(0.02)
+            after = read_counters(counter)
+            stop_file.write_text("1\n")
+            try:
+                rc = client.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                fail("%s: client did not exit after the stop signal" % name)
+            if rc != 0:
                 err = (workdir / "client.log").read_text(errors="replace")
-                fail("%s: client exited %d: %s" % (name, client.returncode, err[-400:]))
-            if time.monotonic() >= deadline:
-                fail("%s: client did not finish 600 s" % name)
-            time.sleep(0.01)
-        time.sleep(0.02)  # let the last response/free settle
-        after = read_counters(counter)
-        stop_file.write_text("1\n")
-        try:
-            rc = client.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            fail("%s: client did not exit after the stop signal" % name)
-        if rc != 0:
-            err = (workdir / "client.log").read_text(errors="replace")
-            fail("%s: client exited %d: %s" % (name, rc, err[-400:]))
-        client = None
+                fail("%s: client exited %d: %s" % (name, rc, err[-400:]))
+            client = None
     finally:
         stop(client)
         stop(server)
@@ -282,9 +330,6 @@ def main():
     args.server = Path(args.server)
     args.client = Path(args.client)
     args.static_root = Path(args.static_root)
-    args.cert = Path(root) / "tests/tls/fixtures/rustls-quic-client/cert.pem"
-    args.key = Path(root) / "tests/tls/fixtures/rustls-quic-client/key.pem"
-    args.ca = Path(root) / "tests/tls/fixtures/rustls-quic-client/ca.pem"
 
     if not (1 <= args.requests <= 1000):
         fail("--requests must be within 1..1000")

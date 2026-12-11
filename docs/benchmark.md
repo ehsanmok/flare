@@ -1187,21 +1187,42 @@ pixi run --environment bench bench-conn-memory    # 10k idle connections, cleart
 A C interposition shim (`benchmark/alloc_shim.c`, loaded with
 `LD_PRELOAD`) wraps `malloc`/`calloc`/`realloc` and the aligned
 allocator family in the **server process only** and bumps counters in a
-small shared file. The AOT server and client processes are built by the
-task; each of the six workloads (HTTP/1.1, HTTP/2 via h2c prior
-knowledge, and HTTP/3, each serving a dynamic `Hello, World!` body and a
-static file) runs a warmup, then the driver snapshots the counters
-while the server is idle, releases a fixed number of measured requests
-over one reused connection, and snapshots again. The difference divided
-by the request count is `allocations_per_request`. `free` calls are
-counted for balance but not in the total.
+small shared file. The Mojo runtime does not allocate through the libc
+family: a compiled program reaches the compiler runtime's
+`KGEN_CompilerRT_AlignedAlloc`/`AlignedFree`, so the shim interposes
+those two entry points as well. The AOT server and client processes are
+built by the task.
 
-The shim first proves itself: three fresh server processes run a fixed
-allocation loop, must report the same non-zero call count, and the run
-aborts otherwise. A run is all-or-nothing: any non-2xx, missing
-snapshot, short counter file or negative delta writes no JSON. Since the
-count is a call count, it does not depend on the assert mode, but the
-record states the build flags it used (`-D ASSERT=none`).
+Each of the six workloads (HTTP/1.1, HTTP/2 via h2c prior knowledge,
+and HTTP/3, each serving a dynamic `Hello, World!` body and a static
+file) runs a warmup, then the driver snapshots the counters while the
+server is idle, releases a fixed number of measured requests, and
+snapshots again. The difference divided by the request count is
+`allocations_per_request`. `free` calls are counted for balance but not
+in the total.
+
+HTTP/1.1 and HTTP/2 are measured over a real loopback connection. Each
+measured request is separated from the previous one by a short gap, so
+it starts from a quiet connection; without that, overlap between the
+client's next write and the server's response tail moves a varying
+number of allocator calls into the window and the count is not
+reproducible. HTTP/3 is replayed through the server's in-process
+`Http3Connection`: a live QUIC exchange cannot repeat the same
+per-request count, because ACK coalescing, packet batching and pacing
+move calls between requests. The replay keeps the request headers,
+dispatch and response encoding and drops that transport timing, so the
+HTTP/3 number is not on the same transport layer as the h1/h2 rows. The
+other two rows include the TCP reactor's per-request work.
+
+The shim first proves itself: one fresh server process exits
+immediately and one runs a fixed allocation loop, three times each. The
+startup and loop counts must each be stable, and the loop must add
+allocator calls on top of startup; otherwise the runtime is not
+allocating through the interposed symbols and the run aborts. A run is
+all-or-nothing: any non-2xx, missing snapshot, short counter file or
+negative delta writes no JSON. Since the count is a call count, it does
+not depend on the assert mode, but the record states the build flags it
+used (`-D ASSERT=none`).
 
 Each workload appends one flat record to
 `benchmark/results/alloc_census.jsonl`:
@@ -1220,7 +1241,11 @@ and holds 10 000 idle connections against it, once cleartext and once
 with TLS terminated in-process. No request bytes are sent, so this
 measures accept-path state plus, for TLS, the session state: the
 *held-idle* cost, deliberately distinct from the census's
-active-request cost.
+active-request cost. The connect ramp stays below the listener's accept
+backlog (128); a deeper burst would leave the tail of the connections
+established in the client but never accepted, and the tool fails on the
+server's descriptor count rather than reporting a memory number for
+sockets that do not exist.
 
 Per connection it reports the server's resident-KiB growth
 (`VmRSS` after the ramp minus a settled baseline, divided by the

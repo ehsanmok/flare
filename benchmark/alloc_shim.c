@@ -7,6 +7,12 @@
  * MAP_SHARED file so an out-of-process driver can read them at two
  * quiescent boundaries and take the difference.
  *
+ * The Mojo runtime does not route its heap through the libc malloc
+ * family: a compiled program obtains memory from the compiler runtime's
+ * ``KGEN_CompilerRT_AlignedAlloc`` / ``KGEN_CompilerRT_AlignedFree``.
+ * Those two entry points are interposed as well, so a Mojo allocation
+ * is counted exactly like a libc one.
+ *
  * The shim owns no heap: real entry points are resolved once through
  * dlsym(RTLD_NEXT), and the allocations dlsym itself performs while
  * resolving are served from a fixed static arena. Every wrapper
@@ -50,6 +56,8 @@ static int (*g_posix_memalign)(void **, size_t, size_t);
 static void *(*g_aligned_alloc)(size_t, size_t);
 static void *(*g_memalign)(size_t, size_t);
 static void *(*g_valloc)(size_t);
+static void *(*g_kgen_alloc)(size_t, size_t);
+static void (*g_kgen_free)(void *);
 
 /* Bootstrap arena: dlsym may allocate before the real symbols exist, and
  * an interposer cannot use the allocator it is replacing to set itself
@@ -97,6 +105,8 @@ static void resolve(void) {
     g_aligned_alloc = dlsym(RTLD_NEXT, "aligned_alloc");
     g_memalign = dlsym(RTLD_NEXT, "memalign");
     g_valloc = dlsym(RTLD_NEXT, "valloc");
+    g_kgen_alloc = dlsym(RTLD_NEXT, "KGEN_CompilerRT_AlignedAlloc");
+    g_kgen_free = dlsym(RTLD_NEXT, "KGEN_CompilerRT_AlignedFree");
     g_malloc = m; /* published last: g_malloc non-NULL means fully resolved */
     g_resolving = 0;
 }
@@ -183,4 +193,23 @@ void *valloc(size_t n) {
     if (g_valloc == NULL)
         return NULL;
     return g_valloc(n);
+}
+
+/* Mojo's heap entry points (compiler runtime). A compiled Mojo program
+ * reaches these instead of the libc family, so count them as aligned
+ * allocations; the byte count is irrelevant to this census. */
+void *KGEN_CompilerRT_AlignedAlloc(size_t n, size_t alignment) {
+    resolve();
+    bump(FF_ALIGNED);
+    if (g_kgen_alloc == NULL)
+        return bootstrap_alloc(n);
+    return g_kgen_alloc(n, alignment);
+}
+
+void KGEN_CompilerRT_AlignedFree(void *p) {
+    resolve();
+    bump(FF_FREE);
+    if (g_kgen_free == NULL || in_bootstrap(p))
+        return;
+    g_kgen_free(p);
 }
