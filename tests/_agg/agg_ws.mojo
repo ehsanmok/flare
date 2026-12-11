@@ -329,6 +329,9 @@ from test_ws_handshake_request import (
     test_key_and_version_fields_may_appear_once as test_ws_handshake_request__test_key_and_version_fields_may_appear_once,
 )
 from test_ws_handshake_request import (
+    test_head_over_the_cap_is_refused_and_just_under_parses as test_ws_handshake_request__test_head_over_the_cap_is_refused_and_just_under_parses,
+)
+from test_ws_handshake_request import (
     test_version_must_be_13 as test_ws_handshake_request__test_version_must_be_13,
 )
 from test_ws_handshake_request import (
@@ -732,6 +735,9 @@ def main() raises:
     suite.test[test_ws_handshake_request__test_key_must_be_base64_of_16_bytes]()
     suite.test[
         test_ws_handshake_request__test_key_and_version_fields_may_appear_once
+    ]()
+    suite.test[
+        test_ws_handshake_request__test_head_over_the_cap_is_refused_and_just_under_parses
     ]()
     suite.test[test_ws_handshake_request__test_version_must_be_13]()
     suite.test[

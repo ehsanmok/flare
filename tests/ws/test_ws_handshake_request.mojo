@@ -19,6 +19,7 @@ from flare.tcp import TcpListener, TcpStream
 from flare.ws import WsConnection
 from flare.ws.server import (
     _WsUpgradeRequest,
+    _WS_HEAD_TOO_LARGE,
     _handle_ws_connection,
     _parse_ws_upgrade_bytes,
     _read_upgrade_request,
@@ -65,6 +66,24 @@ def _why(raw: String) -> String:
     except e:
         return String(e)
     return ""
+
+
+def _repeat(s: String, n: Int) -> String:
+    """``s`` repeated ``n`` times."""
+    var out = String(capacity_bytes=s.byte_length() * n)
+    for _ in range(n):
+        out += s
+    return out^
+
+
+def _request_with_extra(extra: String) -> String:
+    """A valid upgrade head with whole ``extra`` header lines inserted
+    before the blank line, so they are part of the head."""
+    var head = _request()
+    var before_blank = head.byte_length() - 2
+    return (
+        String(unsafe_from_utf8=head.as_bytes()[:before_blank]) + extra + "\r\n"
+    )
 
 
 def test_rfc_example_request_is_accepted() raises:
@@ -139,6 +158,30 @@ def test_key_and_version_fields_may_appear_once() raises:
             )
         )
     )
+
+
+def test_head_over_the_cap_is_refused_and_just_under_parses() raises:
+    """The in-memory parser bounds the head like the streaming reader.
+
+    The request line and every header line share one 8 KiB budget, so
+    neither an endless line nor an endless run of short lines parses;
+    a head just under the cap still does.
+    """
+    # One header line far past the cap.
+    var one_line = _request_with_extra("X-Pad: " + _repeat("a", 8192) + "\r\n")
+    assert_true(_WS_HEAD_TOO_LARGE in _why(one_line), _why(one_line))
+    assert_false(_parses(one_line))
+    # An endless run of short header lines.
+    var many = _request_with_extra(_repeat("X-Pad: a\r\n", 1200))
+    assert_true(_WS_HEAD_TOO_LARGE in _why(many), _why(many))
+    assert_false(_parses(many))
+    # A head just under the cap still parses.
+    var target = 8192 - 64
+    var bare = _request_with_extra("")
+    var pad = target - bare.byte_length() - String("X-Pad: \r\n").byte_length()
+    var under = _request_with_extra("X-Pad: " + _repeat("a", pad) + "\r\n")
+    assert_equal(under.byte_length(), target)
+    assert_true(_parses(under))
 
 
 def test_version_must_be_13() raises:

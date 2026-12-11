@@ -415,8 +415,10 @@ def _parse_ws_upgrade_bytes(data: Span[UInt8, _]) raises -> _WsUpgradeRequest:
     """Parse an HTTP WebSocket Upgrade request from a byte buffer.
 
     Identical logic to ``_read_upgrade_request`` but reads from a
-    ``Span[UInt8, _]`` instead of a ``TcpStream``. Suitable for fuzz
-    harnesses and unit tests that operate on raw bytes.
+    ``Span[UInt8, _]`` instead of a ``TcpStream``: the same
+    ``_WS_MAX_HEAD_BYTES`` budget bounds the head, so an over-cap span
+    is refused before validation. Suitable for fuzz harnesses and unit
+    tests that operate on raw bytes.
 
     Args:
         data: Raw HTTP/1.1 Upgrade request bytes.
@@ -425,13 +427,16 @@ def _parse_ws_upgrade_bytes(data: Span[UInt8, _]) raises -> _WsUpgradeRequest:
         The retained handshake fields (``Sec-WebSocket-Key`` + ``Origin``).
 
     Raises:
-        NetworkError: If the request is malformed or missing required headers.
+        NetworkError: If the request is malformed, missing required
+            headers, or its head passes the cap.
     """
     var pos = 0
 
-    def read_line(data: Span[UInt8, _], mut pos: Int) -> String:
+    def read_line(data: Span[UInt8, _], mut pos: Int) raises -> String:
         var line = String(capacity_bytes=256)
         while pos < len(data):
+            if pos >= _WS_MAX_HEAD_BYTES:
+                raise NetworkError(_WS_HEAD_TOO_LARGE)
             var c = data[pos]
             pos += 1
             if c == 13:
