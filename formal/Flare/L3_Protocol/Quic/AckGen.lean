@@ -458,7 +458,7 @@ theorem ack_roundtrip (flat : Ranges) (hc : Canon flat) {largest first : Nat}
 
 /-! ## Driver: owe an ACK, emit it on the next drain -/
 
-/-- mirrors flare/quic/server.mojo#QuicListener+QuicListener._process_one_packet sha=c86b2a14bdb6 at=12630564 (`rx_1rtt_ranges`,
+/-- mirrors flare/quic/server.mojo#QuicListener+QuicListener._process_one_packet sha=66b725fd4aff at=a0db0a2a (`rx_1rtt_ranges`,
 `rx_1rtt_ack_pending`) -/
 structure Rx where
   flat : Ranges := []
