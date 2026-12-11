@@ -191,6 +191,10 @@ bench-tail-quick          = "bash benchmark/scripts/_run_tail_quick.sh"
 # configs end-to-end lands with the v0.5.0 Step 3 reactor
 # follow-up (S3.1 follow-up).
 bench-tls-setup           = "bash benchmark/scripts/_make_self_signed.sh"
+# Measurement tools: heap allocator calls per request, and resident
+# memory per held idle connection (cleartext + TLS).
+bench-alloc-census        = "bash benchmark/scripts/alloc_census.sh"
+bench-conn-memory         = "bash benchmark/scripts/conn_memory.sh"
 
 # ── S3.7 soak harness (slow-client / churn / mixed-load) ─────────────────────
 # Three-tier model. Per-workload tasks honour SOAK_DURATION_SECS so
