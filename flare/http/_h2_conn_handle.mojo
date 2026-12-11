@@ -382,6 +382,13 @@ struct Http2ConnHandle(Movable):
     def _tls_fill_inbound(mut self, mut inbound: List[UInt8]) raises -> Int:
         """Pull plaintext frames into ``inbound`` through ``SSL_read``.
 
+        Applies the same per-event bound as the cleartext recv loop, but
+        stops only at a TLS record boundary at or after it. ``SSL_read``
+        lifts a whole record into ``SSL`` even when it returns less than
+        the caller asked for, so stopping mid-record with the socket
+        drained would strand the rest with no readiness edge to fetch
+        it. Draining that one record keeps the stop lossless.
+
         Returns ``TLS_FILL_DRAINED`` when the record layer needs more
         ciphertext (the normal EAGAIN-equivalent stop),
         ``TLS_FILL_CROSS`` when the session needs socket writability
@@ -389,6 +396,11 @@ struct Http2ConnHandle(Movable):
         which callers treat exactly like a cleartext peer FIN.
         """
         while True:
+            if (
+                len(inbound) >= _INBOUND_BOUND
+                and self.tls.value().pending() == 0
+            ):
+                return TLS_FILL_DRAINED
             var got = self.tls.value().recv(inbound, 8192)
             if got > 0:
                 continue
@@ -512,7 +524,7 @@ struct Http2ConnHandle(Movable):
                     # full was read until EAGAIN into one list; the
                     # level-triggered reactor raises another event for the
                     # rest, after other fds have had their turn.
-                    if len(inbound) >= 1024 * 1024:
+                    if len(inbound) >= _INBOUND_BOUND:
                         break
                 elif got == 0:
                     # Peer FIN observed mid-connection. Mark closed
@@ -992,7 +1004,7 @@ struct Http2ConnHandle(Movable):
                     # full was read until EAGAIN into one list; the
                     # level-triggered reactor raises another event for the
                     # rest, after other fds have had their turn.
-                    if len(inbound) >= 1024 * 1024:
+                    if len(inbound) >= _INBOUND_BOUND:
                         break
                 elif got == 0:
                     # Peer FIN -- flip every live cell so in-flight
@@ -1291,6 +1303,9 @@ comptime _H2_PREFACE_BYTES_LEN: Int = 24
 """Length in bytes of the RFC 9113 §3.4 ``PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n``
 client connection preface."""
 
+
+comptime _INBOUND_BOUND: Int = 1024 * 1024
+"""Largest plaintext one reactor event pulls into an h2 inbound list."""
 
 comptime TLS_FILL_DRAINED: Int = 0
 """``_tls_fill_inbound``: record layer wants more ciphertext (EAGAIN)."""
