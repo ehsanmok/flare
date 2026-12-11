@@ -364,6 +364,36 @@ from test_tls_handshake_live import (
 from test_tls_handshake_live import (
     test_acceptor_mtls_with_bad_ca_path_raises as test_tls_handshake_live__test_acceptor_mtls_with_bad_ca_path_raises,
 )
+from test_tls_pipelined_receive import (
+    test_pipelined_requests_in_one_record as test_tls_pipelined_receive__test_pipelined_requests_in_one_record,
+)
+from test_tls_pipelined_receive import (
+    test_pipelined_requests_in_separate_records as test_tls_pipelined_receive__test_pipelined_requests_in_separate_records,
+)
+from test_tls_pipelined_receive import (
+    test_request_split_across_records as test_tls_pipelined_receive__test_request_split_across_records,
+)
+from test_tls_pipelined_receive import (
+    test_short_request_after_long_request_shows_no_earlier_bytes as test_tls_pipelined_receive__test_short_request_after_long_request_shows_no_earlier_bytes,
+)
+from test_tls_pipelined_receive import (
+    test_sequential_keepalive_requests_reuse_the_session as test_tls_pipelined_receive__test_sequential_keepalive_requests_reuse_the_session,
+)
+from test_tls_pipelined_receive import (
+    test_body_limit_is_enforced_over_tls as test_tls_pipelined_receive__test_body_limit_is_enforced_over_tls,
+)
+from test_tls_pipelined_receive import (
+    test_malformed_request_gets_400_and_ends_the_pipeline as test_tls_pipelined_receive__test_malformed_request_gets_400_and_ends_the_pipeline,
+)
+from test_tls_pipelined_receive import (
+    test_large_body_spanning_records_is_read_completely as test_tls_pipelined_receive__test_large_body_spanning_records_is_read_completely,
+)
+from test_tls_pipelined_receive import (
+    test_h2_requests_in_one_record_are_all_answered as test_tls_pipelined_receive__test_h2_requests_in_one_record_are_all_answered,
+)
+from test_tls_pipelined_receive import (
+    test_h2_frames_split_across_records_are_all_answered as test_tls_pipelined_receive__test_h2_frames_split_across_records_are_all_answered,
+)
 from test_tls_resume import (
     test_session_round_trip_resumes as test_tls_resume__test_session_round_trip_resumes,
 )
@@ -649,6 +679,35 @@ def main() raises:
     suite.test[test_tls_handshake_live__test_acceptor_mtls_misconfig_rejected]()
     suite.test[
         test_tls_handshake_live__test_acceptor_mtls_with_bad_ca_path_raises
+    ]()
+    # tests/tls/test_tls_pipelined_receive.mojo
+    suite.test[
+        test_tls_pipelined_receive__test_pipelined_requests_in_one_record
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_pipelined_requests_in_separate_records
+    ]()
+    suite.test[test_tls_pipelined_receive__test_request_split_across_records]()
+    suite.test[
+        test_tls_pipelined_receive__test_short_request_after_long_request_shows_no_earlier_bytes
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_sequential_keepalive_requests_reuse_the_session
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_body_limit_is_enforced_over_tls
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_malformed_request_gets_400_and_ends_the_pipeline
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_large_body_spanning_records_is_read_completely
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_h2_requests_in_one_record_are_all_answered
+    ]()
+    suite.test[
+        test_tls_pipelined_receive__test_h2_frames_split_across_records_are_all_answered
     ]()
     # tests/tls/test_tls_resume.mojo
     suite.test[test_tls_resume__test_session_round_trip_resumes]()
