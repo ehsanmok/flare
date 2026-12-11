@@ -382,13 +382,11 @@ struct TlsAcceptor(Movable):
             self._ctx.set_verify_client_cert(config.client_ca_bundle)
 
         # Session resumption (RFC 5077 / RFC 8446 §4.6.1) is opt-in.
-        # Either way the context is configured explicitly: leaving it
-        # alone would keep OpenSSL's defaults, where tickets and the
-        # server session cache are on.
+        # ``ServerCtx.new`` starts every context with tickets and the
+        # server session cache off; enabling is the only way to turn
+        # them on.
         if config.enable_session_tickets:
             self._ctx.enable_session_tickets(config.ticket_lifetime_s)
-        else:
-            self._ctx.disable_session_tickets()
 
         for i in range(len(config.sni_certs)):
             ref c = config.sni_certs[i]

@@ -533,8 +533,14 @@ int flare_ssl_session_reused(flare_ssl_t ssl) {
 int flare_ssl_ctx_enable_session_tickets(flare_ssl_ctx_t ctx, int lifetime_s) {
     SSL_CTX* c = static_cast<SSL_CTX*>(ctx);
     if (!c) { set_error("ctx is null"); return -1; }
-    /* Make sure tickets are on (clear NO_TICKET if it was set). */
+    /* Make sure tickets are on (clear NO_TICKET if it was set) and
+     * undo the ``set_num_tickets(ctx, 0)`` left by the off default.
+     * 2 is OpenSSL's own default for TLS 1.3. */
     SSL_CTX_clear_options(c, SSL_OP_NO_TICKET);
+    if (SSL_CTX_set_num_tickets(c, 2) != 1) {
+        capture_openssl_errors();
+        return -1;
+    }
     /* Set a stable session-id-context. Required by OpenSSL whenever
      * the server uses session tickets / IDs; otherwise the server
      * will refuse resumption with SSL_R_SESSION_ID_CONTEXT_UNINITIALIZED. */

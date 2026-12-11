@@ -309,10 +309,17 @@ struct ServerCtx(Movable):
     def new(cert_path: String, key_path: String) raises -> ServerCtx:
         """Construct a server ``SSL_CTX`` configured with TLS 1.2+
         / forward-secret AEAD ciphers and the supplied cert /
-        key. Raises on cert load / key mismatch / null alloc.
+        key. Session tickets and the server session cache start off;
+        ``enable_session_tickets`` is the only way to turn them on.
+        Raises on cert load / key mismatch / null alloc.
         """
         var lib = OwnedDLHandle(_find_flare_lib())
         var addr = _do_ssl_ctx_new_server(lib, cert_path, key_path)
+        try:
+            _do_ssl_ctx_disable_session_tickets(lib, addr)
+        except e:
+            _do_ssl_ctx_free(lib, addr)
+            raise e^
         return ServerCtx(lib^, addr)
 
     def reload(self, cert_path: String, key_path: String) raises:
