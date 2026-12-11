@@ -859,6 +859,7 @@ examples = { depends-on = [
     "example-streaming-upload",
     "example-tcp",
     "example-template-inheritance",
+    "example-template-records",
     "example-tls",
     "example-trailers",
     "example-typed-extractors",
@@ -886,6 +887,7 @@ example-ws-over-h3   = "mojo -I . examples/advanced/ws_over_h3.mojo"         # R
 example-ws-permessage-deflate = "mojo -I . examples/advanced/ws_permessage_deflate.mojo"  # v0.7 — RFC 7692 permessage-deflate codec + offer/negotiate demo
 example-production-setup = "mojo -I . examples/advanced/production_setup.mojo"          # production-shaped server: RequestId + StructuredLogger + CatchPanic + /healthz
 example-template-inheritance = "mojo -I . examples/intermediate/template_inheritance.mojo"  # v0.8 Track J — {% block %} / {% extends %} demo
+example-template-records = "mojo -I . examples/intermediate/template_records.mojo"  # record loops, field access, render_into
 example-reliability  = "mojo -I . examples/intermediate/reliability.mojo"  # Retry[Inner] + PostHocDeadline[Inner] reliability primitives
 
 # ── Microbenchmarks (mojo-only, no external load generators) ─────────────────
