@@ -516,8 +516,8 @@ struct QuicListener(Movable):
     var _socket: UdpSocket
     var _local_addr: SocketAddr
     var _pmtu_probing: Bool
-    """Whether this listener's socket carries an IPv4 don't-fragment
-    control. Cleared when the platform refuses one, or when
+    """Whether this listener's socket carries a don't-fragment control
+    for every family it serves. Cleared when the platform refuses one, or when
     ``FLARE_QUIC_NO_DF=1`` forces that state; every slot's
     :class:`PmtuDiscovery` then stops at the base datagram size."""
     var _stopping: Bool

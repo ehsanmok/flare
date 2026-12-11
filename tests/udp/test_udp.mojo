@@ -4,6 +4,9 @@ All tests use loopback (127.0.0.1) with OS-assigned ports. No external
 network access is required.
 """
 
+from std.ffi import c_int, c_uint
+from std.memory import stack_allocation
+from std.sys.info import CompilationTarget
 from std.testing import (
     assert_equal,
     assert_not_equal,
@@ -13,9 +16,27 @@ from std.testing import (
 )
 from flare.udp import UdpSocket, DatagramTooLarge
 from flare.net import SocketAddr
+from flare.net._libc import _getsockopt
+
+
+comptime _SOL_IP: c_int = c_int(0)
+comptime _IP_MTU_DISCOVER: c_int = c_int(10)
+comptime _SOL_IPV6: c_int = c_int(41)
+comptime _IPV6_MTU_DISCOVER: c_int = c_int(23)
+comptime _IP_PMTUDISC_PROBE: Int = 3
 
 
 # ── Test helpers ──────────────────────────────────────────────────────────────
+
+
+def _getsockopt_int(fd: Int, level: c_int, opt: c_int) -> Int:
+    var val = stack_allocation[1, c_int]()
+    val.unsafe_write(c_int(-1))
+    var n = stack_allocation[1, c_uint]()
+    n.unsafe_write(c_uint(4))
+    if _getsockopt(c_int(fd), level, opt, val.unsafe_bitcast[UInt8](), n) != 0:
+        return -1
+    return Int(val.unsafe_load())
 
 
 def zero_buf(n: Int) -> List[UInt8]:
@@ -277,6 +298,31 @@ def test_try_recv_from_reports_ipv6_sender() raises:
     assert_true(got[1] == want, "try_recv_from reported the wrong sender")
     tx.close()
     rx.close()
+
+
+def test_ipv6_socket_sets_dont_fragment_for_both_families() raises:
+    """An ``AF_INET6`` socket reaches IPv4 peers through v4-mapped
+    addresses, whose egress takes the IPv4 send path and reads
+    ``IP_MTU_DISCOVER``; its native IPv6 egress reads
+    ``IPV6_MTU_DISCOVER``. Both must be up, or a QUIC probe above the
+    path MTU is fragmented, delivered and falsely acknowledged."""
+    if not CompilationTarget.is_linux():
+        return
+    var s = UdpSocket.bind(SocketAddr.parse("[::]:0"))
+    if not s.try_set_dont_fragment():
+        _ = s^
+        return  # no control here; the caller keeps probing disabled
+    assert_equal(
+        _getsockopt_int(s.fd(), _SOL_IP, _IP_MTU_DISCOVER),
+        _IP_PMTUDISC_PROBE,
+        "v4-mapped IPv4 egress must carry IP_PMTUDISC_PROBE",
+    )
+    assert_equal(
+        _getsockopt_int(s.fd(), _SOL_IPV6, _IPV6_MTU_DISCOVER),
+        _IP_PMTUDISC_PROBE,
+        "native IPv6 egress must carry IPV6_PMTUDISC_PROBE",
+    )
+    _ = s^
 
 
 def main() raises:

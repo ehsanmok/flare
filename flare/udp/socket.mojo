@@ -51,6 +51,11 @@ from ..net._libc import (
 # before calling sendto() to avoid a silent truncation.
 comptime UDP_MAX_PAYLOAD: Int = 65507
 
+# IPv6 DF (Linux): ``IPV6_PMTUDISC_PROBE`` ignores the kernel PMTU cache.
+comptime _IPPROTO_IPV6: c_int = 41
+comptime _IPV6_MTU_DISCOVER: c_int = 23
+comptime _IPV6_PMTUDISC_PROBE: c_int = 3
+
 
 struct DatagramTooLarge(Copyable, Writable):
     """Raised when a UDP datagram exceeds the maximum allowed payload size.
@@ -440,24 +445,45 @@ struct UdpSocket(Movable):
         self._socket._set_bool_opt(SOL_SOCKET, SO_BROADCAST, enabled)
 
     def try_set_dont_fragment(mut self) -> Bool:
-        """Put the IPv4 don't-fragment bit on every datagram this socket
-        sends, when the platform provides a control for it.
+        """Put the don't-fragment bit on every datagram this socket sends,
+        when the platform provides a control for it.
 
         A QUIC path-MTU probe must reach the path as one datagram: one
         the kernel fragments is delivered and acknowledged, so the search
-        validates a size the path cannot carry. Linux uses
-        ``IP_MTU_DISCOVER = IP_PMTUDISC_PROBE`` (which also ignores the
-        kernel PMTU cache); other platforms fall back to ``IP_DONTFRAG``.
-        IPv6 sockets are left alone.
+        validates a size the path cannot carry. The IPv4 control is
+        ``IP_MTU_DISCOVER = IP_PMTUDISC_PROBE`` on Linux (which also
+        ignores the kernel PMTU cache) and ``IP_DONTFRAG`` elsewhere.
+        Linux IPv6 uses ``IPV6_MTU_DISCOVER = IPV6_PMTUDISC_PROBE``. An
+        ``AF_INET6`` socket serves both families: IPv4 peers are reached
+        through v4-mapped addresses, whose egress takes the IPv4 send
+        path and reads ``IP_MTU_DISCOVER``, so that socket needs both
+        controls.
 
         Returns:
-            ``True`` when a don't-fragment control is in effect (also
-            for non-IPv4 sockets), ``False`` when the platform refuses
-            both. With ``False`` the caller must not probe above the base
-            datagram size.
+            ``True`` when a don't-fragment control is in effect for every
+            family the socket can send to, ``False`` when the platform
+            refuses one. With ``False`` the caller must not probe above
+            the base datagram size.
         """
-        if self._socket.family != AF_INET:
+        if self._socket.family == AF_INET:
+            return self._try_set_ipv4_dont_fragment()
+        if self._socket.family != AF_INET6:
             return True
+        var ipv4 = self._try_set_ipv4_dont_fragment()
+        comptime if CompilationTarget.is_linux():
+            try:
+                self._socket._set_int_opt(
+                    _IPPROTO_IPV6,
+                    _IPV6_MTU_DISCOVER,
+                    Int(_IPV6_PMTUDISC_PROBE),
+                )
+                return ipv4
+            except:
+                pass
+        return False
+
+    def _try_set_ipv4_dont_fragment(mut self) -> Bool:
+        """Apply the IPv4 don't-fragment control, if the platform has one."""
         comptime if CompilationTarget.is_linux():
             try:
                 self._socket._set_int_opt(

@@ -42,6 +42,9 @@ from test_udp import (
 from test_udp import (
     test_try_recv_from_reports_ipv6_sender as test_udp__test_try_recv_from_reports_ipv6_sender,
 )
+from test_udp import (
+    test_ipv6_socket_sets_dont_fragment_for_both_families as test_udp__test_ipv6_socket_sets_dont_fragment_for_both_families,
+)
 from test_udp_batch import (
     test_recvmmsg_batch_round_trip as test_udp_batch__test_recvmmsg_batch_round_trip,
 )
@@ -84,6 +87,9 @@ def main() raises:
     suite.test[test_udp__test_bind_ipv6_and_refuse_a_second_bind]()
     suite.test[test_udp__test_recv_from_reports_ipv6_sender]()
     suite.test[test_udp__test_try_recv_from_reports_ipv6_sender]()
+    suite.test[
+        test_udp__test_ipv6_socket_sets_dont_fragment_for_both_families
+    ]()
     # tests/udp/test_udp_batch.mojo
     suite.test[test_udp_batch__test_recvmmsg_batch_round_trip]()
     suite.test[test_udp_batch__test_sendmmsg_batch_round_trip]()

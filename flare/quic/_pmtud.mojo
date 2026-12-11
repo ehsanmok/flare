@@ -10,11 +10,11 @@ of loss recovery, so their loss is never taken for congestion (RFC 9002
 sec 14.4). Two consecutive PTOs above the base are a black hole (RFC
 8899 sec 4.3): the size falls back to the base, lost frames are re-split
 to fit it (:func:`split_frames`), and probing resumes a minute later.
-Probes must leave with the IPv4 don't-fragment bit set (see
-:meth:`flare.udp.UdpSocket.try_set_dont_fragment`), or a probe the path
-cannot carry is fragmented, delivered and falsely acknowledged; when the
-platform offers no such control, probing is disabled and the path stays
-at the base size.
+Probes must leave with the don't-fragment control set for their address
+family (see :meth:`flare.udp.UdpSocket.try_set_dont_fragment`), or a probe
+the path cannot carry is fragmented, delivered and falsely acknowledged;
+when the platform offers no such control, probing is disabled and the
+path stays at the base size.
 """
 
 from .frame import (
