@@ -292,6 +292,7 @@ from .template import (
     TemplateContext,
     TemplateError,
     TemplateNode,
+    TemplateRecord,
     html_escape,
 )
 from .request_chunks import RequestChunkSource

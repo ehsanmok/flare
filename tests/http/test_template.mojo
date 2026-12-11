@@ -34,6 +34,7 @@ from flare.http.template import (
     Template,
     TemplateContext,
     TemplateError,
+    TemplateRecord,
     html_escape,
 )
 
@@ -464,6 +465,84 @@ def test_render_keeps_utf8_in_literal_text() raises:
     var t = Template.compile(String("Grüße, 世界!"))
     var ctx = TemplateContext()
     assert_equal(t.render(ctx), String("Grüße, 世界!"))
+
+
+# ── Record fields ──────────────────────────────────────────────────────────
+
+
+def _record_fields() -> List[String]:
+    var names = List[String]()
+    names.append(String("id"))
+    names.append(String("show"))
+    return names^
+
+
+def test_unknown_field_in_if_fails_at_load() raises:
+    """A dotted name inside ``{% if %}`` is validated at compile
+    time, same as one inside ``{{ }}``."""
+    var variant = 0
+    try:
+        var _t = Template.compile(
+            String(
+                "{% for f in rows %}{% if f.absent %}x{% endif %}{% endfor %}"
+            ),
+            _record_fields(),
+        )
+    except e:
+        variant = e._variant
+    assert_true(variant == TemplateError.UNKNOWN_FIELD._variant)
+
+
+def test_records_take_precedence_over_lists() raises:
+    """A name bound in both ``records`` and ``lists`` iterates the
+    record list."""
+    var t = Template.compile(
+        String("{% for f in rows %}{{ f.id }}{% endfor %}"), _record_fields()
+    )
+    var ctx = TemplateContext()
+    var strings = List[String]()
+    strings.append(String("ignored"))
+    ctx.set_list(String("rows"), strings)
+    var rows = List[TemplateRecord]()
+    var row = TemplateRecord()
+    row.set(String("id"), String("7"))
+    rows.append(row^)
+    ctx.set_records(String("rows"), rows)
+    assert_equal(t.render(ctx), String("7"))
+
+
+def test_declared_field_absent_from_a_row_renders_empty() raises:
+    var t = Template.compile(
+        String("{% for f in rows %}[{{ f.id }}{{ f.show }}]{% endfor %}"),
+        _record_fields(),
+    )
+    var ctx = TemplateContext()
+    var rows = List[TemplateRecord]()
+    var row = TemplateRecord()
+    row.set(String("id"), String("1"))
+    rows.append(row^)
+    ctx.set_records(String("rows"), rows)
+    assert_equal(t.render(ctx), String("[1]"))
+
+
+def test_ctx_restored_after_a_failed_render() raises:
+    """A raise inside a string-list loop restores the shadowed loop
+    variable before the error propagates."""
+    var t = Template.compile(
+        String("{% for x in xs %}{{ x }}{{ missing }}{% endfor %}")
+    )
+    var ctx = TemplateContext()
+    ctx.set(String("x"), String("OUTER"))
+    var xs = List[String]()
+    xs.append(String("a"))
+    ctx.set_list(String("xs"), xs)
+    var variant = 0
+    try:
+        var _s = t.render(ctx)
+    except e:
+        variant = e._variant
+    assert_true(variant == TemplateError.UNBOUND_VARIABLE._variant)
+    assert_equal(ctx.strings["x"], String("OUTER"))
 
 
 def main() raises:

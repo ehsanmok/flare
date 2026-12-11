@@ -5919,6 +5919,18 @@ from test_template import (
 from test_template import (
     test_render_keeps_utf8_in_literal_text as test_template__test_render_keeps_utf8_in_literal_text,
 )
+from test_template import (
+    test_unknown_field_in_if_fails_at_load as test_template__test_unknown_field_in_if_fails_at_load,
+)
+from test_template import (
+    test_records_take_precedence_over_lists as test_template__test_records_take_precedence_over_lists,
+)
+from test_template import (
+    test_declared_field_absent_from_a_row_renders_empty as test_template__test_declared_field_absent_from_a_row_renders_empty,
+)
+from test_template import (
+    test_ctx_restored_after_a_failed_render as test_template__test_ctx_restored_after_a_failed_render,
+)
 from test_template_records import (
     test_record_loop_renders_named_fields as test_template_records__test_record_loop_renders_named_fields,
 )
@@ -9759,6 +9771,12 @@ def main() raises:
     ]()
     suite.test[test_template__test_html_escape_keeps_utf8_intact]()
     suite.test[test_template__test_render_keeps_utf8_in_literal_text]()
+    suite.test[test_template__test_unknown_field_in_if_fails_at_load]()
+    suite.test[test_template__test_records_take_precedence_over_lists]()
+    suite.test[
+        test_template__test_declared_field_absent_from_a_row_renders_empty
+    ]()
+    suite.test[test_template__test_ctx_restored_after_a_failed_render]()
     # tests/http/test_template_records.mojo
     suite.test[test_template_records__test_record_loop_renders_named_fields]()
     suite.test[
