@@ -182,13 +182,17 @@ struct TlsServerConfig(Copyable):
     var client_ca_bundle: String
     var min_protocol: Int
     var enable_session_tickets: Bool
-    """Opt-in; default ``False``. When True the acceptor's
+    """Opt-in; default ``False``. Every server context starts
+    with tickets and the server session cache off, and this is the
+    only switch that turns them on. When True the acceptor's
     ``SSL_CTX`` issues RFC 5077 session tickets (TLS 1.2) /
     RFC 8446 §4.6.1 NewSessionTicket frames (TLS 1.3) so peers
     can resume on subsequent connects. When False the context
     sends no tickets and keeps no server session cache, so no
     session is issued and none can be resumed (every connection
-    is a full handshake). The ticket key lives as long as the
+    is a full handshake). The certificate/key form of
+    ``HttpServer.bind_tls`` carries no config and always runs with
+    tickets off. The ticket key lives as long as the
     ``SSL_CTX``; :meth:`TlsAcceptor.reload` builds a new context,
     so it rotates the key and invalidates every ticket and cached
     session issued before it."""

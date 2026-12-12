@@ -461,6 +461,11 @@ struct HttpServer(Movable):
         decrypted request to the handler. The plaintext reactor path is
         untouched.
 
+        Session tickets are off on this context: it carries no
+        :class:`flare.tls.acceptor.TlsServerConfig`, so the
+        off-by-default policy applies and no ticket is issued. Use the
+        ``TlsServerConfig`` overload to opt in.
+
         Args:
             addr: Local address to listen on.
             cert_file: Path to the PEM server certificate (chain).

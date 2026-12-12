@@ -98,6 +98,7 @@ natural.
 | [`streaming_proxy.mojo`](../examples/advanced/streaming_proxy.mojo) | streaming-proxy surface: `StreamHandler` + `attach_upstream(UpstreamChunkSource)` + `relay_upstream()` over `serve_streaming`, relaying a `FrameMux` backend with watermark backpressure, no fd, no `Span`, no per-connection table in front code |
 | [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) | `TlsAcceptor.reload()` for ACME / Let's Encrypt cert rotation without restart |
 | [`mtls.mojo`](../examples/advanced/mtls.mojo) | mTLS configuration + construction-time validation |
+| [`session_tickets.mojo`](../examples/advanced/session_tickets.mojo) | Session tickets: off on a certificate/key bind, opt-in through `TlsServerConfig(enable_session_tickets=True)`; the client captures the ticket and resumes on a second connection |
 | [`https_server.mojo`](../examples/advanced/https_server.mojo) | In-process HTTPS server: `HttpServer.bind_tls` + `serve` (reactor-multiplexed, ALPN-dispatched h1 or h2) with a buffered handler and a `stream_response` chunked body over `SSL_write` |
 | [`http2.mojo`](../examples/advanced/http2.mojo) | `Http2Connection` driver, ALPN dispatch, h2c upgrade detection |
 | [`http2_config.mojo`](../examples/advanced/http2_config.mojo) | `Http2Config` SETTINGS knobs + validation |
@@ -165,6 +166,7 @@ natural.
 | Drive the reactor directly | [`reactor.mojo`](../examples/advanced/reactor.mojo) |
 | Reload a TLS cert without restart | [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) |
 | Configure mTLS | [`mtls.mojo`](../examples/advanced/mtls.mojo) |
+| Resume TLS sessions (opt-in) | [`session_tickets.mojo`](../examples/advanced/session_tickets.mojo) -- server tickets are off by default; opt in with `TlsServerConfig(enable_session_tickets=True)` and resume with `TlsStream.connect_resumed` |
 | Drive HTTP/2 directly | [`http2.mojo`](../examples/advanced/http2.mojo) |
 | Tune HTTP/2 SETTINGS | [`http2_config.mojo`](../examples/advanced/http2_config.mojo) |
 | Make HTTP/2 client requests (h2c via prior knowledge; `https://` auto-negotiates h2 vs h1.1 via ALPN) | [`http2_client.mojo`](../examples/advanced/http2_client.mojo) |

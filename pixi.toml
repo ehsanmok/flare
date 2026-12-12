@@ -785,6 +785,7 @@ example-uds-sidecar     = "mojo -I . examples/advanced/uds_sidecar.mojo"      # 
 example-streaming-proxy = "mojo -I . examples/advanced/streaming_proxy.mojo"  # v0.9 — StreamHandler + UpstreamChunkSource + backpressure
 example-openai-sse-front = "mojo -I . examples/advanced/openai_sse_front.mojo"  # OpenAI-shaped SSE front over a token backend + backpressure
 example-https           = "mojo -I . examples/advanced/https_server.mojo"     # HTTPS server: bind_tls / serve + chunked streaming over SSL_write
+example-session-tickets = "mojo -I . examples/advanced/session_tickets.mojo"  # session tickets: off on a cert/key bind, opt-in via TlsServerConfig
 
 # Every example, once. Generated from the example-* tasks and kept in
 # step by tests/tools/check_example_tasks.py -- this was a hand-written
@@ -847,6 +848,7 @@ examples = { depends-on = [
     "example-request-cookies",
     "example-response-from-body",
     "example-router",
+    "example-session-tickets",
     "example-sessions",
     "example-shared-cache",
     "example-sse",

@@ -371,9 +371,10 @@ struct ServerCtx(Movable):
         emission with the given lifetime in seconds. Sets the
         OpenSSL session-id-context (required whenever tickets are
         on) to a stable per-process value; clears
-        ``SSL_OP_NO_TICKET`` if it was set; and configures the
-        server-side cache mode so resuming peers find their
-        session.
+        ``SSL_OP_NO_TICKET`` if it was set; restores OpenSSL's
+        default TLS 1.3 ticket count (2), which the off-by-default
+        policy zeroes; and configures the server-side cache mode so
+        resuming peers find their session.
         """
         _do_ssl_ctx_enable_session_tickets(self._lib, self._addr, lifetime_s)
 
