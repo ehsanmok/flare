@@ -142,6 +142,10 @@ def _read_line_srv(mut stream: TcpStream, mut remaining: Int) raises -> String:
     var line = String(capacity_bytes=256)
     var buf = List[UInt8](capacity=1)
     buf.append(UInt8(0))
+    # shortcut: one syscall per head byte (a normal head is ~146 reads);
+    # the cap costs one decrement and one compare per byte. Buffer reads
+    # only if a profile shows the handshake as a bottleneck, and hand the
+    # leftover bytes to WsConnection._prebuf when that happens.
     while True:
         if remaining == 0:
             raise NetworkError(_WS_HEAD_TOO_LARGE)

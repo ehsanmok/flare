@@ -1809,7 +1809,11 @@ of what you might reasonably assume from the surrounding feature.
   counts), exactly one `Sec-WebSocket-Key` that is base64 of 16 bytes,
   and exactly one `Sec-WebSocket-Version` of 13. A refused handshake gets
   an HTTP answer before the close: 426 with `Sec-WebSocket-Version: 13`
-  when only the version is wrong, 400 otherwise. All of these used to be
+  when only the version is wrong, 431 when the head passes the same
+  8 KiB bound as the HTTP/1.1 server (`max_header_size`; request line,
+  header lines and the blank line all count), 400 otherwise. A peer that
+  hangs up mid-head is a closed connection, never the blank line that
+  ends the headers. All of these used to be
   upgraded. The shared-listener upgrade (`ServerConfig.ws`) applies the
   same rule.
 - `WsConnection.recv_message()` reassembles a fragmented message on the
