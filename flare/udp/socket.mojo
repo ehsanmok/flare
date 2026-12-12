@@ -464,6 +464,13 @@ struct UdpSocket(Movable):
             family the socket can send to, ``False`` when the platform
             refuses one. With ``False`` the caller must not probe above
             the base datagram size.
+
+        Example:
+            ```mojo
+            var s = UdpSocket.bind(SocketAddr.parse("[::]:0"))
+            if s.try_set_dont_fragment():
+                pass  # IPv4 and IPv6 egress both send unfragmented
+            ```
         """
         if self._socket.family == AF_INET:
             return self._try_set_ipv4_dont_fragment()

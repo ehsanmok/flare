@@ -28,7 +28,7 @@ see whether the framework feels right, start here.
 | [`dns_resolution.mojo`](../examples/basic/dns_resolution.mojo) | `resolve()`, `resolve_v4()`, `resolve_v6()`, numeric-IP passthrough |
 | [`error_handling.mojo`](../examples/basic/error_handling.mojo) | typed error hierarchy and the context each error carries |
 | [`tcp_echo.mojo`](../examples/basic/tcp_echo.mojo) | `TcpListener` + `TcpStream` round-trip, TCP options |
-| [`udp.mojo`](../examples/basic/udp.mojo) | `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge` |
+| [`udp.mojo`](../examples/basic/udp.mojo) | `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge`, `try_set_dont_fragment` |
 | [`encoding.mojo`](../examples/basic/encoding.mojo) | gzip / deflate compress and decompress |
 | [`tls.mojo`](../examples/basic/tls.mojo) | `TlsConfig`, `TlsStream.connect`, raw TLS handshake + GET |
 | [`http_get.mojo`](../examples/basic/http_get.mojo) | `HttpClient` GET / POST / PUT / PATCH / DELETE / HEAD |
@@ -135,6 +135,7 @@ natural.
 | Download a large body without buffering it | `HttpClient.get_streaming(url)` for `http://`, `get_streaming_tls(url)` for `https://`, then loop `read_chunk(n)` |
 | Accept a chunked upload | Nothing to do -- `Transfer-Encoding: chunked` request bodies are decoded before `Handler.serve` sees them |
 | Talk WebSocket | [`websocket_echo.mojo`](../examples/basic/websocket_echo.mojo) |
+| Keep a UDP datagram on the wire as one packet | [`udp.mojo`](../examples/basic/udp.mojo) -- `try_set_dont_fragment()`; a dual-stack socket sets the IPv4 control too, so v4-mapped peers are covered |
 | Use TLS as a client | [`tls.mojo`](../examples/basic/tls.mojo) |
 | Terminate HTTPS in-process (h1 or h2 by ALPN, multi-worker) | [`https_server.mojo`](../examples/advanced/https_server.mojo) |
 | Manage cookies | [`cookies.mojo`](../examples/basic/cookies.mojo) |

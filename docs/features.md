@@ -1383,7 +1383,7 @@ instead of reporting the end of the body.
 | Surface | Where |
 |---|---|
 | `TcpStream.connect(host, port)`, `TcpListener.bind(addr)`, IPv4 + IPv6, TCP options | [`tcp_echo.mojo`](../examples/basic/tcp_echo.mojo) |
-| `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge` | [`udp.mojo`](../examples/basic/udp.mojo) |
+| `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge`, `try_set_dont_fragment` (IPv4 and, on Linux, IPv6, so a dual-stack socket covers v4-mapped peers) | [`udp.mojo`](../examples/basic/udp.mojo) |
 | `UnixListener`, `UnixStream`, `accept_uds_fd` — AF_UNIX sidecar IPC | [`uds_sidecar.mojo`](../examples/advanced/uds_sidecar.mojo) |
 | `IpAddr.parse(...)`, `IpAddr.is_v4()`/`is_v6()`, `is_private()`, `is_loopback()`, `SocketAddr.parse(...)`, `SocketAddr.localhost(port)`, `RawSocket` | [`addresses.mojo`](../examples/basic/addresses.mojo) |
 | `resolve()`, `resolve_v4()`, `resolve_v6()` — getaddrinfo, dual-stack, numeric-IP passthrough | [`dns_resolution.mojo`](../examples/basic/dns_resolution.mojo) |
@@ -1727,6 +1727,9 @@ of what you might reasonably assume from the surrounding feature.
   not paced; its window may leave in one burst.
 - The QPACK dynamic table is dormant. Both ends work, statically.
 - The h3 client rejects a request body larger than one packet.
+- A dual-stack `AF_INET6` socket carries the don't-fragment control for
+  both families only on Linux. Elsewhere `try_set_dont_fragment` reports
+  it unavailable, so path-MTU probing stays at the 1200-byte base.
 
 **gRPC**
 
@@ -1862,7 +1865,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 
 | | Count |
 |---|---|
-| Unit + integration tests | 4379 across `tests/`, run as 20 per-area aggregate binaries |
+| Unit + integration tests | 4390 across `tests/`, run as 20 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 79 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
 | Fuzz harnesses | 75 under [`fuzz/`](../fuzz/) (67 fuzz + 8 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |

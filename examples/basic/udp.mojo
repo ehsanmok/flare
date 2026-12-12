@@ -5,6 +5,7 @@ Demonstrates:
   - ``send_to()`` / ``recv_from()`` round-trip over loopback
   - Reading back the sender address from ``recv_from()``
   - Datagram size limits (``DatagramTooLarge``)
+  - Don't-fragment control for probes that must reach the path whole
 
 Run:
     pixi run example-udp
@@ -61,6 +62,19 @@ def main() raises:
         print(" [UNEXPECTED] oversized send returned OK")
     except e:
         print(" raised:", String(e))
+    print()
+
+    # ── 4. Don't-fragment control ────────────────────────────────────────────
+    print("── 4. try_set_dont_fragment ──")
+    try:
+        var dual = UdpSocket.bind(SocketAddr.parse("[::]:0"))
+        if dual.try_set_dont_fragment():
+            print(" dual-stack socket: IPv4 and IPv6 egress send unfragmented")
+        else:
+            print(" no control for every family; a probe stays at 1200 bytes")
+        dual.close()
+    except e:
+        print(" IPv6 unavailable:", String(e))
     print()
 
     server.close()
