@@ -1,0 +1,56 @@
+diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
+index 9bcd2533..1f0dabb2 100644
+--- a/flare/grpc/server.mojo
++++ b/flare/grpc/server.mojo
+@@ -653,7 +653,7 @@ def run_unary_call[
+     mut handler: H,
+     headers: GrpcRequestHeaders,
+     request_data: Span[UInt8, _],
+-) -> GrpcCallOutcome:
++) raises -> GrpcCallOutcome:
+     """End-to-end driver: validate headers, stitch LPM, invoke
+     the user handler, encode the response.
+
+@@ -686,7 +686,7 @@ def _run_unary_call[
+     mut handler: H,
+     var headers: GrpcRequestHeaders,
+     request_data: Span[UInt8, _],
+-) -> GrpcCallOutcome:
++) raises -> GrpcCallOutcome:
+     """:func:`run_unary_call` on owned headers: the path, metadata and
+     accept-encoding move into the call context instead of being copied.
+     """
+@@ -710,32 +710,17 @@ def _run_unary_call[
+             accept_encoding=accept,
+         )
+     except e:
+-        return _outcome_from_reply(
+-            GrpcUnaryReply.err(
+-                GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
+-            ),
+-            accept,
+-        )
++        raise Error(String(e))
+     var request_bytes: List[UInt8]
+     try:
+         request_bytes = stitch_request_data(request_data, req_encoding)
+     except e:
+-        return _outcome_from_reply(
+-            GrpcUnaryReply.err(
+-                GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
+-            ),
+-            accept,
+-        )
++        raise Error(String(e))
+     var reply: GrpcUnaryReply
+     try:
+         reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
+     except e:
+-        return _outcome_from_reply(
+-            GrpcUnaryReply.err(
+-                GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+-            ),
+-            accept,
+-        )
++        raise Error(String(e))
+     return _outcome_from_reply(reply^, accept)

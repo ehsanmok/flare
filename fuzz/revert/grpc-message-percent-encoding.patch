@@ -1,0 +1,13 @@
+diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
+index 9bcd2533..bb02765f 100644
+--- a/flare/grpc/server.mojo
++++ b/flare/grpc/server.mojo
+@@ -852,7 +852,7 @@ def _write_trailers(
+     trailing metadata is not forwarded."""
+     trailers.set("grpc-status", String(status.code))
+     if status.message.byte_length() > 0:
+-        trailers.set("grpc-message", grpc_message_encode(status.message))
++        trailers.set("grpc-message", status.message)
+     if Bool(status.details):
+         trailers.set(
+             "grpc-status-details-bin",
