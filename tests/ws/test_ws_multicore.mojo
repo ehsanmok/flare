@@ -49,6 +49,14 @@ def test_ws_multicore_serve_4_workers_echo_round_trip() raises:
     against it, and verify each round-trip."""
     var srv = WsServer.bind(SocketAddr.localhost(0))
     var port = srv.local_addr().port
+    # Drop the plain-bound listener before the fork. The child's
+    # ``serve(num_workers=4)`` rebinds this port with SO_REUSEPORT, and
+    # Linux refuses that while any socket without SO_REUSEPORT still holds
+    # the port. A parent copy left open across the fork makes the child's
+    # bind raise AddressInUse whenever it gets there first, and the
+    # client's connect then lands in a backlog nothing accepts. The cached
+    # ``local_addr`` above is what the child rebinds.
+    srv.close()
 
     var pid = fork()
     if pid == 0:
