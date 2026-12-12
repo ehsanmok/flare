@@ -78,7 +78,7 @@ runs at every release tag.
 
 ## Fuzz / property-test budget
 
-75 harnesses today (67 fuzz + 8 property), covering:
+81 harnesses today (67 fuzz + 14 property), covering:
 
 - HTTP parsing (request, response, headers, URL, cookies, auth,
   Accept-Encoding negotiation)
@@ -105,10 +105,14 @@ runs at every release tag.
 - Property tests on the timer wheel, headers, auth, WebSocket
   round-trip, PostgreSQL result round-trip, the pool ledger, RESP
   reply and command round-trip and the Redis sub-pool
+- gRPC properties: the proto reader's length framing, message
+  percent-encoding, handler-raise redaction, the decompression call
+  budget, the unary driver's typed errors and the `te` trailers
+  token (RFC 9110 §10.1.4)
 
-75 harnesses, 9M+ runs combined, zero crashes to date.
+81 harnesses, 9M+ runs combined, zero crashes to date.
 
-**All 63 run nightly.** Until v0.11 the scheduled job ran ten of
+**All 81 run nightly.** Until v0.11 the scheduled job ran ten of
 them by name, so the entire QUIC, HTTP/3 and QPACK family and both
 HTTP/2 denial-of-service harnesses had never run on a schedule --
 only when someone ran `fuzz-all` by hand. The corpus is cached
