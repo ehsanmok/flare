@@ -358,24 +358,40 @@ def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
     return True
 
 
-def _contains_icase(haystack: String, lowercase_needle: StringSlice) -> Bool:
-    """Return ``True`` when ``lowercase_needle`` occurs in ``haystack``
-    ignoring ASCII case. ``lowercase_needle`` must already be lower case.
+def _te_has_trailers_token(value: String) -> Bool:
+    """Return ``True`` when ``value``'s comma-separated list holds the
+    token ``trailers`` (RFC 9110 §10.1.4): tokens compare
+    case-insensitively and each list item may carry SP / HTAB around
+    it. A longer token that merely contains the letters of the word --
+    ``notrailers``, ``trailers-x`` -- is a different token and does
+    not count.
     """
-    var h = haystack.as_bytes()
-    var nd = lowercase_needle.as_bytes()
-    for start in range(len(h) - len(nd) + 1):
-        var hit = True
-        for j in range(len(nd)):
-            var c = h[start + j]
-            if c >= 65 and c <= 90:
-                c += 32
-            if c != nd[j]:
-                hit = False
-                break
-        if hit:
-            return True
-    return False
+    var b = value.as_bytes()
+    var tok = String("trailers").as_bytes()
+    var start = 0
+    var i = 0
+    while True:
+        if i == len(b) or b[i] == UInt8(ord(",")):
+            var lo = start
+            var hi = i
+            while lo < hi and (b[lo] == 0x20 or b[lo] == 0x09):
+                lo += 1
+            while hi > lo and (b[hi - 1] == 0x20 or b[hi - 1] == 0x09):
+                hi -= 1
+            if hi - lo == 8:
+                var hit = True
+                for k in range(8):
+                    var c = b[lo + k]
+                    if c >= 65 and c <= 90:
+                        c += 32
+                    if c != tok[k]:
+                        hit = False
+                if hit:
+                    return True
+            if i == len(b):
+                return False
+            start = i + 1
+        i += 1
 
 
 def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
@@ -395,10 +411,12 @@ def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
         raise Error("grpc adapter: :path missing method segment")
     if not _is_grpc_content_type(headers.content_type):
         raise Error("grpc adapter: content-type must be application/grpc")
-    # RFC 9110 §10.1.4: TE field values are tokens and tokens compare
-    # case-insensitively, so ``Trailers``, ``TRAILERS`` and
-    # ``gzip, trailers`` all pass.
-    if not _contains_icase(headers.te, "trailers"):
+    # RFC 9110 §10.1.4: TE holds a comma-separated list of tokens and
+    # tokens compare case-insensitively, so ``Trailers``, ``TRAILERS``
+    # and ``gzip, trailers`` all pass -- but a value whose list holds
+    # no ``trailers`` token (``notrailers``, ``trailers-x``) is
+    # refused.
+    if not _te_has_trailers_token(headers.te):
         raise Error("grpc adapter: te header must include 'trailers'")
     var deadline_us = UInt64(0)
     if Bool(headers.timeout):
