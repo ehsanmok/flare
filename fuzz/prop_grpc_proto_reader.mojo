@@ -104,8 +104,8 @@ def _boundary(length: UInt64, tail: Int, accept: Bool) raises:
     """One LEN field with ``tail`` payload bytes: ``read_bytes`` and
     ``skip`` must both accept it exactly when the declared length fits
     the remaining bytes. A rejection may have consumed the length
-    varint but must leave the cursor inside the buffer; an acceptance
-    consumes the field whole."""
+    varint but must leave the cursor inside the buffer; an accepted
+    read consumes the field whole."""
     var buf = _len_field(length, tail)
 
     var r = ProtoReader(Span[UInt8, _](buf))
