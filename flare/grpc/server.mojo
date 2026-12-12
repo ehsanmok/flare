@@ -320,10 +320,14 @@ def parse_request_headers(
     * ``:path`` MUST start with ``/`` and contain at least one
       additional ``/`` segment (``/<service>/<method>``).
     * ``content-type`` MUST be ``application/grpc[+flavor]``.
-    * ``te`` MUST contain the ``trailers`` token. Without it the
-      client wouldn't read the trailing HEADERS, so the call has
-      no way to learn the status; the spec promotes the missing
-      ``te: trailers`` to a connection-level fail-closed.
+    * ``te`` MUST hold the ``trailers`` token in its comma-
+      separated list (RFC 9110 §10.1.4). Tokens compare
+      case-insensitively, and a longer token that merely contains
+      the letters -- ``notrailers``, ``trailers-x`` -- does not
+      count. Without the token the client wouldn't read the
+      trailing HEADERS, so the call has no way to learn the
+      status; the spec promotes the missing ``te: trailers`` to a
+      connection-level fail-closed.
 
     The optional ``grpc-timeout`` is parsed into a microsecond
     deadline; missing / unparseable timeouts surface as ``0``

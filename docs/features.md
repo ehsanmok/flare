@@ -1257,14 +1257,22 @@ as `grpc-message`. To give the client a reason, return
 percent-encoded on the way out and decoded by both clients
 (`grpc_message_encode` / `grpc_message_decode`). Compressed request
 frames share one 16 MiB inflate budget per call instead of 16 MiB
-each.
+each. A `te` request field is accepted only when its comma-separated
+token list holds `trailers` (RFC 9110 §10.1.4); a value that names a
+different token, such as `notrailers`, is refused before the handler
+runs.
+
+See [`grpc_unary_demo.mojo`](../examples/advanced/grpc_unary_demo.mojo)
+for the sans-I/O adapter and
+[`grpc_unary_server.mojo`](../examples/advanced/grpc_unary_server.mojo)
+for it mounted on the HTTP/2 reactor.
 
 | Surface | Where |
 |---|---|
 | Length-prefixed message framing (gRPC wire format): `GrpcMessage`, `GrpcDecodeResult`, `GrpcCompressionFlag`, `encode_grpc_message`, `decode_grpc_message`, `GRPC_COMPRESSION_NONE`, `GRPC_COMPRESSION_COMPRESSED` | `flare.grpc.framing` |
 | Canonical status codes (`GrpcStatus`): `GRPC_STATUS_OK`, `_CANCELLED`, `_UNKNOWN`, `_INVALID_ARGUMENT`, `_DEADLINE_EXCEEDED`, `_NOT_FOUND`, `_ALREADY_EXISTS`, `_PERMISSION_DENIED`, `_RESOURCE_EXHAUSTED`, `_FAILED_PRECONDITION`, `_ABORTED`, `_OUT_OF_RANGE`, `_UNIMPLEMENTED`, `_INTERNAL`, `_UNAVAILABLE`, `_DATA_LOSS`, `_UNAUTHENTICATED` | `flare.grpc.status` |
 | Metadata carrier with binary / text key discipline (`-bin` suffix for binary keys, base64 transport): `GrpcMetadata`, `GrpcMetadataEntry` | `flare.grpc.metadata` |
-| Unary server adapter: `GrpcUnary` per-method handler trait, `GrpcUnaryReply` typed handler return (`ok(body, metadata)` / `err(status, metadata)` factories), `GrpcRequestHeaders` typed request-HEADERS carrier (`Optional[String]` for `grpc-timeout` / `grpc-accept-encoding`), `GrpcCallContext` (parsed deadline + accept-encoding + initial metadata), `GrpcCallOutcome` (response bytes + final `GrpcStatus` + trailing `GrpcMetadata`), `parse_request_headers` (validates POST + `content-type: application/grpc[+proto]` + `te: trailers` case-insensitively), `stitch_request_data` (concatenates LPM frames from HTTP/2 DATA, rejects compressed-flag set), `encode_unary_response` (wraps reply in uncompressed LPM), `emit_trailing_headers_status` (framework-controlled trailer entries: `grpc-status`, optional `grpc-message`, optional base64 `grpc-status-details-bin`), `run_unary_call` (sans-I/O orchestration that threads the call through the handler; never raises -- header / LPM / handler failures fold into typed `INVALID_ARGUMENT` / `INTERNAL` outcomes) | `flare.grpc.server` |
+| Unary server adapter: `GrpcUnary` per-method handler trait, `GrpcUnaryReply` typed handler return (`ok(body, metadata)` / `err(status, metadata)` factories), `GrpcRequestHeaders` typed request-HEADERS carrier (`Optional[String]` for `grpc-timeout` / `grpc-accept-encoding`), `GrpcCallContext` (parsed deadline + accept-encoding + initial metadata), `GrpcCallOutcome` (response bytes + final `GrpcStatus` + trailing `GrpcMetadata`), `parse_request_headers` (validates POST + `content-type: application/grpc[+proto]` + a `te` field whose comma-separated token list holds `trailers`, case-insensitively; a longer token such as `notrailers` is refused), `stitch_request_data` (concatenates LPM frames from HTTP/2 DATA, rejects compressed-flag set), `encode_unary_response` (wraps reply in uncompressed LPM), `emit_trailing_headers_status` (framework-controlled trailer entries: `grpc-status`, optional `grpc-message`, optional base64 `grpc-status-details-bin`), `run_unary_call` (sans-I/O orchestration that threads the call through the handler; never raises -- header / LPM / handler failures fold into typed `INVALID_ARGUMENT` / `INTERNAL` outcomes) | `flare.grpc.server` |
 | Optional binary status details: `GrpcStatus.with_details(payload: List[UInt8])` attaches an opaque payload that the trailer emitter base64-encodes as `grpc-status-details-bin` per gRPC PROTOCOL-HTTP2 | `flare.grpc.status` |
 
 ## OpenAPI
@@ -1862,12 +1870,12 @@ Mojo stdlib doesn't ship: `flare.testing` and `flare.utils`.
 `SIGKILL` / `SIGTERM` / `SIGINT`.
 
 Tests under [`tests/`](../tests/) mirror the package layout:
-`tests/{crypto,dns,http,http2,net,runtime,tcp,testing,tls,udp,uds,ws}/`.
+`tests/{crypto,dns,grpc,h3,http,http2,io,net,openapi,pg,qpack,quic,redis,runtime,tcp,testing,tls,udp,uds,ws}/`.
 
 | | Count |
 |---|---|
-| Unit + integration tests | 4390 across `tests/`, run as 20 per-area aggregate binaries |
-| Examples (each part of `pixi run tests`) | 79 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
+| Unit + integration tests | 4458 across `tests/`, run as 22 per-area aggregate binaries |
+| Examples (each part of `pixi run tests`) | 81 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
 | Fuzz harnesses | 81 under [`fuzz/`](../fuzz/) (67 fuzz + 14 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
 | Conformance corpora | RFC 7230 HTTP/1 wire shapes under [`tests/conformance/h1/`](../tests/conformance/h1/) (runner: `test-conformance-h1`); RFC 6455 WebSocket frames under [`tests/conformance/ws/`](../tests/conformance/ws/) (runner: `test-conformance-ws`, 13 fixtures; Autobahn-anchored case ids 1.x / 2.x / 3.x / 5.x / 7.x). External suites run through `pixi run conformance`: h2spec, and since v0.11 the full Autobahn fuzzing client against [`websocket_echo_server.mojo`](../examples/basic/websocket_echo_server.mojo), each gated against a documented known-fail list |
@@ -1909,6 +1917,7 @@ Per-harness breakdown (input → fuzzer):
 | io_uring SQE / CQE codec | `fuzz-io-uring-sqe` |
 | io_uring reactor cancel-surface | `fuzz-uring-reactor` |
 | gRPC LPM message decoder | `fuzz-grpc-lpm-decoder` |
+| gRPC adapter properties (proto reader bounds, `grpc-message` percent-encoding, handler-raise redaction, decompression budget, unary outcome, `te` trailers token) | `prop-grpc-proto-reader`, `prop-grpc-message-encoding`, `prop-grpc-handler-raise`, `prop-grpc-decompression-budget`, `prop-grpc-unary-outcome`, `prop-grpc-te-trailers` |
 | QUIC varint codec (canonical round-trip + non-shortest policy) | `fuzz-quic-varint` |
 | QUIC long header parser (consumed-bytes invariant) | `fuzz-quic-long-header` |
 | QUIC transport-frame codec (RFC 9000 §19 — safety + idempotence on arbitrary bytes) | `fuzz-quic-frame-decode` |
