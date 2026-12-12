@@ -234,8 +234,10 @@ def qual (r : Req) (key : Bytes) : Bool :=
   (vals r.fields N_CONNECTION).any (fun v => hasTok v UPGRADE) &&
   keyOk key && vals r.fields N_VERSION == [V13]
 
-/-- The shipped standalone server (`_UpgradeFields.finish`).
-mirrors flare/ws/server.mojo#_parse_ws_upgrade_bytes+_read_upgrade_request sha=00b86801956e at=ebd0a496 (fixed, WS-05) -/
+/-- The shipped standalone server (`_UpgradeFields.finish`). Both readers
+refuse a head over 8192 bytes (`_WS_MAX_HEAD_BYTES`) before parsing, so
+every head this decision runs on is within that cap.
+mirrors flare/ws/server.mojo#_parse_ws_upgrade_bytes+_read_upgrade_request sha=4f78cec68149 at=b8925cd4 (fixed, WS-05) -/
 def srv (r : Req) : Option Bytes :=
   match vals r.fields N_KEY with
   | [key] => if qual r key then some key else none
