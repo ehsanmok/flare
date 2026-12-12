@@ -1296,8 +1296,8 @@ Router erases the handler type at registration).
 | `WsClient.connect(url)` — handshake + frame loop, `WsHandshakeError`; `connect(url, tls, subprotocols)` offers `Sec-WebSocket-Protocol` candidates and `WsClient.subprotocol` holds the one the server picked (`WsAutoClientConfig.subprotocols` does the same on both wires) | [`websocket_echo.mojo`](../examples/basic/websocket_echo.mojo) |
 | `WsServer` — server-side handshake + frame loop; the upgrade head (request line, header lines, blank line) is bounded at 8 KiB like the HTTP/1.1 `max_header_size`, a head past it answered with `431` and closed | [`ws_server.mojo`](../examples/basic/ws_server.mojo), [`tests/ws/test_ws_upgrade_head_limit.mojo`](../tests/ws/test_ws_upgrade_head_limit.mojo) |
 | `WsHandler` trait + `WsServer.serve[H]` — stateful struct handler (per-connection state via `mut self`), the struct-handler twin of the `def(mut WsConnection)` callback | [`tests/ws/test_ws_stateful_handler.mojo`](../tests/ws/test_ws_stateful_handler.mojo) |
-| `WsMessage` — high-level text / binary message wrapper | [`ergonomics.mojo`](../examples/basic/ergonomics.mojo) |
-| `WsFrame`, `WsOpcode`, `WsCloseCode`, `WsProtocolError` — low-level frame surface | `flare.ws.frame` |
+| `WsMessage` — high-level text / binary message wrapper; a message received from the wire owns its already-validated payload instead of copying it into a `String`, and `as_text` builds the `String` on first use | [`ergonomics.mojo`](../examples/basic/ergonomics.mojo), [`tests/ws/test_ws_message_semantics.mojo`](../tests/ws/test_ws_message_semantics.mojo) |
+| `WsFrame`, `WsOpcode`, `WsCloseCode`, `WsProtocolError` — low-level frame surface; one header writer serves every encoder (7/16/64-bit lengths), a decoded frame keeps its unmasked payload by move, and the send path writes data frames straight into the connection's outbox with the same close-sent and `max_outbox` guards | `flare.ws.frame`, [`tests/ws/test_ws_frame_wire.mojo`](../tests/ws/test_ws_frame_wire.mojo), [`tests/ws/test_ws_send_path.mojo`](../tests/ws/test_ws_send_path.mojo), [`tests/ws/test_ws_decode_stream.mojo`](../tests/ws/test_ws_decode_stream.mojo) |
 | Mandatory client-mask validation, UTF-8 validation on text frames (RFC 6455) | `flare.ws.frame` |
 | WS-over-HTTP/2 (RFC 8441), client + server — `WsOverH2Stream` + `bootstrap_ws_over_h2` (client) and `WsOverH2ServerStream` + `Http2Connection.{take_extended_connect_streams,accept_ws_over_h2,drain_stream_data}` (server); CONNECT + `:protocol=websocket` over one h2 stream, mask discipline both directions; full paired round-trip | [`tests/ws/test_ws_h2_roundtrip.mojo`](../tests/ws/test_ws_h2_roundtrip.mojo), `flare.ws.client_h2`, `flare.ws.server_h2` |
 | `permessage-deflate` (RFC 7692) — `PermessageDeflateConfig`, `compress_message` / `decompress_message`, `Sec-WebSocket-Extensions` parser + emitter, `negotiate_permessage_deflate`; default invariant: `no_context_takeover` on both sides + 16 MiB per-message decompressed cap | [`ws_permessage_deflate.mojo`](../examples/advanced/ws_permessage_deflate.mojo), `flare.ws.permessage_deflate` |
@@ -1561,7 +1561,12 @@ TLS-handshake connections still re-arm on every step.
 WebSocket on the same port: set `ServerConfig.ws` to a
 `WsUpgrade(ws_fn)` and any request that arrives with a valid RFC 6455
 upgrade is handed to `ws_fn`, while everything else goes to the
-ordinary `Handler`. Each upgraded socket runs on its own detached
+ordinary `Handler`. The reactor scans the upgrade request's header
+fields in one pass and reaches the same verdict as the standalone
+`WsServer` (including the 426 for a wrong `Sec-WebSocket-Version`),
+copying only the key and the last `Origin`
+([`tests/ws/test_ws_upgrade_scan.mojo`](../tests/ws/test_ws_upgrade_scan.mojo),
+[`tests/ws/test_ws_upgrade_headers.mojo`](../tests/ws/test_ws_upgrade_headers.mojo)). Each upgraded socket runs on its own detached
 thread; `WsUpgrade(ws_fn, offload=False)` runs the handler on the
 reactor thread instead, which blocks every other connection on that
 worker until the WebSocket closes. The upgrade is cleartext only: on a
