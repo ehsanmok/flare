@@ -2,7 +2,9 @@ diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 index 0ff1f84a..a613db1b 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -671,7 +671,7 @@ def run_unary_call[
+@@ -669,11 +669,11 @@ def run_unary_call[
+     H: GrpcUnary
+ ](
      mut handler: H,
      headers: GrpcRequestHeaders,
      request_data: Span[UInt8, _],
@@ -11,7 +13,11 @@ index 0ff1f84a..a613db1b 100644
      """End-to-end driver: validate headers, stitch LPM, invoke
      the user handler, encode the response.
 
-@@ -704,7 +704,7 @@ def _run_unary_call[
+     The HTTP/2 driver calls this once per stream; success
+     produces a :class:`GrpcCallOutcome` whose bytes go on the
+@@ -702,11 +702,11 @@ def _run_unary_call[
+     H: GrpcUnary
+ ](
      mut handler: H,
      var headers: GrpcRequestHeaders,
      request_data: Span[UInt8, _],
@@ -20,7 +26,11 @@ index 0ff1f84a..a613db1b 100644
      """:func:`run_unary_call` on owned headers: the path, metadata and
      accept-encoding move into the call context instead of being copied.
      """
-@@ -728,32 +728,17 @@ def _run_unary_call[
+     var accept = String("")
+     if Bool(headers.accept_encoding):
+@@ -726,35 +726,20 @@ def _run_unary_call[
+             deadline_us=deadline_us,
+             initial_metadata=metadata^,
              accept_encoding=accept,
          )
      except e:
@@ -54,3 +64,6 @@ index 0ff1f84a..a613db1b 100644
 -        )
 +        raise Error(String(e))
      return _outcome_from_reply(reply^, accept)
+
+
+ # ── Reactor-mounted unary service (HttpServer H2) ─────────────────────────────

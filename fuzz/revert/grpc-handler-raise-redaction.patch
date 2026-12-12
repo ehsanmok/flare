@@ -2,7 +2,9 @@ diff --git a/flare/grpc/client_stream.mojo b/flare/grpc/client_stream.mojo
 index 25d37e9d..184a18fb 100644
 --- a/flare/grpc/client_stream.mojo
 +++ b/flare/grpc/client_stream.mojo
-@@ -151,7 +151,7 @@ def _drive_client_stream_reply[
+@@ -149,11 +149,11 @@ def _drive_client_stream_reply[
+         )
+     try:
          return handler.serve_client_streaming(ctx, messages)
      except e:
          return GrpcUnaryReply.err(
@@ -11,7 +13,11 @@ index 25d37e9d..184a18fb 100644
          )
 
 
-@@ -243,7 +243,7 @@ def _drive_bidi_reply[
+ @fieldwise_init
+ struct GrpcClientStreamingService[
+@@ -241,11 +241,11 @@ def _drive_bidi_reply[
+         )
+     try:
          return handler.serve_bidi(ctx, messages)
      except e:
          return GrpcServerStreamReply.err(
@@ -20,11 +26,15 @@ index 25d37e9d..184a18fb 100644
          )
 
 
+ @fieldwise_init
+ struct GrpcBidiService[H: Copyable & GrpcBidiStreaming & Deinitable](
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 index 0ff1f84a..cafb9144 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -750,7 +750,7 @@ def _run_unary_call[
+@@ -748,11 +748,11 @@ def _run_unary_call[
+     try:
+         reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
      except e:
          return _outcome_from_reply(
              GrpcUnaryReply.err(
@@ -33,14 +43,22 @@ index 0ff1f84a..cafb9144 100644
              ),
              accept,
          )
+     return _outcome_from_reply(reply^, accept)
+
 diff --git a/flare/grpc/server_stream.mojo b/flare/grpc/server_stream.mojo
 index 65ab391f..ec7f8319 100644
 --- a/flare/grpc/server_stream.mojo
 +++ b/flare/grpc/server_stream.mojo
-@@ -226,7 +226,7 @@ def _drive_stream_reply[
+@@ -224,11 +224,11 @@ def _drive_stream_reply[
+         return handler.serve_server_streaming(
+             ctx, Span[UInt8, _](request_bytes)
          )
      except e:
          return GrpcServerStreamReply.err(
 -            GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
 +            GrpcStatus.err(GRPC_STATUS_INTERNAL, String(e))
          )
+
+
+ def run_server_streaming_call[
+     H: GrpcServerStreaming
