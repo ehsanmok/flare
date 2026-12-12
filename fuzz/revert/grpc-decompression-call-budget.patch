@@ -1,0 +1,40 @@
+diff --git a/flare/grpc/client_stream.mojo b/flare/grpc/client_stream.mojo
+index 25d37e9d..a83e19ea 100644
+--- a/flare/grpc/client_stream.mojo
++++ b/flare/grpc/client_stream.mojo
+@@ -73,9 +73,6 @@ def decode_request_messages(
+     var msgs = List[List[UInt8]]()
+     var pos = 0
+     var n = len(request_data)
+-    # Every message is held at once, so the inflate budget is the
+-    # call's, not each frame's.
+-    var budget = max_decompressed_bytes
+     while pos < n:
+         var dec = decode_grpc_message(request_data[pos:])
+         if dec.needs_more:
+@@ -85,9 +82,8 @@ def decode_request_messages(
+         var payload = List[UInt8]()
+         if dec.message.flag.is_compressed():
+             var plain = _decompress_payload(
+-                Span[UInt8, _](dec.message.payload), encoding, budget
++                Span[UInt8, _](dec.message.payload), encoding
+             )
+-            budget -= len(plain)
+             for i in range(len(plain)):
+                 payload.append(plain[i])
+         else:
+diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
+index 0ff1f84a..9273dd03 100644
+--- a/flare/grpc/server.mojo
++++ b/flare/grpc/server.mojo
+@@ -523,9 +523,7 @@ def stitch_request_data(
+             )
+         var payload = request_data[pos + 5 : pos + size]
+         if GrpcCompressionFlag(raw=request_data[pos]).is_compressed():
+-            var plain = _decompress_payload(
+-                payload, encoding, max_decompressed_bytes - len(out)
+-            )
++            var plain = _decompress_payload(payload, encoding)
+             if len(out) == 0:
+                 out = plain^
+             else:

@@ -21,10 +21,10 @@ index 25d37e9d..184a18fb 100644
 
 
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
-index 9bcd2533..63c09b35 100644
+index 0ff1f84a..cafb9144 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -732,7 +732,7 @@ def _run_unary_call[
+@@ -750,7 +750,7 @@ def _run_unary_call[
      except e:
          return _outcome_from_reply(
              GrpcUnaryReply.err(

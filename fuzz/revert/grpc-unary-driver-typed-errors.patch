@@ -1,8 +1,8 @@
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
-index 9bcd2533..1f0dabb2 100644
+index 0ff1f84a..a613db1b 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -653,7 +653,7 @@ def run_unary_call[
+@@ -671,7 +671,7 @@ def run_unary_call[
      mut handler: H,
      headers: GrpcRequestHeaders,
      request_data: Span[UInt8, _],
@@ -11,7 +11,7 @@ index 9bcd2533..1f0dabb2 100644
      """End-to-end driver: validate headers, stitch LPM, invoke
      the user handler, encode the response.
 
-@@ -686,7 +686,7 @@ def _run_unary_call[
+@@ -704,7 +704,7 @@ def _run_unary_call[
      mut handler: H,
      var headers: GrpcRequestHeaders,
      request_data: Span[UInt8, _],
@@ -20,7 +20,7 @@ index 9bcd2533..1f0dabb2 100644
      """:func:`run_unary_call` on owned headers: the path, metadata and
      accept-encoding move into the call context instead of being copied.
      """
-@@ -710,32 +710,17 @@ def _run_unary_call[
+@@ -728,32 +728,17 @@ def _run_unary_call[
              accept_encoding=accept,
          )
      except e:
