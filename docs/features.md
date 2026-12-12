@@ -1294,7 +1294,7 @@ Router erases the handler type at registration).
 | Surface | Where |
 |---|---|
 | `WsClient.connect(url)` — handshake + frame loop, `WsHandshakeError`; `connect(url, tls, subprotocols)` offers `Sec-WebSocket-Protocol` candidates and `WsClient.subprotocol` holds the one the server picked (`WsAutoClientConfig.subprotocols` does the same on both wires) | [`websocket_echo.mojo`](../examples/basic/websocket_echo.mojo) |
-| `WsServer` — server-side handshake + frame loop | [`ws_server.mojo`](../examples/basic/ws_server.mojo) |
+| `WsServer` — server-side handshake + frame loop; the upgrade head (request line, header lines, blank line) is bounded at 8 KiB like the HTTP/1.1 `max_header_size`, a head past it answered with `431` and closed | [`ws_server.mojo`](../examples/basic/ws_server.mojo), [`tests/ws/test_ws_upgrade_head_limit.mojo`](../tests/ws/test_ws_upgrade_head_limit.mojo) |
 | `WsHandler` trait + `WsServer.serve[H]` — stateful struct handler (per-connection state via `mut self`), the struct-handler twin of the `def(mut WsConnection)` callback | [`tests/ws/test_ws_stateful_handler.mojo`](../tests/ws/test_ws_stateful_handler.mojo) |
 | `WsMessage` — high-level text / binary message wrapper | [`ergonomics.mojo`](../examples/basic/ergonomics.mojo) |
 | `WsFrame`, `WsOpcode`, `WsCloseCode`, `WsProtocolError` — low-level frame surface | `flare.ws.frame` |
@@ -1878,7 +1878,7 @@ Tests under [`tests/`](../tests/) mirror the package layout:
 
 | | Count |
 |---|---|
-| Unit + integration tests | 4458 across `tests/`, run as 22 per-area aggregate binaries |
+| Unit + integration tests | 4465 across `tests/`, run as 22 per-area aggregate binaries |
 | Examples (each part of `pixi run tests`) | 81 under [`examples/`](../examples/); `check-example-tasks` keeps the files, the `example-*` tasks and the `examples` aggregate in step |
 | Fuzz harnesses | 81 under [`fuzz/`](../fuzz/) (67 fuzz + 14 property), 9M+ runs combined, zero known crashes; all run nightly since v0.11. Each `fuzz-*` / `prop-*` task builds its harness AOT into `build/fuzz/` via `fuzz/run.sh` |
 | Sanitizer harnesses | `tests-asan` / `tests-tsan` on Linux, `tests-asserts-all` everywhere. The Mojo toolchain ships no arm64 sanitizer runtime, so the first two exit 0 with an explanation on macOS (see [`build.md`](build.md)) |
