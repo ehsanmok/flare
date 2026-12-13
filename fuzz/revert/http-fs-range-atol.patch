@@ -1,0 +1,22 @@
+diff --git a/flare/http/fs.mojo b/flare/http/fs.mojo
+--- a/flare/http/fs.mojo
++++ b/flare/http/fs.mojo
+@@ -360,13 +360,15 @@ def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
+         # Suffix range: -N -> last N bytes (RFC 9110 §14.1.2).
+-        var n_suffix = _parse_range_digits(end_s, saturate_at=file_size)
++        var n_suffix = atol(end_s)
+         if n_suffix <= 0:
+             raise Error("parse_range: invalid suffix length")
++        if n_suffix > file_size:
++            n_suffix = file_size
+         start = file_size - n_suffix
+         end = file_size - 1
+     else:
+-        start = _parse_range_digits(start_s)
++        start = atol(start_s)
+         if end_s.byte_length() == 0:
+             end = file_size - 1
+         else:
+-            end = _parse_range_digits(end_s)
++            end = atol(end_s)
+     if start < 0 or end < start or end >= file_size:

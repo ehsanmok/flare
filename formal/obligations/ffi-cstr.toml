@@ -13,6 +13,7 @@ call_sites = [
     "flare/tls/_server_ffi.mojo#_do_ssl_ctx_new_server+_do_ssl_ctx_reload+_do_ssl_ctx_set_cert+_do_ssl_ctx_set_verify_client_cert",
     "flare/net/_libc.mojo#_getaddrinfo+_inet_pton",
     "flare/uds/_libc.mojo#unlink_path",
+    "flare/http/fs.mojo#_fs_realpath+_fs_open_regular",
 ]
 
 model = "Flare/Kernels/CStr.lean"

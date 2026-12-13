@@ -11,7 +11,8 @@ from std.ffi import c_int, external_call
 from std.os import listdir, mkdir, path as os_path, remove, rmdir
 from std.testing import TestSuite, assert_equal, assert_true
 
-from flare.http.fs import _OpenFn, _cstr, _fs_realpath
+from flare.http.fs import _OpenFn, _fs_realpath
+from flare.net.cstr import EMPTY_PASS, c_str_addr
 from flare.utils.dylib import dl_sym, pinned_flare_lib
 
 
@@ -82,17 +83,20 @@ struct _Opened(Equatable, ImplicitlyCopyable, Writable):
 
 def _call(
     open_fn: _OpenFn, path: String, real_root: String, root: String
-) -> _Opened:
+) raises -> _Opened:
     """Open through ``open_fn``; close what it returns."""
-    var cp = _cstr(path)
-    var crr = _cstr(real_root)
-    var cr = _cstr(root)
+    var cp = path
+    var crr = real_root
+    var cr = root
+    var cp_addr = c_str_addr(cp, EMPTY_PASS, String("path"))
+    var crr_addr = c_str_addr(crr, EMPTY_PASS, String("real_root"))
+    var cr_addr = c_str_addr(cr, EMPTY_PASS, String("root"))
     var out = List[Int64](length=2, fill=Int64(0))
     var fd = Int(
         open_fn(
-            Int(cp.unsafe_ptr()),
-            Int(crr.unsafe_ptr()),
-            Int(cr.unsafe_ptr()),
+            cp_addr,
+            crr_addr,
+            cr_addr,
             Int(out.unsafe_ptr()),
             Int(out.unsafe_ptr()) + 8,
         )

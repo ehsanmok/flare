@@ -43,6 +43,7 @@ from .handler import Handler
 from .middleware import _accept_encoding_weights, _pick_encoding
 from .request import Request
 from .response import Response
+from ..net.cstr import EMPTY_REJECT, c_str_addr
 from ..utils.dylib import dl_sym, pinned_flare_lib
 
 
@@ -52,22 +53,6 @@ from ..utils.dylib import dl_sym, pinned_flare_lib
 # them again from user code with a slightly different signature causes
 # LLVM lowering errors. We therefore route through a tiny C wrapper
 # (``flare/http/ffi/fs_wrapper.c``) compiled to ``libflare_fs.so``.
-
-
-def _cstr(path: String) -> List[UInt8]:
-    """Build an explicitly NUL-terminated byte buffer for libc paths.
-
-    Mojo ``String`` is *not* guaranteed NUL-terminated past
-    ``byte_length()``, so passing ``unsafe_ptr()`` straight into
-    libc routines that expect a C string can spill into adjacent
-    heap memory.
-    """
-    var n = path.byte_length()
-    var buf = List[UInt8](capacity=n + 1)
-    buf.resize(unsafe_uninit_length=n + 1)
-    unsafe_memcpy(dest=buf.unsafe_ptr(), src=path.unsafe_ptr(), count=n)
-    buf[n] = UInt8(0)
-    return buf^
 
 
 comptime _OpenFn = def(Int, Int, Int, Int, Int) thin abi("C") -> c_int
@@ -129,11 +114,10 @@ def _fs_realpath(root: String) -> List[UInt8]:
     does not resolve (or the library is missing)."""
     try:
         ref fns = _fs_fns()[]
-        var cr = _cstr(root)
+        var cr = root
+        var cr_addr = c_str_addr(cr, EMPTY_REJECT, String("FileServer root"))
         var out = List[UInt8](length=4096, fill=UInt8(0))
-        var n = Int(
-            fns.realpath(Int(cr.unsafe_ptr()), Int(out.unsafe_ptr()), len(out))
-        )
+        var n = Int(fns.realpath(cr_addr, Int(out.unsafe_ptr()), len(out)))
         _ = cr^
         if n <= 0:
             return List[UInt8]()
@@ -150,8 +134,15 @@ def _fs_open_regular(
     otherwise (missing, a directory, or a symlink that leaves root).
     ``real_root`` is ``root`` already resolved (NUL-terminated), or empty.
     """
-    var cp = _cstr(path)
-    var cr = _cstr(root)
+    var cp = path
+    var cr = root
+    var cp_addr: Int
+    var cr_addr: Int
+    try:
+        cp_addr = c_str_addr(cp, EMPTY_REJECT, String("FileServer path"))
+        cr_addr = c_str_addr(cr, EMPTY_REJECT, String("FileServer root"))
+    except:
+        return (-1, 0, 0)
     # An empty C string: the C side then resolves ``root`` itself.
     var rr = Int(StaticString("\0").unsafe_ptr())
     if len(real_root) > 0:
@@ -159,9 +150,9 @@ def _fs_open_regular(
     var out = List[Int64](length=2, fill=Int64(0))
     var fd = Int(
         fns.open_under(
-            Int(cp.unsafe_ptr()),
+            cp_addr,
             rr,
-            Int(cr.unsafe_ptr()),
+            cr_addr,
             Int(out.unsafe_ptr()),
             Int(out.unsafe_ptr()) + 8,
         )
@@ -299,6 +290,34 @@ struct ByteRange(Copyable, Defaultable):
         self.end = 0
 
 
+def _parse_range_digits(s: String, saturate_at: Int = -1) raises -> Int:
+    """Parse strict RFC 9110 §14.1.2 ``1*DIGIT`` without whitespace or signs.
+
+    When ``saturate_at >= 0``, values exceeding ``saturate_at`` saturate
+    there while still validating every remaining byte is an ASCII digit.
+    Otherwise overflow past ``Int.MAX`` raises.
+    """
+    var b = s.as_bytes()
+    var n = len(b)
+    if n == 0:
+        raise Error("parse_range: empty number")
+    var acc = 0
+    var cap = saturate_at if saturate_at >= 0 else Int.MAX
+    for i in range(n):
+        var c = b[i]
+        if c < UInt8(48) or c > UInt8(57):
+            raise Error("parse_range: non-digit byte")
+        var d = Int(c) - 48
+        if acc > (cap - d) // 10:
+            if saturate_at >= 0:
+                acc = saturate_at
+            else:
+                raise Error("parse_range: integer overflow")
+        else:
+            acc = acc * 10 + d
+    return acc
+
+
 def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
     """Parse a single-range ``Range`` header value.
 
@@ -306,11 +325,14 @@ def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
     ``Some(ByteRange{start, end})`` on success. Raises ``Error`` on:
 
     - Multi-range requests (``,``-separated).
+    - Non-digit bytes (whitespace, ``+``, ``-``) or integer overflow.
     - Out-of-range / negative-end / inverted ranges.
     - Non-``bytes=`` units.
     """
     if value.byte_length() == 0:
         return Optional[ByteRange]()
+    if file_size <= 0:
+        raise Error("parse_range: out of bounds")
     var src = value.unsafe_ptr()
     var n = value.byte_length()
     var prefix = "bytes="
@@ -335,20 +357,18 @@ def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
     var start: Int
     var end: Int
     if start_s.byte_length() == 0:
-        # Suffix range: -N -> last N bytes.
-        var n_suffix = atol(end_s)
+        # Suffix range: -N -> last N bytes (RFC 9110 §14.1.2).
+        var n_suffix = _parse_range_digits(end_s, saturate_at=file_size)
         if n_suffix <= 0:
             raise Error("parse_range: invalid suffix length")
-        if n_suffix > file_size:
-            n_suffix = file_size
         start = file_size - n_suffix
         end = file_size - 1
     else:
-        start = atol(start_s)
+        start = _parse_range_digits(start_s)
         if end_s.byte_length() == 0:
             end = file_size - 1
         else:
-            end = atol(end_s)
+            end = _parse_range_digits(end_s)
     if start < 0 or end < start or end >= file_size:
         raise Error("parse_range: out of bounds")
     var br = ByteRange()
