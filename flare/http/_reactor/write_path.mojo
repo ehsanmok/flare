@@ -177,7 +177,7 @@ def serialize_response_into(
     var reason_len = (
         resp.reason.byte_length() if own_reason else fallback.byte_length()
     )
-    var body_len = len(resp.body)
+    var body_len = resp._body_len()
     var no_length_field = status < 200 or status == 204
     var no_content = no_length_field or head_request or status == 304
     var length_value = body_len
@@ -249,7 +249,7 @@ def serialize_response_into(
     off = _put_str(write_buf, off, "\r\n")
 
     if emit_body:
-        _ = _put_bytes(write_buf, off, resp.body.unsafe_ptr(), body_len)
+        _ = _put_bytes(write_buf, off, resp._body_ptr(), body_len)
 
 
 def serialize_response_headers_chunked_into(

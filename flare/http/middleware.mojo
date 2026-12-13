@@ -380,7 +380,7 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
         var brotli_ok = self._brotli_ok
         var pick = negotiate_encoding(accept, brotli_ok)
         var resp = self.inner.serve(req).lower()
-        if len(resp.body) < self.min_size_bytes:
+        if resp._body_len() < self.min_size_bytes:
             return resp^
         if resp.headers.contains("content-encoding"):
             # Already encoded upstream; don't double-compress.
@@ -394,14 +394,14 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
             return resp^
         if pick.encoding == "br" and brotli_ok:
             var encoded = compress_brotli(
-                Span[UInt8, _](resp.body), self.brotli_quality
+                resp._body_span(), self.brotli_quality
             )
+            resp._clear_shared_body()
             resp.body = encoded^
             resp.headers.set("Content-Encoding", "br")
         elif pick.encoding == "gzip":
-            var encoded = compress_gzip(
-                Span[UInt8, _](resp.body), self.gzip_level
-            )
+            var encoded = compress_gzip(resp._body_span(), self.gzip_level)
+            resp._clear_shared_body()
             resp.body = encoded^
             resp.headers.set("Content-Encoding", "gzip")
         else:

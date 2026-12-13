@@ -1,6 +1,7 @@
 """HTTP response type."""
 
 from std.collections import Optional
+from std.memory import Pointer, unsafe_memcpy
 
 from json import loads, Value
 from .body import Body, ChunkSource, InlineBody
@@ -43,6 +44,53 @@ struct Status:
     comptime GATEWAY_TIMEOUT: Int = 504
 
 
+comptime _SharedBodyDropFn = def(Int) thin abi("C") -> None
+
+
+struct _SharedBody(Movable):
+    """Internal refcounted read-only body slice (e.g. cached static file)."""
+
+    var ptr: Int
+    var length: Int
+    var blob: Int
+    var drop_fn: Optional[_SharedBodyDropFn]
+
+    @always_inline
+    def __init__(out self):
+        self.ptr = 0
+        self.length = 0
+        self.blob = 0
+        self.drop_fn = None
+
+    @always_inline
+    def __init__(
+        out self,
+        ptr: Int,
+        length: Int,
+        blob: Int,
+        drop_fn: _SharedBodyDropFn,
+    ):
+        self.ptr = ptr
+        self.length = length
+        self.blob = blob
+        self.drop_fn = drop_fn
+
+    @always_inline
+    def clear(mut self):
+        if self.blob != 0:
+            if self.drop_fn:
+                self.drop_fn.value()(self.blob)
+            self.blob = 0
+        self.ptr = 0
+        self.length = 0
+
+    @always_inline
+    def __deinit__(deinit self):
+        if self.blob != 0:
+            if self.drop_fn:
+                self.drop_fn.value()(self.blob)
+
+
 struct ResponseImpl[B: Body = InlineBody](Movable):
     """An HTTP/1.1 response, parameterised by its authoring body type ``B``."""
 
@@ -54,6 +102,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
     var trailers: HeaderMap
     var body_stream: Optional[ChunkSourceBox]
     var deferred: PendingBox
+    var _shared_body: _SharedBody
 
     def __init__(
         out self,
@@ -70,6 +119,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.trailers = HeaderMap()
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
+        self._shared_body = _SharedBody()
 
     def reset(mut self, status: Int = 200, var reason: String = ""):
         """Recycle this ``Response`` in place for the next request on a keep-alive connection.
@@ -77,12 +127,80 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.status = status
         self.reason = reason^
         self.body.clear()
+        self._shared_body.clear()
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
         self.headers._keys.clear()
         self.headers._values.clear()
         self.trailers._keys.clear()
         self.trailers._values.clear()
+
+    @always_inline
+    def _set_shared_body(
+        mut self,
+        ptr: Int,
+        length: Int,
+        blob: Int,
+        drop_fn: _SharedBodyDropFn,
+    ):
+        """Attach a refcounted read-only body slice (clears any prior shared slice).
+        """
+        self._shared_body.clear()
+        self.body.clear()
+        self._shared_body = _SharedBody(ptr, length, blob, drop_fn)
+
+    @always_inline
+    def _clear_shared_body(mut self):
+        """Release any attached refcounted shared body slice."""
+        self._shared_body.clear()
+
+    @always_inline
+    def _body_len(self) -> Int:
+        """Byte length of the buffered body (owned ``body`` or shared slice)."""
+        var n = len(self.body)
+        if n > 0:
+            return n
+        return self._shared_body.length
+
+    @always_inline
+    def _body_ptr(self) -> Pointer[UInt8, ImmutAnyOrigin]:
+        """Immutable byte pointer to the buffered body."""
+        if len(self.body) > 0:
+            return (
+                self.body.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[ImmutAnyOrigin]()
+            )
+        return Pointer[UInt8, ImmutAnyOrigin](
+            unsafe_from_address=self._shared_body.ptr
+        )
+
+    @always_inline
+    def _body_span(self) -> Span[UInt8, ImmutAnyOrigin]:
+        """Read-only byte span over the buffered body."""
+        return Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=self._body_ptr(), length=self._body_len()
+        )
+
+    def _take_body_into_list(mut self) -> List[UInt8]:
+        """Take ownership of the body as a ``List[UInt8]`` (copying only if shared).
+        """
+        if len(self.body) > 0:
+            var out = List[UInt8]()
+            swap(out, self.body)
+            return out^
+        var n = self._shared_body.length
+        if n == 0:
+            return List[UInt8]()
+        var out = List[UInt8](capacity=n)
+        out.resize(unsafe_uninit_length=n)
+        unsafe_memcpy(
+            dest=out.unsafe_ptr(),
+            src=self._body_ptr(),
+            count=n,
+        )
+        self._shared_body.clear()
+        return out^
 
     def ok(self) -> Bool:
         """Return True if the status code is 2xx."""
@@ -100,9 +218,9 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
 
     def text(self) -> String:
         """Decode the body as a UTF-8 string."""
-        if len(self.body) == 0:
+        if self._body_len() == 0:
             return ""
-        return utf8_lossy_string(Span[UInt8, _](self.body))
+        return utf8_lossy_string(self._body_span())
 
     def json(self) raises -> Value:
         """Parse the body as JSON and return a ``json.Value``."""
@@ -143,6 +261,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         out.trailers = self.trailers^
         out.body_stream = self.body_stream^
         out.deferred = self.deferred^
+        out._shared_body = self._shared_body^
         return out^
 
 

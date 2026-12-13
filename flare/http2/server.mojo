@@ -405,19 +405,15 @@ struct Http2Connection(Defaultable, Movable):
             raise Error("h2: emit_response on unknown stream")
         self._mark_response_started(sid)
         # Window-aware buffered response (RFC 9113 sec 6.9 / sec 4.2): a
-        if len(resp.body) > 0:
+        var body_len = resp._body_len()
+        if body_len > 0:
             ref st = self.conn.streams[sid]
             var budget = (
                 self.conn.send_window if self.conn.send_window
                 < st.send_window else st.send_window
             )
-            var too_big = (
-                len(resp.body) > budget
-                or len(resp.body) > self.conn.max_frame_size
-            )
-            if too_big:
-                var body = List[UInt8]()
-                swap(body, resp.body)
+            if body_len > budget:
+                var body = resp._take_body_into_list()
                 var tk = resp.trailers._keys.copy()
                 var tv = resp.trailers._values.copy()
                 self.begin_stream_response(sid, resp^)
@@ -438,16 +434,30 @@ struct Http2Connection(Defaultable, Movable):
             resp.headers._keys,
             resp.headers._values,
             drop_hop_by_hop=True,
-            end_stream=len(resp.body) == 0 and not has_trailers,
+            end_stream=body_len == 0 and not has_trailers,
         )
-        if len(resp.body) > 0:
-            var df = FrameFlags() if has_trailers else FrameFlags(
-                FrameFlags.END_STREAM()
-            )
-            encode_frame_header_into(
-                FrameType.DATA(), df, sid, len(resp.body), self.outbox
-            )
-            self.outbox.extend(Span(resp.body))
+        if body_len > 0:
+            var mfs = self.conn.max_frame_size
+            var frames = (body_len + mfs - 1) // mfs
+            self.outbox.reserve(len(self.outbox) + body_len + frames * 9)
+            var body_ptr = resp._body_ptr()
+            var off = 0
+            while off < body_len:
+                var rem = body_len - off
+                var chunk = rem if rem <= mfs else mfs
+                var is_last = (off + chunk) == body_len
+                var df = FrameFlags(FrameFlags.END_STREAM()) if (
+                    is_last and not has_trailers
+                ) else FrameFlags()
+                encode_frame_header_into(
+                    FrameType.DATA(), df, sid, chunk, self.outbox
+                )
+                self.outbox.extend(
+                    Span[UInt8, ImmutAnyOrigin](
+                        unsafe_ptr=body_ptr.unsafe_offset(off), length=chunk
+                    )
+                )
+                off += chunk
         if has_trailers:
             self._queue_header_block(
                 sid,
@@ -457,10 +467,10 @@ struct Http2Connection(Defaultable, Movable):
                 drop_hop_by_hop=False,
                 end_stream=True,
             )
-        self.conn.send_window -= len(resp.body)
+        self.conn.send_window -= body_len
         ref s = self.conn.streams.edit(sid)
         s.state = StreamState.CLOSED()
-        s.send_window -= len(resp.body)
+        s.send_window -= body_len
 
     def _stream_still_sendable(self, sid: Int) raises -> Bool:
         """``sid`` exists and is not CLOSED, so response frames for it can still go out.

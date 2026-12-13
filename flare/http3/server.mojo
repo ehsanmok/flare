@@ -946,11 +946,34 @@ struct Http3Connection(Copyable, Defaultable):
     def emit_response(mut self, stream_id: Int, var response: Response) raises:
         """Encode ``response`` into the per-stream outbox so the reactor can drain it via :meth:`take_response_frames`.
         """
-        if stream_id in self.streams:
-            self.streams[stream_id].outbox.reserve(64 + len(response.body))
-        var rest = self.emit_response_split(stream_id, response^)
-        if len(rest) > 0:
-            self.streams[stream_id].outbox.extend(Span[UInt8, _](rest))
+        if stream_id not in self.streams:
+            raise Error(
+                "Http3Connection.emit_response: stream not tracked: "
+                + String(stream_id)
+            )
+        ref state = self.streams[stream_id]
+        if state.response_emitted:
+            raise Error(
+                "Http3Connection.emit_response: response already emitted on"
+                " stream "
+                + String(stream_id)
+            )
+        var body_len = response._body_len()
+        state.outbox.reserve(len(state.outbox) + 64 + body_len)
+        encode_response_head(response.status, response.headers, state.outbox)
+        if body_len != 0:
+            encode_response_data_header(body_len, state.outbox)
+            state.outbox.extend(response._body_span())
+        if len(response.trailers._keys) > 0:
+            var tr = List[QpackHeader]()
+            for i in range(len(response.trailers._keys)):
+                tr.append(
+                    QpackHeader(
+                        response.trailers._keys[i], response.trailers._values[i]
+                    )
+                )
+            encode_response_trailers(tr, state.outbox)
+        state.response_emitted = True
 
     def emit_response_split(
         mut self, stream_id: Int, var response: Response
@@ -981,8 +1004,7 @@ struct Http3Connection(Copyable, Defaultable):
                 )
             encode_response_trailers(tr, trailers)
         encode_response_head(response.status, response.headers, state.outbox)
-        var rest = List[UInt8]()
-        swap(rest, response.body)
+        var rest = response._take_body_into_list()
         if len(rest) != 0:
             encode_response_data_header(len(rest), state.outbox)
         if len(trailers) > 0:

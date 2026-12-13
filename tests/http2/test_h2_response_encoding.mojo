@@ -592,15 +592,14 @@ def test_body_one_over_max_frame_size_is_split() raises:
     var cw = c.conn.send_window
     c.emit_response(1, Response(status=200, body=body.copy()))
     var f = _frames(c.drain())
-    assert_equal(len(f), 4)
+    assert_equal(len(f), 3)
     _ = _headers_at(f, 0, 1, False)
     var first = List[UInt8]()
     first.extend(Span(body)[0:16384])
     var second = List[UInt8]()
     second.extend(Span(body)[16384:16385])
     _expect_data(f, 1, 1, 0, first)
-    _expect_data(f, 2, 1, 0, second)
-    _expect_data(f, 3, 1, _ES, List[UInt8]())
+    _expect_data(f, 2, 1, _ES, second)
     assert_equal(c.conn.send_window, cw - 16385)
     assert_true(_is_closed(c, 1))
 

@@ -480,11 +480,9 @@ theorem win_respond (c : Conn) (k n : Nat) (h : WinInv c) : WinInv (respond c k 
       have hn' : n = 0 ∨ (n : Int) ≤ c.sendW := by
         by_cases hn0 : n > 0
         · right
-          simp only [hn0, decide_true, Bool.true_and, Bool.or_eq_true, decide_eq_true_eq,
-            not_or] at hn
-          have := hn.1
-          unfold budget at this
-          split at this <;> omega
+          simp only [hn0, decide_true, Bool.true_and, decide_eq_true_eq] at hn
+          unfold budget at hn
+          split at hn <;> omega
         · left; omega
       apply win_put _ _ _ _ (by show s.sendW - ↑n ≤ MAX_WINDOW; omega)
       refine ⟨?_, ?_, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩

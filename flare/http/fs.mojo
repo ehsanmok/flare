@@ -31,6 +31,7 @@ comptime _CacheResolveFn = def(
 comptime _InotifyFdFn = def() thin abi("C") -> c_int
 comptime _DrainInotifyFn = def() thin abi("C") -> None
 comptime _SetReactorManagedFn = def(c_int) thin abi("C") -> None
+comptime _BlobReleaseFn = def(Int) thin abi("C") -> None
 
 
 struct _FsFns(Movable):
@@ -44,6 +45,7 @@ struct _FsFns(Movable):
     var inotify_fd: _InotifyFdFn
     var drain_inotify: _DrainInotifyFn
     var set_reactor_managed: _SetReactorManagedFn
+    var blob_release: _BlobReleaseFn
 
     def __init__(out self, lib: OwnedDLHandle) raises:
         self.open_under = dl_sym[_OpenFn](lib, "flare_fs_open_under")
@@ -60,6 +62,7 @@ struct _FsFns(Movable):
         self.set_reactor_managed = dl_sym[_SetReactorManagedFn](
             lib, "flare_fs_set_reactor_managed"
         )
+        self.blob_release = dl_sym[_BlobReleaseFn](lib, "flare_fs_blob_release")
 
 
 def _fs_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
@@ -595,7 +598,7 @@ struct FileServer(Copyable, Defaultable, Handler):
             var ae_pref = 0
             if self.precompressed and range_value.byte_length() == 0:
                 ae_pref = _fast_ae_pref(req.headers.get("accept-encoding"))
-            var out = Array[Int64, 6](fill=Int64(0))
+            var out = Array[Int64, 7](fill=Int64(0))
             var rc = Int(
                 fns.cache_resolve(
                     Int(self.root.unsafe_ptr()),
@@ -620,11 +623,14 @@ struct FileServer(Copyable, Defaultable, Handler):
                 var cl_addr = Int(op[unsafe_offset=3])
                 var cl_len = Int(op[unsafe_offset=4])
                 var coding_id = Int(op[unsafe_offset=5])
+                var blob_addr = Int(op[unsafe_offset=6])
 
                 var maybe_range: Optional[ByteRange]
                 try:
                     maybe_range = parse_range(range_value, size)
                 except:
+                    if blob_addr != 0:
+                        fns.blob_release(blob_addr)
                     var resp = Response(status=416)
                     resp.headers.set(
                         "Content-Range", String("bytes */") + String(size)
@@ -643,19 +649,28 @@ struct FileServer(Copyable, Defaultable, Handler):
                     partial = True
 
                 var slice_len = end - start + 1
-                var body = List[UInt8]()
-                if req.method == "GET" and slice_len > 0:
-                    body = List[UInt8](capacity=slice_len)
-                    body.resize(unsafe_uninit_length=slice_len)
-                    unsafe_memcpy(
-                        dest=body.unsafe_ptr(),
-                        src=Pointer[UInt8, ImmutAnyOrigin](
-                            unsafe_from_address=data_addr + start
-                        ),
-                        count=slice_len,
-                    )
-
                 var resp = Response(status=status)
+                if req.method == "GET" and slice_len > 0:
+                    if blob_addr != 0:
+                        resp._set_shared_body(
+                            data_addr + start,
+                            slice_len,
+                            blob_addr,
+                            fns.blob_release,
+                        )
+                    else:
+                        var body = List[UInt8](capacity=slice_len)
+                        body.resize(unsafe_uninit_length=slice_len)
+                        unsafe_memcpy(
+                            dest=body.unsafe_ptr(),
+                            src=Pointer[UInt8, ImmutAnyOrigin](
+                                unsafe_from_address=data_addr + start
+                            ),
+                            count=slice_len,
+                        )
+                        resp.body = body^
+                elif blob_addr != 0:
+                    fns.blob_release(blob_addr)
                 resp.headers.reserve(6 if partial else 5)
                 var url_ptr = Pointer[UInt8, ImmutAnyOrigin](
                     unsafe_from_address=Int(req.url.unsafe_ptr())
@@ -698,7 +713,6 @@ struct FileServer(Copyable, Defaultable, Handler):
                     hdr += "/"
                     hdr += String(size)
                     resp.headers._append_validated("Content-Range", hdr)
-                resp.body = body^
                 return resp^
 
         var path = self._resolve(req.url)

@@ -21,7 +21,7 @@ def _write_response_buffered(
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)
 
-    var body_len = len(resp.body)
+    var body_len = resp._body_len()
 
     var estimated = 64 + body_len
     for i in range(resp.headers.len()):
@@ -63,7 +63,7 @@ def _write_response_buffered(
         wire.resize(unsafe_uninit_length=old_len + body_len)
         unsafe_memcpy(
             dest=wire.unsafe_ptr().unsafe_offset(old_len),
-            src=resp.body.unsafe_ptr(),
+            src=resp._body_ptr(),
             count=body_len,
         )
 

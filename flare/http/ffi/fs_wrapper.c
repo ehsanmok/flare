@@ -233,17 +233,31 @@ int flare_fs_lstat_kind(const char* path, uint64_t* dev, uint64_t* ino) {
     (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | \
      IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF)
 
+struct flare_fs_blob {
+    int64_t refcnt;
+    size_t len;
+    uint8_t bytes[];
+};
+
 struct flare_fs_entry {
     char* key;
     uint32_t key_len;
     uint8_t state; /* 0 = empty, 1 = file, 2 = enoent */
     uint8_t cl_len;
     uint64_t hash;
-    uint8_t* data;
+    struct flare_fs_blob* blob;
     int64_t size;
     char last_modified[30];
     char content_length[24];
 };
+
+void flare_fs_blob_release(void* p) {
+    if (!p) return;
+    struct flare_fs_blob* b = (struct flare_fs_blob*)p;
+    if (__atomic_sub_fetch(&b->refcnt, 1, __ATOMIC_ACQ_REL) == 0) {
+        free(b);
+    }
+}
 
 struct flare_fs_watch {
     char* dir;
@@ -339,9 +353,9 @@ static void flare_fs_cache_clear(void) {
     for (uint32_t i = 0; i < FLARE_FS_CACHE_SLOTS; i++) {
         if (tls_fs_cache.entries[i].state != 0) {
             free(tls_fs_cache.entries[i].key);
-            free(tls_fs_cache.entries[i].data);
+            flare_fs_blob_release(tls_fs_cache.entries[i].blob);
             tls_fs_cache.entries[i].key = NULL;
-            tls_fs_cache.entries[i].data = NULL;
+            tls_fs_cache.entries[i].blob = NULL;
             tls_fs_cache.entries[i].state = 0;
         }
     }
@@ -497,7 +511,7 @@ static int flare_fs_cache_lookup_one(const char* path, size_t pl,
                     slot->key = kcopy;
                     slot->key_len = (uint32_t)pl;
                     slot->hash = h;
-                    slot->data = NULL;
+                    slot->blob = NULL;
                     slot->size = 0;
                     slot->state = 2;
                     tls_fs_cache.count++;
@@ -520,45 +534,49 @@ static int flare_fs_cache_lookup_one(const char* path, size_t pl,
         return -1;
     }
     size_t sz = (size_t)st.st_size;
-    uint8_t* buf = (uint8_t*)malloc(sz > 0 ? sz : 1);
-    if (!buf) {
+    struct flare_fs_blob* blob = (struct flare_fs_blob*)malloc(
+        sizeof(struct flare_fs_blob) + (sz > 0 ? sz : 1)
+    );
+    if (!blob) {
         close(fd);
         return -1;
     }
+    blob->refcnt = 1;
     if (sz > 0) {
-        int64_t got = flare_fs_pread(fd, buf, sz, 0);
+        int64_t got = flare_fs_pread(fd, blob->bytes, sz, 0);
         if (got < 0) {
-            free(buf);
+            free(blob);
             close(fd);
             return -1;
         }
         sz = (size_t)got;
     }
+    blob->len = sz;
     close(fd);
 
     if (tls_fs_cache.count >= 640 ||
         tls_fs_cache.total_bytes + sz > FLARE_FS_CACHE_MAX_BYTES) {
         flare_fs_cache_clear();
         if (!flare_fs_watch_ancestors(root, rl, path, pl)) {
-            free(buf);
+            free(blob);
             return -1;
         }
     }
     slot = flare_fs_find_slot(path, pl, h);
     if (!slot || slot->state != 0) {
-        free(buf);
+        free(blob);
         return -1;
     }
     char* kcopy = (char*)malloc(pl + 1);
     if (!kcopy) {
-        free(buf);
+        free(blob);
         return -1;
     }
     memcpy(kcopy, path, pl + 1);
     slot->key = kcopy;
     slot->key_len = (uint32_t)pl;
     slot->hash = h;
-    slot->data = buf;
+    slot->blob = blob;
     slot->size = (int64_t)sz;
     flare_fs_format_imf_fixdate((int64_t)st.st_mtime, slot->last_modified);
     slot->cl_len = flare_fs_format_u64((uint64_t)sz, slot->content_length);
@@ -630,17 +648,24 @@ int flare_fs_cache_resolve(
         }
     }
 
-    out[0] = (int64_t)(uintptr_t)chosen->data;
+    out[0] = (int64_t)(uintptr_t)chosen->blob->bytes;
     out[1] = chosen->size;
     out[2] = (int64_t)(uintptr_t)chosen->last_modified;
     out[3] = (int64_t)(uintptr_t)chosen->content_length;
     out[4] = (int64_t)chosen->cl_len;
     out[5] = (int64_t)coding;
+    if (tls_fs_cache.reactor_managed && chosen->size > 0) {
+        __atomic_fetch_add(&chosen->blob->refcnt, 1, __ATOMIC_RELAXED);
+        out[6] = (int64_t)(uintptr_t)chosen->blob;
+    } else {
+        out[6] = 0;
+    }
     return 1;
 }
 
 #else
 
+void flare_fs_blob_release(void* p) { (void)p; }
 int flare_fs_inotify_fd(void) { return -1; }
 void flare_fs_cache_drain_inotify(void) {}
 void flare_fs_set_reactor_managed(int managed) { (void)managed; }
