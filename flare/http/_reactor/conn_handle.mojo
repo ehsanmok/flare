@@ -561,15 +561,22 @@ struct ConnHandle(Movable):
                     )
                 self.read_buf.reserve(max(old_len + 8192, grow))
             var want = min(self.read_buf.capacity() - old_len, 8192)
+            # Extend ``len`` over the region before ``recv`` writes it, then
+            # trim back to what was written: writing past ``len`` is a
+            # container overflow under ASan, and the trim keeps unwritten
+            # bytes out of the buffer on every path.
+            self.read_buf.resize(unsafe_uninit_length=old_len + want)
             var got = _recv(
                 self.fd(),
                 self.read_buf.unsafe_ptr().unsafe_offset(old_len),
                 c_size_t(want),
                 c_int(0),
             )
+            self.read_buf.resize(
+                unsafe_uninit_length=old_len + max(Int(got), 0)
+            )
             if got > 0:
                 var got_int = Int(got)
-                self.read_buf.resize(unsafe_uninit_length=old_len + got_int)
                 # Compare without the sum: ``max_header_size +
                 # max_body_size`` wraps for an "unlimited" body cap such
                 # as ``Int.MAX`` (APP-06). ``len`` and ``max_header_size``
