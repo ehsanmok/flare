@@ -334,6 +334,10 @@ struct Http2Connection(Defaultable, Movable):
         """Return stream ids whose request is fully buffered."""
         return self.conn.streams.ready_ids()
 
+    def take_completed_streams_into(self, mut out: List[Int]):
+        """Populate ``out`` with stream ids whose request is fully buffered."""
+        self.conn.streams.ready_ids_into(out)
+
     def take_reset_streams(mut self) -> List[Int]:
         """Pop the list of stream ids reset by the peer since the last call."""
         var out = self.conn.reset_streams^
@@ -355,7 +359,8 @@ struct Http2Connection(Defaultable, Movable):
         swap(fields, s.headers)
         swap(req.body, s.data)
         var initial = s.initial_header_count
-        req.headers.reserve(initial)
+        if initial > 3:
+            req.headers.reserve(initial - 3)
         # send cookies as one field per crumb (RFC 9113 sec 8.2.3), so a
         var cookie = String("")
         for i in range(initial, len(fields)):
@@ -388,9 +393,10 @@ struct Http2Connection(Defaultable, Movable):
                 req.headers.append(n^, v^)
         if cookie.byte_length() > 0:
             req.headers.append("cookie", cookie^)
-        var credit = self.conn.release_request_credit(len(req.body))
-        for i in range(len(credit)):
-            encode_frame_into(credit[i], self.outbox)
+        if len(req.body) > 0 or self.conn.withheld_conn_credit > 0:
+            var credit = self.conn.release_request_credit(len(req.body))
+            for i in range(len(credit)):
+                encode_frame_into(credit[i], self.outbox)
         return req^
 
     def emit_response(mut self, sid: Int, var resp: Response) raises:

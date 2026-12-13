@@ -264,14 +264,15 @@ def _apply_step_h2(
         except:
             pass
     if step.idle_timeout_ms == 0:
+        h2_ptr[].idle.clear()
         if fd in timers:
             _ = wheel.cancel(timers[fd])
             _ = timers.pop(fd)
     elif step.idle_timeout_ms > 0:
-        if fd in timers:
-            _ = wheel.cancel(timers[fd])
-        var tid = wheel.schedule(step.idle_timeout_ms, UInt64(fd))
-        timers[fd] = tid
+        if h2_ptr[].idle.extend(wheel.now_ms(), step.idle_timeout_ms):
+            if fd in timers:
+                _ = wheel.cancel(timers[fd])
+            timers[fd] = wheel.schedule(step.idle_timeout_ms, UInt64(fd))
 
 
 def _drive_h2[
@@ -366,6 +367,38 @@ def _cleanup_conn_unified(
             _ws_conn_free_addr(a)
     except:
         pass
+
+
+def _rearm_unexpired_h2(
+    mut wheel: TimerWheel,
+    mut timers: Dict[Int, UInt64],
+    conns: Dict[Int, Int],
+    mut fired_fds: List[Int],
+    mut fired_ids: List[UInt64],
+) raises:
+    """Lazy idle-deadline re-arm mirror of ``_rearm_unexpired`` for HTTP/2."""
+    if len(fired_fds) == 0:
+        return
+    var now = wheel.now_ms()
+    var kept = 0
+    for i in range(len(fired_fds)):
+        var fd = fired_fds[i]
+        var packed = conns[fd] if fd in conns else 0
+        if packed != 0 and _kind(packed) == KIND_H2:
+            var h2p = _h2_conn_ptr_from_int(_addr(packed))
+            var left = h2p[].idle.on_fire(now)
+            if left > 0:
+                try:
+                    timers[fd] = wheel.schedule(left, UInt64(fd))
+                    continue
+                except:
+                    h2p[].idle.clear()
+        fired_fds[kept] = fd
+        fired_ids[kept] = fired_ids[i]
+        kept += 1
+    while len(fired_fds) > kept:
+        _ = fired_fds.pop()
+        _ = fired_ids.pop()
 
 
 def _unified_h1_addr(packed: Int) -> Int:
@@ -1155,6 +1188,7 @@ def _run_unified_loop_for_fd[
         _rearm_unexpired[_unified_h1_addr](
             wheel, timers, conns, fired_fds, fired_ids
         )
+        _rearm_unexpired_h2(wheel, timers, conns, fired_fds, fired_ids)
 
         for i in range(len(events)):
             var evt = events[i]

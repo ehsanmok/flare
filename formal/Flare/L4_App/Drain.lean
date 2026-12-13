@@ -36,20 +36,20 @@ namespace Flare.L4.Drain
 /-! ## Timed model -/
 
 /-- The reactor re-reads the stop flag at least this often (ms).
-mirrors flare/http/_reactor/lifecycle.mojo#_poll_timeout_ms sha=daa578780fe3 at=59bda50f -/
+mirrors flare/http/_reactor/lifecycle.mojo#_poll_timeout_ms sha=daa578780fe3 at=7ddd3461 -/
 def pollCap : Nat := 100
 
 /-- Bytes of an in-flight response delivered when the stop flag is set
 `stopDelay` ms after the `drain` call and the reactor notices it `lag` ms
 later, then closes every live connection.
-mirrors flare/http/_unified_reactor_impl.mojo#_run_unified_loop_for_fd+_drain_remaining_conns_unified sha=d3815f556f80 at=fa35843f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_run_unified_loop_for_fd+_drain_remaining_conns_unified sha=c3b65772e1fa at=7ddd3461 -/
 def delivered (stopDelay lag rate pending : Nat) : Nat :=
   min pending (rate * (stopDelay + lag))
 
 /-- After closing the listener, `drain` waits out `timeout_ms`
 (negative clamps to 0) before setting `_stopping`; a positive wait gets one
 extra millisecond tick, so a whole `timeout_ms` passes on a millisecond clock.
-mirrors flare/http/server.mojo#HttpServer.drain sha=01d4960b8651 at=69c6fae5 (fixed, APP-46) -/
+mirrors flare/http/server.mojo#HttpServer.drain sha=01d4960b8651 at=7ddd3461 (fixed, APP-46) -/
 def stopDelay (timeoutMs : Int) : Nat := timeoutMs.toNat + (if 0 < timeoutMs then 1 else 0)
 
 /-- Graceful-drain contract: a response the peer can absorb within the

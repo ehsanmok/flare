@@ -28,6 +28,7 @@ from flare.ws.server_h2 import WsH2Hooks, WsOverH2ServerStream
 from flare.ws.frame import WsFrame
 
 from ._park import park_admit, park_refusal, park_table
+from ._reactor.idle_deadline import IdleDeadline
 from ._reactor.tls_transport import TlsTransport
 
 from ._server_reactor_impl import (
@@ -106,6 +107,10 @@ struct Http2ConnHandle(Movable):
 
     var _recv_buf: List[UInt8]
 
+    var _completed_ids: List[Int]
+
+    var idle: IdleDeadline
+
     def __init__(
         out self,
         var stream: TcpStream,
@@ -132,6 +137,8 @@ struct Http2ConnHandle(Movable):
         self.parks = 0
         self.parked = Dict[Int, Int]()
         self._recv_buf = List[UInt8]()
+        self._completed_ids = List[Int]()
+        self.idle = IdleDeadline()
 
     def __init__(
         out self,
@@ -364,9 +371,9 @@ struct Http2ConnHandle(Movable):
                         resets[i],
                         CancelReason.PEER_CLOSED,
                     )
-        var ids = self.h2.take_completed_streams()
-        for i in range(len(ids)):
-            var sid = ids[i]
+        self.h2.take_completed_streams_into(self._completed_ids)
+        for i in range(len(self._completed_ids)):
+            var sid = self._completed_ids[i]
             if sid in self._stream_out or sid in self.parked:
                 continue
             if sid in self._ws_tunnels:
@@ -374,15 +381,16 @@ struct Http2ConnHandle(Movable):
             var req = self.h2.take_request(sid)
             req.peer = self.peer
             var expose_errors = req.expose_errors
-            var request_id = req.headers.get("x-request-id")
             var resp: Response
             try:
                 resp = handler.serve(req).lower()
             except e:
+                var request_id = req.headers.get("x-request-id")
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
             if resp.is_deferred():
+                var request_id = req.headers.get("x-request-id")
                 var slot = park_admit(
                     self.parks,
                     Int(self.fd()),
@@ -623,9 +631,9 @@ struct Http2ConnHandle(Movable):
         if self.h2.goaway_received_flag():
             self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
             self.should_close = True
-        var ids = self.h2.take_completed_streams()
-        for i in range(len(ids)):
-            var sid = ids[i]
+        self.h2.take_completed_streams_into(self._completed_ids)
+        for i in range(len(self._completed_ids)):
+            var sid = self._completed_ids[i]
             if sid in self._stream_out:
                 continue
             var addr = self._alloc_stream_cell(sid)
@@ -636,11 +644,11 @@ struct Http2ConnHandle(Movable):
             req.peer = self.peer
             var cancel = Cancel(addr)
             var expose_errors = req.expose_errors
-            var request_id = req.headers.get("x-request-id")
             var resp: Response
             try:
                 resp = handler.serve(req, cancel)
             except e:
+                var request_id = req.headers.get("x-request-id")
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)

@@ -204,15 +204,16 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         var now = self._flags(self.edit_sid)[0]
         return self.active + Int(now) - Int(self.edit_active)
 
-    def ready_ids(self) -> List[Int]:
-        """Ids whose ``slab_ready()`` holds, ascending."""
-        var out = self.ready.copy()
+    def ready_ids_into(self, mut out: List[Int]):
+        """Populate ``out`` with ids whose ``slab_ready()`` holds, ascending."""
+        out.clear()
+        out.extend(Span[Int, _](self.ready))
         var sid = self.edit_sid
         if sid == -1:
-            return out^
+            return
         var now = self._flags(sid)[1]
         if now == self.edit_ready:
-            return out^
+            return
         if now:
             var i = len(out)
             while i > 0 and out[i - 1] > sid:
@@ -223,6 +224,11 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
                 if out[i] == sid:
                     _ = out.pop(i)
                     break
+
+    def ready_ids(self) -> List[Int]:
+        """Ids whose ``slab_ready()`` holds, ascending."""
+        var out = List[Int]()
+        self.ready_ids_into(out)
         return out^
 
     def ids(self) -> List[Int]:

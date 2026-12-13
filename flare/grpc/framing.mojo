@@ -2,6 +2,7 @@
 
 from std.collections import List
 from std.collections.span import Span
+from std.memory import unsafe_memcpy
 
 
 comptime GRPC_COMPRESSION_NONE: UInt8 = 0x00
@@ -48,13 +49,18 @@ def encode_grpc_message(
     var n = len(payload)
     if n > 0xFFFFFFFF:
         raise Error("grpc framing: payload exceeds 2^32 - 1 bytes")
-    out.append(UInt8(0x01) if compressed else UInt8(0x00))
-    # Length: 4 bytes, big-endian.
-    out.append(UInt8((n >> 24) & 0xFF))
-    out.append(UInt8((n >> 16) & 0xFF))
-    out.append(UInt8((n >> 8) & 0xFF))
-    out.append(UInt8(n & 0xFF))
-    out.extend(payload)
+    var old = len(out)
+    out.resize(unsafe_uninit_length=old + 5 + n)
+    var dst = out.unsafe_ptr().unsafe_offset(old)
+    dst[unsafe_offset=0] = UInt8(0x01) if compressed else UInt8(0x00)
+    dst[unsafe_offset=1] = UInt8((n >> 24) & 0xFF)
+    dst[unsafe_offset=2] = UInt8((n >> 16) & 0xFF)
+    dst[unsafe_offset=3] = UInt8((n >> 8) & 0xFF)
+    dst[unsafe_offset=4] = UInt8(n & 0xFF)
+    if n > 0:
+        unsafe_memcpy(
+            dest=dst.unsafe_offset(5), src=payload.unsafe_ptr(), count=n
+        )
 
 
 def decode_grpc_message(buf: Span[UInt8, _]) raises -> GrpcDecodeResult:
@@ -66,8 +72,15 @@ def decode_grpc_message(buf: Span[UInt8, _]) raises -> GrpcDecodeResult:
             consumed=0,
             needs_more=True,
         )
-    var payload = List[UInt8](capacity=total - 5)
-    payload.extend(buf[5:total])
+    var plen = total - 5
+    var payload = List[UInt8]()
+    if plen > 0:
+        payload.resize(unsafe_uninit_length=plen)
+        unsafe_memcpy(
+            dest=payload.unsafe_ptr(),
+            src=buf.unsafe_ptr().unsafe_offset(5),
+            count=plen,
+        )
     return GrpcDecodeResult(
         message=GrpcMessage(
             flag=GrpcCompressionFlag(raw=buf[0]), payload=payload^
