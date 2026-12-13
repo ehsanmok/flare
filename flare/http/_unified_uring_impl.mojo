@@ -514,7 +514,7 @@ def run_uring_unified_reactor_loop_shared[
     var conns = FdMap[Int]()
     var conn_ids = FdMap[UInt64]()
     var next_gen: UInt64 = 1
-    var submit_send = getenv("FLARE_SUBMIT_SEND", "1") != "0"
+    var submit_send = getenv("FLARE_SUBMIT_SEND") == "1"
 
     var pool_addr = _alloc_recv_buffer_pool()
     var ring_addr = ureactor.register_pbuf_ring(_URING_BR_BGID, _URING_BR_NBUFS)
@@ -773,15 +773,32 @@ def run_uring_unified_reactor_loop_shared[
                         pbuf_returned += 1
                     step_done = ws_step.done
                     if not step_done and ws_step.want_write:
-                        ref out = ws_ptr[].session.proto.outbox
-                        if len(out) > 0:
-                            try:
-                                ureactor.submit_send(
-                                    fd, out.unsafe_ptr(), len(out), conn_id
-                                )
-                                ws_ptr[].send_in_flight = True
-                            except:
-                                step_done = True
+                        if not submit_send:
+                            var wr = ws_ptr[].on_writable()
+                            step_done = wr.done
+                            if not step_done and wr.want_write:
+                                ref out = ws_ptr[].session.proto.outbox
+                                if len(out) > 0:
+                                    try:
+                                        ureactor.submit_send(
+                                            fd,
+                                            out.unsafe_ptr(),
+                                            len(out),
+                                            conn_id,
+                                        )
+                                        ws_ptr[].send_in_flight = True
+                                    except:
+                                        step_done = True
+                        else:
+                            ref out = ws_ptr[].session.proto.outbox
+                            if len(out) > 0:
+                                try:
+                                    ureactor.submit_send(
+                                        fd, out.unsafe_ptr(), len(out), conn_id
+                                    )
+                                    ws_ptr[].send_in_flight = True
+                                except:
+                                    step_done = True
             else:
                 # KIND_PENDING: sniff HTTP/2 preface vs HTTP/1.1.
                 var pending_ptr = _pending_conn_ptr_from_int(a)

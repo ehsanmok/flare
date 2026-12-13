@@ -91,6 +91,9 @@ struct _SharedBody(Movable):
                 self.drop_fn.value()(self.blob)
 
 
+comptime _RESPONSE_INLINE_CAP: Int = 64
+
+
 struct ResponseImpl[B: Body = InlineBody](Movable):
     """An HTTP/1.1 response, parameterised by its authoring body type ``B``."""
 
@@ -103,6 +106,8 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
     var body_stream: Optional[ChunkSourceBox]
     var deferred: PendingBox
     var _shared_body: _SharedBody
+    var _inline_body: Array[UInt8, _RESPONSE_INLINE_CAP]
+    var _inline_len: Int
 
     def __init__(
         out self,
@@ -120,6 +125,10 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
         self._shared_body = _SharedBody()
+        self._inline_body = Array[UInt8, _RESPONSE_INLINE_CAP](
+            uninitialized=True
+        )
+        self._inline_len = 0
 
     def reset(mut self, status: Int = 200, var reason: String = ""):
         """Recycle this ``Response`` in place for the next request on a keep-alive connection.
@@ -128,6 +137,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.reason = reason^
         self.body.clear()
         self._shared_body.clear()
+        self._inline_len = 0
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
         self.headers.clear()
@@ -144,6 +154,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         """Attach a refcounted read-only body slice (clears any prior shared slice).
         """
         self._shared_body.clear()
+        self._inline_len = 0
         self.body.clear()
         self._shared_body = _SharedBody(ptr, length, blob, drop_fn)
 
@@ -153,11 +164,77 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self._shared_body.clear()
 
     @always_inline
+    def _set_inline_bytes(mut self, data: Span[UInt8, _]):
+        """Store up to 64 body bytes inline on the stack (zero heap alloc)."""
+        var n = len(data)
+        self._shared_body.clear()
+        if n <= _RESPONSE_INLINE_CAP:
+            self.body.clear()
+            if n > 0:
+                unsafe_memcpy(
+                    dest=self._inline_body.unsafe_ptr(),
+                    src=data.unsafe_ptr(),
+                    count=n,
+                )
+            self._inline_len = n
+        else:
+            self._inline_len = 0
+            self.body = List[UInt8](capacity=n)
+            self.body.resize(unsafe_uninit_length=n)
+            unsafe_memcpy(
+                dest=self.body.unsafe_ptr(),
+                src=data.unsafe_ptr(),
+                count=n,
+            )
+
+    @staticmethod
+    def ok_inline_bytes(
+        content_type: StaticString, data: Span[UInt8, _]
+    ) -> ResponseImpl[InlineBody]:
+        """200 OK with ``content_type`` and body stored inline when ``<= 64`` B.
+        """
+        var r = ResponseImpl[InlineBody](200, "OK")
+        r.headers._append_validated("Content-Type", String(content_type))
+        r._set_inline_bytes(data)
+        return r^
+
+    @staticmethod
+    def ok_inline_int(value: Int) -> ResponseImpl[InlineBody]:
+        """200 OK ``text/plain`` formatting ``value`` directly into the inline body (0 heap allocs).
+        """
+        var r = ResponseImpl[InlineBody](200, "OK")
+        r.headers._append_validated("Content-Type", "text/plain; charset=utf-8")
+        var dst = r._inline_body.unsafe_ptr()
+        if value == 0:
+            dst[unsafe_offset=0] = UInt8(48)
+            r._inline_len = 1
+            return r^
+        var neg = value < 0
+        var v = UInt64(-value) if neg else UInt64(value)
+        var tmp = Array[UInt8, 24](uninitialized=True)
+        var n = 0
+        while v > 0:
+            tmp[n] = UInt8(48 + Int(v % 10))
+            v //= 10
+            n += 1
+        var out_i = 0
+        if neg:
+            dst[unsafe_offset=0] = UInt8(45)
+            out_i = 1
+        for k in range(n):
+            dst[unsafe_offset=out_i + k] = tmp[n - 1 - k]
+        r._inline_len = out_i + n
+        return r^
+
+    @always_inline
     def _body_len(self) -> Int:
-        """Byte length of the buffered body (owned ``body`` or shared slice)."""
+        """Byte length of the buffered body (owned ``body``, inline, or shared slice).
+        """
         var n = len(self.body)
         if n > 0:
             return n
+        if self._inline_len > 0:
+            return self._inline_len
         return self._shared_body.length
 
     @always_inline
@@ -166,6 +243,12 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         if len(self.body) > 0:
             return (
                 self.body.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[ImmutAnyOrigin]()
+            )
+        if self._inline_len > 0:
+            return (
+                self._inline_body.unsafe_ptr()
                 .unsafe_mut_cast[False]()
                 .unsafe_origin_cast[ImmutAnyOrigin]()
             )
@@ -181,13 +264,13 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         )
 
     def _take_body_into_list(mut self) -> List[UInt8]:
-        """Take ownership of the body as a ``List[UInt8]`` (copying only if shared).
+        """Take ownership of the body as a ``List[UInt8]`` (copying only if inline/shared).
         """
         if len(self.body) > 0:
             var out = List[UInt8]()
             swap(out, self.body)
             return out^
-        var n = self._shared_body.length
+        var n = self._body_len()
         if n == 0:
             return List[UInt8]()
         var out = List[UInt8](capacity=n)
@@ -197,6 +280,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
             src=self._body_ptr(),
             count=n,
         )
+        self._inline_len = 0
         self._shared_body.clear()
         return out^
 

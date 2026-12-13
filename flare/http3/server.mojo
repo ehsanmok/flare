@@ -1006,6 +1006,13 @@ struct Http3Connection(Copyable, Defaultable):
                 )
             encode_response_trailers(tr, trailers)
         encode_response_head(response.status, response.headers, state.outbox)
+        if response._inline_len > 0 and len(response.body) == 0:
+            encode_response_data_header(response._inline_len, state.outbox)
+            state.outbox.extend(response._body_span())
+            if len(trailers) > 0:
+                state.outbox.extend(Span[UInt8, _](trailers))
+            state.response_emitted = True
+            return List[UInt8]()
         var rest = response._take_body_into_list()
         if len(rest) != 0:
             encode_response_data_header(len(rest), state.outbox)
