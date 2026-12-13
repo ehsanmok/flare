@@ -32,7 +32,7 @@ namespace Flare.L4.ServerConfig
 machine read. Mojo `Int` fields are modelled as `Int` (their values in a
 checked config fit `Int64`; the one place where wrapping matters, the size
 cap, is modelled separately with `Int64`).
-mirrors flare/http/_server/config.mojo#ServerConfig sha=11a628565000 at=59bda50f -/
+mirrors flare/http/_server/config.mojo#ServerConfig sha=ff0b47549477 at=b3b07675 -/
 structure Cfg where
   readBufferSize : Int
   maxHeaderSize : Int
@@ -48,7 +48,7 @@ structure Cfg where
   deriving DecidableEq, Repr
 
 /-- Defaults of `ServerConfig.__init__`.
-mirrors flare/http/_server/config.mojo#ServerConfig.__init__ sha=4478b7f311e1 at=0a1ed796 -/
+mirrors flare/http/_server/config.mojo#ServerConfig.__init__ sha=44a66a60ac2d at=b3b07675 -/
 def default : Cfg where
   readBufferSize := 8192
   maxHeaderSize := 8192
@@ -63,7 +63,7 @@ def default : Cfg where
   requestTimeoutMs := 60000
 
 /-- `ServerConfig.check`: the conjunction of its `comptime assert`s.
-mirrors flare/http/_server/config.mojo#ServerConfig.check sha=c7f0bc31b1bd at=59bda50f -/
+mirrors flare/http/_server/config.mojo#ServerConfig.check sha=b5e246a141f5 at=b3b07675 -/
 def check (c : Cfg) : Prop :=
   c.readBufferSize > 0 ∧ c.maxHeaderSize > 0 ∧ c.maxUriLength > 0 ∧
   c.maxBodySize ≥ c.maxHeaderSize ∧ c.maxKeepaliveRequests ≥ 1 ∧

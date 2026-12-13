@@ -78,7 +78,7 @@ def listenerToken : Nat := 1099511627776
 
 theorem fdLimit_le_listenerToken : fdLimit ≤ listenerToken := by decide
 
-/-- mirrors flare/http/_reactor/keepalive_scan.mojo#StepResult sha=3ddd08f88e14 at=59bda50f
+/-- mirrors flare/http/_reactor/keepalive_scan.mojo#StepResult sha=43cc24bc5d88 at=b3b07675
 (`want_read`, `want_write`, `done`, `idle_timeout_ms`; `h2c_upgrade` is not
 modelled). `idleMs = 0` cancels the idle timer, `> 0` re-arms it, `< 0`
 leaves it alone (lifecycle.mojo:105-114). -/

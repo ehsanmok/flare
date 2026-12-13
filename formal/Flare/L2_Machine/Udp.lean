@@ -39,12 +39,12 @@ def readPort (mem : Nat → UInt8) : Nat := (mem 2).toNat * 256 + (mem 3).toNat
 
 /-- the 16 bytes `_read_ipv6_from_sockaddr` passes to `inet_ntop`
 (`sin6_addr`, offset 8).
-mirrors flare/net/_libc.mojo#_read_ipv6_from_sockaddr sha=36ca058c8e13 at=59bda50f -/
+mirrors flare/net/_libc.mojo#_read_ipv6_from_sockaddr sha=66979cdd04db at=b3b07675 -/
 def readAddr6 (mem : Nat → UInt8) : List UInt8 := (List.range 16).map fun i => mem (8 + i)
 
 /-- the 4 bytes `_read_ip_from_sockaddr` passes to `inet_ntop` (`sin_addr`,
 offset 4).
-mirrors flare/net/_libc.mojo#_read_ip_from_sockaddr sha=6169c435ff94 at=59bda50f -/
+mirrors flare/net/_libc.mojo#_read_ip_from_sockaddr sha=f4d114f5dbf6 at=b3b07675 -/
 def readAddr4 (mem : Nat → UInt8) : List UInt8 := (List.range 4).map fun i => mem (4 + i)
 
 /-- buffer size `recv_from` / `try_recv_from` allocate (and pass as

@@ -19,7 +19,7 @@ open Flare.L4
 
 variable {Req : Type}
 
-/-- mirrors the flare/http/_reactor/keepalive_scan.mojo#StepResult sha=3ddd08f88e14 at=59bda50f
+/-- mirrors the flare/http/_reactor/keepalive_scan.mojo#StepResult sha=43cc24bc5d88 at=b3b07675
 construction in conn_handle.mojo (`want_read` in STATE_READING, `want_write` in
 STATE_WRITING). -/
 def stepResult (idle write : Nat) (s : ConnSM.St Req) : Machine.StepResult :=

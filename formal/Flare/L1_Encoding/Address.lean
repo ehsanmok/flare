@@ -141,7 +141,7 @@ structure InetEnv.Valid (E : InetEnv) : Prop where
   ntop6_ne : ∀ x, E.ntop6 x ≠ []
   ntop6_chars : ∀ x, ∀ c ∈ E.ntop6 x, isHex c = true ∨ c = b ':' ∨ c = b '.'
 
-/-- mirrors flare/net/address.mojo#IpAddr.parse sha=86fa7fba8fd3 at=59bda50f (`IpAddr.parse`; the
+/-- mirrors flare/net/address.mojo#IpAddr.parse sha=fc6944519ba8 at=b3b07675 (`IpAddr.parse`; the
 `ntop[0] == 0` failure check is `ntop = []`). -/
 def parseIp (E : InetEnv) (s : Bytes) : Option IpAddr :=
   if s = [] then none

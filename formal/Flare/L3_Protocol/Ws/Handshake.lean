@@ -348,7 +348,7 @@ def clientRequestOffer (host target key : Bytes) (offered : List Bytes) : Req :=
 theorem clientRequestOffer_nil (host target key : Bytes) :
     clientRequestOffer host target key [] = clientRequest host target key := rfl
 
-/-- mirrors flare/ws/server.mojo#_send_upgrade_response sha=c95af78fe8df at=59bda50f -/
+/-- mirrors flare/ws/server.mojo#_send_upgrade_response sha=2d5dd3cb7ec9 at=b3b07675 -/
 def srvResponse (sha1 : Sha1) (key : Bytes) : Fields :=
   [(UPGRADE_CAP, WEBSOCKET), (CONNECTION_CAP, UPGRADE_CAP), (ACCEPT_CAP, acceptOf sha1 key)]
 

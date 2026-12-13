@@ -54,7 +54,7 @@ def fillIn6 (pl : Platform) (b0 : Bytes) (port : UInt16) (ip : Bytes) : Bytes :=
 def readPort (b : Bytes) : UInt16 :=
   ((getD b 2).toUInt16 <<< 8) ||| (getD b 3).toUInt16
 
-/-- mirrors flare/net/_libc.mojo#_read_ipv6_from_sockaddr+_get_family_from_sockaddr sha=3b468063a2a2 at=59bda50f -/
+/-- mirrors flare/net/_libc.mojo#_read_ipv6_from_sockaddr+_get_family_from_sockaddr sha=fbe58e570271 at=b3b07675 -/
 def getFamily (pl : Platform) (b : Bytes) : Nat :=
   match pl with
   | .macos => (getD b 1).toNat

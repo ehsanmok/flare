@@ -66,7 +66,7 @@ theorem decodeKnown_encode (allowRsv1 : Bool) (maxP : Nat) (f : Frame) (mask : B
 /-! ## Mask direction -/
 
 /-- `WsConnection._recv_one`: decode, then refuse an unmasked frame.
-mirrors flare/ws/server.mojo#WsConnection._recv_one sha=fa9b76f7913d at=12630564 -/
+mirrors flare/ws/server.mojo#WsConnection._recv_one sha=1f045fcbf546 at=b3b07675 -/
 def serverAccept (maxP : Nat) (d : Bytes) : DRes :=
   match decodeKnown false maxP d with
   | .ok f n => if f.masked then .ok f n else .error
@@ -102,7 +102,7 @@ inductive Step
   | wait
   deriving DecidableEq, Repr
 
-/-- mirrors flare/ws/server.mojo#WsConnection.recv+WsConnection._recv_one sha=55989d5ff93d at=ea1b9282 -/
+/-- mirrors flare/ws/server.mojo#WsConnection.recv+WsConnection._recv_one sha=255cb3817414 at=b3b07675 -/
 def serverRecv (maxP : Nat) (d : Bytes) : Step :=
   match decodeKnown false maxP d with
   | .ok f _ =>
