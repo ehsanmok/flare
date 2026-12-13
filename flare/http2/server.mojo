@@ -399,6 +399,8 @@ struct Http2Connection(Defaultable, Movable):
                         req.headers.set("Host", v^)
                     else:
                         req.headers._append_validated("Host", v^)
+                elif n == ":protocol":
+                    req.headers._append_validated(n^, v^)
                 # :scheme is known by the reactor already
             elif n == "cookie":
                 if cookie.byte_length() > 0:

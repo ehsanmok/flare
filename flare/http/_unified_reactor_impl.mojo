@@ -390,6 +390,15 @@ def _rearm_unexpired_h2(
                     continue
                 except:
                     h2p[].idle.clear()
+        elif packed != 0 and _kind(packed) == KIND_WS:
+            var wsp = _ws_conn_ptr_from_int(_addr(packed))
+            var left = wsp[].idle.on_fire(now)
+            if left > 0:
+                try:
+                    timers[fd] = wheel.schedule(left, UInt64(fd))
+                    continue
+                except:
+                    wsp[].idle.clear()
         fired_fds[kept] = fd
         fired_ids[kept] = fired_ids[i]
         kept += 1
