@@ -38,6 +38,7 @@ from flare.http3.response_writer import (
 )
 from flare.http.wire import (
     BodyPipe,
+    HeaderMap,
     Request,
     Response,
     trailer_field_allowed,
@@ -958,12 +959,7 @@ struct Http3Connection(Copyable, Defaultable):
                 " stream "
                 + String(stream_id)
             )
-        var body_len = response._body_len()
-        state.outbox.reserve(len(state.outbox) + 64 + body_len)
-        encode_response_head(response.status, response.headers, state.outbox)
-        if body_len != 0:
-            encode_response_data_header(body_len, state.outbox)
-            state.outbox.extend(response._body_span())
+        var trailers = List[UInt8]()
         if response.trailers.len() > 0:
             var tr = List[QpackHeader]()
             for i in range(response.trailers.len()):
@@ -973,7 +969,38 @@ struct Http3Connection(Copyable, Defaultable):
                         response.trailers._val_ref(i),
                     )
                 )
-            encode_response_trailers(tr, state.outbox)
+            encode_response_trailers(tr, trailers)
+        var body_len = response._body_len()
+        state.outbox.reserve(len(state.outbox) + 64 + body_len + len(trailers))
+        encode_response_head(response.status, response.headers, state.outbox)
+        if body_len != 0:
+            encode_response_data_header(body_len, state.outbox)
+            state.outbox.extend(response._body_span())
+        if len(trailers) > 0:
+            state.outbox.extend(Span[UInt8, _](trailers))
+        state.response_emitted = True
+
+    def emit_response_head_only(
+        mut self, stream_id: Int, status: Int, headers: HeaderMap, body_len: Int
+    ) raises:
+        """Encode HEADERS (+ DATA frame type/length when ``body_len > 0``) into
+        the stream outbox without copying the body (for refcounted shared bodies).
+        """
+        if stream_id not in self.streams:
+            raise Error(
+                "Http3Connection.emit_response: stream not tracked: "
+                + String(stream_id)
+            )
+        ref state = self.streams[stream_id]
+        if state.response_emitted:
+            raise Error(
+                "Http3Connection.emit_response: response already emitted on"
+                " stream "
+                + String(stream_id)
+            )
+        encode_response_head(status, headers, state.outbox)
+        if body_len > 0:
+            encode_response_data_header(body_len, state.outbox)
         state.response_emitted = True
 
     def emit_response_split(

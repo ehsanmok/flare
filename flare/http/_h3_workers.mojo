@@ -83,10 +83,12 @@ def _serve_h3_stream[
     try:
         var req = listener.take_http3_request(slot, stream_id)
         expose = req.expose_errors
-        request_id = req.headers.get("x-request-id")
         try:
             resp = handler.serve(req).lower()
+            if resp.is_deferred():
+                request_id = req.headers.get("x-request-id")
         except e:
+            request_id = req.headers.get("x-request-id")
             log_handler_error(request_id, String(e))
             var mapped = map_handler_error(String(e), expose)
             resp = Response(status=mapped.status, reason=mapped.reason)
@@ -114,19 +116,38 @@ def _serve_h3_stream[
         pass
 
 
-def pump_h3_requests[
+def pump_h3_requests_into[
     H: Handler & Copyable
-](mut listener: QuicListener, mut handler: H, parks: Int = 0) raises -> Int:
-    """Run ``handler`` over every completed request on every connection of ``listener``; returns how many were answered or parked.
+](
+    mut listener: QuicListener,
+    mut handler: H,
+    mut ready_slots: List[Int],
+    mut ready: List[Int],
+    parks: Int = 0,
+) raises -> Int:
+    """Run ``handler`` over every completed request on every connection of ``listener`` using caller-recycled scratch lists.
     """
     var dispatched = 0
-    var ready = List[Int]()
-    for slot in listener.take_ready_slots():
+    listener.take_ready_slots_into(ready_slots)
+    for si in range(len(ready_slots)):
+        var slot = ready_slots[si]
         listener.take_http3_completed_streams_into(slot, ready)
         for j in range(len(ready)):
             _serve_h3_stream[H](listener, slot, ready[j], handler, parks)
             dispatched += 1
     return dispatched
+
+
+def pump_h3_requests[
+    H: Handler & Copyable
+](mut listener: QuicListener, mut handler: H, parks: Int = 0) raises -> Int:
+    """Run ``handler`` over every completed request on every connection of ``listener``; returns how many were answered or parked.
+    """
+    var ready_slots = List[Int]()
+    var ready = List[Int]()
+    return pump_h3_requests_into[H](
+        listener, handler, ready_slots, ready, parks
+    )
 
 
 comptime _H3_UDP_TOKEN: UInt64 = 1
@@ -209,6 +230,9 @@ def _serve_loop[
     var reactor = Reactor()
     reactor.register(c_int(listener.udp_fd()), _H3_UDP_TOKEN, INTEREST_READ)
     var events = List[Event]()
+    var ready_slots = List[Int](capacity=64)
+    var ready_streams = List[Int](capacity=64)
+    var inotify_tick: Int = 0
     var parks = park_table_new(
         config.max_parked_per_worker,
         config.max_parked_per_conn,
@@ -252,8 +276,12 @@ def _serve_loop[
                 _ = listener.tick(timeout_ms=listener.poll_timeout_ms())
             if ws:
                 ws_h3_accept(ws.value(), listener, tunnels)
-            _fs_drain_inotify()
-            _ = pump_h3_requests[H](listener, handler, parks)
+            inotify_tick += 1
+            if (inotify_tick & 255) == 0:
+                _fs_drain_inotify()
+            _ = pump_h3_requests_into[H](
+                listener, handler, ready_slots, ready_streams, parks
+            )
             if park_table(parks)[].active():
                 _h3_park_phase(listener, parks, reactor)
             if ws:
@@ -331,6 +359,9 @@ def serve_h3[
     var started = 0
     var err = String("")
     try:
+        # Bind all SO_REUSEPORT sockets in worker order 0..n-1 first so the
+        # kernel reuseport group indices match worker_id, then attach the cBPF
+        # CID-steering filter before starting worker threads.
         for w in range(1, n):
             var cfg = first.config.copy()
             cfg.worker_id = w
@@ -350,10 +381,13 @@ def serve_h3[
                 )
             )
             ctxs.append(Int(ctx))
+        _ = first.attach_reuseport_cbpf()
+        for i in range(len(ctxs)):
+            var ctx = Pointer[UInt8, MutUntrackedOrigin](
+                unsafe_from_address=ctxs[i]
+            )
             threads.unsafe_offset(started).unsafe_write(
-                ThreadHandle.spawn_os[_worker_entry[H]](
-                    ctx.unsafe_bitcast[UInt8]()
-                )
+                ThreadHandle.spawn_os[_worker_entry[H]](ctx)
             )
             started += 1
         _serve_loop[H](first, handler, ctl, ws, config, park_ctl)

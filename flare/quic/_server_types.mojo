@@ -3,6 +3,9 @@
 from std.hash import Hasher
 from std.collections import Dict, List, Optional
 from std.collections.span import Span
+from std.memory import ArcPointer, Pointer
+
+from ..http.response import _SharedBody
 
 from ._server_0rtt import EarlyDataReplayGuard
 from ._server_support import _ack_record
@@ -46,6 +49,7 @@ struct _StreamTx(Copyable):
     var head: List[UInt8]
     var head_pos: Int
     var buf: List[UInt8]
+    var shared: Optional[ArcPointer[_SharedBody]]
     var pos: Int
     var off: UInt64
     var done: Bool
@@ -57,6 +61,7 @@ struct _StreamTx(Copyable):
         self.head = List[UInt8]()
         self.head_pos = 0
         self.buf = List[UInt8]()
+        self.shared = None
         self.pos = 0
         self.off = 0
         self.done = False
@@ -64,9 +69,17 @@ struct _StreamTx(Copyable):
         self.trailer_bytes = List[UInt8]()
         self.blocked_at = UInt64.MAX
 
+    @always_inline
+    def _body_total_len(self) -> Int:
+        if self.shared:
+            return self.shared.value()[].length
+        return len(self.buf)
+
     def pending(self) -> Int:
         """Queued bytes not yet framed."""
-        return len(self.head) - self.head_pos + len(self.buf) - self.pos
+        return (
+            len(self.head) - self.head_pos + self._body_total_len() - self.pos
+        )
 
     def append_range(self, mut out: List[UInt8], start: Int, n: Int) raises:
         """Append ``n`` queued bytes from ``start`` (past the first unframed one) to ``out``; raises, appending nothing, if out of range.
@@ -81,7 +94,18 @@ struct _StreamTx(Copyable):
             out.extend(Span[UInt8, _](self.head)[h : h + from_head])
         if n > from_head:
             var b = self.pos + max(start - head_left, 0)
-            out.extend(Span[UInt8, _](self.buf)[b : b + n - from_head])
+            var count = n - from_head
+            if self.shared:
+                var ptr = Pointer[UInt8, ImmutAnyOrigin](
+                    unsafe_from_address=self.shared.value()[].ptr
+                )
+                out.extend(
+                    Span[UInt8, ImmutAnyOrigin](
+                        unsafe_ptr=ptr.unsafe_offset(b), length=count
+                    )
+                )
+            else:
+                out.extend(Span[UInt8, _](self.buf)[b : b + count])
 
     def consume(mut self, n: Int):
         """Mark ``n`` queued bytes framed, ``head`` first."""
@@ -89,6 +113,11 @@ struct _StreamTx(Copyable):
         self.head_pos += from_head
         self.pos += n - from_head
         self.off += UInt64(n)
+        if self.shared:
+            if self.pos >= self.shared.value()[].length:
+                self.shared = None
+                self.pos = 0
+            return
         if self.pos == len(self.buf):
             self.buf = List[UInt8]()
             self.pos = 0

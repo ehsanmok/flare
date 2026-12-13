@@ -11,6 +11,7 @@
 
 from std.collections import Dict, List
 from std.collections.span import Span
+from std.memory import ArcPointer
 from std.os import getenv
 
 from ..net.address import IpAddr, SocketAddr
@@ -109,7 +110,7 @@ from ..http3.response_writer import (
 )
 from ..http.request import Request
 from ..http.wire import HeaderMap
-from ..http.response import Response
+from ..http.response import Response, _SharedBody
 from ..http.response_stream import ChunkSourceBox
 from ..http.cancel import Cancel
 from ..qpack import QpackHeader
@@ -185,7 +186,12 @@ from ._server_support import (
     _ready_sentinel,
 )
 from ._loss_recovery import LossRecovery
-from ._worker_route import DatagramInbox, cid_owner, inbox_at
+from ._worker_route import (
+    DatagramInbox,
+    attach_quic_reuseport_cbpf,
+    cid_owner,
+    inbox_at,
+)
 from ._server_types import (
     CidKey,
     ConnectionIdTable,
@@ -767,13 +773,30 @@ struct QuicListener(Movable):
                 self.connections[slot].cid_replenish += 1
 
     def _new_local_cid(self) raises -> ConnectionId:
-        while True:
-            var b = _random_bytes(self.config.local_cid_length)
-            if (
-                cid_owner(self.config.cid_route_key, b, self.config.num_workers)
-                == self.config.worker_id
-            ):
-                return ConnectionId(bytes=b^)
+        var n = self.config.local_cid_length
+        var b = _random_bytes(n)
+        var w = self.config.num_workers
+        if w > 1 and n > 0:
+            var mask = self.config.cid_route_key[0] if len(
+                self.config.cid_route_key
+            ) > 0 else UInt8(0)
+            var v = Int(b[0])
+            v = v - (v % w) + self.config.worker_id
+            if v >= 256:
+                v -= w
+            b[0] = UInt8(v) ^ mask
+        return ConnectionId(bytes=b^)
+
+    def attach_reuseport_cbpf(self) -> Bool:
+        """Attach the Linux ``SO_ATTACH_REUSEPORT_CBPF`` CID steering filter to
+        this listener's UDP socket so 1-RTT and Handshake packets land directly
+        on their owning worker thread without cross-worker forwarding.
+        """
+        return attach_quic_reuseport_cbpf(
+            self._socket._socket.fd,
+            self.config.num_workers,
+            self.config.cid_route_key,
+        )
 
     def _forward_foreign(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
@@ -1301,9 +1324,33 @@ struct QuicListener(Movable):
     def _emit_http3_split(
         mut self, slot: Int, stream_id: Int, var response: Response
     ) raises:
-        """Encode ``response`` through the stream's HTTP/3 driver and queue it, its body moved rather than copied.
+        """Encode ``response`` through the stream's HTTP/3 driver and queue it, its body moved (or zero-copy shared) rather than copied.
         """
         ref h3 = self.http3_connections[slot]
+        if (
+            response._shared_body.blob != 0
+            and len(response.body) == 0
+            and response._inline_len == 0
+            and response.trailers.len() == 0
+        ):
+            var body_len = response._shared_body.length
+            h3.emit_response_head_only(
+                stream_id, response.status, response.headers, body_len
+            )
+            var head = h3.take_response_frames(stream_id)
+            ref txs = self.connections[slot].h3_tx
+            if stream_id not in txs:
+                var st = _StreamTx()
+                st.head = head^
+                var sb = _SharedBody()
+                swap(sb, response._shared_body)
+                st.shared = ArcPointer(sb^)
+                txs[stream_id] = st^
+                return
+            # Fallback if stream already had queued bytes.
+            var rest = response._take_body_into_list()
+            self._append_http3_egress(slot, stream_id, head^, rest^)
+            return
         var rest = h3.emit_response_split(stream_id, response^)
         var head = h3.take_response_frames(stream_id)
         self._append_http3_egress(slot, stream_id, head^, rest^)
@@ -2007,6 +2054,14 @@ struct QuicListener(Movable):
         for i in range(len(out)):
             self._slot_marks[out[i]] &= ~UInt8(2)
         return out^
+
+    def take_ready_slots_into(mut self, mut out: List[Int]):
+        """Populate ``out`` with slots that received request-stream data (reuses caller storage).
+        """
+        out.clear()
+        swap(out, self._ready)
+        for i in range(len(out)):
+            self._slot_marks[out[i]] &= ~UInt8(2)
 
     def drain_all_egress(mut self) raises -> Int:
         """Drain the egress of every slot something was queued on since the last call (a packet, a response, a tunnel or datagram send,
