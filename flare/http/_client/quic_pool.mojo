@@ -36,19 +36,11 @@ sequential same-origin requests, proving reuse.
 """
 
 from std.collections import Dict, List, Optional
-from std.ffi import c_int, external_call
 from std.memory import Layout, Pointer, alloc
-from std.sys.info import CompilationTarget
 
 from flare.http3.client import Http3ClientConnection
+from flare.runtime._libc_time import monotonic_now_ms
 from flare.runtime.pool import Pool, PoolableConn
-
-# CLOCK_MONOTONIC clock id: 1 on Linux, 6 on Darwin/macOS (id 1 is
-# undefined there, so clock_gettime would fail and the clock read 0).
-comptime _CLOCK_MONOTONIC: c_int = c_int(
-    6
-) if CompilationTarget.is_macos() else c_int(1)
-
 
 comptime _MAX_TOKENS: Int = 256
 
@@ -167,7 +159,7 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         var sp = self._state()
         if key not in sp[].entries:
             return None
-        var now_ms = _monotonic_ms()
+        var now_ms = monotonic_now_ms()
         var deque = sp[].entries[key].copy()
         while len(deque) > 0:
             var addr = deque[len(deque) - 1]
@@ -212,7 +204,7 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         var addr = Pool[Self.T].alloc_move(h3^)
         deque.append(addr)
         sp[].entries[key] = deque^
-        sp[].ts_ms[addr] = _monotonic_ms()
+        sp[].ts_ms[addr] = monotonic_now_ms()
 
     def remember_token(imm self, key: String, token: List[UInt8]) raises:
         """Keep ``token`` for ``key``; at most :data:`_MAX_TOKENS`
@@ -255,22 +247,6 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         sp.unsafe_deinit_pointee()
         sp.unsafe_free()
         self._addr = 0
-
-
-def _monotonic_ms() -> Int:
-    """``CLOCK_MONOTONIC`` in milliseconds; ``0`` on FFI failure
-    (which makes idle-timeout eviction a conservative no-op)."""
-    var ts_buf = alloc(Layout[Int](count=2)).unsafe_leak()
-    ts_buf[unsafe_offset=0] = 0
-    ts_buf[unsafe_offset=1] = 0
-    var rc = external_call["clock_gettime", c_int](_CLOCK_MONOTONIC, ts_buf)
-    if Int(rc) != 0:
-        ts_buf.unsafe_free()
-        return 0
-    var sec = ts_buf[unsafe_offset=0]
-    var nsec = ts_buf[unsafe_offset=1]
-    ts_buf.unsafe_free()
-    return sec * 1000 + nsec // 1_000_000
 
 
 comptime QuicConnectionPool = IdleConnPool[Http3ClientConnection]

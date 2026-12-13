@@ -1,40 +1,12 @@
-"""The gRPC streaming calls over a long-lived HTTP/2 stream.
-
-The unary :class:`flare.grpc.GrpcClient.call` path buffers the whole
-response and pops it in one shot. Streaming RPCs instead keep one HTTP/2
-stream open and pump length-prefix-message (LPM) frames incrementally:
-
-- **server-streaming**: one request message, then N reply messages
-  surfaced one at a time via :meth:`GrpcServerStream.recv` as the
-  server's DATA frames arrive (bounded memory -- only one message and
-  the partial-frame reassembly buffer are held, never the whole
-  response).
-- **client-streaming / bidi**: the request stream stays OPEN so the
-  caller pumps request messages with :meth:`GrpcBidiStream.send` and
-  half-closes with :meth:`GrpcBidiStream.close_send`, then drains reply
-  messages with :meth:`GrpcBidiStream.recv`.
-
-Both ride the existing :class:`flare.http2.client.Http2ClientConnection`
-driver -- the unary fast path in ``http2/client.mojo`` is untouched;
-streaming only uses the additive incremental accessors
-(``send_request_open`` / ``drain_body`` / ``stream_ended`` /
-``response_headers``).
-
-The transport is held behind :class:`_H2Transport` (a TCP or TLS stream
-in a heap cell) so a single concrete stream type serves both h2c and h2
-without leaking a transport type parameter through the public API.
-"""
+"""gRPC streaming calls over a long-lived HTTP/2 stream."""
 
 from std.collections import List, Optional
-from std.memory import Pointer
 from std.collections.span import Span
 
 from ..http2.client import Http2ClientConnection
 from ..http2.hpack import HpackHeader
 from ..http.url import Url
 from ..net import NetworkError
-from ..tcp import TcpStream
-from ..tls import TlsStream
 from ..http._client.h2_transport import _H2Transport
 from .framing import decode_grpc_message, encode_grpc_message
 from .metadata import GrpcMetadata
@@ -46,16 +18,9 @@ from .status import (
 )
 
 comptime _READ_BUF_SIZE: Int = 16384
-"""Per-syscall recv buffer for the streaming read pump (RFC 9113
-§6.5.2 default max_frame_size)."""
-
-
-# ── header helpers ──────────────────────────────────────────────────────────
 
 
 def _hdr_value(hdrs: List[HpackHeader], name: String) -> String:
-    """Return the value of header ``name`` (already lowercased on the
-    wire) or the empty string if absent."""
     for i in range(len(hdrs)):
         if hdrs[i].name == name:
             return hdrs[i].value
@@ -63,8 +28,6 @@ def _hdr_value(hdrs: List[HpackHeader], name: String) -> String:
 
 
 def _status_from_headers(hdrs: List[HpackHeader]) -> GrpcStatus:
-    """Build a :class:`GrpcStatus` from the ``grpc-status`` /
-    ``grpc-message`` header (or trailer) values."""
     var code_str = _hdr_value(hdrs, "grpc-status")
     var msg = grpc_message_decode(_hdr_value(hdrs, "grpc-message"))
     var code = GRPC_STATUS_UNKNOWN
@@ -78,257 +41,169 @@ def _status_from_headers(hdrs: List[HpackHeader]) -> GrpcStatus:
     return GrpcStatus.err(code, msg)
 
 
-# ── GrpcServerStream ────────────────────────────────────────────────────────
+struct _GrpcStreamCore(Movable):
+    """Shared H2 read-pump + incremental LPM decoder for server & bidi streams.
+    """
+
+    var t: _H2Transport
+    var conn: Http2ClientConnection
+    var sid: Int
+    var lpm: List[UInt8]
+    var rbuf: List[UInt8]
+
+    def __init__(
+        out self, var t: _H2Transport, var conn: Http2ClientConnection, sid: Int
+    ):
+        self.t = t^
+        self.conn = conn^
+        self.sid = sid
+        self.lpm = List[UInt8]()
+        self.rbuf = List[UInt8](capacity=_READ_BUF_SIZE)
+
+    def _try_decode(mut self) raises -> Optional[List[UInt8]]:
+        if len(self.lpm) < 5:
+            return None
+        var dec = decode_grpc_message(Span[UInt8, _](self.lpm))
+        if dec.needs_more:
+            return None
+        var payload = dec.message.payload.copy()
+        var rem = len(self.lpm) - dec.consumed
+        if rem == 0:
+            self.lpm.clear()
+        else:
+            var ptr = self.lpm.unsafe_ptr()
+            for i in range(rem):
+                ptr[unsafe_offset=i] = ptr[unsafe_offset=dec.consumed + i]
+            self.lpm.resize(unsafe_uninit_length=rem)
+        return Optional[List[UInt8]](payload^)
+
+    def _pump(mut self) raises -> Bool:
+        var out = self.conn.drain()
+        if len(out) > 0:
+            self.t.write_all(Span[UInt8, _](out))
+        self.rbuf.resize(unsafe_uninit_length=_READ_BUF_SIZE)
+        var n = self.t.read(self.rbuf.unsafe_ptr(), _READ_BUF_SIZE)
+        if n == 0:
+            return False
+        self.conn.receive(
+            Span[UInt8, _](unsafe_ptr=self.rbuf.unsafe_ptr(), length=n)
+        )
+        var ack = self.conn.drain()
+        if len(ack) > 0:
+            self.t.write_all(Span[UInt8, _](ack))
+        return True
+
+    def recv(mut self, tag: String) raises -> Optional[List[UInt8]]:
+        while True:
+            var msg = self._try_decode()
+            if msg:
+                return msg^
+            var chunk = self.conn.drain_body(self.sid)
+            if len(chunk) > 0:
+                self.lpm.extend(Span[UInt8, _](chunk))
+                continue
+            var err = self.conn.stream_error(self.sid)
+            if err:
+                raise NetworkError(
+                    "grpc("
+                    + tag
+                    + "): peer sent RST_STREAM (error code "
+                    + String(err.value())
+                    + ")"
+                )
+            if self.conn.stream_ended(self.sid):
+                return None
+            if not self._pump():
+                var tail = self.conn.drain_body(self.sid)
+                if len(tail) > 0:
+                    self.lpm.extend(Span[UInt8, _](tail))
+                    continue
+                if self.conn.stream_ended(self.sid):
+                    return None
+                raise NetworkError(
+                    "grpc(" + tag + "): connection closed mid-stream"
+                )
+
+    def status(mut self) raises -> GrpcStatus:
+        var hdrs = self.conn.response_headers(self.sid)
+        var st = _status_from_headers(hdrs)
+        self.conn.discard_stream(self.sid)
+        return st^
+
+    def close(mut self):
+        self.t.close()
 
 
 struct GrpcServerStream(Movable):
-    """A live server-streaming RPC: pull reply messages one at a time.
+    """A live server-streaming RPC: pull reply messages one at a time."""
 
-    Returned by :meth:`flare.grpc.GrpcClient.call_server_streaming`.
-    Call :meth:`recv` until it returns ``None`` (end of stream), then
-    :meth:`status` for the final ``grpc-status``.
-    """
-
-    var _t: _H2Transport
-    var _conn: Http2ClientConnection
-    var _sid: Int
-    var _lpm: List[UInt8]
-    """Reassembly buffer of received-but-not-yet-decoded body bytes; a
-    partial LPM frame straddling DATA frames lives here until complete."""
+    var _core: _GrpcStreamCore
     var _ended: Bool
 
     def __init__(
         out self, var t: _H2Transport, var conn: Http2ClientConnection, sid: Int
     ):
-        self._t = t^
-        self._conn = conn^
-        self._sid = sid
-        self._lpm = List[UInt8]()
+        self._core = _GrpcStreamCore(t^, conn^, sid)
         self._ended = False
 
-    def _try_decode(mut self) raises -> Optional[List[UInt8]]:
-        """Decode one LPM frame from :attr:`_lpm` if a full one is
-        buffered, popping the consumed prefix. ``None`` => need more."""
-        if len(self._lpm) < 5:
-            return None
-        var dec = decode_grpc_message(Span[UInt8, _](self._lpm))
-        if dec.needs_more:
-            return None
-        var payload = dec.message.payload.copy()
-        var rest = List[UInt8](capacity=len(self._lpm) - dec.consumed)
-        for i in range(dec.consumed, len(self._lpm)):
-            rest.append(self._lpm[i])
-        self._lpm = rest^
-        return Optional[List[UInt8]](payload^)
-
-    def _pump(mut self) raises -> Bool:
-        """Flush outbound bytes, read one socket batch, feed it. Returns
-        ``False`` on a clean EOF (no more bytes will arrive)."""
-        var out = self._conn.drain()
-        if len(out) > 0:
-            self._t.write_all(Span[UInt8, _](out))
-        var buf = List[UInt8](capacity=_READ_BUF_SIZE)
-        buf.resize(_READ_BUF_SIZE, UInt8(0))
-        var n = self._t.read(buf.unsafe_ptr(), _READ_BUF_SIZE)
-        if n == 0:
-            return False
-        self._conn.receive(
-            Span[UInt8, _](unsafe_ptr=buf.unsafe_ptr(), length=n)
-        )
-        var ack = self._conn.drain()
-        if len(ack) > 0:
-            self._t.write_all(Span[UInt8, _](ack))
-        return True
-
     def recv(mut self) raises -> Optional[List[UInt8]]:
-        """Return the next reply message payload, or ``None`` once the
-        server has ended the stream and no full frame remains.
-
-        Raises:
-            NetworkError: if the peer resets the stream or closes the
-                connection mid-message.
-        """
-        while True:
-            var msg = self._try_decode()
-            if msg:
-                return msg^
-            var chunk = self._conn.drain_body(self._sid)
-            if len(chunk) > 0:
-                for i in range(len(chunk)):
-                    self._lpm.append(chunk[i])
-                continue
-            var err = self._conn.stream_error(self._sid)
-            if err:
-                raise NetworkError(
-                    "grpc(server-stream): peer sent RST_STREAM (error code "
-                    + String(err.value())
-                    + ")"
-                )
-            if self._conn.stream_ended(self._sid):
-                self._ended = True
-                return None
-            if not self._pump():
-                self._ended = True
-                # One last drain in case the final DATA arrived with EOF.
-                var tail = self._conn.drain_body(self._sid)
-                if len(tail) > 0:
-                    for i in range(len(tail)):
-                        self._lpm.append(tail[i])
-                    continue
-                if self._conn.stream_ended(self._sid):
-                    return None
-                raise NetworkError(
-                    "grpc(server-stream): connection closed mid-stream"
-                )
+        var res = self._core.recv("server-stream")
+        if not res:
+            self._ended = True
+        return res^
 
     def status(mut self) raises -> GrpcStatus:
-        """Return the final RPC status (``grpc-status`` /
-        ``grpc-message`` trailer). Call after :meth:`recv` has returned
-        ``None``. Discards the stream's per-connection state."""
-        var hdrs = self._conn.response_headers(self._sid)
-        var st = _status_from_headers(hdrs)
-        self._conn.discard_stream(self._sid)
-        return st^
+        return self._core.status()
 
     def close(mut self):
-        """Release the underlying connection (closes the socket)."""
-        self._t.close()
-
-
-# ── GrpcBidiStream ──────────────────────────────────────────────────────────
+        self._core.close()
 
 
 struct GrpcBidiStream(Movable):
-    """A live client-streaming or bidirectional RPC.
+    """A live client-streaming or bidirectional RPC."""
 
-    Returned by :meth:`flare.grpc.GrpcClient.call_client_streaming` and
-    :meth:`flare.grpc.GrpcClient.call_bidi`. Pump request messages with
-    :meth:`send`, half-close the request side with :meth:`close_send`,
-    and drain reply messages with :meth:`recv` (then :meth:`status`).
-    """
-
-    var _t: _H2Transport
-    var _conn: Http2ClientConnection
-    var _sid: Int
-    var _lpm: List[UInt8]
+    var _core: _GrpcStreamCore
     var _send_closed: Bool
 
     def __init__(
         out self, var t: _H2Transport, var conn: Http2ClientConnection, sid: Int
     ):
-        self._t = t^
-        self._conn = conn^
-        self._sid = sid
-        self._lpm = List[UInt8]()
+        self._core = _GrpcStreamCore(t^, conn^, sid)
         self._send_closed = False
 
     def send(mut self, message: Span[UInt8, _]) raises:
-        """Send one request message (LPM-framed) on the open stream."""
         if self._send_closed:
             raise NetworkError("grpc(client-stream): send after close_send()")
         var frame = List[UInt8]()
         encode_grpc_message(message, frame)
-        self._conn.send_data(self._sid, Span[UInt8, _](frame), False)
-        var out = self._conn.drain()
+        self._core.conn.send_data(self._core.sid, Span[UInt8, _](frame), False)
+        var out = self._core.conn.drain()
         if len(out) > 0:
-            self._t.write_all(Span[UInt8, _](out))
+            self._core.t.write_all(Span[UInt8, _](out))
 
     def close_send(mut self) raises:
-        """Half-close the request side (empty DATA + END_STREAM). After
-        this the caller may only :meth:`recv`."""
         if self._send_closed:
             return
         var empty = List[UInt8]()
-        self._conn.send_data(self._sid, Span[UInt8, _](empty), True)
-        var out = self._conn.drain()
+        self._core.conn.send_data(self._core.sid, Span[UInt8, _](empty), True)
+        var out = self._core.conn.drain()
         if len(out) > 0:
-            self._t.write_all(Span[UInt8, _](out))
+            self._core.t.write_all(Span[UInt8, _](out))
         self._send_closed = True
 
-    def _try_decode(mut self) raises -> Optional[List[UInt8]]:
-        if len(self._lpm) < 5:
-            return None
-        var dec = decode_grpc_message(Span[UInt8, _](self._lpm))
-        if dec.needs_more:
-            return None
-        var payload = dec.message.payload.copy()
-        var rest = List[UInt8](capacity=len(self._lpm) - dec.consumed)
-        for i in range(dec.consumed, len(self._lpm)):
-            rest.append(self._lpm[i])
-        self._lpm = rest^
-        return Optional[List[UInt8]](payload^)
-
-    def _pump(mut self) raises -> Bool:
-        var out = self._conn.drain()
-        if len(out) > 0:
-            self._t.write_all(Span[UInt8, _](out))
-        var buf = List[UInt8](capacity=_READ_BUF_SIZE)
-        buf.resize(_READ_BUF_SIZE, UInt8(0))
-        var n = self._t.read(buf.unsafe_ptr(), _READ_BUF_SIZE)
-        if n == 0:
-            return False
-        self._conn.receive(
-            Span[UInt8, _](unsafe_ptr=buf.unsafe_ptr(), length=n)
-        )
-        var ack = self._conn.drain()
-        if len(ack) > 0:
-            self._t.write_all(Span[UInt8, _](ack))
-        return True
-
     def recv(mut self) raises -> Optional[List[UInt8]]:
-        """Return the next reply message, or ``None`` at end of stream.
-
-        Servers typically deliver replies only after the request side is
-        half-closed; for a true bidi server, replies may interleave with
-        :meth:`send` calls."""
-        while True:
-            var msg = self._try_decode()
-            if msg:
-                return msg^
-            var chunk = self._conn.drain_body(self._sid)
-            if len(chunk) > 0:
-                for i in range(len(chunk)):
-                    self._lpm.append(chunk[i])
-                continue
-            var err = self._conn.stream_error(self._sid)
-            if err:
-                raise NetworkError(
-                    "grpc(bidi): peer sent RST_STREAM (error code "
-                    + String(err.value())
-                    + ")"
-                )
-            if self._conn.stream_ended(self._sid):
-                return None
-            if not self._pump():
-                var tail = self._conn.drain_body(self._sid)
-                if len(tail) > 0:
-                    for i in range(len(tail)):
-                        self._lpm.append(tail[i])
-                    continue
-                if self._conn.stream_ended(self._sid):
-                    return None
-                raise NetworkError("grpc(bidi): connection closed mid-stream")
+        return self._core.recv("bidi")
 
     def status(mut self) raises -> GrpcStatus:
-        """Return the final RPC status. Call after :meth:`recv` returns
-        ``None``."""
-        var hdrs = self._conn.response_headers(self._sid)
-        var st = _status_from_headers(hdrs)
-        self._conn.discard_stream(self._sid)
-        return st^
+        return self._core.status()
 
     def close(mut self):
-        self._t.close()
-
-
-# ── dial helpers (shared by GrpcClient) ─────────────────────────────────────
+        self._core.close()
 
 
 def _grpc_request_headers(
     metadata: GrpcMetadata,
 ) raises -> List[HpackHeader]:
-    """Build the gRPC request header list (lowercased) for an h2 stream:
-    the fixed gRPC headers plus any text metadata entries."""
     var hh = List[HpackHeader]()
     hh.append(HpackHeader("content-type", "application/grpc+proto"))
     hh.append(HpackHeader("te", "trailers"))

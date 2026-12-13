@@ -889,64 +889,57 @@ def _write_trailers(
         )
 
 
+def _accept_encoding(headers: GrpcRequestHeaders) -> String:
+    return headers.accept_encoding.value() if Bool(
+        headers.accept_encoding
+    ) else String("")
+
+
+def _req_encoding(headers: GrpcRequestHeaders) -> String:
+    return headers.encoding.value() if Bool(headers.encoding) else String("")
+
+
+def _timeout_budget_us(headers: GrpcRequestHeaders) -> UInt64:
+    if not Bool(headers.timeout):
+        return UInt64(0)
+    ref ts = headers.timeout.value()
+    if ts.byte_length() == 0:
+        return UInt64(0)
+    try:
+        return _parse_grpc_timeout(ts)
+    except:
+        return UInt64(0)
+
+
+@always_inline
+def _deadline_exceeded(start_ns: Int, budget_us: UInt64) -> Bool:
+    return (
+        budget_us > UInt64(0)
+        and UInt64((perf_counter_ns() - start_ns) // 1_000) > budget_us
+    )
+
+
 @fieldwise_init
 struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
-    """Adapt a :class:`GrpcUnary` handler into a plain :trait:`Handler`
-    so it serves over the unified :class:`flare.http.HttpServer` H2
-    reactor path -- no bespoke per-RPC glue.
-
-    Mount it like any other handler::
-
-        var svc = GrpcService(EchoHandler())
-        var server = HttpServer.bind(addr)
-        server.serve(svc)   # over h2c / h2
-
-    One H2 stream maps to one unary call: the reactor hands this
-    adapter the assembled :class:`Request` (HEADERS + DATA), the adapter
-    runs :func:`run_unary_call`, and returns a :class:`Response` whose
-    trailers carry ``grpc-status``. The inner handler is copied per call
-    (``H: Copyable``) so the immutable ``serve`` borrow holds while
-    ``serve_unary`` mutates its own copy -- unary handlers are config-
-    only in practice, so the copy is cheap.
-
-    Deadlines: when the client sends ``grpc-timeout`` the adapter
-    enforces it as a wall-clock ceiling on the handler invocation and
-    returns ``DEADLINE_EXCEEDED`` if the handler overruns.
-
-    Deadline enforcement is a post-hoc elapsed check, not a
-    cooperative mid-call cancel (the handler runs to completion, then we
-    compare elapsed vs budget), so a runaway handler still burns
-    its full time before the status flips. Cancelling it promptly would
-    need a :class:`flare.http.Cancel` threaded into a cancel-aware
-    ``GrpcUnary`` variant and flipped from a deadline timer.
-    """
+    """Adapt a :class:`GrpcUnary` handler into a :trait:`Handler`."""
 
     var handler: Self.H
 
     def serve(self, req: Request) raises -> Response:
         var headers = _grpc_headers_from_request(req)
-        var budget_us = UInt64(0)
-        if Bool(headers.timeout):
-            ref ts = headers.timeout.value()
-            if ts.byte_length() > 0:
-                try:
-                    budget_us = _parse_grpc_timeout(ts)
-                except:
-                    budget_us = UInt64(0)
+        var budget_us = _timeout_budget_us(headers)
         var start_ns = perf_counter_ns()
         var h = self.handler.copy()
         var outcome = _run_unary_call[Self.H](
             h, headers^, Span[UInt8, _](req.body)
         )
-        if budget_us > UInt64(0):
-            var elapsed_us = UInt64((perf_counter_ns() - start_ns) // 1_000)
-            if elapsed_us > budget_us:
-                outcome = _outcome_from_reply(
-                    GrpcUnaryReply.err(
-                        GrpcStatus.err(
-                            GRPC_STATUS_DEADLINE_EXCEEDED,
-                            String("deadline exceeded"),
-                        )
+        if _deadline_exceeded(start_ns, budget_us):
+            outcome = _outcome_from_reply(
+                GrpcUnaryReply.err(
+                    GrpcStatus.err(
+                        GRPC_STATUS_DEADLINE_EXCEEDED,
+                        String("deadline exceeded"),
                     )
                 )
+            )
         return _response_from_outcome(outcome^)

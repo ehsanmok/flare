@@ -15,6 +15,7 @@ from ..utils.dylib import dl_sym
 from ..tcp import TcpStream
 from ..tcp.stream import _connect_with_fallback
 from ..io import Readable
+from ..runtime.pool import PoolableConn
 from .config import TlsConfig, TlsVerify
 from ..net.error import Timeout
 from ..net.cstr import EMPTY_NULL, EMPTY_REJECT, c_str_addr
@@ -268,7 +269,7 @@ struct TlsSession(Movable):
         return self._addr == 0
 
 
-struct TlsStream(Movable, Readable):
+struct TlsStream(Movable, PoolableConn, Readable):
     """An encrypted TLS 1.2 / 1.3 stream wrapping a ``TcpStream``."""
 
     var _ctx: Int
@@ -608,3 +609,6 @@ struct TlsStream(Movable, Readable):
             self._ssl = 0
             self._ctx = 0
         self._tcp.close()
+
+    def retire(mut self):
+        self.close()
