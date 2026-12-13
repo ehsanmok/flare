@@ -18,6 +18,7 @@ from flare.runtime.reactor import _DEFAULT_MAX_EVENTS
 from flare.tcp import TcpStream, TcpListener, accept_fd
 
 from .conn_handle import ConnHandle
+from .fd_map import FdMap
 from .idle_rearm import _set_idle_timer
 from .keepalive_scan import StepResult, _monotonic_ms
 
@@ -35,7 +36,7 @@ def _poll_timeout_ms(imm wheel: TimerWheel, cap_ms: Int = 100) -> Int:
 def _collect_fired_timers(
     now_ms: UInt64,
     mut wheel: TimerWheel,
-    timers: Dict[Int, UInt64],
+    timers: FdMap[UInt64],
     mut fired_fds: List[Int],
     mut fired_ids: List[UInt64],
 ) raises:
@@ -52,8 +53,8 @@ def _collect_fired_timers(
 def _expired_idle_conns(
     fired_fds: List[Int],
     fired_ids: List[UInt64],
-    conns: Dict[Int, Int],
-    timers: Dict[Int, UInt64],
+    conns: FdMap[Int],
+    timers: FdMap[UInt64],
 ) raises -> List[Int]:
     var out = List[Int]()
     for i in range(len(fired_fds)):
@@ -80,11 +81,11 @@ def _spare_waiting_requests[
     reading: def(Int) thin -> Bool
 ](
     mut expired: List[Int],
-    conns: Dict[Int, Int],
+    conns: FdMap[Int],
     polled: Int,
     idle_timeout_ms: Int,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
 ) raises:
     if polled < _DEFAULT_MAX_EVENTS or idle_timeout_ms <= 0:
         return
@@ -126,7 +127,7 @@ def _apply_step(
     step: StepResult,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
     var interest: Int = 0
@@ -151,17 +152,13 @@ def _apply_step(
 
 def _cleanup_conn(
     fd: Int,
-    mut conns: Dict[Int, Int],
-    mut timers: Dict[Int, UInt64],
+    mut conns: FdMap[Int],
+    mut timers: FdMap[UInt64],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ):
     if fd in timers:
-        var tid = UInt64(0)
-        try:
-            tid = timers.pop(fd)
-        except:
-            pass
+        var tid = timers.pop(fd)
         try:
             _ = wheel.cancel(tid)
         except:
@@ -170,12 +167,9 @@ def _cleanup_conn(
         reactor.unregister(c_int(fd))
     except:
         pass
-    if fd in conns:
-        try:
-            var addr = conns.pop(fd)
-            _conn_free_addr(addr)
-        except:
-            pass
+    var addr = conns.pop(fd)
+    if addr != 0:
+        _conn_free_addr(addr)
 
 
 comptime _EAGAIN_LINUX: Int = 11
@@ -192,7 +186,7 @@ def _accept_errno_is_retry(ev: Int) -> Bool:
 def _arm_accept_timer(
     client_fd: Int,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
 ):
     if idle_timeout_ms <= 0:
@@ -206,9 +200,9 @@ def _arm_accept_timer(
 def _accept_loop(
     mut listener: TcpListener,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     max_connections: Int = 0,
 ):
@@ -237,10 +231,7 @@ def _accept_loop(
             reactor.register(c_int(client_fd), UInt64(client_fd), INTEREST_READ)
         except:
             _conn_free_addr(addr)
-            try:
-                _ = conns.pop(client_fd)
-            except:
-                pass
+            _ = conns.pop(client_fd)
             continue
         _arm_accept_timer(client_fd, wheel, timers, idle_timeout_ms)
 
@@ -248,9 +239,9 @@ def _accept_loop(
 def _accept_loop_fd(
     listener_fd: Int,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     max_connections: Int = 0,
     bal: Balancer = Balancer(),
@@ -287,10 +278,7 @@ def _accept_loop_fd(
             reactor.register(c_int(client_fd), UInt64(client_fd), INTEREST_READ)
         except:
             _conn_free_addr(addr)
-            try:
-                _ = conns.pop(client_fd)
-            except:
-                pass
+            _ = conns.pop(client_fd)
             continue
         _arm_accept_timer(client_fd, wheel, timers, idle_timeout_ms)
         bal.publish(len(conns))
@@ -315,9 +303,9 @@ def _hand_off_stream(
 def _adopt_handed_off_h1(
     bal: Balancer,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     max_connections: Int,
 ):
@@ -343,10 +331,7 @@ def _adopt_handed_off_h1(
             reactor.register(c_int(client_fd), UInt64(client_fd), INTEREST_READ)
         except:
             _conn_free_addr(conn)
-            try:
-                _ = conns.pop(client_fd)
-            except:
-                pass
+            _ = conns.pop(client_fd)
             continue
         _arm_accept_timer(client_fd, wheel, timers, idle_timeout_ms)
     bal.publish(len(conns))

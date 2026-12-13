@@ -93,7 +93,7 @@ def renderAll (p : Params) (l : List Poll) : Bytes := (l.map (render p)).flatten
 /-- The batch loop of `_stream_refill`, from `framed` chunks and buffer
 `buf`: `none` when the source raises, else the new buffer, the rest of the
 source, whether the source is still attached, and the polls consumed.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._stream_refill sha=5cc9d0e1cc3c at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._stream_refill sha=5cc9d0e1cc3c at=6ef079ff -/
 def batch (p : Params) : Nat → Bytes → List Poll → Option (Bytes × List Poll × Bool × List Poll)
   | _, buf, [] => some (buf, [], true, [])
   | framed, buf, q :: rest =>
@@ -162,14 +162,14 @@ structure Res where
   done : Bool
 
 /-- Flush complete and no source: close or back to keep-alive reading.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=6ef079ff -/
 def finish (s : St) : St × Res :=
   if s.shouldClose then ({ s with phase := .closing, done := true }, ⟨false, false, true⟩)
   else ({ s with phase := .reading }, ⟨true, false, false⟩)
 
 /-- The flush/refill loop of `on_writable` with `fuel` refills left in this
 edge and `budget` bytes the kernel still accepts.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=6ef079ff -/
 def wloop (p : Params) : Nat → Nat → St → St × Res
   | fuel, budget, s =>
     let x := min budget (s.wbuf.length - s.wpos)
@@ -191,7 +191,7 @@ def wloop (p : Params) : Nat → Nat → St → St × Res
             else wloop p f (budget - x) s3
 
 /-- `on_writable` (cleartext) with a possibly attached chunk source.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=6ef079ff -/
 def onWritable (p : Params) (k : Nat) (s : St) : St × Res :=
   if s.phase ≠ .writing then (s, ⟨decide (s.phase = .reading), false, false⟩)
   else wloop p (p.passes - 1) k s
@@ -414,7 +414,7 @@ structure St where
 
 /-- `_drain_recv_tls`: append the plaintext; on WANT_WRITE set the flag and
 arm both; on close_notify finish (the half-close rule is in `ConnSM`).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv_tls sha=319177159522 at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv_tls sha=319177159522 at=6ef079ff -/
 def drain (s : St) (e : Edge) : St :=
   let s1 := { s with rbuf := s.rbuf ++ e.plain, inp := s.inp ++ e.plain }
   match e.rstop with
@@ -424,7 +424,7 @@ def drain (s : St) (e : Edge) : St :=
 
 /-- `_flush_write_buf_tls` plus the partial / flushed handling of
 `on_writable`: on WANT_READ set the flag and arm both.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._flush_write_buf_tls+ConnHandle.on_writable sha=fc40f6b53a93 at=334c8bde -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._flush_write_buf_tls+ConnHandle.on_writable sha=fc40f6b53a93 at=6ef079ff -/
 def flush (s : St) (e : Edge) : St :=
   let x := min e.sent (s.wbuf.length - s.wpos)
   let s1 := { s with wpos := s.wpos + x, wire := s.wire ++ (s.wbuf.drop s.wpos).take x }
@@ -436,8 +436,8 @@ def flush (s : St) (e : Edge) : St :=
 
 /-- `_drive_h1`: `on_readable` drains while reading; while writing it
 returns `want_write` and the inline cycle runs `on_writable`.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=87796a70dab9 at=334c8bde,
-flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=f5d75d15d0b1 at=334c8bde -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=7991be85ec47 at=6ef079ff,
+flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=f5d75d15d0b1 at=6ef079ff -/
 def readDriver (s : St) (e : Edge) : St :=
   match s.phase with
   | .reading => drain s e
@@ -446,7 +446,7 @@ def readDriver (s : St) (e : Edge) : St :=
 
 /-- `_drive_h1_writable`: `on_writable`; outside STATE_WRITING it only
 re-arms read.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1_writable sha=2454d2dd98b9 at=334c8bde -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1_writable sha=30d0be47d74f at=6ef079ff -/
 def writeDriver (s : St) (e : Edge) : St :=
   match s.phase with
   | .writing => flush s e
@@ -455,7 +455,7 @@ def writeDriver (s : St) (e : Edge) : St :=
 /-- The reactor's KIND_H1 dispatch: clear the flag, then the read driver on
 a readable edge or on a writable edge with the flag set, else the write
 driver on a writable edge.
-mirrors flare/http/_unified_reactor_impl.mojo#_unified_handle_conn_event sha=9137dd345fbc at=334c8bde -/
+mirrors flare/http/_unified_reactor_impl.mojo#_unified_handle_conn_event sha=39bef4ad9325 at=6ef079ff -/
 def route (s : St) (e : Edge) : St :=
   if s.done then s
   else

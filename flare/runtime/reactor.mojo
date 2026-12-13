@@ -72,7 +72,7 @@ from flare.runtime.event import (
 )
 
 
-comptime _DEFAULT_MAX_EVENTS: Int = 64
+comptime _DEFAULT_MAX_EVENTS: Int = 512
 
 
 # Helpers
@@ -120,7 +120,11 @@ struct Reactor(Movable):
 
     var _wake_write: c_int
 
-    var _registered: Dict[c_int, UInt64]
+    var _reg_present: List[UInt8]
+
+    var _reg_tokens: List[UInt64]
+
+    var _reg_count: Int
 
     var _io: FlareRawIO
 
@@ -130,6 +134,11 @@ struct Reactor(Movable):
         """Create a new reactor with its wakeup fd pre-registered."""
         self._io = FlareRawIO()
         self._event_buf = List[UInt8]()
+        self._reg_present = List[UInt8](capacity=1024)
+        self._reg_present.resize(1024, UInt8(0))
+        self._reg_tokens = List[UInt64](capacity=1024)
+        self._reg_tokens.resize(1024, UInt64(0))
+        self._reg_count = 0
 
         comptime if CompilationTarget.is_linux():
             var epfd = _epoll_create1(EPOLL_CLOEXEC)
@@ -143,7 +152,6 @@ struct Reactor(Movable):
             self._fd = epfd
             self._wake_read = efd
             self._wake_write = efd
-            self._registered = Dict[c_int, UInt64]()
             # Register the eventfd on the reactor with WAKEUP_TOKEN.
             try:
                 self._register_raw(efd, WAKEUP_TOKEN, INTEREST_READ)
@@ -173,7 +181,6 @@ struct Reactor(Movable):
             self._fd = kq
             self._wake_read = r_end
             self._wake_write = w_end
-            self._registered = Dict[c_int, UInt64]()
             try:
                 self._register_raw(r_end, WAKEUP_TOKEN, INTEREST_READ)
             except e:
@@ -181,6 +188,48 @@ struct Reactor(Movable):
                 _ = _close(w_end)
                 _ = _close(kq)
                 raise e^
+
+    @always_inline
+    def _ensure_reg(mut self, fd_i: Int):
+        var cur = len(self._reg_present)
+        if fd_i < cur:
+            return
+        var new_len = cur if cur > 0 else 1024
+        while new_len <= fd_i:
+            new_len *= 2
+        self._reg_present.resize(new_len, UInt8(0))
+        self._reg_tokens.resize(new_len, UInt64(0))
+
+    @always_inline
+    def _reg_has(self, fd: c_int) -> Bool:
+        var fd_i = Int(fd)
+        return (
+            fd_i >= 0
+            and fd_i < len(self._reg_present)
+            and self._reg_present.unsafe_ptr()[unsafe_offset=fd_i] != 0
+        )
+
+    @always_inline
+    def _reg_set(mut self, fd: c_int, token: UInt64):
+        var fd_i = Int(fd)
+        if fd_i < 0:
+            return
+        self._ensure_reg(fd_i)
+        var pp = self._reg_present.unsafe_ptr().unsafe_offset(fd_i)
+        if pp[] == 0:
+            pp[] = UInt8(1)
+            self._reg_count += 1
+        self._reg_tokens.unsafe_ptr()[unsafe_offset=fd_i] = token
+
+    @always_inline
+    def _reg_del(mut self, fd: c_int):
+        var fd_i = Int(fd)
+        if fd_i < 0 or fd_i >= len(self._reg_present):
+            return
+        var pp = self._reg_present.unsafe_ptr().unsafe_offset(fd_i)
+        if pp[] != 0:
+            pp[] = UInt8(0)
+            self._reg_count -= 1
 
     def __deinit__(deinit self):
         """Close the reactor fd and the wakeup fds."""
@@ -205,7 +254,7 @@ struct Reactor(Movable):
             )
         if interest == 0:
             raise NetworkError("interest must include READ or WRITE", 0)
-        if fd in self._registered:
+        if self._reg_has(fd):
             raise NetworkError("fd " + String(fd) + " is already registered", 0)
         self._register_raw(fd, token, interest)
 
@@ -219,7 +268,7 @@ struct Reactor(Movable):
             )
         if interest == 0:
             raise NetworkError("interest must include READ or WRITE", 0)
-        if fd in self._registered:
+        if self._reg_has(fd):
             raise NetworkError("fd " + String(fd) + " is already registered", 0)
 
         comptime if CompilationTarget.is_linux():
@@ -238,7 +287,7 @@ struct Reactor(Movable):
                 _epoll_event_set(ev2, _interest_to_epoll(interest), token)
                 if _epoll_ctl(self._fd, EPOLL_CTL_ADD, fd, ev2) < c_int(0):
                     raise _os_error("epoll_ctl ADD (EPOLLEXCLUSIVE fallback)")
-            self._registered[fd] = token
+            self._reg_set(fd, token)
         else:
             # No EPOLLEXCLUSIVE on macOS; fall through to plain register.
             self._register_raw(fd, token, interest)
@@ -247,9 +296,9 @@ struct Reactor(Movable):
         """Change the interest bits for an already-registered fd."""
         if interest == 0:
             raise NetworkError("interest must include READ or WRITE", 0)
-        if fd not in self._registered:
+        if not self._reg_has(fd):
             raise NetworkError("fd " + String(fd) + " is not registered", 0)
-        var token = self._registered[fd]
+        var token = self._reg_tokens.unsafe_ptr()[unsafe_offset=Int(fd)]
 
         comptime if CompilationTarget.is_linux():
             var ev = stack_allocation[EPOLL_EVENT_SIZE, UInt8]()
@@ -263,7 +312,7 @@ struct Reactor(Movable):
 
     def unregister(mut self, fd: c_int) raises -> None:
         """Remove an fd from the reactor."""
-        if fd not in self._registered:
+        if not self._reg_has(fd):
             raise NetworkError("fd " + String(fd) + " is not registered", 0)
 
         comptime if CompilationTarget.is_linux():
@@ -300,7 +349,7 @@ struct Reactor(Movable):
             var out = stack_allocation[KEVENT_SIZE, UInt8]()
             _ = _kevent(self._fd, ch, c_int(2), out, c_int(0), ts_zero)
 
-        _ = self._registered.pop(fd)
+        self._reg_del(fd)
 
     def poll(
         mut self,
@@ -434,11 +483,11 @@ struct Reactor(Movable):
     def registered_count(self) -> Int:
         """Return the number of fds currently registered (excludes wakeup)."""
         # -1 because the wakeup fd counts as an internal registration.
-        return len(self._registered) - 1
+        return self._reg_count - 1
 
     def is_registered(self, fd: c_int) -> Bool:
         """Return True if ``fd`` is currently registered on the reactor."""
-        return fd in self._registered
+        return self._reg_has(fd)
 
     def _register_raw(
         mut self, fd: c_int, token: UInt64, interest: Int
@@ -453,7 +502,7 @@ struct Reactor(Movable):
         else:
             # Fresh register: don't emit DELETEs for filters that aren't
             self._kqueue_install(fd, token, interest, delete_absent=False)
-        self._registered[fd] = token
+        self._reg_set(fd, token)
 
     def _kqueue_install(
         mut self,

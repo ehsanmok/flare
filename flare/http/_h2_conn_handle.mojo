@@ -109,6 +109,10 @@ struct Http2ConnHandle(Movable):
 
     var _completed_ids: List[Int]
 
+    var _req: Request
+
+    var short_read_ok: Bool
+
     var idle: IdleDeadline
 
     def __init__(
@@ -138,6 +142,8 @@ struct Http2ConnHandle(Movable):
         self.parked = Dict[Int, Int]()
         self._recv_buf = List[UInt8]()
         self._completed_ids = List[Int]()
+        self._req = Request(method="GET", url="/", version="HTTP/2")
+        self.short_read_ok = False
         self.idle = IdleDeadline()
 
     def __init__(
@@ -174,10 +180,10 @@ struct Http2ConnHandle(Movable):
 
     def _tls_fill_inbound(mut self, mut dst: List[UInt8]) raises -> Int:
         while True:
-            var got = self.tls.value().recv(dst, 8192)
+            var got = self.tls.value().recv(dst, 16384)
             if got > 0:
                 if (
-                    got < 8192 or len(dst) >= _INBOUND_BOUND
+                    got < 16384 or len(dst) >= _INBOUND_BOUND
                 ) and not self.tls.value().has_pending():
                     return TLS_FILL_DRAINED
                 continue
@@ -190,10 +196,10 @@ struct Http2ConnHandle(Movable):
 
     def _tls_fill_inbound(mut self) raises -> Int:
         while True:
-            var got = self.tls.value().recv(self._recv_buf, 8192)
+            var got = self.tls.value().recv(self._recv_buf, 16384)
             if got > 0:
                 if (
-                    got < 8192 or len(self._recv_buf) >= _INBOUND_BOUND
+                    got < 16384 or len(self._recv_buf) >= _INBOUND_BOUND
                 ) and not self.tls.value().has_pending():
                     return TLS_FILL_DRAINED
                 continue
@@ -273,7 +279,7 @@ struct Http2ConnHandle(Movable):
                 var avail = _INBOUND_BOUND - old_len
                 if avail <= 0:
                     break
-                var req_n = 8192 if avail >= 8192 else avail
+                var req_n = 16384 if avail >= 16384 else avail
                 self._recv_buf.resize(unsafe_uninit_length=old_len + req_n)
                 var got = _recv(
                     self.fd(),
@@ -289,7 +295,9 @@ struct Http2ConnHandle(Movable):
                         got_int,
                     )
                     self._recv_buf.shrink(old_len + got_int)
-                    if len(self._recv_buf) >= _INBOUND_BOUND:
+                    if (self.short_read_ok and got_int < req_n) or len(
+                        self._recv_buf
+                    ) >= _INBOUND_BOUND:
                         break
                 elif got == 0:
                     self._recv_buf.shrink(old_len)
@@ -372,25 +380,30 @@ struct Http2ConnHandle(Movable):
                         CancelReason.PEER_CLOSED,
                     )
         self.h2.take_completed_streams_into(self._completed_ids)
+        var has_stream_out = len(self._stream_out) > 0
+        var has_parked = len(self.parked) > 0
+        var has_ws_tunnels = len(self._ws_tunnels) > 0
         for i in range(len(self._completed_ids)):
             var sid = self._completed_ids[i]
-            if sid in self._stream_out or sid in self.parked:
+            if (has_stream_out and sid in self._stream_out) or (
+                has_parked and sid in self.parked
+            ):
                 continue
-            if sid in self._ws_tunnels:
+            if has_ws_tunnels and sid in self._ws_tunnels:
                 continue
-            var req = self.h2.take_request(sid)
-            req.peer = self.peer
-            var expose_errors = req.expose_errors
+            self._req.reset(self.peer, False)
+            self.h2.take_request_into(sid, self._req)
+            var expose_errors = self._req.expose_errors
             var resp: Response
             try:
-                resp = handler.serve(req).lower()
+                resp = handler.serve(self._req).lower()
             except e:
-                var request_id = req.headers.get("x-request-id")
+                var request_id = self._req.headers.get("x-request-id")
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
             if resp.is_deferred():
-                var request_id = req.headers.get("x-request-id")
+                var request_id = self._req.headers.get("x-request-id")
                 var slot = park_admit(
                     self.parks,
                     Int(self.fd()),
@@ -402,11 +415,13 @@ struct Http2ConnHandle(Movable):
                 )
                 if slot >= 0:
                     self.parked[sid] = slot
+                    has_parked = True
                     continue
                 resp = park_refusal(-slot)
             try:
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
+                    has_stream_out = True
                 else:
                     self._emit_buffered(sid, resp^)
             except:
@@ -632,23 +647,24 @@ struct Http2ConnHandle(Movable):
             self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
             self.should_close = True
         self.h2.take_completed_streams_into(self._completed_ids)
+        var has_stream_out = len(self._stream_out) > 0
         for i in range(len(self._completed_ids)):
             var sid = self._completed_ids[i]
-            if sid in self._stream_out:
+            if has_stream_out and sid in self._stream_out:
                 continue
             var addr = self._alloc_stream_cell(sid)
             if self._stream_cell_cancelled(sid):
                 self._free_stream_cell(sid)
                 continue
-            var req = self.h2.take_request(sid)
-            req.peer = self.peer
+            self._req.reset(self.peer, False)
+            self.h2.take_request_into(sid, self._req)
             var cancel = Cancel(addr)
-            var expose_errors = req.expose_errors
+            var expose_errors = self._req.expose_errors
             var resp: Response
             try:
-                resp = handler.serve(req, cancel)
+                resp = handler.serve(self._req, cancel)
             except e:
-                var request_id = req.headers.get("x-request-id")
+                var request_id = self._req.headers.get("x-request-id")
                 log_handler_error(request_id, String(e))
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
@@ -657,6 +673,7 @@ struct Http2ConnHandle(Movable):
             try:
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
+                    has_stream_out = True
                 else:
                     self._emit_buffered(sid, resp^)
             except:
@@ -808,7 +825,7 @@ def _h2_conn_ptr_from_int(
     ).unsafe_bitcast[Http2ConnHandle]()
 
 
-comptime _RETAINED_BYTES: Int = 64 * 1024
+comptime _RETAINED_BYTES: Int = 256 * 1024
 
 
 def _reset_retained(mut buf: List[UInt8]):
@@ -819,6 +836,7 @@ def _reset_retained(mut buf: List[UInt8]):
 
 
 comptime _H2_PREFACE_BYTES_LEN: Int = 24
+comptime _H2_PREFACE_STATIC: StaticString = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 
 comptime _INBOUND_BOUND: Int = 1024 * 1024
@@ -835,11 +853,11 @@ comptime PROTO_HTTP1: Int = 1
 comptime PROTO_HTTP2: Int = 2
 
 
+@always_inline
 def _h2_preface_byte(i: Int) -> UInt8:
     """Return the i-th byte of the H2 client connection preface (``"PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n"``).
     """
-    var s = String("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-    return s.unsafe_ptr()[unsafe_offset=i]
+    return _H2_PREFACE_STATIC.unsafe_ptr()[unsafe_offset=i]
 
 
 struct PendingConnHandle(Movable):

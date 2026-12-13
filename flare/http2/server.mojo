@@ -351,15 +351,24 @@ struct Http2Connection(Defaultable, Movable):
 
     def take_request(mut self, sid: Int) raises -> Request:
         """Convert stream ``sid`` into a :class:`flare.http.Request`."""
+        var req = Request(method="GET", url="/", version="HTTP/2")
+        self.take_request_into(sid, req)
+        return req^
+
+    def take_request_into(mut self, sid: Int, mut req: Request) raises:
+        """Populate an existing :class:`flare.http.Request` from stream ``sid``.
+        """
         if sid not in self.conn.streams:
             raise Error("h2: take_request on unknown stream")
         var fields = List[HpackHeader]()
-        var req = Request(method="GET", url="/", version="HTTP/2")
+        req.version = "HTTP/2"
+        req.method = "GET"
+        req.url = "/"
         ref s = self.conn.streams.edit(sid)
         swap(fields, s.headers)
         swap(req.body, s.data)
         var initial = s.initial_header_count
-        if initial > 3:
+        if initial > 7:
             req.headers.reserve(initial - 3)
         # send cookies as one field per crumb (RFC 9113 sec 8.2.3), so a
         var cookie = String("")
@@ -369,35 +378,44 @@ struct Http2Connection(Defaultable, Movable):
                 var v = String()
                 swap(n, fields[i].name)
                 swap(v, fields[i].value)
-                req.trailers.append(n^, v^)
+                req.trailers._append_validated(n^, v^)
+        var saw_authority = False
+        var saw_host = False
         for i in range(initial):
             var n = String()
             var v = String()
             swap(n, fields[i].name)
             swap(v, fields[i].value)
-            if n == ":method":
-                req.method = v^
-            elif n == ":path":
-                req.url = v^
-            elif n == ":authority":
-                req.headers.set("Host", v^)
-            elif n == ":scheme":
-                pass  # the reactor knows the scheme already
+            var nb = n.as_bytes()
+            var nlen = len(nb)
+            if nlen > 0 and nb[0] == UInt8(ord(":")):
+                if n == ":method":
+                    req.method = v^
+                elif n == ":path":
+                    req.url = v^
+                elif n == ":authority":
+                    saw_authority = True
+                    if saw_host:
+                        req.headers.set("Host", v^)
+                    else:
+                        req.headers._append_validated("Host", v^)
+                # :scheme is known by the reactor already
             elif n == "cookie":
                 if cookie.byte_length() > 0:
                     cookie += "; "
                 cookie += v
-            elif n == "host" and req.headers.contains("Host"):
-                pass  # :authority wins (sec 8.3.1)
+            elif n == "host":
+                if not saw_authority:
+                    saw_host = True
+                    req.headers._append_validated(n^, v^)
             else:
-                req.headers.append(n^, v^)
+                req.headers._append_validated(n^, v^)
         if cookie.byte_length() > 0:
-            req.headers.append("cookie", cookie^)
+            req.headers._append_validated("cookie", cookie^)
         if len(req.body) > 0 or self.conn.withheld_conn_credit > 0:
             var credit = self.conn.release_request_credit(len(req.body))
             for i in range(len(credit)):
                 encode_frame_into(credit[i], self.outbox)
-        return req^
 
     def emit_response(mut self, sid: Int, var resp: Response) raises:
         """Encode + queue the response for ``sid``."""

@@ -82,6 +82,7 @@ from ._park import (
     park_table_new,
     park_take_ready,
 )
+from ._reactor.fd_map import FdMap
 from ._reactor.idle_rearm import _rearm_unexpired, _settle_idle_timer
 from ._reactor.lifecycle import (
     _collect_fired_timers,
@@ -137,10 +138,10 @@ def _drive_h1[
     ref handler: H,
     config: ServerConfig,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Bool:
     """Drive one HTTP/1.1 ConnHandle through ``on_readable`` (with the same 3-cycle inline fast-path the standalone HTTP/1.1
@@ -224,7 +225,7 @@ def _drive_h1_writable(
     config: ServerConfig,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
 ) raises -> Bool:
     var ch_ptr = _conn_ptr_from_int(addr)
     var step_done: Bool
@@ -243,7 +244,7 @@ def _apply_step_h2(
     step: StepResult,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
 ) raises:
     debug_assert[assert_mode="safe"](
@@ -288,7 +289,7 @@ def _drive_h2[
     is_readable: Bool,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
 ) raises -> Bool:
     var h2_ptr = _h2_conn_ptr_from_int(addr)
     var step_done: Bool
@@ -325,19 +326,15 @@ def _drive_h2[
 
 def _cleanup_conn_unified(
     fd: Int,
-    mut conns: Dict[Int, Int],
-    mut timers: Dict[Int, UInt64],
+    mut conns: FdMap[Int],
+    mut timers: FdMap[UInt64],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ):
     """Unregister, cancel timers, and free whichever per-conn handle owns ``fd``.
     """
     if fd in timers:
-        var tid = UInt64(0)
-        try:
-            tid = timers.pop(fd)
-        except:
-            pass
+        var tid = timers.pop(fd)
         try:
             _ = wheel.cancel(tid)
         except:
@@ -346,36 +343,33 @@ def _cleanup_conn_unified(
         reactor.unregister(c_int(fd))
     except:
         pass
-    if fd not in conns:
+    var packed = conns.pop(fd)
+    if packed == 0:
         return
-    try:
-        var packed = conns.pop(fd)
-        var k = _kind(packed)
-        var a = _addr(packed)
-        if k == KIND_PENDING:
-            _pending_conn_free_addr(a)
-        elif k == KIND_H1:
-            var parks = _conn_ptr_from_int(a)[].parks
-            if parks != 0 and park_table(parks)[].active():
-                park_table(parks)[].close_conn(fd, reactor)
-            _conn_free_addr(a)
-        elif k == KIND_H2:
-            var parks2 = _h2_conn_ptr_from_int(a)[].parks
-            if parks2 != 0 and park_table(parks2)[].active():
-                park_table(parks2)[].close_conn(fd, reactor)
-            _h2_conn_free_addr(a)
-        elif k == KIND_TLS:
-            _tls_conn_free_addr(a)
-        elif k == KIND_WS:
-            _ws_conn_free_addr(a)
-    except:
-        pass
+    var k = _kind(packed)
+    var a = _addr(packed)
+    if k == KIND_PENDING:
+        _pending_conn_free_addr(a)
+    elif k == KIND_H1:
+        var parks = _conn_ptr_from_int(a)[].parks
+        if parks != 0 and park_table(parks)[].active():
+            park_table(parks)[].close_conn(fd, reactor)
+        _conn_free_addr(a)
+    elif k == KIND_H2:
+        var parks2 = _h2_conn_ptr_from_int(a)[].parks
+        if parks2 != 0 and park_table(parks2)[].active():
+            park_table(parks2)[].close_conn(fd, reactor)
+        _h2_conn_free_addr(a)
+    elif k == KIND_TLS:
+        _tls_conn_free_addr(a)
+    elif k == KIND_WS:
+        _ws_conn_free_addr(a)
 
 
 def _rearm_unexpired_h2(
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
-    conns: Dict[Int, Int],
+    mut timers: FdMap[UInt64],
+    conns: FdMap[Int],
     mut fired_fds: List[Int],
     mut fired_ids: List[UInt64],
 ) raises:
@@ -430,7 +424,7 @@ def _unified_reading(packed: Int) -> Bool:
 def _migrate_h1_to_h2(
     fd: Int,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Bool:
     if fd not in conns:
@@ -474,17 +468,14 @@ def _migrate_h1_to_h2(
         _h2_conn_ptr_from_int(addr)[].parks = parks
         return True
     except:
-        try:
-            _ = conns.pop(fd)
-        except:
-            pass
+        _ = conns.pop(fd)
         return False
 
 
 def _migrate_tls(
     fd: Int,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
@@ -531,10 +522,7 @@ def _migrate_tls(
             h2_ptr[].attach_tls(TlsTransport.adopt(ssl_addr))
             return True
         except:
-            try:
-                _ = conns.pop(fd)
-            except:
-                pass
+            _ = conns.pop(fd)
             return False
     try:
         var addr = _conn_alloc_addr(stream^)
@@ -544,10 +532,7 @@ def _migrate_tls(
         ch_ptr[].attach_tls(TlsTransport.adopt(ssl_addr))
         return True
     except:
-        try:
-            _ = conns.pop(fd)
-        except:
-            pass
+        _ = conns.pop(fd)
         return False
 
 
@@ -555,7 +540,7 @@ def _migrate_pending(
     fd: Int,
     decision: Int,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
@@ -612,10 +597,7 @@ def _migrate_pending(
                 h2_ptr[].push_initial_bytes(Span[UInt8, _](prefaced))
             return True
         except:
-            try:
-                _ = conns.pop(fd)
-            except:
-                pass
+            _ = conns.pop(fd)
             return False
     try:
         var addr = _conn_alloc_addr(stream^)
@@ -628,19 +610,16 @@ def _migrate_pending(
                 ch_ptr[].read_buf.append(prefaced[i])
         return True
     except:
-        try:
-            _ = conns.pop(fd)
-        except:
-            pass
+        _ = conns.pop(fd)
         return False
 
 
 def _adopt_unified_stream(
     var stream: TcpStream,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     tls_ctx_addr: Int,
 ):
@@ -670,10 +649,7 @@ def _adopt_unified_stream(
             _tls_conn_free_addr(addr)
         else:
             _pending_conn_free_addr(addr)
-        try:
-            _ = conns.pop(client_fd)
-        except:
-            pass
+        _ = conns.pop(client_fd)
         return
     _arm_accept_timer(client_fd, wheel, timers, idle_timeout_ms)
 
@@ -681,9 +657,9 @@ def _adopt_unified_stream(
 def _adopt_handed_off(
     bal: Balancer,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     max_connections: Int,
     tls_ctx_addr: Int,
@@ -712,9 +688,9 @@ def _adopt_handed_off(
 def _accept_loop_unified_fd(
     listener_fd: Int,
     mut reactor: Reactor,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     idle_timeout_ms: Int,
     max_connections: Int = 0,
     tls_ctx_addr: Int = 0,
@@ -765,10 +741,10 @@ def _unified_handle_conn_event[
     ref handler: H,
     config: ServerConfig,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     ws_hooks: Optional[WsH2Hooks] = None,
     peer_hup: Bool = False,
     parks: Int = 0,
@@ -842,6 +818,7 @@ def _unified_handle_conn_event[
         return
 
     if k == KIND_H2:
+        _h2_conn_ptr_from_int(_addr(packed))[].short_read_ok = not peer_hup
         var done4 = _drive_h2(
             fd,
             _addr(packed),
@@ -966,21 +943,16 @@ def _unified_handle_conn_event[
 
 @always_inline
 def _drain_remaining_conns_unified(
-    mut conns: Dict[Int, Int],
-    mut timers: Dict[Int, UInt64],
+    mut conns: FdMap[Int],
+    mut timers: FdMap[UInt64],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ) raises -> Int:
     var leftover = List[Int]()
-    for kv in conns.items():
-        leftover.append(kv.key)
+    conns.keys_into(leftover)
     for i in range(len(leftover)):
         var fd = leftover[i]
-        var packed: Int
-        try:
-            packed = conns[fd]
-        except:
-            packed = 0
+        var packed = conns[fd]
         if packed != 0:
             var k = _kind(packed)
             if k == KIND_H1:
@@ -1003,10 +975,10 @@ def _park_deliver_unified[
     ref handler: H,
     config: ServerConfig,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     ws_hooks: Optional[WsH2Hooks],
     parks: Int,
 ) raises:
@@ -1054,10 +1026,10 @@ def _park_phase_unified[
     ref handler: H,
     config: ServerConfig,
     h2_config: Http2Config,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     ws_hooks: Optional[WsH2Hooks],
 ) raises:
     """Run every queued park entry once: first polls, polls after a readiness event or a wake, deadline and reset releases.
@@ -1085,7 +1057,7 @@ def _park_phase_unified[
 def _park_drain_unified(
     parks: Int,
     config: ServerConfig,
-    conns: Dict[Int, Int],
+    conns: FdMap[Int],
     mut reactor: Reactor,
 ):
     """The loop is stopping: release what is still parked with ``SHUTDOWN`` and try once to write each a 503 before the connections
@@ -1126,8 +1098,8 @@ def _run_unified_loop_for_fd[
 ) raises:
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
-    var conns = Dict[Int, Int]()
-    var timers = Dict[Int, UInt64]()
+    var conns = FdMap[Int]()
+    var timers = FdMap[UInt64]()
     var parks = park_table_new(
         config.max_parked_per_worker,
         config.max_parked_per_conn,
@@ -1154,7 +1126,9 @@ def _run_unified_loop_for_fd[
         else:
             reactor.register(xf, UInt64(Int(xf)), INTEREST_READ)
 
-    var events = List[Event]()
+    var events = List[Event](capacity=512)
+    var fired_fds = List[Int]()
+    var fired_ids = List[UInt64]()
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     var bal = Balancer.open(stats_addr, reactor.wake_fd())
@@ -1166,6 +1140,7 @@ def _run_unified_loop_for_fd[
             _fs_set_reactor_managed(True)
         except:
             inotify_fd = -1
+    var has_extra_listeners = len(listener_fds) > 0
     while not load_stop_flag(stopping_addr):
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
         bal.publish(len(conns))
@@ -1191,15 +1166,17 @@ def _run_unified_loop_for_fd[
             )
 
         var now_ms = UInt64(_monotonic_ms())
-        var fired_fds = List[Int]()
-        var fired_ids = List[UInt64]()
+        fired_fds.clear()
+        fired_ids.clear()
         _collect_fired_timers(now_ms, wheel, timers, fired_fds, fired_ids)
-        _rearm_unexpired[_unified_h1_addr](
-            wheel, timers, conns, fired_fds, fired_ids
-        )
-        _rearm_unexpired_h2(wheel, timers, conns, fired_fds, fired_ids)
+        if len(fired_fds) > 0:
+            _rearm_unexpired[_unified_h1_addr](
+                wheel, timers, conns, fired_fds, fired_ids
+            )
+            _rearm_unexpired_h2(wheel, timers, conns, fired_fds, fired_ids)
 
-        for i in range(len(events)):
+        var n_events = len(events)
+        for i in range(n_events):
             var evt = events[i]
             if evt.is_wakeup():
                 continue
@@ -1220,7 +1197,7 @@ def _run_unified_loop_for_fd[
                 )
                 continue
             var fd = Int(evt.token)
-            if len(listener_fds) > 0 and fd in listener_fds:
+            if has_extra_listeners and fd in listener_fds:
                 _accept_loop_unified_fd(
                     fd,
                     reactor,
@@ -1233,7 +1210,8 @@ def _run_unified_loop_for_fd[
                     bal,
                 )
                 continue
-            if fd not in conns:
+            var packed = conns.get_or_zero(fd)
+            if packed == 0:
                 if (evt.token & PARK_TOKEN) != 0:
                     var any = evt.is_error() or evt.is_hup()
                     park_table(parks)[].on_fd_event(
@@ -1242,7 +1220,6 @@ def _run_unified_loop_for_fd[
                         evt.is_writable() or any,
                     )
                 continue
-            var packed = conns[fd]
             _unified_handle_conn_event(
                 fd,
                 packed,
@@ -1273,12 +1250,20 @@ def _run_unified_loop_for_fd[
                 ws_hooks,
             )
 
-        var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
-        _spare_waiting_requests[_unified_reading](
-            expired, conns, len(events), config.idle_timeout_ms, wheel, timers
-        )
-        for i in range(len(expired)):
-            _cleanup_conn_unified(expired[i], conns, timers, reactor, wheel)
+        if len(fired_fds) > 0:
+            var expired = _expired_idle_conns(
+                fired_fds, fired_ids, conns, timers
+            )
+            _spare_waiting_requests[_unified_reading](
+                expired,
+                conns,
+                n_events,
+                config.idle_timeout_ms,
+                wheel,
+                timers,
+            )
+            for i in range(len(expired)):
+                _cleanup_conn_unified(expired[i], conns, timers, reactor, wheel)
         gate.sync(reactor, len(conns), config.max_connections)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)

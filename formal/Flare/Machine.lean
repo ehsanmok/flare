@@ -72,13 +72,13 @@ abbrev Fd := Nat
 /-- Every fd the kernel can hand out is below this (`int`, 2^31). -/
 def fdLimit : Nat := 2147483648
 
-/-- mirrors flare/runtime/event.mojo#LISTENER_TOKEN sha=bcfba1c5c115 at=7cdf6421 (fixed, MACH-01): 2^40,
+/-- mirrors flare/runtime/event.mojo#LISTENER_TOKEN sha=bcfba1c5c115 at=6ef079ff (fixed, MACH-01): 2^40,
 above every fd. -/
 def listenerToken : Nat := 1099511627776
 
 theorem fdLimit_le_listenerToken : fdLimit ≤ listenerToken := by decide
 
-/-- mirrors flare/http/_reactor/keepalive_scan.mojo#StepResult sha=43cc24bc5d88 at=b3b07675
+/-- mirrors flare/http/_reactor/keepalive_scan.mojo#StepResult sha=43cc24bc5d88 at=6ef079ff
 (`want_read`, `want_write`, `done`, `idle_timeout_ms`; `h2c_upgrade` is not
 modelled). `idleMs = 0` cancels the idle timer, `> 0` re-arms it, `< 0`
 leaves it alone (lifecycle.mojo:105-114). -/
@@ -199,7 +199,7 @@ def schedule (c : Cfg S) (f : Fd) (ms gen : Nat) : Cfg S :=
   { c with wheel := c.wheel ++ [⟨c.nextTid, f, c.now + ms, gen⟩],
            timers := upd c.timers f (some c.nextTid), nextTid := c.nextTid + 1 }
 
-/-- mirrors flare/http/_reactor/lifecycle.mojo#_cleanup_conn sha=cff33bcd82f3 at=59bda50f
+/-- mirrors flare/http/_reactor/lifecycle.mojo#_cleanup_conn sha=0e0e0878bf60 at=6ef079ff
 (`cancel = false` is the variant without the cancel at 129-137: the entry
 is popped from `timers` but the timer stays in the wheel). -/
 def cleanup (cancel : Bool) (c : Cfg S) (f : Fd) : Cfg S :=
@@ -219,13 +219,13 @@ def setIdleSt (c : Cfg S) (f : Fd) (v : Kernels.IdleDeadline.St) : Cfg S :=
 /-- A step that gives connection `f` `ms` more milliseconds: the deadline
 moves; the timer is cancelled and scheduled again only when `extend` asks
 for it (none tracked, or the tracked one is due after the new deadline).
-mirrors flare/http/_reactor/idle_rearm.mojo#_set_idle_timer sha=187a3f5d1b1c at=fa35843f -/
+mirrors flare/http/_reactor/idle_rearm.mojo#_set_idle_timer sha=8a490c3560a3 at=6ef079ff -/
 def setIdle (c : Cfg S) (f : Fd) (ms gen : Nat) : Cfg S :=
   if ((c.idle f).extend c.now ms).2 = true then
     setIdleSt (schedule (cancelFd c f) f ms gen) f ((c.idle f).extend c.now ms).1
   else setIdleSt c f ((c.idle f).extend c.now ms).1
 
-/-- mirrors flare/http/_reactor/lifecycle.mojo#_apply_step sha=0bbb44a3708d at=fa35843f -/
+/-- mirrors flare/http/_reactor/lifecycle.mojo#_apply_step sha=85f159e8e72a at=6ef079ff -/
 def applyStep (c : Cfg S) (f : Fd) (l : Live S) (st : S) (r : StepResult) : Cfg S :=
   if r.idleMs = 0 then
     setIdleSt (cancelFd (setConn c f (some (liveAfter l st r))) f) f (c.idle f).clear
@@ -270,7 +270,7 @@ def rearmOne (c : Cfg S) (t : Timer) : Cfg S × Bool :=
     else (setIdleSt c t.tok ((c.idle t.tok).onFire c.now).1, true)
   | none => (c, true)
 
-/-- mirrors flare/http/_reactor/idle_rearm.mojo#_rearm_unexpired sha=051e48c911b7 at=fa35843f
+/-- mirrors flare/http/_reactor/idle_rearm.mojo#_rearm_unexpired sha=b5620de4da4c at=6ef079ff
 The state after re-arming, and the fired timers that stay reap candidates,
 in firing order. -/
 def rearmAll : Cfg S → List Timer → Cfg S × List Timer
@@ -298,7 +298,7 @@ def pollStepOn (cancel : Bool) (c : Cfg S) (now : Nat) (toks : List Fd) (fired :
 `_collect_fired_timers` (`wheel.advance(now)`) and `_rearm_unexpired`. The
 poll guard in `step` checks `toks` against the connections left after the
 reap.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=968e02b6b00f at=6ef079ff -/
 def pollStep (cancel : Bool) (c : Cfg S) (now : Nat) (toks : List Fd) : Cfg S :=
   pollStepOn cancel c now toks (c.wheel.filter (fun t => t.due ≤ now))
 

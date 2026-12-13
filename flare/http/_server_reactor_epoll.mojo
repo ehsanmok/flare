@@ -75,6 +75,7 @@ from flare.runtime.scheduler import (
 )
 
 
+from ._reactor.fd_map import FdMap
 from ._reactor.idle_rearm import _rearm_unexpired
 from ._reactor.lifecycle import (
     _poll_timeout_ms,
@@ -108,8 +109,8 @@ def _run_handler_loop_impl[
 ) raises:
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
-    var conns = Dict[Int, Int]()
-    var timers = Dict[Int, UInt64]()
+    var conns = FdMap[Int]()
+    var timers = FdMap[UInt64]()
 
     comptime if is_shared:
         reactor.register_exclusive(
@@ -211,8 +212,7 @@ def _run_handler_loop_impl[
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
 
     var leftover = List[Int]()
-    for kv in conns.items():
-        leftover.append(kv.key)
+    conns.keys_into(leftover)
     for i in range(len(leftover)):
         _cleanup_conn(leftover[i], conns, timers, reactor, wheel)
 
@@ -360,8 +360,8 @@ def _run_epoll_loop[
 ) raises:
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
-    var conns = Dict[Int, Int]()
-    var timers = Dict[Int, UInt64]()
+    var conns = FdMap[Int]()
+    var timers = FdMap[UInt64]()
 
     comptime if is_shared:
         reactor.register_exclusive(
@@ -499,8 +499,7 @@ def _run_epoll_loop[
         bal.close()
 
     var leftover = List[Int]()
-    for kv in conns.items():
-        leftover.append(kv.key)
+    conns.keys_into(leftover)
 
     comptime if flip_cancel:
         for i in range(len(leftover)):

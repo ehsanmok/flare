@@ -54,7 +54,7 @@ namespace Flare.L5.Timed
 /-- `_poll_timeout_ms` on naturals: `nf` is `wheel.next_fire_ms()` (at most
 the wheel's tick plus 2^32, so `nf - now` fits an `Int`), `now` is
 `_monotonic_ms()`.
-mirrors flare/http/_reactor/lifecycle.mojo#_poll_timeout_ms sha=daa578780fe3 at=59bda50f -/
+mirrors flare/http/_reactor/lifecycle.mojo#_poll_timeout_ms sha=daa578780fe3 at=6ef079ff -/
 def pollTimeout (nf now cap : Nat) : Nat :=
   if nf ≤ now then 1 else if nf - now < cap then nf - now else cap
 
@@ -69,8 +69,8 @@ theorem pollTimeout_pos (nf now cap : Nat) (h : 1 ≤ cap) : 1 ≤ pollTimeout n
   · split <;> omega
 
 /-- Worker phase.
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f and
-flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=fa35843f -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=968e02b6b00f at=6ef079ff and
+flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=6ef079ff -/
 inductive TPc where
   | reg | check | poll | ready | batch | clean | done
   deriving DecidableEq, Repr
@@ -82,7 +82,7 @@ structure TW where
   deriving DecidableEq, Repr
 
 /-- Teardown thread; the argument is the time the phase was entered.
-mirrors flare/runtime/scheduler.mojo#Scheduler.shutdown+Scheduler.drain sha=40ca477745be at=c738a911 -/
+mirrors flare/runtime/scheduler.mojo#Scheduler.shutdown+Scheduler.drain sha=40ca477745be at=6ef079ff -/
 inductive MPc where
   | sig
   | wait (t : Nat)
@@ -128,7 +128,7 @@ def allDone (s : TS) : Bool := s.ws.all isDone
 def init (n : Nat) : TS := ⟨0, none, List.replicate n ⟨.reg, 0⟩, .sig, []⟩
 
 /-- Next phase on a worker's own step (`poll` is ended by the kernel).
-mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f -/
+mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=968e02b6b00f at=6ef079ff -/
 def wNext (stop : Option Nat) : TPc → Option TPc
   | .reg => some .check
   | .check => some (if stop.isSome then .clean else .poll)
@@ -138,7 +138,7 @@ def wNext (stop : Option Nat) : TPc → Option TPc
   | .clean => some .done
   | .done => none
 
-/-- mirrors flare/runtime/scheduler.mojo#Scheduler.drain sha=25089b531e7a at=c738a911 -/
+/-- mirrors flare/runtime/scheduler.mojo#Scheduler.drain sha=25089b531e7a at=6ef079ff -/
 def mStep (c : Cfg) (s : TS) : Option TS :=
   match s.m with
   | .sig => none
@@ -159,10 +159,10 @@ def mStep (c : Cfg) (s : TS) : Option TS :=
   | .free _ => some { s with m := .fin s.now }
   | .fin _ => none
 
-/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=83c1c02ddc0b at=fa35843f,
-flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=fa35843f (fixed, CONC-07: `poll` takes
+/-- mirrors flare/http/_server_reactor_epoll.mojo#_run_handler_loop_impl sha=968e02b6b00f at=6ef079ff,
+flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=6ef079ff (fixed, CONC-07: `poll` takes
 `URING_STOP_POLL_MS`) and
-flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.shutdown+Scheduler.drain sha=fce0ba997edc at=fa35843f -/
+flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.shutdown+Scheduler.drain sha=fce0ba997edc at=6ef079ff -/
 def step (c : Cfg) (s : TS) : Lbl → Option TS
   | .tick => some { s with now := s.now + 1 }
   | .w i =>

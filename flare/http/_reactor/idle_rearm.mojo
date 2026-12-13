@@ -1,11 +1,11 @@
 """Lazy idle-timer re-arm for HTTP/1.1 connections."""
 
-from std.collections import Dict
 from std.memory import Pointer
 
 from flare.runtime import TimerWheel
 
 from .conn_handle import ConnHandle
+from .fd_map import FdMap
 
 
 @always_inline
@@ -13,7 +13,7 @@ def _set_idle_timer(
     fd: Int,
     timeout_ms: Int,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
     if not conn_ptr[].idle.extend(wheel.now_ms(), timeout_ms):
@@ -27,8 +27,8 @@ def _rearm_unexpired[
     h1_of: def(Int) thin -> Int
 ](
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
-    conns: Dict[Int, Int],
+    mut timers: FdMap[UInt64],
+    conns: FdMap[Int],
     mut fired_fds: List[Int],
     mut fired_ids: List[UInt64],
 ) raises:
@@ -63,7 +63,7 @@ def _rearm_unexpired[
 def _settle_idle_timer(
     fd: Int,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
     """Make the connection's timer exact before the connection leaves its ``ConnHandle`` (protocol upgrade): the next owner of ``timers[fd]``

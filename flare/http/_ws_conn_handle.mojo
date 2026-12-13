@@ -14,6 +14,7 @@ from flare.ws.frame import WsCloseCode
 from flare.ws.protocol import WS_EVENT_MESSAGE
 from flare.ws.server_reactor import WsReactorHooks, WsSession
 
+from ._reactor.fd_map import FdMap
 from ._reactor.idle_deadline import IdleDeadline
 from ._reactor.keepalive_scan import StepResult
 from ._reactor.lifecycle import _conn_free_addr, _conn_ptr_from_int
@@ -231,7 +232,7 @@ def _apply_step_ws(
     step: StepResult,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
     h: Pointer[WsConnHandle, MutUntrackedOrigin],
 ) raises:
     var interest: Int = 0
@@ -258,7 +259,7 @@ def _drive_ws(
     is_readable: Bool,
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
 ) -> Bool:
     var h = _ws_conn_ptr_from_int(addr)
     var step: StepResult
@@ -277,10 +278,10 @@ def _drive_ws(
 def _migrate_h1_to_ws(
     fd: Int,
     hooks: WsReactorHooks,
-    mut conns: Dict[Int, Int],
+    mut conns: FdMap[Int],
     mut reactor: Reactor,
     mut wheel: TimerWheel,
-    mut timers: Dict[Int, UInt64],
+    mut timers: FdMap[UInt64],
 ) raises -> Bool:
     """Swap ``conns[fd]`` from the h1 handle that sent the 101 to a ``WsConnHandle`` and run its first step.
     """

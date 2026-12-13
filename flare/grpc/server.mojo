@@ -463,26 +463,41 @@ def _run_unary_call[
             ),
             accept,
         )
-    var request_bytes: List[UInt8]
-    try:
-        request_bytes = stitch_request_data(request_data, req_encoding)
-    except e:
-        return _outcome_from_reply(
-            GrpcUnaryReply.err(
-                GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
-            ),
-            accept,
-        )
     var reply: GrpcUnaryReply
-    try:
-        reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
-    except e:
-        return _outcome_from_reply(
-            GrpcUnaryReply.err(
-                GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
-            ),
-            accept,
-        )
+    if (
+        len(request_data) >= 5
+        and request_data[0] == GRPC_COMPRESSION_NONE
+        and 5 + _frame_size(request_data) == len(request_data)
+    ):
+        try:
+            reply = handler.serve_unary(ctx, request_data[5:])
+        except e:
+            return _outcome_from_reply(
+                GrpcUnaryReply.err(
+                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+                ),
+                accept,
+            )
+    else:
+        var request_bytes: List[UInt8]
+        try:
+            request_bytes = stitch_request_data(request_data, req_encoding)
+        except e:
+            return _outcome_from_reply(
+                GrpcUnaryReply.err(
+                    GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
+                ),
+                accept,
+            )
+        try:
+            reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
+        except e:
+            return _outcome_from_reply(
+                GrpcUnaryReply.err(
+                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+                ),
+                accept,
+            )
     return _outcome_from_reply(reply^, accept)
 
 
@@ -558,8 +573,8 @@ def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
     var body = List[UInt8]()
     swap(body, outcome.response_data)
     var resp = Response(200, "", body^)
-    resp.headers.set("content-type", "application/grpc")
-    if outcome.encoding != "":
+    resp.headers._append_validated("content-type", "application/grpc")
+    if outcome.encoding.byte_length() > 0:
         resp.headers.set("grpc-encoding", outcome.encoding)
     _write_trailers(outcome.status, outcome.trailing_metadata, resp.trailers)
     return resp^
@@ -570,7 +585,10 @@ def _write_trailers(
 ) raises:
     """Set the :func:`emit_trailing_headers_status` entries, then the text entries of ``metadata`` in order, on ``trailers``.
     """
-    trailers.set("grpc-status", String(status.code))
+    if status.code == GRPC_STATUS_OK:
+        trailers._append_validated("grpc-status", "0")
+    else:
+        trailers.set("grpc-status", String(status.code))
     if status.message.byte_length() > 0:
         trailers.set("grpc-message", grpc_message_encode(status.message))
     if Bool(status.details):
