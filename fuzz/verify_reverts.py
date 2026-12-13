@@ -85,6 +85,18 @@ PATCH_TESTS: dict[str, str] = {
     "http-fs-range-atol.patch": (
         "tests/http/test_fs_range_and_cstr_property.mojo"
     ),
+    "http-negotiate-encoding-wildcard.patch": (
+        "tests/http/test_http_url_middleware_property.mojo"
+    ),
+    "http-ratelimit-refill-overflow.patch": (
+        "tests/http/test_http_url_middleware_property.mojo"
+    ),
+    "http-redirect-network-path.patch": (
+        "tests/http/test_http_url_middleware_property.mojo"
+    ),
+    "http-url-userinfo-last-at.patch": (
+        "tests/http/test_http_url_middleware_property.mojo"
+    ),
     "quic-0rtt-budget-overflow.patch": (
         "tests/quic/test_quic_0rtt_replay_property.mojo"
     ),

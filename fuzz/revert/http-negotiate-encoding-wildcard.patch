@@ -1,0 +1,15 @@
+diff --git a/flare/http/middleware.mojo b/flare/http/middleware.mojo
+index 11111111..22222222 100644
+--- a/flare/http/middleware.mojo
++++ b/flare/http/middleware.mojo
+@@ -317,7 +317,7 @@ def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
+     var star_w = max(w.star, 0)
+     var w_br = 0
+     if brotli_ok:
+-        w_br = w.br if w.br >= 0 else star_w
+-    var w_gzip = w.gzip if w.gzip >= 0 else star_w
+-    var w_id = w.identity if w.identity >= 0 else star_w
++        w_br = w.br if w.br >= 0 else 0
++    var w_gzip = w.gzip if w.gzip >= 0 else 0
++    var w_id = w.identity if w.identity >= 0 else star_w
+     var best_q = max(w_br, max(w_gzip, w_id))

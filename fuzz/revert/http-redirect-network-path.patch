@@ -1,0 +1,11 @@
+diff --git a/flare/http/redirect_policy.mojo b/flare/http/redirect_policy.mojo
+index 11111111..22222222 100644
+--- a/flare/http/redirect_policy.mojo
++++ b/flare/http/redirect_policy.mojo
+@@ -216,6 +216,4 @@ def _resolve_location(base_url: String, location: String) raises -> String:
+     var first = Int(location.unsafe_ptr()[unsafe_offset=0])
+-    if first == ord("/") and location.startswith("//"):
+-        return base.scheme + ":" + location
+     if first == ord("?"):
+         return origin + base.path + location
+     if first == ord("#"):

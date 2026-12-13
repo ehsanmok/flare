@@ -1,0 +1,12 @@
+diff --git a/flare/http/reliability.mojo b/flare/http/reliability.mojo
+index 11111111..22222222 100644
+--- a/flare/http/reliability.mojo
++++ b/flare/http/reliability.mojo
+@@ -389,7 +389,4 @@ struct RateLimit[Inner: Handler & Copyable](Copyable, Handler):
+         # stored a negative token count that never recovered.
+-        var max_elapsed = (Int64(self.burst) * 1000 * 1_000_000) // rate + 1
+-        if elapsed > max_elapsed:
+-            elapsed = max_elapsed
+         var refill = (elapsed * rate) // 1_000_000
+         # Advance the clock only by the time those whole milli-tokens
+         # took. Setting it to ``now`` threw away the remainder, so with
