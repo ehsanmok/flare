@@ -1,64 +1,4 @@
-"""HPACK Huffman codec — RFC 7541 Appendix B.
-
-Implements the canonical Huffman code from RFC 7541 Appendix B
-for HPACK string-literal compression. Provides both encoder and
-decoder over byte sequences with a direct-lookup table for the
-common short-code path and a bit-by-bit fallback for long codes.
-
-Background
-----------
-
-HTTP/2 (RFC 9113) and HTTP/3 (RFC 9114) both reference RFC 7541
-HPACK as the wire compression format for header strings. The
-Appendix B canonical Huffman code achieves ~25-35 % size
-reduction on typical English-ASCII header values, but the
-trivial bit-by-bit decoder is slow (one branch per input bit).
-hyper's ``hpack`` crate, h2, and nginx all use a precomputed
-state-machine table that consumes 4 bits of input at a time and
-runs in ~3-5 cycles per output byte.
-
-This module provides the **table + a correct decoder + a correct
-encoder + round-trip tests against RFC 7541 §C.4 fixtures** —
-the substrate every later optimisation (4-bit nibble state
-machine, AVX-512 PSHUFB shuffles, BMI2 PEXT-based bit gather)
-composes against. The current decoder is the bit-by-bit
-canonical form: correct, conformant, slower than a
-SIMD-accelerated path but provably right against the spec
-fixtures. A SIMD-accelerated inner loop can replace the
-bit-by-bit path without changing the public API.
-
-What this module provides
--------------------------
-
-* The full RFC 7541 Appendix B table as an internal
-  (symbol → code, code-length) map. 257 entries: byte values
-  0..255 plus the EOS sentinel (symbol 256).
-* ``huffman_encode(input: Span[UInt8, _], out: List[UInt8])``
-  — append the Huffman-encoded form of ``input`` to ``out``.
-  Pads the trailing partial byte with EOS-prefix 1-bits per
-  RFC 7541 §5.2.
-* ``huffman_decode(input: Span[UInt8, _], out: List[UInt8])``
-  raises if the input contains the EOS symbol (decoded length
-  ≥ 30 bits), padding longer than 7 bits, or a padding value
-  that doesn't match the EOS prefix (RFC 7541 §5.2).
-* ``HuffmanError`` — typed error covering the three RFC-defined
-  failure modes (EOS in input, oversize padding, invalid
-  padding bit pattern).
-* ``huffman_encoded_length(input)`` / ``huffman_decoded_length
-  (input)`` — size estimators for callers that want to
-  pre-size the output buffer.
-
-Bit ordering
-------------
-
-HPACK Huffman codes are written **MSB-first** within each byte.
-For a code of length L bits with value C, the encoder shifts
-bits into a 64-bit accumulator and flushes whole bytes; for the
-trailing partial byte, the missing low bits are filled with the
-top bits of the EOS code (``0x3FFFFFFF`` / 30 bits — the high
-1-bits of which are all 1s, making the padding "all 1 bits" per
-RFC 7541 §5.2).
-"""
+"""HPACK Huffman codec — RFC 7541 Appendix B."""
 
 # ── Typed error ──────────────────────────────────────────────────────────────
 
@@ -70,20 +10,7 @@ struct HuffmanError(
     ImplicitlyCopyable,
     Writable,
 ):
-    """RFC 7541 §5.2 / §C-conformant decode failures.
-
-    Variants:
-        EOS_IN_INPUT: The input stream contains the EOS symbol
-            (length ≥ 30 bits whose value matches
-            ``0x3FFFFFFF``). Per RFC 7541 §5.2 this MUST be
-            treated as a decoding error.
-        PADDING_TOO_LONG: The partial-final-byte padding is
-            longer than 7 bits (i.e. the input ends mid-symbol
-            with > 7 bits remaining unconsumed).
-        INVALID_PADDING: The padding bits don't match the high
-            bits of the EOS code (must be "all 1s" per
-            RFC 7541 §5.2).
-    """
+    """RFC 7541 §5.2 / §C-conformant decode failures."""
 
     comptime EOS_IN_INPUT: Int = 1
     comptime PADDING_TOO_LONG: Int = 2
@@ -117,13 +44,7 @@ struct HuffmanError(
 
 @always_inline
 def _hpack_table_code(symbol: Int) -> Int:
-    """Return the Huffman code for a symbol in [0, 256].
-
-    Implemented as a straight switch on symbol so the compiler
-    can fold the table into the instruction stream. Pure integer
-    logic so it is comptime-foldable for the cached decode table
-    in ``hpack_huffman_simd``.
-    """
+    """Return the Huffman code for a symbol in [0, 256]."""
     if symbol == 0:
         return 0x1FF8
     if symbol == 1:
@@ -641,17 +562,7 @@ def _hpack_table_code(symbol: Int) -> Int:
 
 @always_inline
 def _hpack_table_length(symbol: Int) -> Int:
-    """Return the Huffman code length (in bits) for a symbol in
-    [0, 256]. EOS is 30 bits.
-
-    Derived from the code value: the code is right-aligned in a
-    32-bit word, so the length is the position of the highest
-    set bit (or 1 for code == 0). For HPACK Appendix B the
-    length is unique per symbol (canonical), so this property
-    is sound. We special-case symbols whose code happens to be
-    < 2^(canonical_length-1) (a leading-zero code, e.g.
-    symbol 48 '0' has code 0x0 length 5) by hard-coding the
-    length to its RFC value.
+    """Return the Huffman code length (in bits) for a symbol in [0, 256]. EOS is 30 bits.
     """
     # Lengths derived directly from the RFC 7541 Appendix B
     # table. Stored as a comptime ASCII string of two-hex-digit
@@ -682,12 +593,7 @@ def _hex_digit_value(c: Int) -> Int:
 
 
 def huffman_encoded_length(input: Span[UInt8, _]) -> Int:
-    """Return the byte length of the Huffman-encoded form of
-    ``input``.
-
-    Useful for callers that want to ``reserve`` an output buffer
-    of the right size before calling :func:`huffman_encode`.
-    """
+    """Return the byte length of the Huffman-encoded form of ``input``."""
     var bits = 0
     for i in range(len(input)):
         bits += _hpack_table_length(Int(input[i]))
@@ -695,16 +601,7 @@ def huffman_encoded_length(input: Span[UInt8, _]) -> Int:
 
 
 def huffman_encode(input: Span[UInt8, _], mut output: List[UInt8]):
-    """Append the Huffman-encoded form of ``input`` to ``output``.
-
-    Pads the trailing partial byte with EOS-prefix 1-bits per
-    RFC 7541 §5.2 (the high bits of EOS are all 1, so the
-    padding is "all 1 bits").
-
-    Args:
-        input: The bytes to encode.
-        output: The byte list to append the encoded form to.
-    """
+    """Append the Huffman-encoded form of ``input`` to ``output``."""
     debug_assert[assert_mode="safe"](
         len(input) >= 0, "huffman_encode: input length must be non-negative"
     )
@@ -742,10 +639,8 @@ def huffman_encode(input: Span[UInt8, _], mut output: List[UInt8]):
 
 @always_inline
 def _make_canon_table() -> Array[Int32, 93]:
-    """Per code length L in 0..30: ``[L]`` first code, ``[31 + L]``
-    count, ``[62 + L]`` index of its first symbol in
-    :data:`_CANON_SYMS`. The HPACK code is canonical (RFC 7541
-    Appendix B): the codes of one length are consecutive."""
+    """Per code length L in 0..30: ``[L]`` first code, ``[31 + L]`` count, ``[62 + L]`` index of its first symbol in
+    """
     var t = Array[Int32, 93](fill=Int32(0))
     var base = 0
     for L in range(31):
@@ -765,8 +660,8 @@ def _make_canon_table() -> Array[Int32, 93]:
 
 
 def _make_canon_syms() -> Array[Int16, 257]:
-    """Symbols ordered by (length, code), matching the offsets in
-    :data:`_CANON_TABLE`."""
+    """Symbols ordered by (length, code), matching the offsets in :data:`_CANON_TABLE`.
+    """
     var out = Array[Int16, 257](fill=Int16(-1))
     var t = _make_canon_table()
     for sym in range(257):
@@ -787,22 +682,7 @@ def _build_decode_lookup(
     target_code: Int,
     target_len: Int,
 ) -> Int:
-    """Helper for the canonical decoder — for a given prefix
-    ``(code, len)`` accumulated by the bit-walker, return the
-    matching symbol or -1 if no match.
-
-    ``canon`` and ``syms`` are :data:`_CANON_TABLE` and
-    :data:`_CANON_SYMS`, materialized once by the caller per decode
-    call: materializing them here would copy the tables on every
-    candidate length.
-
-    O(1): canonical codes of one length are consecutive, so the symbol
-    is an offset from that length's first code. This was a linear scan
-    over all 257 symbols (each a branchy table lookup) for every
-    candidate length, and the bit-walker tries up to 26 lengths per
-    symbol. A header of 30-bit codes cost on the order of 10^5
-    operations per decoded byte, which made one HEADERS frame worth
-    seconds of CPU.
+    """Helper for the canonical decoder — for a given prefix ``(code, len)`` accumulated by the bit-walker, return the
     """
     if target_len < 5 or target_len > 30:
         return -1
@@ -815,34 +695,14 @@ def _build_decode_lookup(
 
 
 def huffman_decoded_length(input: Span[UInt8, _]) -> Int:
-    """Return an upper bound on the decoded byte length.
-
-    The exact length depends on the bit-content of the input
-    (every output byte costs 5..30 input bits). The upper bound
-    used here is ``len(input) * 8 / 5`` rounded up.
-    """
+    """Return an upper bound on the decoded byte length."""
     return ((len(input) * 8) + 4) // 5
 
 
 def huffman_decode(
     input: Span[UInt8, _], mut output: List[UInt8]
 ) raises HuffmanError:
-    """Append the Huffman-decoded form of ``input`` to ``output``.
-
-    Args:
-        input: The Huffman-encoded byte stream (typically from a
-               HPACK string-literal field with the ``H`` flag
-               set).
-        output: The byte list to append the decoded form to.
-
-    Raises:
-        HuffmanError(EOS_IN_INPUT): The input contains the EOS
-            symbol (length-30 code matching ``0x3FFFFFFF``).
-        HuffmanError(PADDING_TOO_LONG): The partial-final-byte
-            padding is longer than 7 bits.
-        HuffmanError(INVALID_PADDING): The padding bits don't
-            match the high bits of EOS (all 1s).
-    """
+    """Append the Huffman-decoded form of ``input`` to ``output``."""
     var canon = materialize[_CANON_TABLE]()
     var syms = materialize[_CANON_SYMS]()
     var bits = UInt64(0)

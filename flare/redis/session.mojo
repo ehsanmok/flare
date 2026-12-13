@@ -1,20 +1,4 @@
-"""Which reply each command accepts, and when a connection may be reused.
-
-Sans-I/O decision rules of the Redis driver. One command is in flight per
-connection, so the whole session is one table:
-
-| command | accepted reply            |
-|---------|---------------------------|
-| AUTH    | ``+OK``                   |
-| GET     | a bulk string, or nil     |
-| SET     | ``+OK``                   |
-| DEL     | ``:0`` or ``:1``          |
-
-An error reply is ``ACC_AUTH`` for AUTH, and for any command when its code
-is ``NOAUTH`` or ``WRONGPASS``; otherwise ``ACC_SERVER``. Everything else
-is ``ACC_PROTOCOL``: the server is not speaking the protocol this client
-asked for, and the connection is closed.
-"""
+"""Which reply each command accepts, and when a connection may be reused."""
 
 from .resp import R_BULK, R_ERROR, R_INT, R_NIL, R_SIMPLE
 
@@ -35,18 +19,7 @@ comptime MAX_CODE = 32
 def reply_accept(
     cmd: Int, kind: Int, is_ok: Bool, int_value: Int, auth_code: Bool
 ) -> Int:
-    """The verdict on one complete reply to ``cmd``.
-
-    Args:
-        cmd: ``CMD_*``.
-        kind: The reply's ``R_*`` kind.
-        is_ok: A simple string that is exactly ``OK``.
-        int_value: The value of an integer reply.
-        auth_code: An error whose code is ``NOAUTH`` or ``WRONGPASS``.
-
-    Returns:
-        ``ACC_*``.
-    """
+    """The verdict on one complete reply to ``cmd``."""
     if cmd != CMD_AUTH and cmd != CMD_GET and cmd != CMD_SET and cmd != CMD_DEL:
         return ACC_PROTOCOL
     if kind == R_ERROR:
@@ -61,9 +34,8 @@ def reply_accept(
 
 
 def conn_end_clean(acc: Int, remainder: Int, written: Bool) -> Bool:
-    """Whether a connection may go back to the pool: the command was
-    written whole, exactly one accepted reply (a value or a server error)
-    came back, and no byte followed it."""
+    """Whether a connection may go back to the pool: the command was written whole, exactly one accepted reply (a value or a server error)
+    """
     return written and (acc == ACC_OK or acc == ACC_SERVER) and remainder == 0
 
 
@@ -77,9 +49,8 @@ def is_ok_line(line: Span[UInt8, _]) -> Bool:
 
 
 def error_code_len(line: Span[UInt8, _]) -> Int:
-    """Length of an error line's code: its first word, when that is 1 to
-    ``MAX_CODE`` upper-case ASCII letters ended by a space or the end of
-    the line. 0 otherwise."""
+    """Length of an error line's code: its first word, when that is 1 to ``MAX_CODE`` upper-case ASCII letters ended by a space or the end of
+    """
     var n = 0
     while n < len(line) and line[n] != UInt8(ord(" ")):
         if (

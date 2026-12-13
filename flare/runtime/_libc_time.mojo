@@ -1,35 +1,4 @@
-"""libc time FFI.
-
-Mojo has an empirically-observed anomaly when calling ``usleep``
-via the inferred-signature overload of ``external_call``:
-``usleep(c_uint(1000))`` (1 ms
-expected) sleeps for ~1.5 seconds, and ``usleep(c_uint(50_000))``
-(50 ms expected) sleeps for ~56 seconds. The exact root cause
-hasn't been pinned down but the symptoms are consistent with a
-register-width / type-coercion mismatch somewhere in the
-``external_call`` path.
-
-The fix is to bind libc time primitives ourselves with explicit
-``Int32`` / pointer-to-``Int64`` signatures and stop relying on
-``std.ffi.c_uint``. Both functions in this module are tested
-empirically against monotonic-clock differences in
-``tests/test_libc_time.mojo`` so any future regression is caught
-in-tree rather than slowly through drain-test wall-time growth.
-
-POSIX semantics:
-
-- ``usleep(useconds_t usec)`` — suspends the calling thread for
-  at least ``usec`` microseconds. ``useconds_t`` is uint32 on
-  Linux + macOS. Values >= 1_000_000 are explicitly undefined;
-  callers wanting >= 1 second should use ``nanosleep`` instead.
-  Returns 0 on success, -1 on signal interruption.
-
-- ``nanosleep(const struct timespec *req, struct timespec *rem)``
-  — suspends for ``req->tv_sec`` seconds + ``req->tv_nsec``
-  nanoseconds. No upper limit. Returns 0 on success, -1 on
-  signal interruption (with ``rem`` populated with the remaining
-  time).
-"""
+"""libc time FFI."""
 
 from std.ffi import external_call
 from std.time import sleep
@@ -48,18 +17,7 @@ comptime _CLOCK_MONOTONIC: Int32 = Int32(
 
 @always_inline
 def monotonic_now_ms() -> Int:
-    """Return the monotonic clock in milliseconds.
-
-    Canonical ``flare.runtime`` wrapper over
-    ``clock_gettime(CLOCK_MONOTONIC, ...)`` for deadline math in the
-    streaming reactor and elsewhere. The clock is steady (never jumps
-    backwards), so ``monotonic_now_ms() - start`` is a sound elapsed
-    measure. ``CLOCK_MONOTONIC`` is id ``1`` on Linux and ``6`` on
-    macOS (see ``_CLOCK_MONOTONIC``).
-
-    Returns:
-        Milliseconds since an unspecified but fixed epoch.
-    """
+    """Return the monotonic clock in milliseconds."""
     var ts = stack_allocation[2, Int64]()
     ts[unsafe_offset=0] = Int64(0)
     ts[unsafe_offset=1] = Int64(0)
@@ -77,18 +35,7 @@ def monotonic_now_ms() -> Int:
 
 @always_inline
 def libc_usleep(microseconds: Int) -> Int:
-    """Sleep for at least ``microseconds`` microseconds.
-
-    Args:
-        microseconds: Number of microseconds to sleep. Negative
-            values are treated as 0. Values >= 1_000_000 are
-            allowed but POSIX-undefined; for sleeps that long
-            prefer ``libc_nanosleep_ms``.
-
-    Returns:
-        0 on success; -1 on signal interruption (the actual
-        wall-clock sleep may be shorter than requested).
-    """
+    """Sleep for at least ``microseconds`` microseconds."""
     if microseconds <= 0:
         return 0
     var rc = external_call["usleep", Int32, Int32](Int32(microseconds))
@@ -97,21 +44,7 @@ def libc_usleep(microseconds: Int) -> Int:
 
 @always_inline
 def libc_nanosleep_ms(ms: Int) -> Int:
-    """Sleep for at least ``ms`` milliseconds.
-
-    More flexible than ``usleep``: no 1-second ceiling and
-    nanosecond-resolution semantics. Interrupt remainders are
-    discarded; callers needing interrupt-aware sleeps go through
-    ``nanosleep`` directly.
-
-    Args:
-        ms: Number of milliseconds to sleep. Negative values are
-            treated as 0.
-
-    Returns:
-        Always 0. Kept as ``Int`` so the signature matches
-        :func:`libc_usleep` and existing ``_ =`` call sites.
-    """
+    """Sleep for at least ``ms`` milliseconds."""
     if ms <= 0:
         return 0
     # ``std.time.sleep``, not our own ``nanosleep`` extern. The stdlib

@@ -1,19 +1,4 @@
-"""Client-side ``multipart/form-data`` request-body builder (RFC 7578).
-
-The server side parses multipart bodies (``parse_multipart_form_data``
-+ the ``Multipart`` extractor); this is the matching client half:
-assemble text fields and file parts into a body plus the
-``Content-Type: multipart/form-data; boundary=...`` header value, then
-hand both to ``RequestBuilder.body`` / ``HttpClient.send``.
-
-    var mp = MultipartFormBuilder()
-    mp.field("title", "hello")
-    mp.file("upload", "a.txt", "text/plain", data)
-    var ct = mp.content_type()
-    var b = RequestBuilder(Method.POST, url)
-    b.body(mp.finish(), ct)
-    var resp = client.send(b^.build())
-"""
+"""Client-side ``multipart/form-data`` request-body builder (RFC 7578)."""
 
 from std.random import random_ui64
 
@@ -32,9 +17,8 @@ struct MultipartFormBuilder(Movable):
         self._body = List[UInt8]()
 
     def __init__(out self, boundary: String):
-        """Start a builder with a caller-fixed boundary (deterministic
-        for tests). The caller must ensure it does not occur in any
-        part's payload."""
+        """Start a builder with a caller-fixed boundary (deterministic for tests).
+        """
         self._boundary = boundary
         self._body = List[UInt8]()
 
@@ -61,8 +45,8 @@ struct MultipartFormBuilder(Movable):
         content_type: String,
         var data: List[UInt8],
     ):
-        """Add a file part (``content_type`` empty defaults to
-        ``application/octet-stream``)."""
+        """Add a file part (``content_type`` empty defaults to ``application/octet-stream``).
+        """
         self._append_delimiter()
         self._append_str(
             'Content-Disposition: form-data; name="'
@@ -80,13 +64,11 @@ struct MultipartFormBuilder(Movable):
         self._append_str("\r\n")
 
     def content_type(self) -> String:
-        """The ``Content-Type`` header value carrying the boundary.
-        Read this before calling :meth:`finish` (which consumes)."""
+        """The ``Content-Type`` header value carrying the boundary."""
         return "multipart/form-data; boundary=" + self._boundary
 
     def finish(mut self) -> List[UInt8]:
-        """Append the closing delimiter and return the body bytes.
-        Leaves the builder empty (do not reuse after)."""
+        """Append the closing delimiter and return the body bytes."""
         self._append_str("--" + self._boundary + "--\r\n")
         var out = self._body^
         self._body = List[UInt8]()

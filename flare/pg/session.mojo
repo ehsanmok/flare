@@ -1,17 +1,4 @@
-"""``PgSession``: one PostgreSQL v3 connection as a state machine (sans-I/O).
-
-Bytes from the server go into ``feed``; bytes for the server come out of
-``start``, ``on_tls_ready``, ``feed`` (SASL replies) and ``begin``. The
-session covers SSL negotiation, startup, SCRAM-SHA-256, ReadyForQuery and
-one extended-query exchange at a time, in text format.
-
-Every server message is framed by ``split_message`` and then accepted or
-refused by ``session_accept``: ``session_step``, the accepted-message
-table, behind the ``allow_trust`` opt-in. A refused or malformed message
-fails the session: FAILED is absorbing and produces no output. Every
-backend byte of an exchange (setup, or one statement), including skipped
-notices, counts against ``max_result_bytes``.
-"""
+"""``PgSession``: one PostgreSQL v3 connection as a state machine (sans-I/O)."""
 
 from .error import PgError, PgErrorKind, _auth, _limit, _protocol
 from .scram import ScramClient
@@ -75,14 +62,7 @@ comptime ERR_CLASS_28 = 2
 
 
 def session_step(node: Int, tag: Int, arg: Int) -> Int:
-    """The accepted-message table: the node after message ``tag`` arrives
-    in ``node``, or ``STEP_PROTOCOL`` / ``STEP_AUTH`` /
-    ``STEP_UNAVAILABLE`` when it is refused.
-
-    ``arg`` is the one body value the decision needs: the auth code for
-    ``'R'``, the status byte for ``'Z'``, the ``ERR_*`` bits for ``'E'``,
-    the body length for ``'K'`` and, in ``ST_SSL_WAIT`` (where ``tag`` is
-    the single reply byte), the number of bytes that followed it.
+    """The accepted-message table: the node after message ``tag`` arrives in ``node``, or ``STEP_PROTOCOL`` / ``STEP_AUTH`` /
     """
     if node == ST_SSL_WAIT:
         if tag == ord("S"):
@@ -158,24 +138,22 @@ def session_step(node: Int, tag: Int, arg: Int) -> Int:
 
 
 def session_accept(node: Int, tag: Int, arg: Int, allow_trust: Bool) -> Int:
-    """``session_step`` behind the opt-in: with ``allow_trust`` an empty
-    AuthenticationOk in ``ST_STARTUP`` (a ``trust`` server) is accepted.
-    Every other triple, and every triple without the opt-in, is the
-    table's decision."""
+    """``session_step`` behind the opt-in: with ``allow_trust`` an empty AuthenticationOk in ``ST_STARTUP`` (a ``trust`` server) is accepted.
+    """
     if allow_trust and node == ST_STARTUP and tag == ord("R") and arg == 0:
         return ST_AWAIT_READY
     return session_step(node, tag, arg)
 
 
 def exchange_room(used: Int, max_bytes: Int) -> Int:
-    """The largest length field the next message may carry so that the
-    exchange stays within ``max_bytes`` (the tag byte is counted too)."""
+    """The largest length field the next message may carry so that the exchange stays within ``max_bytes`` (the tag byte is counted too).
+    """
     return max_bytes - used - 1
 
 
 struct PgResult(Movable):
-    """The rows of one statement: one byte buffer plus (offset, length)
-    per column name and per cell, with length -1 for NULL."""
+    """The rows of one statement: one byte buffer plus (offset, length) per column name and per cell, with length -1 for NULL.
+    """
 
     var _buf: List[UInt8]
     var _names: List[Int]
@@ -199,8 +177,8 @@ struct PgResult(Movable):
         return self._ncols
 
     def rows_affected(self) -> Int:
-        """From CommandComplete (``UPDATE n``, ``SELECT n``, ...); -1
-        when the tag has no count."""
+        """From CommandComplete (``UPDATE n``, ``SELECT n``, ...); -1 when the tag has no count.
+        """
         return self._affected
 
     def column_name(self, c: Int) raises -> StringSlice[origin_of(self._buf)]:
@@ -235,8 +213,8 @@ struct PgResult(Movable):
         return StringSlice(from_utf8=self.bytes(r, c))
 
     def int(self, r: Int, c: Int) raises -> Int:
-        """The cell as a decimal integer: ``[-]digits`` only. Raises for
-        NULL, any other byte and overflow."""
+        """The cell as a decimal integer: ``[-]digits`` only. Raises for NULL, any other byte and overflow.
+        """
         var b = self.bytes(r, c)
         var neg = len(b) > 0 and b[0] == UInt8(ord("-"))
         var i = 1 if neg else 0
@@ -280,8 +258,7 @@ struct PgSession(Movable):
     var _err: PgError
     """The statement's ErrorResponse, raised at ReadyForQuery."""
     var _skip: Int
-    """Bytes a raising ``feed`` had consumed; the next ``feed`` reports
-    them."""
+    """Bytes a raising ``feed`` had consumed; the next ``feed`` reports them."""
     var _allow_trust: Bool
 
     def __init__(
@@ -294,10 +271,8 @@ struct PgSession(Movable):
         client_nonce: String,
         allow_trust: Bool = False,
     ):
-        """``client_nonce`` must be fresh random printable ASCII per
-        connection. The SCRAM user name is sent empty, as libpq does:
-        the server takes the user from the startup message.
-        ``allow_trust``: see ``PgConfig.allow_trust``."""
+        """``client_nonce`` must be fresh random printable ASCII per connection.
+        """
         self._node = ST_NEW
         self._tls = tls
         self._max = max_result_bytes
@@ -318,13 +293,13 @@ struct PgSession(Movable):
         return self._node if self._node < ST_BUSY else ST_BUSY
 
     def reusable(self) -> Bool:
-        """Idle outside any transaction block: the only state in which a
-        connection may serve another statement."""
+        """Idle outside any transaction block: the only state in which a connection may serve another statement.
+        """
         return self._node == ST_IDLE and self._status == UInt8(ord("I"))
 
     def start(mut self, mut out: List[UInt8]):
-        """Append the first message: SSLRequest with TLS, else
-        StartupMessage."""
+        """Append the first message: SSLRequest with TLS, else StartupMessage.
+        """
         if self._node != ST_NEW:
             self._node = ST_FAILED
             return
@@ -335,8 +310,8 @@ struct PgSession(Movable):
             self._startup(out)
 
     def on_tls_ready(mut self, mut out: List[UInt8]):
-        """The TLS handshake finished, verification included: append the
-        StartupMessage. This is the only way past the SSL reply."""
+        """The TLS handshake finished, verification included: append the StartupMessage.
+        """
         if self._node != ST_TLS_HS:
             self._node = ST_FAILED
             return
@@ -360,10 +335,8 @@ struct PgSession(Movable):
         params: PgParams,
         mut out: List[UInt8],
     ) raises PgError:
-        """Append one execution of statement ``stmt_idx``: Parse (only
-        until this connection has seen its ParseComplete), Bind,
-        Describe, Execute, Sync. Refused, with nothing appended, unless
-        the session is ``reusable()``."""
+        """Append one execution of statement ``stmt_idx``: Parse (only until this connection has seen its ParseComplete), Bind,
+        """
         if not self.reusable():
             raise _protocol("connection is not ready for a statement")
         if stmt_idx < 0 or stmt_idx >= MAX_STATEMENTS:
@@ -409,15 +382,7 @@ struct PgSession(Movable):
     def feed(
         mut self, data: Span[UInt8, _], mut out: List[UInt8]
     ) raises PgError -> Int:
-        """Consume complete messages from ``data``; returns the bytes
-        consumed (0: need more). SASL replies are appended to ``out``.
-
-        Raises on the first refused message and leaves the session
-        FAILED. The one exception is a statement error: ``SERVER`` is
-        raised at its ReadyForQuery, and after status ``'I'`` the session
-        is idle and reusable. A raise cannot return a count, so the next
-        ``feed`` call returns the bytes that one had consumed, without
-        reading them again.
+        """Consume complete messages from ``data``; returns the bytes consumed (0: need more).
         """
         if self._skip > 0:
             var n = min(self._skip, len(data))
@@ -576,8 +541,8 @@ def _rebase(mut pairs: List[Int], start: Int, base: Int):
 
 
 def _offers_scram(list: Span[UInt8, _]) raises PgError -> Bool:
-    """Whether a SASL mechanism list (NUL-terminated names, then an
-    empty name as the last byte) has ``SCRAM-SHA-256``."""
+    """Whether a SASL mechanism list (NUL-terminated names, then an empty name as the last byte) has ``SCRAM-SHA-256``.
+    """
     var found = False
     var i = 0
     while True:
@@ -594,8 +559,8 @@ def _offers_scram(list: Span[UInt8, _]) raises PgError -> Bool:
 
 
 def _parameter_status(body: Span[UInt8, _]) raises PgError:
-    """Validate a ParameterStatus: two NUL-terminated strings, exact fit;
-    ``client_encoding`` must be ``UTF8``."""
+    """Validate a ParameterStatus: two NUL-terminated strings, exact fit; ``client_encoding`` must be ``UTF8``.
+    """
     var k = find_nul(body, 0, len(body))
     if k < 0 or find_nul(body, k + 1, len(body)) != len(body) - 1:
         raise _protocol("bad ParameterStatus")

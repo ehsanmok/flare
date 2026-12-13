@@ -1,51 +1,4 @@
-"""Happy-eyeballs HTTP/3-vs-HTTP/2 *connection* race.
-
-When an ``https://`` request is eligible for HTTP/3 (``prefer_http3`` or a
-fresh Alt-Svc advert) AND is idempotent, flare races the h3 (QUIC)
-*connection establishment* against the proven h2/h1 (TLS) connect
-*concurrently* on two OS threads instead of trying h3 first and falling
-back sequentially. UDP is far more likely than TCP to be blocked by a
-middlebox, so a dead h3 path must not add its dial timeout on top of the
-h2 dial -- overlapping the two means the wall-clock cost is
-``max(h3, h2)`` rather than ``h3_timeout + h2``. h3 is preferred
-whenever it connects.
-
-Design (mirrors :func:`flare.runtime.scheduler._worker_entry`):
-
-* Each leg establishes *only the connection* for one protocol on its own
-  thread via :func:`_race_worker`, which calls a caller-supplied
-  connect function (``_ConnectFn``) and records success / failure into a
-  heap-allocated :class:`_RaceResult` cell. The connect function is
-  passed in (rather than this module importing ``HttpClient``) to avoid
-  an import cycle. The h3 leg leaves its established connection in the
-  client's QUIC pool so the subsequent request reuses it.
-* :func:`race_http3_h2_connect` spawns both
-  :class:`flare.runtime._thread.ThreadHandle` workers and ``join()``s
-  both before reading any result. ``pthread_join`` is a happens-before
-  barrier, so the result cells are read race-free with no atomics, and
-  joining guarantees no worker outlives its handle (which the thread
-  module documents as UB).
-* Returns the winning protocol (:data:`RACE_H3` when the h3 connect
-  succeeded, else :data:`RACE_H2` when the h2 connect succeeded, else
-  :data:`RACE_NONE`). The caller then runs the request *once* on the
-  winner -- the request itself is never duplicated.
-
-This replaces the earlier whole-*request* race, which sent an idempotent
-request on both wires (the server saw it twice). Racing only the connect
-keeps the latency win while sending the request exactly once.
-
-The h2/h1 leg probes reachability by establishing a TLS
-connection; unless the HTTPS keep-alive pool is enabled (``with_pool``)
-that probed connection is closed, so on the (rarer) h2-wins path the
-real request re-dials TLS -- one redundant handshake. The h3 leg always
-pools its connection, so the common h3-wins path does not re-dial.
-Upgrade path: pool the probed h2/h1 connection unconditionally once the
-TLS pool accepts h2 connections.
-The join is bounded (not detached) -- each leg's own dial timeout caps
-how long the slower leg holds up the return; the upgrade path is
-``pthread_detach`` + an atomic refcount on the cell once the stdlib
-ships an ``Atomic`` type.
-"""
+"""Happy-eyeballs HTTP/3-vs-HTTP/2 *connection* race."""
 
 from std.memory import Layout, Pointer, alloc
 
@@ -71,9 +24,8 @@ comptime _ConnectFn = def(Int, Bool, String) raises thin -> Bool
 
 
 struct _RaceResult(Movable):
-    """One leg's outcome: whether the connection established, plus an
-    error message on failure. Heap-allocated; written by the worker
-    thread, read by :func:`race_http3_h2_connect` after the join barrier."""
+    """One leg's outcome: whether the connection established, plus an error message on failure.
+    """
 
     var ok: Bool
     var err: String
@@ -84,9 +36,7 @@ struct _RaceResult(Movable):
 
 
 struct _RaceArg(Movable):
-    """Inputs handed to one race worker. Addresses are carried as
-    ``Int`` so no typed pointer crosses the FFI boundary; the worker
-    re-materialises the result cell."""
+    """Inputs handed to one race worker."""
 
     var leg: _ConnectFn
     var client_addr: Int
@@ -110,9 +60,8 @@ struct _RaceArg(Movable):
 
 
 def _race_worker(arg: _OpaquePtr) -> _OpaquePtr:
-    """Pthread start routine: establish one leg's connection via the
-    stored ``leg`` function and stash the outcome. Never raises across
-    the FFI boundary -- every error is captured into the cell."""
+    """Pthread start routine: establish one leg's connection via the stored ``leg`` function and stash the outcome.
+    """
     var a = arg.unsafe_bitcast[_RaceArg]()
     var result = Pointer[_RaceResult, MutUntrackedOrigin](
         unsafe_from_address=a[].result_addr
@@ -129,12 +78,8 @@ def race_http3_h2_connect(
     client_addr: Int,
     url: String,
 ) raises -> Int:
-    """Race the h3 and h2/h1 connection legs concurrently and return the
-    winning protocol (:data:`RACE_H3` preferred, then :data:`RACE_H2`,
-    else :data:`RACE_NONE`). ``leg`` is the per-protocol connect worker
-    supplied by the caller (so this module needs no ``HttpClient``
-    import). Never raises for a failed connect -- the caller decides how
-    to handle :data:`RACE_NONE`."""
+    """Race the h3 and h2/h1 connection legs concurrently and return the winning protocol (:data:`RACE_H3` preferred, then :data:`RACE_H2`,
+    """
     var h3_res = alloc(Layout[_RaceResult](count=1)).unsafe_leak()
     h3_res.unsafe_write(_RaceResult())
     var h2_res = alloc(Layout[_RaceResult](count=1)).unsafe_leak()

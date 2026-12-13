@@ -1,55 +1,4 @@
-"""Comptime-compiled route table and ``ComptimeRouter``.
-
-``Router`` in [`flare.http.router`](./router.mojo) is a runtime-driven
-dispatcher: patterns are parsed into segment lists at registration
-time and scanned linearly on every request. That's a fine default
-when routes are registered dynamically or come from user input, but
-it leaves two concrete wins on the table when the route table is
-known at compile time:
-
-1. **Zero start-up work.** Segment parsing for every route happens at
-   compile time via ``comptime for`` over the comptime ``routes``
-   list. Nothing allocates at module import time.
-2. **Monomorphised dispatch.** The serve loop unrolls per-route via
-   ``comptime for`` so each iteration's literal / param / wildcard
-   decision is a compile-time constant and the compiler can inline
-   the per-route work. No ``List[_Route]`` iteration at runtime.
-
-Usage mirrors the runtime ``Router``:
-
-```mojo
-from flare.http import (
-    ComptimeRoute, ComptimeRouter, Request, Response, Method, ok,
-)
-
-def home(req: Request) raises -> Response:
-    return ok("home")
-
-def get_user(req: Request) raises -> Response:
-    return ok("user=" + req.param("id"))
-
-comptime ROUTES: List[ComptimeRoute] = [
-    ComptimeRoute(Method.GET, "/", home),
-    ComptimeRoute(Method.GET, "/users/:id", get_user),
-]
-
-def main() raises:
-    var r = ComptimeRouter[ROUTES]()
-    # r is a Handler; pass to HttpServer.serve.
-```
-
-All three fields of ``ComptimeRoute`` (method, pattern, handler) are
-comptime values, so the dispatch loop monomorphises fully per route.
-Because every handler shares a common ``def(Request) raises ->
-Response`` signature, the list is homogeneous and can live as a
-comptime constant — no separate ``set_handler`` step, no runtime
-handler-index book-keeping.
-
-Same status-code contract as ``Router``: unknown path → 404, known
-path wrong method → 405 with a synthesised ``Allow:`` header. Path
-parameters captured by a match land in ``req.params_mut()`` just
-like the runtime router.
-"""
+"""Comptime-compiled route table and ``ComptimeRouter``."""
 
 from std.collections import Dict
 
@@ -65,13 +14,7 @@ from .response import Response, Status
 
 @fieldwise_init
 struct ComptimeRoute(Copyable):
-    """A comptime-known ``(method, pattern, handler)`` triple.
-
-    All three fields share a common function-pointer signature
-    (``def(Request) raises -> Response``), so a homogeneous
-    ``List[ComptimeRoute]`` can live as a comptime value and be
-    unrolled by ``ComptimeRouter.serve`` at compile time.
-    """
+    """A comptime-known ``(method, pattern, handler)`` triple."""
 
     var method: StaticString
     var pattern: StaticString
@@ -89,13 +32,7 @@ comptime _STAR: UInt8 = 42
 
 @always_inline
 def _split_static(path: StaticString) -> List[String]:
-    """Split a ``StaticString`` path on ``/``, dropping empty segments.
-
-    Runs at compile time when ``path`` is a comptime value; the return
-    type is a ``List[String]`` (not ``List[StaticString]``) so the
-    dispatch code can compare against request bytes using the same
-    owned-``String`` ergonomics as the runtime router.
-    """
+    """Split a ``StaticString`` path on ``/``, dropping empty segments."""
     var s = String(path)
     var out = List[String]()
     var n = s.byte_length()
@@ -178,30 +115,13 @@ def _param_name(seg: String) -> String:
 
 
 struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
-    """A ``Handler`` whose route table is comptime-parametric.
-
-    Parameters:
-        routes: Comptime-known list of ``(method, pattern, handler)``
-            triples. Segment parsing happens at compile time; the
-            dispatch loop unrolls via ``comptime for`` so each
-            iteration sees the route's pattern and handler as
-            comptime values and the compiler can inline both.
-
-    ``ComptimeRouter`` carries no runtime handler table — the
-    handlers are part of the comptime ``routes`` parameter — so the
-    struct is zero-size (``__init__`` is a no-op). Pass it to
-    ``HttpServer.serve`` the same way as the runtime ``Router``.
-    """
+    """A ``Handler`` whose route table is comptime-parametric."""
 
     def __init__(out self):
         pass
 
     def serve(self, req: Request) raises -> Response:
-        """Dispatch ``req`` by walking the comptime routes table.
-
-        Same contract as ``Router.serve``: first matching route wins;
-        404 on no match; 405 with ``Allow:`` header on method mismatch.
-        """
+        """Dispatch ``req`` by walking the comptime routes table."""
         var url_path = _path_only(req.url)
         var seg_in = _split_path(url_path)
 
@@ -243,12 +163,7 @@ def _match_one(
     pat_segs: List[String],
     mut params: Dict[String, String],
 ) raises -> Bool:
-    """Attempt to match one request against one comptime-compiled pattern.
-
-    Same semantics as the runtime Router's ``_match``: literal equality,
-    ``:name`` captures one segment, trailing ``*`` captures the rest. A
-    ``*`` that is not the last segment never matches.
-    """
+    """Attempt to match one request against one comptime-compiled pattern."""
     var i = 0
     var j = 0
     while j < len(pat_segs):

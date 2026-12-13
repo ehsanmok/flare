@@ -1,13 +1,4 @@
-"""HTTP/1.1 request parsers extracted from ``flare.http.server``.
-
-The byte-buffer request parsers: the full RFC 7230 / 9112 path
-(``_parse_http_request_bytes``), the minimal-headers fast path
-(``_parse_http_request_bytes_minimal``), and the legacy stream-reading
-wrapper (``_parse_http_request``). The byte-level lexing primitives
-they build on live in :mod:`flare.http._server.parse_util`.
-``flare.http.server`` re-exports every name here so existing call sites
-keep importing them from ``flare.http.server``.
-"""
+"""HTTP/1.1 request parsers extracted from ``flare.http.server``."""
 
 from std.memory import unsafe_memcpy
 
@@ -42,24 +33,7 @@ from .parse_util import (
 
 
 def _check_field_value(v: Span[UInt8, _], accept_obs_text: Bool) raises:
-    """Refuse a field value that RFC 9110 sec 5.5 does not allow.
-
-    Runs on the value of a field's first line and on every obs-fold
-    continuation (RFC 9112 sec 5.2: the unfolded value is still a field
-    value; the continuation used to skip this check).
-
-    Bare CR / LF / NUL are always rejected (the smuggling-class bytes);
-    so is every other control byte (0x01-0x08, 0x0B-0x1F, DEL), which is
-    outside field-vchar. High-bit obs-text is gated on
-    ``accept_obs_text``. obs-text is opaque octets on the wire, but the
-    value is stored as a ``String``, which must hold valid UTF-8, so
-    obs-text that is not valid UTF-8 is refused too. ``v`` may carry
-    the line's leading and trailing SP / HTAB: those are value bytes and
-    ASCII, so the verdict equals that of the trimmed value.
-
-    Raises:
-        Error: On the first offending byte.
-    """
+    """Refuse a field value that RFC 9110 sec 5.5 does not allow."""
     var has_obs_text = False
     for i in range(len(v)):
         var c = _byte_class(v[i])
@@ -83,28 +57,7 @@ def _parse_http_request_bytes(
     expose_errors: Bool = False,
     leniency: H1LeniencyConfig = H1LeniencyConfig(),
 ) raises -> Request:
-    """Parse an HTTP/1.1 request from a byte buffer.
-
-    Validates header names per RFC 7230 token rules and header values for
-    illegal control characters. Parses HTTP version for keep-alive semantics.
-
-    Args:
-        data: Raw HTTP/1.1 request bytes.
-        max_header_size: Maximum bytes for all header lines combined.
-        max_body_size: Maximum bytes for the request body.
-        max_uri_length: Maximum bytes for the request URI.
-        peer: Peer address captured at accept, copied to ``req.peer``.
-        expose_errors: Copied to ``Request.expose_errors``.
-        leniency: Per-flag relaxations of the strict RFC 9112 grammar.
-            See :class:`flare.http.proto.H1LeniencyConfig`. Defaults to
-            strict (every flag off).
-
-    Returns:
-        A parsed ``Request`` with version set from the request line.
-
-    Raises:
-        Error: On malformed request line, invalid tokens, or limit violations.
-    """
+    """Parse an HTTP/1.1 request from a byte buffer."""
     var pos = 0
     var n = len(data)
 
@@ -430,39 +383,7 @@ def _parse_http_request_bytes_minimal(
     peer: SocketAddr = SocketAddr(IpAddr("127.0.0.1", False), UInt16(0)),
     expose_errors: Bool = False,
 ) raises -> Request:
-    """Minimal-headers parser that constructs only the request
-    line + body, leaving the ``HeaderMap`` empty.
-
-    Designed for ``ServerConfig.skip_header_decode_for_short_-
-    requests=True`` callers. The caller has already located the
-    end-of-headers via ``_find_crlfcrlf`` and the
-    ``Content-Length`` via ``_scan_content_length``, so we don't
-    re-scan; we just split the request line and copy the body.
-
-    Unlike :func:`_parse_http_request_bytes` it neither builds nor
-    validates header fields.
-
-    Returns a ``Request`` whose ``headers`` is an empty
-    ``HeaderMap``. The keep-alive policy decision in the
-    dispatch must use a separate raw-bytes scan
-    (:func:`flare.http._server_reactor_impl._wants_close`) when
-    this parser is used; the dispatch already does this via the
-    ``skip_header_decode_for_short_requests`` config bit.
-
-    Args:
-        data: Raw HTTP/1.1 request bytes (header block + body).
-        header_end: Byte index past the ``\\r\\n\\r\\n``
-            header terminator (= start of body).
-        content_length: Pre-scanned Content-Length value (0 if
-            absent or zero).
-        max_body_size: Body size cap; raises if Content-Length
-            exceeds it.
-        max_uri_length: URI length cap; raises if path exceeds.
-        peer: Kernel-reported peer address (passed through).
-        expose_errors: Threaded onto Request.expose_errors.
-
-    Returns:
-        Parsed Request with empty headers.
+    """Minimal-headers parser that constructs only the request line + body, leaving the ``HeaderMap`` empty.
     """
     var pos = 0
 
@@ -557,10 +478,7 @@ def _parse_http_request(
     max_header_size: Int,
     max_body_size: Int,
 ) raises -> Request:
-    """Parse an HTTP/1.1 request from a TCP stream using buffered reads.
-
-    Kept for backward compatibility with existing test code.
-    """
+    """Parse an HTTP/1.1 request from a TCP stream using buffered reads."""
     var buf = List[UInt8](capacity=8192)
     var read_buf = List[UInt8](capacity=8192)
     read_buf.resize(8192, 0)

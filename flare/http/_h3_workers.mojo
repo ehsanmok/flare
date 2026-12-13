@@ -1,18 +1,4 @@
-"""The HTTP/3 serving loop, on one thread or across workers.
-
-:func:`serve_h3` runs the QUIC reactor loop for an HTTP/3 listener. When
-the listener was configured with ``num_workers > 1``
-(:attr:`flare.quic.QuicServerConfig.num_workers`), it binds one more
-``SO_REUSEPORT`` listener per extra worker on the same port, runs each on
-its own OS thread with its own copy of the handler, and runs worker 0 on
-the calling thread. The kernel spreads client flows across the sockets by
-4-tuple; a packet that lands on the wrong worker after a migration is
-forwarded to its owner (see :mod:`flare.quic._worker_route`).
-
-The workers share nothing but a control cell (stop flag + drain window,
-written by :class:`flare.http.HttpServer`) and the forwarded-datagram
-inboxes.
-"""
+"""The HTTP/3 serving loop, on one thread or across workers."""
 
 from std.atomic import Atomic, Ordering
 from std.ffi import c_int
@@ -96,19 +82,7 @@ def _serve_h3_stream[
     mut handler: H,
     parks: Int = 0,
 ):
-    """Answer one completed HTTP/3 request stream, whatever happens.
-
-    Both h3 dispatch loops used to call take / serve / emit bare, so a
-    request the h3 layer could not build or a handler that raised
-    propagated out of ``serve_http3`` and stopped the server for every
-    connection. Now a request that cannot be built gets a 400, a handler
-    error is mapped the way the h1 and h2 paths map it (``500``, the
-    text only with ``expose_errors``), and a response that cannot be
-    framed ends just that stream.
-
-    A deferred response is parked on the worker's table at ``parks`` and
-    answered later by the park phase; with no table (0) it is a 500.
-    """
+    """Answer one completed HTTP/3 request stream, whatever happens."""
     var resp: Response
     var expose = False
     var request_id = String("")
@@ -149,8 +123,8 @@ def _serve_h3_stream[
 def pump_h3_requests[
     H: Handler & Copyable
 ](mut listener: QuicListener, mut handler: H, parks: Int = 0) raises -> Int:
-    """Run ``handler`` over every completed request on every connection
-    of ``listener``; returns how many were answered or parked."""
+    """Run ``handler`` over every completed request on every connection of ``listener``; returns how many were answered or parked.
+    """
     var dispatched = 0
     for slot in listener.take_ready_slots():
         var ready = listener.take_http3_completed_streams(slot)
@@ -163,13 +137,12 @@ def pump_h3_requests[
 # ── Deferred responses ──────────────────────────────────────────────────
 
 comptime _H3_UDP_TOKEN: UInt64 = 1
-"""Reactor token of the listener's UDP socket in the loop's reactor
-(only its readiness matters; park fds carry ``PARK_TOKEN``)."""
+"""Reactor token of the listener's UDP socket in the loop's reactor (only its readiness matters; park fds carry ``PARK_TOKEN``)."""
 
 
 def _h3_deliver(mut listener: QuicListener, var done: ParkDone):
-    """Answer a parked request that just ended, if its stream still can
-    be; a request the peer cancelled is abandoned instead."""
+    """Answer a parked request that just ended, if its stream still can be; a request the peer cancelled is abandoned instead.
+    """
     if not done.resp:
         listener.abandon_http3_request(done.conn, done.serial, done.sid)
         return
@@ -184,9 +157,8 @@ def _h3_deliver(mut listener: QuicListener, var done: ParkDone):
 def _h3_park_phase(
     mut listener: QuicListener, parks: Int, mut reactor: Reactor
 ):
-    """Release parked requests whose stream or connection is gone, then
-    run every queued park entry once (first polls, polls after readiness
-    or a wake, deadline releases)."""
+    """Release parked requests whose stream or connection is gone, then run every queued park entry once (first polls, polls after readiness
+    """
     var t = park_table(parks)
     # shortcut: one pass over the park slots per loop turn while any
     # request is parked; have QuicListener report reset streams and
@@ -217,8 +189,8 @@ def _h3_park_phase(
 def _h3_park_drain(
     mut listener: QuicListener, parks: Int, mut reactor: Reactor
 ):
-    """Release everything still parked with ``SHUTDOWN``; each stream
-    gets a 503, best effort."""
+    """Release everything still parked with ``SHUTDOWN``; each stream gets a 503, best effort.
+    """
     var left = park_table(parks)[].drain_deadline(reactor)
     for i in range(len(left)):
         var conn = left[i].conn
@@ -245,15 +217,7 @@ def _serve_loop[
     config: ServerConfig = ServerConfig(),
     park_ctl: Int = 0,
 ) raises:
-    """One worker's reactor loop, until the control cell says stop or a
-    requested drain has closed every connection. ``ws`` takes the
-    WebSocket extended CONNECT streams (RFC 9220) before ``handler``
-    sees the rest.
-
-    With nothing parked the loop blocks in ``QuicListener.tick`` as it
-    always did. While deferred responses are parked it waits in its own
-    reactor instead, on the UDP socket and the parked requests' fds, and
-    then ticks the listener without blocking.
+    """One worker's reactor loop, until the control cell says stop or a requested drain has closed every connection.
     """
     var tunnels = List[WsOverH3ServerStream]()
     var reactor = Reactor()
@@ -373,13 +337,8 @@ def serve_h3[
     config: ServerConfig = ServerConfig(),
     park_ctl: Int = 0,
 ) raises:
-    """Serve HTTP/3 on ``first`` and, for ``num_workers > 1``, on one
-    more ``SO_REUSEPORT`` listener per extra worker, each on its own OS
-    thread. Returns when every worker has stopped; the extra listeners
-    are closed and freed here. Each extra worker serves its own copy of
-    the WebSocket sidecar (``ws``). ``config`` supplies the deferred-
-    response limits and deadline; ``park_ctl`` is the server's shared
-    counter block."""
+    """Serve HTTP/3 on ``first`` and, for ``num_workers > 1``, on one more ``SO_REUSEPORT`` listener per extra worker, each on its own OS
+    """
     var n = first.config.num_workers
     if n <= 1:
         _serve_loop[H](first, handler, ctl, ws, config, park_ctl)

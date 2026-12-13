@@ -1,11 +1,4 @@
-"""``TimerFd``: a one-shot monotonic timer as a pollable fd.
-
-For code that can only wait on an fd (a deferred response parks on
-``Poll.readable(fd)``): the fd turns readable when the timer fires and
-stays readable until the timer is armed again or disarmed. Linux uses
-``timerfd``; macOS uses a private kqueue holding one ``EVFILT_TIMER``.
-Not thread-safe: one owner thread.
-"""
+"""``TimerFd``: a one-shot monotonic timer as a pollable fd."""
 
 from std.ffi import c_int, external_call, get_errno
 from std.memory import stack_allocation
@@ -34,11 +27,7 @@ struct TimerFd(Movable):
     var _fd: c_int
 
     def __init__(out self) raises:
-        """A disarmed timer.
-
-        Raises:
-            NetworkError: If the fd cannot be created (fd limit).
-        """
+        """A disarmed timer."""
         comptime if CompilationTarget.is_macos():
             self._fd = _kqueue()
         else:
@@ -58,12 +47,7 @@ struct TimerFd(Movable):
         return self._fd
 
     def arm(self, ms: Int) raises:
-        """Fire once, ``ms`` milliseconds from now (at least 1). Replaces
-        any earlier setting and clears a timer that already fired.
-
-        Raises:
-            NetworkError: If the OS refuses the setting.
-        """
+        """Fire once, ``ms`` milliseconds from now (at least 1)."""
         self._set(ms if ms > 0 else 1)
 
     def disarm(self):

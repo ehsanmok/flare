@@ -1,20 +1,4 @@
-"""Event primitives for the flare reactor.
-
-Every fd registered with the reactor is associated with a user-supplied
-``UInt64`` token. When the fd becomes readable/writable/etc., the reactor
-reports back an ``Event`` carrying that token and a bitmask of readiness
-flags.
-
-Interest bits (what the caller wants):
-    ``INTEREST_READ``, ``INTEREST_WRITE``, or both (``INTEREST_READ |
-    INTEREST_WRITE``).
-
-Event bits (what the reactor returns):
-    ``EVENT_READABLE``, ``EVENT_WRITABLE``, ``EVENT_ERROR``, ``EVENT_HUP``.
-    These may be ORed together when multiple conditions are satisfied
-    simultaneously (e.g. a half-closed socket reports both READABLE and
-    HUP).
-"""
+"""Event primitives for the flare reactor."""
 
 
 # ── Interest flags (caller -> reactor) ────────────────────────────────────────
@@ -44,26 +28,13 @@ comptime LISTENER_TOKEN: UInt64 = 0x100_0000_0000
 
 
 struct Event(Copyable, ImplicitlyCopyable):
-    """A readiness event for a single registered fd.
-
-    Fields:
-        token: The caller's per-fd token passed to ``register`` / ``modify``.
-               ``WAKEUP_TOKEN`` (all 1s) is reserved for internal wakeup
-               events and should be filtered out by the reactor layer.
-        flags: Bitmask of ``EVENT_READABLE | WRITABLE | ERROR | HUP``.
-    """
+    """A readiness event for a single registered fd."""
 
     var token: UInt64
     var flags: Int
 
     def __init__(out self, token: UInt64, flags: Int):
-        """Construct an event with the given token and flags.
-
-        Args:
-            token: Per-fd token assigned at registration time.
-            flags: Bitmask of ``EVENT_*`` bits describing which conditions
-                the reactor observed on the fd.
-        """
+        """Construct an event with the given token and flags."""
         self.token = token
         self.flags = flags
 
@@ -89,9 +60,5 @@ struct Event(Copyable, ImplicitlyCopyable):
 
     @always_inline
     def is_wakeup(self) -> Bool:
-        """Return True if this event is the reactor's internal wakeup.
-
-        Callers usually ignore wakeup events — they exist only to break
-        ``poll`` out of its wait when another thread wants attention.
-        """
+        """Return True if this event is the reactor's internal wakeup."""
         return self.token == WAKEUP_TOKEN

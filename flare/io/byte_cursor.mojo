@@ -1,47 +1,4 @@
-"""Safe, bounds-checked byte cursors.
-
-``ByteReader`` and ``ByteWriter`` replace the
-hand-rolled big-endian readers and unchecked ``String(unsafe_from_utf8=...)``
-construction that a custom protocol front otherwise reaches for. Every
-read is bounds-checked (a short buffer raises rather than reading out
-of bounds); ``read_utf8`` validates UTF-8 before constructing the
-``String``.
-
-These are sans-I/O value types over an in-memory buffer -- they import
-nothing from the reactor / socket layers -- so they are equally usable
-in a parser, a fuzz harness, or the multiplexed frame codec
-(``flare.uds.frame_mux``) that builds on them.
-
-## ByteReader
-
-Borrows a ``Span[UInt8, origin]``; the ``origin`` parameter ties the
-reader's lifetime to the buffer it reads from, so the borrow checker
-prevents the reader (and any ``read_bytes`` sub-span) from outliving
-the buffer.
-
-```mojo
-from flare.io import ByteReader
-
-var raw = List[UInt8](0x00, 0x00, 0x00, 0x05, 0x68, 0x65, 0x6C, 0x6C, 0x6F)
-var r = ByteReader(Span[UInt8, _](raw))
-var n = r.read_u32_be()      # 5
-var s = r.read_utf8(Int(n))  # "hello" (validated)
-```
-
-## ByteWriter
-
-Owns a growable ``List[UInt8]``; the inverse of ``ByteReader``. Both
-big-endian and little-endian integer widths are provided on each side.
-
-```mojo
-from flare.io import ByteWriter
-
-var w = ByteWriter()
-w.write_u32_be(5)
-w.write_str("hello")
-var frame = w.take()  # List[UInt8]
-```
-"""
+"""Safe, bounds-checked byte cursors."""
 
 from std.memory import unsafe_memcpy
 
@@ -51,13 +8,7 @@ from std.memory import unsafe_memcpy
 
 @always_inline
 def _is_valid_utf8(data: Span[UInt8, _]) -> Bool:
-    """Validate that ``data`` is well-formed UTF-8 (RFC 3629).
-
-    Rejects overlong encodings, UTF-16 surrogates (U+D800..U+DFFF),
-    and codepoints above U+10FFFF. Mirrors the WebSocket text-frame
-    validator (``flare/ws/frame.mojo``) but operates over a borrowed
-    span so it never copies.
-    """
+    """Validate that ``data`` is well-formed UTF-8 (RFC 3629)."""
     var n = len(data)
     var i = 0
     while i < n:
@@ -111,13 +62,7 @@ def _is_valid_utf8(data: Span[UInt8, _]) -> Bool:
 
 
 struct ByteReader[origin: Origin](Movable):
-    """Bounds-checked cursor over a borrowed byte span.
-
-    Holds the borrowed ``buf`` and a read position ``pos``. Every
-    ``read_*`` advances ``pos`` and raises ``Error`` if the buffer is
-    too short, so a malformed/truncated input can never read out of
-    bounds. ``read_utf8`` additionally validates UTF-8.
-    """
+    """Bounds-checked cursor over a borrowed byte span."""
 
     var buf: Span[UInt8, Self.origin]
     """Borrowed source buffer. Lifetime tied to ``origin``."""
@@ -142,12 +87,7 @@ struct ByteReader[origin: Origin](Movable):
 
     @always_inline
     def _need(self, n: Int) raises:
-        """Raise unless ``n`` more bytes are available.
-
-        Compares ``n`` with the remaining length instead of forming
-        ``pos + n``, which wraps for ``n`` near ``Int.MAX`` and would let
-        a huge length through (and move ``pos`` negative).
-        """
+        """Raise unless ``n`` more bytes are available."""
         if n < 0 or n > len(self.buf) - self.pos:
             raise Error(
                 "ByteReader: read of "
@@ -236,21 +176,14 @@ struct ByteReader[origin: Origin](Movable):
         return v
 
     def read_bytes(mut self, n: Int) raises -> Span[UInt8, Self.origin]:
-        """Borrow the next ``n`` bytes as a sub-span (no copy).
-
-        The returned span shares ``origin`` with this reader's buffer.
-        """
+        """Borrow the next ``n`` bytes as a sub-span (no copy)."""
         self._need(n)
         var s = self.buf[self.pos : self.pos + n]
         self.pos += n
         return s
 
     def read_utf8(mut self, n: Int) raises -> String:
-        """Read ``n`` bytes and return them as a validated ``String``.
-
-        Raises if fewer than ``n`` bytes remain or the bytes are not
-        well-formed UTF-8.
-        """
+        """Read ``n`` bytes and return them as a validated ``String``."""
         self._need(n)
         var s = self.buf[self.pos : self.pos + n]
         if not _is_valid_utf8(s):
@@ -272,12 +205,7 @@ struct ByteReader[origin: Origin](Movable):
 
 
 struct ByteWriter(Movable):
-    """Owns a growable byte buffer; the inverse of ``ByteReader``.
-
-    Integer writers are infallible (the backing ``List`` grows as
-    needed). Call ``take()`` to move the accumulated bytes out, or
-    ``bytes()`` to copy them.
-    """
+    """Owns a growable byte buffer; the inverse of ``ByteReader``."""
 
     var buf: List[UInt8]
     """Accumulated output bytes."""

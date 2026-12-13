@@ -1,35 +1,4 @@
-"""HPACK header compression (RFC 7541).
-
-This is a complete-but-pragmatic decoder + encoder:
-
-- Static table from RFC 7541 Appendix A.
-- Dynamic table with size-eviction (RFC 7541 §4).
-- Integer codec (RFC 7541 §5.1) — 7-bit / 6-bit / 5-bit / 4-bit
-  prefixes are all handled by :func:`decode_integer` /
-  :func:`encode_integer`.
-- String literal codec (RFC 7541 §5.2) with optional Huffman.
-  ``HpackDecoder`` accepts ``H=1`` literals iff
-  ``allow_huffman`` is set. The decoder uses the canonical
-  RFC 7541 Appendix B codec from ``flare.http.hpack_huffman``.
-  ``HpackEncoder`` emits raw ``H=0`` literals by default;
-  flipping ``allow_huffman`` makes it pick the shorter of raw vs
-  Huffman per literal.
-
-  This struct defaults to ``False`` because it is a low-level
-  primitive built by hand. The server-facing knob,
-  ``Http2Config.allow_huffman_decode``, defaults to **True**, and
-  that is the one that matters for interop: RFC 7541 sec 5.2
-  makes Huffman the *encoder's* choice, so a decoder that rejects
-  ``H=1`` cannot talk to curl, browsers, or h2load.
-- ``Indexed Header Field`` (§6.1), ``Literal Header Field with
-  Incremental Indexing`` (§6.2.1), ``Literal Header Field without
-  Indexing`` (§6.2.2), ``Literal Header Field Never Indexed``
-  (§6.2.3), and ``Dynamic Table Size Update`` (§6.3).
-
-The dynamic table eviction policy follows §4.2: a header that
-exceeds the current ``max_size`` triggers full eviction; smaller
-inserts evict the oldest entry until ``size <= max_size``.
-"""
+"""HPACK header compression (RFC 7541)."""
 
 from std.collections import Optional
 
@@ -46,23 +15,7 @@ from flare.http.hpack_huffman import (
 
 
 def _octets_to_string(b: Span[UInt8, _]) -> String:
-    """A header string's octets as a ``String``, byte for byte.
-
-    The octets are stored unchanged. RFC 7541 sec 4.1 sizes a dynamic table
-    entry as ``name + value + 32`` *octets*, and the encoder and decoder
-    must evict in lockstep, so the decoder must not change a field's
-    length. Two earlier versions did: ``s += chr(byte)`` turned every byte
-    >= 0x80 into a two-byte code point, and the lossy-UTF-8 version
-    replaced each malformed byte by U+FFFD (3 octets). Either way the
-    stored entry was larger than the peer's, the decoder evicted entries
-    the peer still indexed, and a legal block failed with
-    COMPRESSION_ERROR (HPACK-01).
-
-    The result is therefore an octet string that is not necessarily valid
-    UTF-8: RFC 9113 sec 8.2.1 allows any octet in a field value except NUL,
-    CR and LF. Consumers that need text must validate or convert it
-    themselves.
-    """
+    """A header string's octets as a ``String``, byte for byte."""
     var s = String(unsafe_uninit_length=len(b))
     if len(b) > 0:
         unsafe_memcpy(dest=s.unsafe_ptr_mut(), src=b.unsafe_ptr(), count=len(b))
@@ -116,13 +69,7 @@ struct IntPair(Copyable, Defaultable):
 def decode_integer(
     buf: Span[UInt8, _], offset: Int, prefix_bits: Int
 ) raises -> IntPair:
-    """Decode an integer with ``prefix_bits``-bit prefix at ``offset``.
-
-    Returns an :class:`IntPair` of ``(value, new_offset)``.
-    ``prefix_bits`` is one of 4, 5, 6, 7. Raises on truncated input
-    or pathologically large values (we cap at 2**31 to stop
-    allocation amplification).
-    """
+    """Decode an integer with ``prefix_bits``-bit prefix at ``offset``."""
     if offset >= len(buf):
         raise Error("hpack: integer truncated")
     var max_prefix = (1 << prefix_bits) - 1
@@ -153,11 +100,7 @@ def encode_integer(
     prefix_bits: Int,
     prefix_byte: UInt8,
 ):
-    """Append ``value`` to ``out_buf`` using ``prefix_bits`` prefix.
-
-    The high bits of ``prefix_byte`` (above ``prefix_bits``) are
-    preserved; the prefix-bit slot is overwritten.
-    """
+    """Append ``value`` to ``out_buf`` using ``prefix_bits`` prefix."""
     var max_prefix = (1 << prefix_bits) - 1
     if value < max_prefix:
         out_buf.append((prefix_byte & UInt8(0xFF - max_prefix)) | UInt8(value))
@@ -265,37 +208,13 @@ comptime STATIC_TABLE_LEN = 61
 
 
 struct HpackDecoder(Copyable, Defaultable):
-    """Stateful HPACK decoder.
-
-    A decoder must be reused across all HEADERS frames on a single
-    connection so the dynamic table tracks the peer's encoder.
-
-    ``allow_huffman`` gates ``H=1`` literal decoding. It defaults to
-    ``True``: RFC 7541 sec 5.2 lets any encoder Huffman-code any
-    literal, and real peers (curl, browsers, every CDN front end) do,
-    so a decoder that refuses them cannot talk to them. It used to
-    default to ``False``, which left every ``HpackDecoder()`` -- the
-    HTTP client's among them -- answering a real server's first
-    response with COMPRESSION_ERROR. Setting it ``False`` still makes
-    the decoder raise on ``H=1`` strings, for tests.
-    """
+    """Stateful HPACK decoder."""
 
     var dynamic: List[HpackHeader]
     var dynamic_size: Int
     var max_size: Int
     var settings_max_size: Int
-    """Ceiling a peer's size update may raise ``max_size`` back to.
-
-    RFC 7541 sec 6.3 bounds an update by the value the decoder
-    advertised in SETTINGS_HEADER_TABLE_SIZE, not by the current
-    ``max_size``. Comparing against ``max_size`` alone would reject the
-    legal shrink-then-restore pair (``0`` followed by ``4096``).
-
-    A connection sets this to the SETTINGS_HEADER_TABLE_SIZE it
-    advertises but leaves ``max_size`` at 4096: the peer's encoder keeps
-    that table until it has received the SETTINGS and sent a size update
-    (RFC 7541 sec 4.2, RFC 9113 sec 6.5.3), and only that update lowers
-    ``max_size``."""
+    """Ceiling a peer's size update may raise ``max_size`` back to."""
     var allow_huffman: Bool
     var static: List[HpackHeader]
     """RFC 7541 Appendix A, built once per decoder rather than per block."""
@@ -378,20 +297,7 @@ struct HpackDecoder(Copyable, Defaultable):
     def decode(
         mut self, buf: Span[UInt8, _], budget: Int = 0
     ) raises -> List[HpackHeader]:
-        """Decode a HEADERS / CONTINUATION block into header pairs.
-
-        Args:
-            buf: The complete header block.
-            budget: When positive, the most decoded bytes (RFC 7541
-                entry size: name + value + 32, summed) the block may
-                expand to. Past it decoding stops with
-                ``HPACK_BUDGET_ERROR``. A one-byte indexed field can name
-                a 4 KiB table entry, so 16 KiB of block is 64 MiB of
-                headers; checking the size only after a full decode let
-                that be allocated first. Stopping midway leaves the
-                dynamic table out of step with the peer, so the caller
-                must end the connection.
-        """
+        """Decode a HEADERS / CONTINUATION block into header pairs."""
         var headers = List[HpackHeader](capacity=16)
         var off = 0
         var decoded = 0
@@ -480,42 +386,15 @@ struct HpackDecoder(Copyable, Defaultable):
 
 
 struct HpackEncoder(Copyable, Defaultable):
-    """Stateless HPACK encoder.
-
-    A field equal to an RFC 7541 Appendix A entry (``:status: 200``,
-    ``:method: GET``) is emitted as an Indexed Header Field (§6.1);
-    every other field is a Literal-without-Indexing field (§6.2.2),
-    with the name indexed when it is in the static table. The dynamic
-    table on the encoder side is always empty, which is RFC-legal:
-    HPACK explicitly allows the encoder to choose not to use the
-    dynamic table at all (RFC 7541 §2.3.3 / §4.1). This trades a
-    little wire bandwidth for a much simpler encoder + zero risk of
-    CRIME-class information leaks across requests: a static index
-    only says a field equals a public table entry, and no state
-    carries from one field or request to the next.
-
-    ``allow_huffman`` gates ``H=1`` literal emission. When
-    ``False`` (default) the encoder emits raw ``H=0`` literals,
-    matching the legacy wire output byte-for-byte. When ``True``
-    each literal is emitted as the shorter of raw vs Huffman
-    (the Huffman length is computed first; the raw form wins
-    on tie). Since the dynamic table is empty either way, no
-    cross-request information can leak through compressed-length
-    side channels: every literal is encoded against the static
-    Appendix B Huffman table, independent of any prior request's
-    bytes. Callers that worry about a *per-request* compression-
-    side channel against secret tokens should leave the flag off.
-    """
+    """Stateless HPACK encoder."""
 
     var allow_huffman: Bool
     var static: List[HpackHeader]
     """RFC 7541 Appendix A, built once per encoder rather than per block."""
     var _by_len: List[UInt8]
-    """The static index where each distinct name first occurs, grouped by
-    name length, ascending within a group."""
+    """The static index where each distinct name first occurs, grouped by name length, ascending within a group."""
     var _len_start: List[UInt8]
-    """``_by_len[_len_start[n] : _len_start[n + 1]]`` are the names of
-    length ``n``."""
+    """``_by_len[_len_start[n] : _len_start[n + 1]]`` are the names of length ``n``."""
 
     def __init__(out self):
         self.allow_huffman = False
@@ -545,10 +424,7 @@ struct HpackEncoder(Copyable, Defaultable):
         out_buf.extend(s)
 
     def _name_index(self, name: Span[UInt8, _]) -> Int:
-        """First static index whose name is ``name``, or 0.
-
-        Only names of the same length are compared, at most six of them.
-        """
+        """First static index whose name is ``name``, or 0."""
         var n = len(name)
         if n == 0 or n + 1 >= len(self._len_start):
             return 0
@@ -565,12 +441,7 @@ struct HpackEncoder(Copyable, Defaultable):
         value: Span[UInt8, _],
         mut out: List[UInt8],
     ):
-        """Append one field to ``out``. ``name`` must already be lowercase.
-
-        A field equal to a static entry (``:status: 200``) is one indexed
-        byte (sec 6.1); any other is a literal without indexing (sec
-        6.2.2), naming a static entry when the name is in the table.
-        """
+        """Append one field to ``out``. ``name`` must already be lowercase."""
         ref static = self.static
         var j = self._name_index(name)
         if j > 0:

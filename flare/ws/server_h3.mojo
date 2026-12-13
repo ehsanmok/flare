@@ -1,13 +1,4 @@
-"""Server-side WebSocket over HTTP/3 (RFC 9220).
-
-The HTTP/3 counterpart of :mod:`flare.ws.server_h2`: a client opens a
-WebSocket with an extended CONNECT (``:protocol: websocket``) request
-stream, the server answers 200 without ending the stream, and the
-WebSocket frames ride DATA frames on it both ways. The handler shape is
-the h2 sidecar's: edge-driven ``on_open`` / ``on_message`` /
-``on_close`` over a per-tunnel :class:`WsOverH3ServerStream`, attached
-with :meth:`flare.http.HttpServer.attach_ws_h3`.
-"""
+"""Server-side WebSocket over HTTP/3 (RFC 9220)."""
 
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -23,9 +14,7 @@ from ..runtime.pool import Pool
 
 
 struct WsOverH3ServerStream(Copyable):
-    """One WebSocket tunnel on an HTTP/3 stream. The RFC 6455 rules live
-    in :class:`flare.ws.protocol.WsProtocol`; outbound frames are unmasked
-    (RFC 6455 sec 5.3) and queued on the stream."""
+    """One WebSocket tunnel on an HTTP/3 stream."""
 
     var tunnel: Http3Tunnel
     var proto: WsProtocol
@@ -66,9 +55,8 @@ struct WsOverH3ServerStream(Copyable):
     def try_pull_frame(
         mut self, mut listener: QuicListener
     ) raises -> Optional[WsFrame]:
-        """The next complete message as one TEXT or BINARY frame, a CLOSE
-        frame once the session has ended (its reply already sent), or
-        ``None`` until more data arrives."""
+        """The next complete message as one TEXT or BINARY frame, a CLOSE frame once the session has ended (its reply already sent), or
+        """
         self.proto.inbox.extend(
             Span[UInt8, _](listener.take_http3_tunnel(self.tunnel))
         )
@@ -99,8 +87,8 @@ struct WsOverH3ServerStream(Copyable):
 
 
 trait WsH3Handler(Copyable, Deinitable):
-    """Edge-driven handler for WebSocket-over-HTTP/3 tunnels, shared by
-    every tunnel on the server like :trait:`flare.ws.WsH2Handler`."""
+    """Edge-driven handler for WebSocket-over-HTTP/3 tunnels, shared by every tunnel on the server like :trait:`flare.ws.WsH2Handler`.
+    """
 
     def on_open(
         mut self, mut carrier: WsOverH3ServerStream, mut listener: QuicListener
@@ -167,8 +155,7 @@ def _clone_thunk[W: WsH3Handler](addr: Int) raises -> Int:
 
 
 struct WsH3Hooks(Copyable):
-    """A boxed :trait:`WsH3Handler` and its thunks. Copies are
-    non-owning; the owner runs ``destroy`` once."""
+    """A boxed :trait:`WsH3Handler` and its thunks."""
 
     var addr: Int
     var open: _OpenThunk
@@ -194,16 +181,16 @@ struct WsH3Hooks(Copyable):
         self.clone_box = clone_box
 
     def clone(self) raises -> Self:
-        """Hooks over a fresh boxed copy of the handler (one per worker);
-        the caller destroys it."""
+        """Hooks over a fresh boxed copy of the handler (one per worker); the caller destroys it.
+        """
         var out = self.copy()
         out.addr = self.clone_box(self.addr)
         return out^
 
 
 def make_ws_h3_hooks[W: WsH3Handler](var handler: W) raises -> WsH3Hooks:
-    """Box ``handler``; the caller runs ``hooks.destroy(hooks.addr)``
-    once after the serve loop exits."""
+    """Box ``handler``; the caller runs ``hooks.destroy(hooks.addr)`` once after the serve loop exits.
+    """
     return WsH3Hooks(
         Pool[W].alloc_move(handler^),
         _open_thunk[W],
@@ -219,12 +206,8 @@ def ws_h3_accept(
     mut listener: QuicListener,
     mut tunnels: List[WsOverH3ServerStream],
 ) raises:
-    """Take every extended CONNECT stream that has arrived: a WebSocket
-    one (``:protocol: websocket``, ``sec-websocket-version: 13``, RFC
-    9220 sec 3 and RFC 8441 sec 5) becomes a tunnel and gets
-    ``on_open``; any other is refused (400 malformed, 501 another
-    protocol) and its stream ends. Other requests are left for the
-    HTTP handler."""
+    """Take every extended CONNECT stream that has arrived: a WebSocket one (``:protocol: websocket``, ``sec-websocket-version: 13``, RFC
+    """
     for slot in listener.ready_slots():
         var ready = listener.take_http3_completed_streams(slot)
         for i in range(len(ready)):
@@ -255,9 +238,8 @@ def ws_h3_dispatch(
     mut listener: QuicListener,
     mut tunnels: List[WsOverH3ServerStream],
 ) raises:
-    """Hand each tunnel's arrived frames to ``on_message``; a tunnel
-    whose CLOSE went out, whose peer ended or reset it, or that sent a
-    bad frame gets ``on_close`` and is ended and dropped."""
+    """Hand each tunnel's arrived frames to ``on_message``; a tunnel whose CLOSE went out, whose peer ended or reset it, or that sent a
+    """
     var i = 0
     while i < len(tunnels):
         ref c = tunnels[i]

@@ -1,18 +1,11 @@
-"""``RedisError`` and ``RedisErrorKind``: the one error type of ``flare.redis``.
-
-``message`` is for logs only and is always a fixed flare string: it never
-holds server text, a key, a value or a password (a server can echo what it
-was sent). ``code`` is the only server-derived field: the first word of an
-error reply when it is 1 to 32 upper-case ASCII letters, else empty.
-"""
+"""``RedisError`` and ``RedisErrorKind``: the one error type of ``flare.redis``."""
 
 
 struct RedisErrorKind:
     comptime SERVER: Int = 1
     """An error reply to the command; the connection is reused."""
     comptime UNAVAILABLE: Int = 2
-    """Connect refused, TLS failed, EOF/RST before a reply, pool wait
-    refused or expired. Retryable on a new connection."""
+    """Connect refused, TLS failed, EOF/RST before a reply, pool wait refused or expired."""
     comptime AUTH: Int = 3
     """AUTH was refused, or a command got NOAUTH / WRONGPASS."""
     comptime PROTOCOL: Int = 4
@@ -20,9 +13,7 @@ struct RedisErrorKind:
     comptime LIMIT: Int = 5
     """A reply over ``max_reply_bytes``, or a line over 1024 bytes."""
     comptime INTERNAL: Int = 6
-    """Misuse or a local failure, not caused by the server: a call
-    polled off its thread or after it failed, too many threads on one
-    pool."""
+    """Misuse or a local failure, not caused by the server: a call polled off its thread or after it failed, too many threads on one"""
 
 
 comptime _MAX_MESSAGE = 256

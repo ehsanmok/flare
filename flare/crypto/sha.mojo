@@ -1,11 +1,4 @@
-"""SHA-256 and PBKDF2-HMAC-SHA256 over the OpenSSL FFI.
-
-Both live in ``libflare_tls.so`` next to ``flare_hmac_sha256``
-(``flare_sha256``, ``flare_pbkdf2_hmac_sha256``). PBKDF2 is one shim
-call so SCRAM's ``Hi()`` does not cross the FFI once per iteration.
-The ``_do_*(imm lib, ...)`` borrow keeps the handle mapped across the
-call (see ``flare/crypto/hmac.mojo``).
-"""
+"""SHA-256 and PBKDF2-HMAC-SHA256 over the OpenSSL FFI."""
 
 from std.ffi import c_int, OwnedDLHandle
 
@@ -56,10 +49,7 @@ def _do_pbkdf2(
 def pbkdf2_hmac_sha256(
     password: Span[UInt8, _], salt: Span[UInt8, _], iterations: Int
 ) raises -> Array[UInt8, 32]:
-    """PBKDF2-HMAC-SHA256 with a 32-byte output (RFC 8018; SCRAM ``Hi``).
-
-    Raises when ``iterations`` is outside ``[1, 2^31)``.
-    """
+    """PBKDF2-HMAC-SHA256 with a 32-byte output (RFC 8018; SCRAM ``Hi``)."""
     if iterations < 1 or iterations > Int(Int32.MAX):
         raise Error("pbkdf2_hmac_sha256: iterations out of range")
     var out = Array[UInt8, 32](fill=0)

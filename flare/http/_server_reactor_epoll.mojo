@@ -1,17 +1,4 @@
-"""epoll/kqueue server reactor loops + per-connection lifecycle glue.
-
-The ``Reactor``-backed (epoll on Linux, kqueue on macOS) server event
-loops -- dynamic-handler, static-response, cancel-aware and view-aware
-variants and their dedicated/shared-listener wrappers. The shared
-connection-lifecycle helpers they build on (alloc/free/lookup of a
-``ConnHandle``, ``_apply_step``, ``_cleanup_conn``, the accept drainers)
-live in ``flare.http._reactor.lifecycle`` and are re-exported here.
-Split out of ``_server_reactor_impl.mojo`` to keep each module
-within the file-size budget; ``_server_reactor_impl`` re-exports every
-public name so existing ``from flare.http._server_reactor_impl import
-run_reactor_loop_shared ...`` (server.mojo, frontend.mojo, _unified_reactor_impl,
-tests) call sites keep resolving unchanged. Pure code motion.
-"""
+"""epoll/kqueue server reactor loops + per-connection lifecycle glue."""
 
 from std.builtin.debug_assert import debug_assert
 from std.collections import Dict, Optional
@@ -126,39 +113,7 @@ def _run_handler_loop_impl[
     ref stopping: Bool,
     stats_addr: Int = 0,
 ) raises:
-    """Shared epoll/kqueue event-loop body for the dynamic-handler path.
-
-    Drives the multi-worker shared-listener entry point
-    (``run_reactor_loop_shared``); that public surface is a thin wrapper
-    that fans into this body. The dedicated-listener wrapper
-    (``is_shared=False``) was removed with ``HttpServer.serve_comptime``
-    in v0.12; the two paths differed only in (a) ``register`` vs ``register_exclusive`` for
-    the listener token and (b) the byte-equivalent accept drainer
-    -- folding both into one comptime-parameterised body deletes a
-    full ~120 lines of duplicated event / timer / fast-path code.
-
-    On Linux >= 4.5 ``register_exclusive`` sets ``EPOLLEXCLUSIVE`` so
-    the kernel wakes only one worker per accept event; on macOS the
-    flag is unavailable and the call falls back to plain ``register``
-    (the wakeup pattern degrades to "wake-all, one-wins" but
-    practical behaviour is similar because non-blocking ``accept``
-    returns ``EAGAIN`` on the losers).
-
-    Args:
-        listener_fd: Listener fd. The dedicated path obtains it from
-            its owned ``TcpListener``; the shared path borrows it
-            from the multi-worker scheduler. Either way this body
-            never closes the fd.
-        config: Per-worker / per-server ``ServerConfig``.
-        handler: Per-request callback (borrowed for the lifetime of
-            the loop).
-        stopping: Heap-allocated stop flag; re-read every iteration
-            via a fresh externally-mutated pointer so the optimiser
-            cannot LICM-hoist the load. The owning ``Scheduler`` (or
-            the dedicated-path caller) flips it on shutdown.
-        stats_addr: Address of this worker's stats block, or ``0`` for
-            none. Inflight and exit-status counters are published to it.
-    """
+    """Shared epoll/kqueue event-loop body for the dynamic-handler path."""
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()
@@ -300,33 +255,7 @@ def run_reactor_loop_shared[
     ref stopping: Bool,
     stats_addr: Int = 0,
 ) raises:
-    """Worker reactor loop sharing a single listener fd across workers.
-
-    Multi-worker entry point. Delegates to :func:`_run_handler_loop_impl`
-    with ``is_shared=True`` so the listener registers with
-    ``EPOLLEXCLUSIVE`` (Linux >= 4.5; falls back to plain register on
-    macOS) and the kernel wakes only one worker per accept event.
-
-    The fairness improvement vs ``bind_reuseport`` is in the
-    accept-time distribution: instead of the kernel hashing each new
-    4-tuple to one of N listeners (variance: a 256-conn storm can
-    land 80+ on one worker, 30 on another), every new accept is
-    offered to the worker that's currently waiting in ``epoll_wait``.
-    Idle workers absorb spikes; busy workers aren't burdened with
-    extra conns.
-
-    Args:
-        listener_fd: Listener fd, owned by the ``Scheduler``. Must be
-            in non-blocking mode before calling (the ``Scheduler``
-            configures this once at bind time). This worker never
-            closes ``listener_fd``.
-        config: Per-worker copy of ``ServerConfig``.
-        handler: Per-worker copy of ``H``.
-        stopping: Heap-allocated stop flag mutated by the
-            ``Scheduler`` from another thread on shutdown.
-        stats_addr: Address of this worker's stats block, or ``0`` for
-            none. Inflight and exit-status counters are published to it.
-    """
+    """Worker reactor loop sharing a single listener fd across workers."""
     _run_handler_loop_impl[H, is_shared=True](
         listener_fd, config, handler, stopping, stats_addr
     )

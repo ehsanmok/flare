@@ -1,13 +1,4 @@
-"""Connection-lifecycle glue shared by the epoll/kqueue and io_uring loops.
-
-``ConnHandle`` alloc/free/lookup, the ``StepResult`` -> reactor/timer
-translation (``_apply_step``), teardown (``_cleanup_conn``), the poll
-timeout, and the accept drainers with their idle-timer arming. Moved out
-of ``_server_reactor_epoll`` to keep that module inside its size budget;
-it re-exports every name here, so ``from
-flare.http._server_reactor_epoll import _conn_alloc_addr`` and friends
-keep resolving. Pure code motion.
-"""
+"""Connection-lifecycle glue shared by the epoll/kqueue and io_uring loops."""
 
 from std.builtin.debug_assert import debug_assert
 from std.collections import Dict, Optional
@@ -33,16 +24,7 @@ from .keepalive_scan import StepResult, _monotonic_ms
 
 @always_inline
 def _poll_timeout_ms(imm wheel: TimerWheel, cap_ms: Int = 100) -> Int:
-    """Reactor poll timeout: time until the next timer fires, capped.
-
-    Replaces the fixed 100ms poll (D7). The ``cap_ms`` stays
-    load-bearing for shutdown-flag responsiveness (the stop flag is
-    re-read once per poll), so idle workers still wake at most every
-    ``cap_ms``; when a timer is due sooner the reactor wakes just in
-    time to fire it. Floor of 1ms avoids a busy 0ms spin on a
-    just-past-due timer. Cost is one bounded ``next_fire_ms`` slot
-    scan, independent of the active-timer count.
-    """
+    """Reactor poll timeout: time until the next timer fires, capped."""
     var nf = wheel.next_fire_ms()
     var now = UInt64(_monotonic_ms())
     if nf <= now:
@@ -58,21 +40,7 @@ def _collect_fired_timers(
     mut fired_fds: List[Int],
     mut fired_ids: List[UInt64],
 ) raises:
-    """Advance the wheel to ``now_ms`` and record which connections' timers
-    fired, without closing anything yet.
-
-    The wheel is advanced right after ``poll`` so its clock is current for
-    every ``schedule`` made while the events are handled. Reaping is a
-    separate step (:func:`_expired_idle_conns`) that runs *after* the
-    events: a connection whose request was already waiting when its
-    deadline passed (the loop was busy in another handler) gets that request
-    served and its timer re-armed first, instead of being closed unanswered.
-
-    ``fired_fds[i]`` is the connection; ``fired_ids[i]`` is the timer id
-    ``timers`` held for it when it fired (0 if none), the baseline for
-    "was it re-armed since". The loop passes both lists through
-    ``_rearm_unexpired`` next, which takes out the HTTP/1.1 connections
-    whose timer fired ahead of a deadline that later requests had moved.
+    """Advance the wheel to ``now_ms`` and record which connections' timers fired, without closing anything yet.
     """
     var fired = List[UInt64]()
     wheel.advance(now_ms, fired)
@@ -88,14 +56,7 @@ def _expired_idle_conns(
     conns: Dict[Int, Int],
     timers: Dict[Int, UInt64],
 ) raises -> List[Int]:
-    """The fired connections that should now be closed.
-
-    A fired connection is spared if event handling touched it in between:
-    it is gone (closed, or its fd number already belongs to a newer
-    connection with its own timer), or its timer was re-armed or cleared
-    (``timers[fd]`` no longer holds the id recorded when it fired). What is
-    left had no activity since its deadline passed.
-    """
+    """The fired connections that should now be closed."""
     var out = List[Int]()
     for i in range(len(fired_fds)):
         var fd = fired_fds[i]
@@ -108,8 +69,8 @@ def _expired_idle_conns(
 
 
 def _h1_addr(addr: Int) -> Int:
-    """The ``ConnHandle`` address behind an HTTP/1.1 loop's ``conns`` value
-    (the value itself), for ``_rearm_unexpired``."""
+    """The ``ConnHandle`` address behind an HTTP/1.1 loop's ``conns`` value (the value itself), for ``_rearm_unexpired``.
+    """
     return addr
 
 
@@ -128,25 +89,7 @@ def _spare_waiting_requests[
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) raises:
-    """Take back out of ``expired`` the connections with a request waiting.
-
-    ``_expired_idle_conns`` spares a connection only if this poll's events
-    touched it, but a poll returns at most ``_DEFAULT_MAX_EVENTS`` events.
-    When it came back full, a readable connection may be queued behind the
-    batch, its deadline passed only because handling the batch took long
-    (a slow handler, a descheduled worker), and reaping it would reset a
-    request that arrived in time. Such a connection gets a fresh idle timer
-    instead; the level-triggered registration reports it on a later poll,
-    where ``request_timeout_ms`` still bounds it.
-
-    Only a connection the loop is waiting to read from (``reading`` of its
-    ``conns`` value) is spared: one stalled writing keeps its write
-    deadline whatever the peer sends. A connection with nothing to read is
-    reaped as before, and when the poll was not full every readable
-    connection was in it, so nothing is spared. Costs one
-    ``recv(MSG_PEEK)`` per expired reading connection, only after a full
-    poll.
-    """
+    """Take back out of ``expired`` the connections with a request waiting."""
     if polled < _DEFAULT_MAX_EVENTS or idle_timeout_ms <= 0:
         return
     var reap = List[Int](capacity=len(expired))
@@ -163,22 +106,13 @@ def _spare_waiting_requests[
 
 
 def _conn_alloc_addr(var stream: TcpStream) raises -> Int:
-    """Heap-allocate a ``ConnHandle`` wrapping ``stream`` and
-    return its address.
-
-    Routes through ``Pool[ConnHandle]`` (``flare/runtime/pool.mojo``,
-    ) so the unsafe-pointer plumbing is
-    confined to ``flare/runtime/``. The rest of this file's hot
-    path stays at the typed-Int address layer.
+    """Heap-allocate a ``ConnHandle`` wrapping ``stream`` and return its address.
     """
     return Pool[ConnHandle].alloc_move(ConnHandle(stream^))
 
 
 def _conn_free_addr(addr: Int):
-    """Destroy and free a ``ConnHandle`` previously allocated via
-    ``_conn_alloc_addr``.
-
-    Safe to call on 0 (no-op). Routes through ``Pool[ConnHandle].free``.
+    """Destroy and free a ``ConnHandle`` previously allocated via ``_conn_alloc_addr``.
     """
     Pool[ConnHandle].free(addr)
 
@@ -200,18 +134,7 @@ def _apply_step(
     mut timers: Dict[Int, UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Translate a ``StepResult`` into reactor + timer-wheel operations.
-
-    Skips ``reactor.modify`` when the new interest bits equal the
-    previously-registered ones — ``reactor.modify`` is a syscall
-    (epoll_ctl / kevent), so avoiding no-op transitions on keep-alive
-    connections is a measurable win.
-
-    A positive ``idle_timeout_ms`` moves the connection's idle deadline;
-    the timer in the wheel is replaced only when it would fire after the
-    new deadline (``_set_idle_timer``), so a keep-alive request does not
-    cancel and schedule a timer. ``0`` drops the timer and the deadline.
-    """
+    """Translate a ``StepResult`` into reactor + timer-wheel operations."""
     var interest: Int = 0
     if step.want_read:
         interest |= INTEREST_READ
@@ -292,13 +215,7 @@ def _arm_accept_timer(
     mut timers: Dict[Int, UInt64],
     idle_timeout_ms: Int,
 ):
-    """Arm the idle timer for a connection that has just been accepted.
-
-    Timers used to be armed only by the first readable event, so a
-    connection that never sent a byte was never timed out: enough of
-    them exhaust the fd table and the worker stops accepting. Shared by
-    every accept loop, HTTP/1.1 and unified.
-    """
+    """Arm the idle timer for a connection that has just been accepted."""
     if idle_timeout_ms <= 0:
         return
     try:
@@ -316,19 +233,7 @@ def _accept_loop(
     idle_timeout_ms: Int,
     max_connections: Int = 0,
 ):
-    """Accept every connection available on ``listener`` (until EAGAIN).
-
-    Each accepted socket is switched to non-blocking mode, heap-allocated
-    into a ``ConnHandle``, and registered with the reactor using the
-    client fd as the token.
-
-    ``max_connections`` (0 = unlimited) caps the per-worker live table:
-    at the cap the drainer stops accepting so surplus connections stay
-    in the kernel backlog (backpressure) instead of growing the table
-    without bound. On an accept error the errno decides the action --
-    ECONNABORTED skips one and keeps draining; everything else
-    (EAGAIN drained / EMFILE-ENFILE exhausted) stops this pass.
-    """
+    """Accept every connection available on ``listener`` (until EAGAIN)."""
     while True:
         if max_connections > 0 and len(conns) >= max_connections:
             break
@@ -372,25 +277,7 @@ def _accept_loop_fd(
     max_connections: Int = 0,
     bal: Balancer = Balancer(),
 ):
-    """Accept every available connection on a *borrowed* listener fd.
-
-    Mirrors ``_accept_loop`` but takes the listener as a raw integer
-    fd instead of a ``TcpListener`` so the multi-worker scheduler
-    can share a single listener across workers without giving any
-    one worker ownership of the underlying ``TcpListener``. The
-    listener fd is owned by the ``Scheduler`` and stays open for the
-    lifetime of the multi-worker run.
-
-    Stops on ``EAGAIN`` / ``EWOULDBLOCK`` (backlog drained) or on
-    ``EMFILE`` / ``ENFILE`` (fd table exhausted); skips + keeps draining
-    on ``ECONNABORTED``. ``max_connections`` (0 = unlimited) caps the
-    per-worker live table exactly as in ``_accept_loop``.
-
-    When ``bal`` is enabled and this worker holds clearly more
-    connections than the least-loaded peer, the new stream goes to that
-    peer instead (see ``flare.runtime._balance``); otherwise it stays
-    here, as before.
-    """
+    """Accept every available connection on a *borrowed* listener fd."""
     while True:
         if max_connections > 0 and len(conns) >= max_connections:
             break
@@ -435,13 +322,7 @@ def _accept_loop_fd(
 def _hand_off_stream(
     var stream: TcpStream, target: Int, bal: Balancer
 ) -> Optional[TcpStream]:
-    """Give ``stream`` to worker ``target`` through its inbox.
-
-    Returns ``None`` once the peer owns it. When the peer refuses (it
-    stopped, or its inbox is full) the stream comes back so the caller
-    keeps the connection. A failed heap allocation drops it, which
-    closes the connection; the allocation is one small cell.
-    """
+    """Give ``stream`` to worker ``target`` through its inbox."""
     var addr: Int
     try:
         addr = Pool[TcpStream].alloc_move(stream^)
@@ -464,8 +345,8 @@ def _adopt_handed_off_h1(
     idle_timeout_ms: Int,
     max_connections: Int,
 ):
-    """Register every stream peers left in this worker's inbox as an
-    HTTP/1.1 ``ConnHandle`` (the plain and static loops)."""
+    """Register every stream peers left in this worker's inbox as an HTTP/1.1 ``ConnHandle`` (the plain and static loops).
+    """
     while True:
         var addr = bal.pop()
         if addr == 0:
@@ -496,20 +377,7 @@ def _adopt_handed_off_h1(
 
 
 struct ListenerGate(Movable):
-    """Stop polling the listener(s) while a worker is at its connection cap.
-
-    A listener with a connection waiting stays readable, so a loop that
-    declines to accept at ``max_connections`` but leaves the listener
-    registered wakes on every ``poll`` and spins. The gate takes the
-    listener(s) out of the reactor when the live table reaches the cap and
-    puts them back as soon as a slot frees; the kernel queues the waiting
-    clients meanwhile, and the level-triggered listener reports them again
-    on resume. ``sync`` runs once per loop turn, after the turn's
-    connections have closed.
-
-    A listener registered with ``EPOLLEXCLUSIVE`` cannot be re-armed in
-    place, so pausing is a delete and resuming a fresh add.
-    """
+    """Stop polling the listener(s) while a worker is at its connection cap."""
 
     var fds: List[Int]
     var tokens: List[UInt64]

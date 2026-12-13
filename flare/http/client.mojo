@@ -1,40 +1,4 @@
-"""HTTP/1.1 client with optional TLS support.
-
-Implements a minimal but correct subset of HTTP/1.1 (RFC 7230/7231):
-- ``Content-Length``-delimited responses
-- ``Transfer-Encoding: chunked`` responses
-- ``Connection: close`` (read until EOF) responses
-- Up to ``_max_redirects`` automatic 3xx redirects
-- Automatic ``Host``, ``User-Agent``, ``Connection`` headers
-- Optional ``Authorization`` header via the ``Auth`` trait
-
-Module-level convenience functions (``get``, ``post``, ``put``,
-``delete``, ``head``) create a one-shot ``HttpClient`` per call and are
-suitable for quick scripts. For multiple requests, prefer instantiating
-a shared ``HttpClient``.
-
-``post`` and ``put`` accept a ``String`` body (sets
-``Content-Type: application/json`` automatically), a ``json.Value``
-body (serialised with ``dumps`` first), or a ``List[UInt8]`` body (sent
-as raw bytes with no implicit ``Content-Type``).
-
-Example:
-    ```mojo
-    from flare.http import get, post, HttpClient, BasicAuth, BearerAuth, Status
-
-    # One-shot GET
-    var resp = get("https://httpbin.org/get")
-
-    # One-shot POST JSON — String body sets Content-Type automatically
-    var r2 = post("https://httpbin.org/post", '{"k": 1}')
-
-    # Session with base URL and authentication
-    with HttpClient("https://httpbin.org", BasicAuth("alice", "s3cr3t")) as c:
-        var r = c.get("/basic-auth/alice/s3cr3t")
-        r.raise_for_status()
-        print(r.text())
-    ```
-"""
+"""HTTP/1.1 client with optional TLS support."""
 
 # TODO(2026-12-31, track-http-client): this module is dominated by the single
 # ``HttpClient`` struct (h1/h2c/h2/h3 dial + redirect/cookie/retry/decompress +
@@ -119,9 +83,8 @@ from std.ffi import c_int
 
 
 def _chunk_frame_prefix(n: Int) -> String:
-    """Return the chunked-transfer size line for a chunk of ``n`` bytes:
-    the lowercase hex length followed by CRLF (RFC 7230 sec 4.1). The
-    caller writes this, then the chunk bytes, then a trailing CRLF."""
+    """Return the chunked-transfer size line for a chunk of ``n`` bytes: the lowercase hex length followed by CRLF (RFC 7230 sec 4.1).
+    """
     if n <= 0:
         return String("0\r\n")
     var digits = String("0123456789abcdef")
@@ -137,13 +100,12 @@ def _chunk_frame_prefix(n: Int) -> String:
 
 
 comptime _H3_SENT_ERROR: String = "HTTP/3 request failed after sending: "
-"""Prefix marking an h3 failure after the request reached a connection:
-the caller must not fall back to another wire and send it again."""
+"""Prefix marking an h3 failure after the request reached a connection: the caller must not fall back to another wire and send it again."""
 
 
 def _same_origin(a: String, b: String) -> Bool:
-    """Scheme, host and port all equal (RFC 6454). Unparseable means
-    not the same."""
+    """Scheme, host and port all equal (RFC 6454). Unparseable means not the same.
+    """
     try:
         var ua = Url.parse(a)
         var ub = Url.parse(b)
@@ -157,24 +119,15 @@ def _same_origin(a: String, b: String) -> Bool:
 
 
 def _is_idempotent(method: String) -> Bool:
-    """Whether ``method`` is idempotent per RFC 9110 sec 9.2.2 (safe to
-    send more than once with the same effect). Gates the happy-eyeballs
-    race and every automatic replay. One definition for the tree: the
-    ``Retry`` middleware uses the same set."""
+    """Whether ``method`` is idempotent per RFC 9110 sec 9.2.2 (safe to send more than once with the same effect).
+    """
     from flare.http.reliability import _is_idempotent_method
 
     return _is_idempotent_method(method.upper())
 
 
 def _may_replay(method: String, write_failed: Bool, err: String) -> Bool:
-    """Whether a request that failed on a reused connection may be sent
-    again on a fresh one (RFC 9112 sec 9.3.1).
-
-    A failed write is the stale-connection signature before the
-    request reached the server. A read that failed before any reply
-    byte is the other (the peer closed an idle keep-alive), but the
-    request may have been processed, so only an idempotent one is
-    re-sent. Once reply bytes have arrived, nothing is re-sent.
+    """Whether a request that failed on a reused connection may be sent again on a fresh one (RFC 9112 sec 9.3.1).
     """
     if write_failed:
         return True
@@ -187,13 +140,8 @@ def _race_connect_leg(
     is_h3: Bool,
     url: String,
 ) raises -> Bool:
-    """Happy-eyeballs connect-leg trampoline: re-materialise the
-    :class:`HttpClient` from its address, parse ``url`` (Url is move-only
-    so each leg parses its own), and establish *only the connection* for
-    the h3 or h2/h1 path. Passed to :func:`race_http3_h2_connect` so that
-    module needs no HttpClient import. Only the h3 leg mutates client
-    state (the QUIC pool), so the two concurrent legs have a single
-    writer. Returns ``True`` when the connection established."""
+    """Happy-eyeballs connect-leg trampoline: re-materialise the :class:`HttpClient` from its address, parse ``url`` (Url is move-only
+    """
     var client = Pointer[HttpClient, MutUntrackedOrigin](
         unsafe_from_address=client_addr
     )
@@ -218,49 +166,14 @@ struct PoolStats(Copyable):
 
 
 comptime FLARE_VERSION: String = "0.13.1"
-"""The library version, as reported in the default ``User-Agent``.
-
-Bump alongside ``pixi.toml`` and ``recipe.yaml`` at release."""
+"""The library version, as reported in the default ``User-Agent``."""
 
 comptime DEFAULT_USER_AGENT: String = "flare/" + FLARE_VERSION
-"""Default ``User-Agent`` sent when the caller does not set one.
-
-Was the literal ``"flare/0.1.0"`` through v0.10, which had been wrong
-for nine releases because nothing derived it from the version."""
+"""Default ``User-Agent`` sent when the caller does not set one."""
 
 
 struct HttpClient(Movable):
-    """A blocking HTTP client (HTTP/1.1, HTTP/2, and HTTP/3).
-
-    Opens one connection per request by default; opt into keep-alive
-    reuse for cleartext HTTP/1.1 with :meth:`with_pool` and into HTTP/3
-    QUIC connection reuse (on by default once h3 is used). Follows
-    redirects per a configurable :meth:`with_redirect_policy`, optionally
-    auto-decompresses responses, retries transient failures via
-    :meth:`with_retry`, and keeps a session cookie jar via
-    :meth:`with_cookies`.
-
-    This type is ``Movable`` but not ``Copyable``. It supports the context
-    manager protocol (``__enter__``) for use with ``with``.
-
-    Constructors follow a natural ergonomic order:
-
-    - ``HttpClient()`` — defaults only
-    - ``HttpClient("https://api.example.com")`` — base URL positional
-    - ``HttpClient(BearerAuth("token"))`` — auth first
-    - ``HttpClient("https://api.example.com", BearerAuth("token"))`` — base URL + auth
-
-    Example:
-        ```mojo
-        # Simple one-liner
-        var resp = HttpClient().get("https://httpbin.org/get")
-
-        # Session with base URL and auth — no repeated prefixes
-        with HttpClient("https://api.example.com", BearerAuth("tok")) as c:
-            c.post("/items", '{"name": "flare"}').raise_for_status()
-            var items = c.get("/items").json()
-        ```
-    """
+    """A blocking HTTP client (HTTP/1.1, HTTP/2, and HTTP/3)."""
 
     var _config: TlsConfig
     var _max_redirects: Int
@@ -269,120 +182,37 @@ struct HttpClient(Movable):
     var _base_url: String
     var _auth_header: String  # "" = no auth; "Basic ..." or "Bearer ..."
     var _prefer_h2c: Bool
-    """When ``True``, ``http://`` requests speak HTTP/2 cleartext
-    via prior knowledge (RFC 9113 §3.4 connection preface
-    immediately, no ``Upgrade`` dance). Defaults to ``False``
-    so a plain ``HttpClient().get("http://...")`` keeps the
-    HTTP/1.1 wire it has always used. ``https://`` URLs are
-    independent of this flag -- they always advertise ALPN
-    ``["h2", "http/1.1"]`` and dispatch on what the server
-    picks."""
+    """When ``True``, ``http://`` requests speak HTTP/2 cleartext via prior knowledge (RFC 9113 §3.4 connection preface"""
     var _h2c_upgrade: Bool
-    """When ``True``, ``http://`` requests negotiate HTTP/2 over
-    cleartext via the RFC 7540 §3.2 Upgrade dance: send the
-    request as HTTP/1.1 with ``Connection: Upgrade,
-    HTTP2-Settings`` + ``Upgrade: h2c`` + ``HTTP2-Settings:
-    <base64url(SETTINGS)>``; if the server replies
-    ``101 Switching Protocols``, switch the connection to h2
-    and read the response from stream id 1. Servers that don't
-    speak h2 just answer the original request as h1 and the
-    client returns that response unchanged. Orthogonal to
-    :attr:`_prefer_h2c` (prior-knowledge path); both default
-    ``False``."""
+    """When ``True``, ``http://`` requests negotiate HTTP/2 over cleartext via the RFC 7540 §3.2 Upgrade dance: send the"""
     var _pool: ClientPool
-    """Idle HTTP/1.1 connection pool keyed on ``(scheme, host,
-    port)``. ``ClientPool.disabled()`` (the default) keeps the
-    legacy close-after-each-request behaviour; calling
-    :meth:`with_pool` (or
-    :meth:`HttpClient.__init__(... pool=...)`) opts in. Only
-    cleartext ``http://`` requests reuse pooled fds today;
-    ``https://`` always full-handshakes (the TLS-resumption work
-    in Commit 04 keeps that handshake cheap)."""
+    """Idle HTTP/1.1 connection pool keyed on ``(scheme, host, port)``."""
     var _prefer_http3: Bool
-    """When ``True`` the client prefers HTTP/3 over QUIC for
-    ``https://`` requests (RFC 9114). Defaults to ``False`` so the
-    client keeps its h2/h1 ALPN behaviour unchanged. The decision
-    is computed by :func:`flare.http._client.alt_svc.decide_http3_wire`
-    in :meth:`http3_wire_choice`; the runtime dial falls back to the
-    h2/h1 path on any QUIC failure (transparent policy)."""
+    """When ``True`` the client prefers HTTP/3 over QUIC for ``https://`` requests (RFC 9114)."""
     var _alt_svc: AltSvcStore
-    """Per-origin ``Alt-Svc`` (RFC 7838) discovery cache, behind a
-    pointer-backed interior-mutable handle so a read-``self`` request
-    path can auto-record headers. Populated from response ``Alt-Svc``
-    headers in :meth:`send` (and via :meth:`record_alt_svc`);     consulted
-    by :meth:`http3_wire_choice` so an origin that advertised an h3
-    endpoint upgrades transparently on the next request. Freed in
-    :meth:`__deinit__`."""
+    """Per-origin ``Alt-Svc`` (RFC 7838) discovery cache, behind a pointer-backed interior-mutable handle so a read-``self`` request"""
     var _h2_pool: IdleConnPool[H2Link]
-    """Idle HTTP/2 connections (h2 over TLS, and h2c prior knowledge)
-    keyed by ``scheme://host:port``. Every h2 request used to dial and
-    handshake a new connection and GOAWAY it after one response; gRPC
-    calls inherited that. Freed in :meth:`__deinit__`."""
+    """Idle HTTP/2 connections (h2 over TLS, and h2c prior knowledge) keyed by ``scheme://host:port``."""
     var _quic_pool: QuicConnectionPool
-    """Idle HTTP/3 (QUIC) connection pool keyed on ``host:port``,
-    behind a pointer-backed interior-mutable handle so the read-``self``
-    :meth:`_send_http3` can acquire / release. Enabled by default (an
-    established QUIC connection is expensive, so reuse is the right
-    default), so consecutive h3 requests to one origin amortise the
-    handshake. Freed in :meth:`__deinit__`."""
+    """Idle HTTP/3 (QUIC) connection pool keyed on ``host:port``, behind a pointer-backed interior-mutable handle so the read-``self``"""
     var _tls_pool: TlsConnectionPool
-    """Idle HTTPS (TLS HTTP/1.1) connection pool keyed on
-    ``scheme://host:port``, behind a pointer-backed interior-mutable
-    handle so the read-``self`` :meth:`_send_h2_or_h1_tls` can acquire /
-    release. ``TlsConnectionPool.disabled()`` (the default) keeps the
-    close-after-each-request behaviour; :meth:`with_pool` opts in
-    alongside the cleartext pool. Only the ``http/1.1`` ALPN result is
-    pooled (an ``h2`` connection is multiplexed on the h2 path). Freed
-    in :meth:`__deinit__`."""
+    """Idle HTTPS (TLS HTTP/1.1) connection pool keyed on ``scheme://host:port``, behind a pointer-backed interior-mutable"""
     var _redirect_policy: RedirectPolicy
-    """Redirect-following policy (RFC 9110 sec 15.4). Defaults to
-    :meth:`RedirectPolicy.follow_all` with the constructor's
-    ``max_redirects`` cap, preserving the legacy unconditional-follow
-    behaviour byte-for-byte. :meth:`with_redirect_policy` swaps in a
-    ``same_origin_only`` / ``deny`` policy; the decision (and any
-    cross-origin Authorization suppression) flows through
-    :meth:`RedirectPolicy.decide` in :meth:`_send_once`."""
+    """Redirect-following policy (RFC 9110 sec 15.4)."""
     var _auto_decompress: Bool
-    """When ``True`` (default), the client advertises
-    ``Accept-Encoding: gzip, deflate, br`` (unless the caller set one)
-    and transparently decodes a compressed response body via
-    :func:`flare.http.encoding.decode_content`, stripping the
-    ``Content-Encoding`` header and fixing ``Content-Length``. Identity
-    / absent encodings pass through untouched, so a non-compressed
-    response is byte-for-byte unchanged."""
+    """When ``True`` (default), the client advertises ``Accept-Encoding: gzip, deflate, br`` (unless the caller set one)"""
     var _max_decompressed_bytes: Int
-    """Decompressed-size ceiling for auto-decompressed response bodies
-    (zip-bomb guard). Defaults to
-    :data:`flare.http.encoding.DEFAULT_MAX_DECOMPRESSED_BYTES` (16 MiB);
-    change it via :meth:`with_max_decompressed_bytes`."""
+    """Decompressed-size ceiling for auto-decompressed response bodies (zip-bomb guard). Defaults to"""
     var _retry: RetryPolicy
-    """Client request-level retry policy (distinct from the server-side
-    :class:`flare.http.reliability.Retry` middleware). Only consulted
-    when :attr:`_retry_enabled` is set via :meth:`with_retry`."""
+    """Client request-level retry policy (distinct from the server-side :class:`flare.http.reliability.Retry` middleware)."""
     var _retry_enabled: Bool
-    """Whether :meth:`with_retry` opted this client into request
-    retries. ``False`` by default so a plain client issues exactly one
-    attempt per request (legacy behaviour)."""
+    """Whether :meth:`with_retry` opted this client into request retries."""
     var _proxy: String
-    """Explicit proxy URL (``http://host:port``) set via
-    :meth:`with_proxy`. When empty the standard ``HTTP_PROXY`` /
-    ``HTTPS_PROXY`` / ``NO_PROXY`` / ``ALL_PROXY`` env policy applies
-    (see :meth:`_resolve_proxy`)."""
+    """Explicit proxy URL (``http://host:port``) set via :meth:`with_proxy`."""
     var _cookies: CookieStore
-    """Per-client cookie jar behind a pointer-backed interior-mutable
-    handle (mirrors :attr:`_alt_svc`). Disabled (no-op) by default;
-    :meth:`with_cookies` opts in. When enabled, :meth:`_send_once`
-    captures ``Set-Cookie`` response headers and replays them as a
-    ``Cookie`` request header. Freed in :meth:`__deinit__`."""
+    """Per-client cookie jar behind a pointer-backed interior-mutable handle (mirrors :attr:`_alt_svc`)."""
     var _read_timeout_ms: Int
-    """Opt-in read timeout applied to every TCP and TLS connection
-    this client dials, via ``SO_RCVTIMEO`` on the underlying socket.
-    HTTP/3 is excluded: QUIC does its own UDP-side timing (see
-    :meth:`flare.quic.QuicClient` ). ``0`` (the default) leaves body
-    reads unbounded, preserving the historical behaviour;
-    :meth:`with_read_timeout` opts in. Distinct from
-    :attr:`_timeout_ms`, which bounds ``connect(2)`` and the TLS
-    handshake."""
+    """Opt-in read timeout applied to every TCP and TLS connection this client dials, via ``SO_RCVTIMEO`` on the underlying socket."""
 
     def __init__(
         out self,
@@ -395,32 +225,7 @@ struct HttpClient(Movable):
         prefer_http3: Bool = False,
         auto_decompress: Bool = True,
     ):
-        """Initialise an ``HttpClient`` with secure defaults.
-
-        Args:
-            base_url: Optional base URL prepended to relative paths.
-            max_redirects: Maximum number of redirects to follow (default 10).
-            timeout_ms: Connect timeout in milliseconds (default 30 s).
-                Body reads stay unbounded unless
-                :meth:`with_read_timeout` sets a read timeout.
-            user_agent: Value for the ``User-Agent`` header.
-            prefer_h2c: When ``True``, ``http://`` requests speak
-                HTTP/2 over cleartext via prior knowledge. ``https://``
-                requests always negotiate via ALPN regardless.
-            h2c_upgrade: When ``True``, ``http://`` requests issue an
-                HTTP/1.1 ``Upgrade: h2c`` handshake (RFC 7540 §3.2)
-                instead of using prior knowledge; the connection switches
-                to HTTP/2 only if the server returns ``101 Switching
-                Protocols``, otherwise it stays on HTTP/1.1.
-            prefer_http3: When ``True``, ``https://`` requests prefer
-                HTTP/3 over QUIC on first contact rather than waiting
-                for an ``Alt-Svc`` advert; any QUIC dial failure falls
-                back transparently to h2/h1. Without this, h3 still
-                kicks in automatically once a server advertises it via
-                ``Alt-Svc``.
-            auto_decompress: When ``True`` (default), compressed response
-                bodies are decoded transparently.
-        """
+        """Initialise an ``HttpClient`` with secure defaults."""
         self._config = TlsConfig()
         self._max_redirects = max_redirects
         self._timeout_ms = timeout_ms
@@ -526,14 +331,7 @@ struct HttpClient(Movable):
         )
 
     def __deinit__(deinit self):
-        """Free the pooled fds + the ``Alt-Svc`` store owned by this
-        client.
-
-        Idempotent on a moved-from client (``_pool._addr == 0`` /
-        ``_alt_svc._addr == 0``). Single-owner: copies are never
-        produced for ``HttpClient`` because the type is
-        :trait:`Movable` only, so each heap state is freed exactly
-        once."""
+        """Free the pooled fds + the ``Alt-Svc`` store owned by this client."""
         try:
             self._pool.free()
         except:
@@ -562,36 +360,7 @@ struct HttpClient(Movable):
         max_idle_total: Int = 64,
         idle_timeout_ms: Int = 90_000,
     ) raises -> HttpClient:
-        """Enable connection pooling on this client.
-
-        Returns the client (move-in / move-out so the call chains
-        with the regular ``HttpClient(...)`` constructor). Two pools
-        are enabled, both keyed on the origin: the cleartext HTTP/1.1
-        pool (``http://``, reuses idle fds) and the HTTPS HTTP/1.1 pool
-        (``https://``, reuses the whole established ``TlsStream`` so the
-        TLS handshake is skipped on keep-alive reuse). An ``h2``-
-        negotiated TLS connection is multiplexed on the h2 path and is
-        not pooled here.
-
-        Args:
-            max_idle_per_host: Per-origin idle cap. Default ``8``.
-            max_idle_total: Total idle cap across origins (cleartext
-                pool). Default ``64``. ``0`` disables the total cap.
-            idle_timeout_ms: Max wallclock age for a pooled connection
-                before lazy eviction. Default ``90_000`` ms.
-
-        Returns:
-            ``self`` with pooling enabled.
-
-        Example:
-            ```mojo
-            with HttpClient(base_url="https://api.example.com")
-                .with_pool() as c:
-                # Two GETs reuse the same TLS connection on idle reuse.
-                _ = c.get("/users")
-                _ = c.get("/items")
-            ```
-        """
+        """Enable connection pooling on this client."""
         try:
             self._pool.free()
         except:
@@ -612,42 +381,27 @@ struct HttpClient(Movable):
         return self^
 
     def idle_count(imm self) -> Int:
-        """Return the total number of connections currently sitting idle
-        across both keep-alive pools (cleartext HTTP/1.1 fds + HTTPS
-        ``TlsStream`` connections). Returns 0 when pooling is disabled.
+        """Return the total number of connections currently sitting idle across both keep-alive pools (cleartext HTTP/1.1 fds + HTTPS
         """
         return self._pool.total_idle() + self._tls_pool.idle_count()
 
     def tls_idle_count(imm self) -> Int:
-        """Return the number of idle HTTPS (TLS HTTP/1.1) connections in
-        the pool. Returns 0 when pooling is disabled."""
+        """Return the number of idle HTTPS (TLS HTTP/1.1) connections in the pool.
+        """
         return self._tls_pool.idle_count()
 
     def quic_dials(imm self) -> Int:
-        """Number of fresh HTTP/3 (QUIC) connections this client has
-        had to dial (pool misses). Stays at 1 across repeated
-        same-origin h3 requests when reuse is working."""
+        """Number of fresh HTTP/3 (QUIC) connections this client has had to dial (pool misses).
+        """
         return self._quic_pool.dials()
 
     def quic_idle_count(imm self) -> Int:
-        """Number of established HTTP/3 connections currently idle in
-        the QUIC pool."""
+        """Number of established HTTP/3 connections currently idle in the QUIC pool.
+        """
         return self._quic_pool.idle_count()
 
     def with_prefer_http3(var self, enabled: Bool = True) -> HttpClient:
-        """Opt this client into HTTP/3 (move-in / move-out so it
-        chains off the constructor like :meth:`with_pool`).
-
-        When enabled, ``https://`` requests prefer h3 over QUIC; the
-        decision still flows through :meth:`http3_wire_choice` and any
-        QUIC dial failure falls back transparently to the existing
-        h2/h1 path.
-
-        Example:
-            ```mojo
-            with HttpClient("https://example.com").with_prefer_http3() as c:
-                _ = c.get("/")
-            ```
+        """Opt this client into HTTP/3 (move-in / move-out so it chains off the constructor like :meth:`with_pool`).
         """
         self._prefer_http3 = enabled
         return self^
@@ -655,48 +409,13 @@ struct HttpClient(Movable):
     def with_h2c(
         var self, prior_knowledge: Bool = True, upgrade: Bool = False
     ) -> HttpClient:
-        """Choose how cleartext HTTP/2 is reached.
-
-        Added in v0.11 as the spelling for what the ``prefer_h2c`` and
-        ``h2c_upgrade`` constructor arguments set. Those still work and
-        are not going away this release, but a knob reachable two ways
-        is a knob that drifts.
-
-        Args:
-            prior_knowledge: Open with the HTTP/2 preface directly, no
-                negotiation. Correct when you already know the origin
-                speaks h2c.
-            upgrade: Offer ``Upgrade: h2c`` on an HTTP/1.1 request and
-                switch on a 101. Costs a round trip; works against an
-                origin you have not probed. The streaming calls
-                (:meth:`get_streaming` and friends) do not take this
-                path -- they use prior knowledge when it is set and
-                HTTP/1.1 otherwise.
-
-        Returns:
-            The client, for chaining.
-        """
+        """Choose how cleartext HTTP/2 is reached."""
         self._prefer_h2c = prior_knowledge
         self._h2c_upgrade = upgrade
         return self^
 
     def pool_stats(imm self) -> PoolStats:
-        """Idle-connection counts and dial totals across all three pools.
-
-        Added in v0.11. Replaces reading ``idle_count`` /
-        ``tls_idle_count`` / ``quic_idle_count`` / ``quic_dials``
-        separately, which made it easy to check one pool and believe you
-        had checked them all. Those four accessors still work.
-
-        One difference worth knowing when migrating: ``idle_count()``
-        returns the cleartext and TLS pools *added together*, while
-        :attr:`PoolStats.h1_idle` is the cleartext pool alone and
-        :attr:`PoolStats.tls_idle` the TLS one. ``h1_idle + tls_idle``
-        is the old number.
-
-        Returns:
-            A snapshot; the pools keep moving after it is taken.
-        """
+        """Idle-connection counts and dial totals across all three pools."""
         return PoolStats(
             h1_idle=self._pool.total_idle(),
             tls_idle=self._tls_pool.idle_count(),
@@ -705,163 +424,50 @@ struct HttpClient(Movable):
         )
 
     def with_read_timeout(var self, ms: Int) -> HttpClient:
-        """Bound body reads, not just ``connect(2)`` (move-in /
-        move-out so it chains off the constructor like
-        :meth:`with_pool`).
-
-        ``timeout_ms`` only ever reached ``connect``; once the
-        connection was up a read could block forever. That is what a
-        half-open connection looks like to the client -- the network
-        drops after the request goes out, the peer never learns it
-        should FIN, and ``recv`` waits for bytes that will never
-        arrive. ``ms`` sets ``SO_RCVTIMEO`` on the socket, so a read
-        that stalls that long raises ``Timeout`` instead.
-
-        The bound is per-read inactivity, not a deadline on the whole
-        response: a large body that keeps arriving never trips it, and
-        a stalled one trips it after ``ms`` of silence. The client has
-        no whole-request deadline.
-
-        Set it before the first request. The timeout rides on the
-        socket, so a connection keeps it for its whole lifetime.
-        Cleartext pooled fds are re-armed on checkout; pooled TLS
-        connections keep whatever was armed when they were dialled,
-        and lowering ``ms`` to ``0`` clears neither.
-
-        Args:
-            ms: Read timeout in milliseconds. ``0`` (the default)
-                disables it and restores the unbounded behaviour.
-
-        Returns:
-            The client, for chaining.
-
-        Example:
-            ```mojo
-            with HttpClient().with_read_timeout(10_000) as c:
-                _ = c.get("https://example.com/")
-            ```
+        """Bound body reads, not just ``connect(2)`` (move-in / move-out so it chains off the constructor like
         """
         self._read_timeout_ms = ms
         return self^
 
     def _arm_read_timeout(self, stream: TcpStream) raises:
-        """Apply :attr:`_read_timeout_ms` to a TCP connection about to
-        carry a request -- a fresh dial, or a pooled fd rewrapped on
-        checkout. A no-op when no read timeout is configured, so it
-        never clears one already on the socket."""
+        """Apply :attr:`_read_timeout_ms` to a TCP connection about to carry a request -- a fresh dial, or a pooled fd rewrapped on
+        """
         if self._read_timeout_ms > 0:
             stream.set_recv_timeout(self._read_timeout_ms)
 
     def _arm_read_timeout(self, stream: TlsStream) raises:
-        """Apply :attr:`_read_timeout_ms` to a freshly dialled TLS
-        connection (it delegates to the underlying TCP socket). A
-        no-op when no read timeout is configured. Pooled TLS
-        connections are not re-armed on checkout -- they still carry
-        what was armed at dial time."""
+        """Apply :attr:`_read_timeout_ms` to a freshly dialled TLS connection (it delegates to the underlying TCP socket).
+        """
         if self._read_timeout_ms > 0:
             stream.set_recv_timeout(self._read_timeout_ms)
 
     def with_redirect_policy(var self, policy: RedirectPolicy) -> HttpClient:
-        """Set the redirect-following policy (move-in / move-out so it
-        chains off the constructor like :meth:`with_pool`).
-
-        The default (:meth:`RedirectPolicy.follow_all`) preserves the
-        legacy unconditional-follow behaviour. Swap in
-        :meth:`RedirectPolicy.same_origin_only` to refuse cross-origin
-        redirects (and never leak the Authorization header across
-        origins), or :meth:`RedirectPolicy.deny` to surface 3xx
-        responses to the caller unfollowed.
-
-        Example:
-            ```mojo
-            var pol = RedirectPolicy.same_origin_only(max_redirects=5)
-            with HttpClient("https://api.example.com")
-                .with_redirect_policy(pol) as c:
-                _ = c.get("/protected")
-            ```
+        """Set the redirect-following policy (move-in / move-out so it chains off the constructor like :meth:`with_pool`).
         """
         self._redirect_policy = policy.copy()
         return self^
 
     def with_retry(var self, policy: RetryPolicy = RetryPolicy()) -> HttpClient:
-        """Opt into request-level retries on transient failure
-        (move-in / move-out, chains off the constructor).
-
-        Retries fire when a request raises (connection/I/O error) or
-        returns a ``>= 500`` status, up to ``policy.max_attempts``
-        total attempts. By default only idempotent methods (RFC 9110
-        sec 9.2.2) are retried; set ``policy.retry_only_idempotent =
-        False`` to retry any method. Backoff follows the same jittered
-        exponential schedule as the server-side
-        :class:`flare.http.reliability.Retry` middleware.
-
-        Example:
-            ```mojo
-            var pol = RetryPolicy()
-            pol.max_attempts = 4
-            pol.initial_backoff_ms = 50
-            with HttpClient().with_retry(pol) as c:
-                _ = c.get("https://flaky.example.com/data")
-            ```
+        """Opt into request-level retries on transient failure (move-in / move-out, chains off the constructor).
         """
         self._retry = policy.copy()
         self._retry_enabled = True
         return self^
 
     def with_max_decompressed_bytes(var self, n: Int) -> HttpClient:
-        """Set the decompressed-size ceiling for auto-decompressed
-        response bodies (move-in / move-out, chains off the constructor).
-
-        Guards against a decompression bomb: a small compressed body that
-        inflates without bound. Defaults to 16 MiB; raise or lower it to
-        fit the largest legitimate response this client expects.
-
-        Example:
-            ```mojo
-            with HttpClient().with_max_decompressed_bytes(64 * 1024 * 1024) as c:
-                _ = c.get("https://example.com/big.json.gz")
-            ```
+        """Set the decompressed-size ceiling for auto-decompressed response bodies (move-in / move-out, chains off the constructor).
         """
         self._max_decompressed_bytes = n
         return self^
 
     def with_proxy(var self, proxy_url: String) raises -> HttpClient:
-        """Route every request through the HTTP proxy at ``proxy_url``
-        (move-in / move-out, chains off the constructor).
-
-        Establishes a ``CONNECT`` tunnel to the origin through the proxy
-        for both ``http://`` and ``https://`` (TLS then runs over the
-        tunnel). Overrides the ``HTTP_PROXY`` / ``HTTPS_PROXY`` env
-        policy; ``NO_PROXY`` is still honored. Pass ``""`` to clear.
-
-        Example:
-            ```mojo
-            with HttpClient().with_proxy("http://127.0.0.1:8080") as c:
-                var r = c.get("http://example.com/")
-            ```
+        """Route every request through the HTTP proxy at ``proxy_url`` (move-in / move-out, chains off the constructor).
         """
         self._proxy = proxy_url
         return self^
 
     def with_cookies(var self) raises -> HttpClient:
-        """Enable a per-client cookie jar (move-in / move-out, chains
-        off the constructor).
-
-        When enabled, the client captures ``Set-Cookie`` response
-        headers and replays the stored cookies as a ``Cookie`` request
-        header on subsequent requests -- the standard session-cookie
-        flow for a logged-in client. The jar is origin-agnostic (every
-        stored cookie is sent on every request from this client), which
-        matches the common single-origin ``HttpClient(base_url=...)``
-        session.
-
-        Example:
-            ```mojo
-            with HttpClient("https://api.example.com")
-                .with_cookies() as c:
-                _ = c.post("/login", '{"u":"a","p":"b"}')  # stores session
-                _ = c.get("/me")                            # replays cookie
-            ```
+        """Enable a per-client cookie jar (move-in / move-out, chains off the constructor).
         """
         try:
             self._cookies.free()
@@ -871,38 +477,19 @@ struct HttpClient(Movable):
         return self^
 
     def cookie_header(imm self, url: String) raises -> String:
-        """The ``Cookie`` request header value the jar would send to
-        ``url``, or ``""`` when cookies are disabled / none match.
-        Useful for tests and introspection."""
+        """The ``Cookie`` request header value the jar would send to ``url``, or ``""`` when cookies are disabled / none match.
+        """
         return self._cookies.request_header(self._resolve_url(url))
 
     def record_alt_svc(self, origin: String, alt_svc_header: String) raises:
-        """Record an origin's ``Alt-Svc`` response header (RFC 7838)
-        into the discovery cache.
-
-        Reads ``self`` (the cache is interior-mutable behind the
-        :class:`AltSvcStore` handle), so it composes with the
-        read-``self`` request surface and the transparent auto-record
-        in :meth:`send`. ``origin`` is the ``host:port`` the response
-        came from; ``alt_svc_header`` is the raw header value. A later
-        request to the same origin then sees a fresh h3 advert via
-        :meth:`http3_wire_choice`. A ``clear`` token evicts the cached
-        entry. Non-h3 adverts are ignored."""
+        """Record an origin's ``Alt-Svc`` response header (RFC 7838) into the discovery cache.
+        """
         self._alt_svc.record(origin, alt_svc_header, monotonic_now_s())
 
     def http3_wire_choice(
         self, scheme: String, host: String, port: UInt16
     ) -> Int:
-        """The transparent h3-vs-h2 decision for one request.
-
-        Consults the ``prefer_http3`` knob + the per-origin ``Alt-Svc``
-        cache and returns an
-        :class:`flare.http._client.alt_svc.Http3WireChoice` codepoint
-        (``HTTP_3`` or ``HTTP_2_OR_LOWER``). QUIC support is compiled
-        in, so the only gates are the scheme (``https`` only) and
-        whether h3 is preferred or freshly advertised. The runtime
-        send path falls back to h2/h1 on any QUIC dial failure
-        regardless of this result."""
+        """The transparent h3-vs-h2 decision for one request."""
         var origin = host + ":" + String(Int(port))
         var available = self._alt_svc.has_fresh_h3(origin, monotonic_now_s())
         return decide_http3_wire(
@@ -913,21 +500,7 @@ struct HttpClient(Movable):
         )
 
     def _resolve_quic_ca_pem(self) raises -> String:
-        """Return the trusted-roots PEM bundle (contents) for the
-        QUIC connector.
-
-        The rustls QUIC shim ships no built-in roots, so a concrete
-        PEM is required (unlike the OpenSSL h1/h2 path, which can
-        route an empty ``ca_bundle`` to the system default). Resolution:
-
-        1. an explicit :attr:`TlsConfig.ca_bundle` path, else
-        2. the pixi-managed ``$CONDA_PREFIX/ssl/cacert.pem`` that the
-           ``ca-certificates`` dependency installs.
-
-        The ``$CONDA_PREFIX`` path is assembled with ``String("") +=``
-        accumulation rather than the ``+`` concat operator to avoid
-        the Mojo ``getenv`` + literal aliasing bug documented in
-        :mod:`flare.tls.config`.
+        """Return the trusted-roots PEM bundle (contents) for the QUIC connector.
         """
         if self._config.ca_bundle.byte_length() > 0:
             with open(self._config.ca_bundle, "r") as f:
@@ -945,17 +518,7 @@ struct HttpClient(Movable):
             return f.read()
 
     def _dial_http3(self, u: Url) raises -> Http3ClientConnection:
-        """Open a fresh established :class:`Http3ClientConnection` to
-        ``u``'s origin (DNS -> rustls QUIC connector -> blocking QUIC
-        handshake). Reports the dial to the pool's miss counter.
-
-        Tries each resolved address in order, falling back to the next
-        on a handshake failure/timeout -- the same dual-stack fallback
-        :func:`_connect_with_fallback` gives the TCP h1/h2 path. Needed
-        because ``resolve()`` returns OS-preferred order, and hosts
-        that map a name to both an IPv6 and IPv4 loopback address (e.g.
-        ``localhost`` on a typical Linux ``/etc/hosts``) may put the
-        family the server isn't listening on first.
+        """Open a fresh established :class:`Http3ClientConnection` to ``u``'s origin (DNS -> rustls QUIC connector -> blocking QUIC
         """
         var target = self._h3_dial_target(u)
         var dial_host = target[0]
@@ -995,13 +558,7 @@ struct HttpClient(Movable):
         )
 
     def _h3_dial_target(self, u: Url) -> Tuple[String, UInt16]:
-        """Where to send QUIC packets for ``u``'s origin: the endpoint
-        its fresh ``Alt-Svc`` advert names, else the origin itself.
-
-        ``Alt-Svc: h3=":8443"`` or ``h3="alt.example.net:443"`` was
-        recorded and then ignored -- the client dialed the origin's own
-        port, which for a non-idempotent request cost a handshake timeout
-        on every call before falling back.
+        """Where to send QUIC packets for ``u``'s origin: the endpoint its fresh ``Alt-Svc`` advert names, else the origin itself.
         """
         var origin = u.host + ":" + String(Int(u.port))
         var ep = self._alt_svc.h3_endpoint(origin, monotonic_now_s())
@@ -1020,11 +577,8 @@ struct HttpClient(Movable):
         body: List[UInt8],
         auth_header: String,
     ) raises -> Response:
-        """Drive one request/response over an established (possibly
-        reused) ``h3`` connection and lower the
-        :class:`flare.http3.response_reader.Http3Response` to a
-        :class:`Response`. ``auth_header`` is the effective (redirect-
-        policy-gated) Authorization value for this hop."""
+        """Drive one request/response over an established (possibly reused) ``h3`` connection and lower the
+        """
         var headers = List[QpackHeader]()
         headers.append(QpackHeader("user-agent", self._user_agent))
         if auth_header.byte_length() > 0:
@@ -1054,14 +608,8 @@ struct HttpClient(Movable):
         return resp^
 
     def _connect_http3(self, u: Url) raises -> Bool:
-        """Happy-eyeballs h3 leg: establish a QUIC/h3 connection to
-        ``u``'s origin and leave it idle in the per-origin QUIC pool so a
-        subsequent :meth:`_send_http3` reuses it (no second dial).
-
-        Returns ``True`` once an established connection is pooled. A pool
-        hit (an already-idle connection for this origin) counts as an
-        instant win without re-dialing. Never sends the request -- that
-        is the caller's job on the winning protocol."""
+        """Happy-eyeballs h3 leg: establish a QUIC/h3 connection to ``u``'s origin and leave it idle in the per-origin QUIC pool so a
+        """
         var key = QuicConnectionPool.build_key(u.host, Int(u.port))
         var pooled = self._quic_pool.acquire(key)
         if pooled:
@@ -1078,16 +626,8 @@ struct HttpClient(Movable):
         return False
 
     def _connect_h2(self, u: Url) raises -> Bool:
-        """Happy-eyeballs h2/h1 leg: probe that the proven TLS path is
-        reachable by establishing (and ALPN-negotiating) a TLS
-        connection to ``u``'s origin.
-
-        Unless the HTTPS keep-alive pool is enabled, the probed
-        connection is closed immediately, so the (rarer) h2-wins path
-        re-dials TLS for the real request -- one redundant handshake. An
-        ``http/1.1`` connection is pooled when ``with_pool`` is on so the
-        real request reuses it; ``h2`` is not poolable here. Returns
-        ``True`` when the TLS connection established."""
+        """Happy-eyeballs h2/h1 leg: probe that the proven TLS path is reachable by establishing (and ALPN-negotiating) a TLS
+        """
         var tls_cfg = self._config.copy()
         if len(tls_cfg.alpn) == 0:
             tls_cfg.alpn = List[String]()
@@ -1113,17 +653,7 @@ struct HttpClient(Movable):
         body: List[UInt8],
         auth_header: String,
     ) raises -> Response:
-        """Send one ``https://`` request over HTTP/3, reusing a pooled
-        QUIC connection when one is idle for this origin.
-
-        Acquires an idle :class:`Http3ClientConnection` from the
-        per-origin pool (or dials a fresh one on a miss), runs the
-        request, and releases the connection back to the pool while it
-        is still established. A pooled connection that fails mid-flight
-        (e.g. the server idled it out) is dropped and the request is
-        retried once on a fresh dial. Raises on any QUIC/h3 failure;
-        the caller (:meth:`_do_request`) treats that as a transparent
-        fallback to h2/h1.
+        """Send one ``https://`` request over HTTP/3, reusing a pooled QUIC connection when one is idle for this origin.
         """
         var key = QuicConnectionPool.build_key(u.host, Int(u.port))
         var idempotent = _is_idempotent(method)
@@ -1190,21 +720,8 @@ struct HttpClient(Movable):
         wire: String,
         auth_header: String,
     ) raises -> Response:
-        """The proven TLS path: ALPN-negotiate ``["h2", "http/1.1"]``
-        and drive the request over HTTP/2 (via the internal
-        :class:`Http2ClientConnection`) or HTTP/1.1, returning a
-        :class:`Response` either way so the caller can't tell which
-        wire was used. Used both as the direct h2/h1 path and as the
-        h2 leg of the happy-eyeballs race. ``auth_header`` is the
-        effective Authorization value for this hop (the h1 ``wire``
-        already carries it; this gates the h2 path).
-
-        When :meth:`with_pool` enabled the HTTPS pool, an idle
-        ``http/1.1``-over-TLS connection is reused (skipping the TLS
-        handshake) and returned to the pool when the response permits
-        keep-alive; a stale pooled connection is dropped and the
-        request retried once on a fresh dial (RFC 7230 sec 6.3.1). An
-        ``h2`` connection is never pooled here."""
+        """The proven TLS path: ALPN-negotiate ``["h2", "http/1.1"]`` and drive the request over HTTP/2 (via the internal
+        """
         var proxy = self._resolve_proxy(u)
         # A proxy tunnel dials a fresh CONNECT each time; pooled direct
         # connections would bypass the proxy, so pooling is off when one
@@ -1291,11 +808,8 @@ struct HttpClient(Movable):
         body: List[UInt8],
         auth_header: String,
     ) raises -> Optional[Response]:
-        """Run the request on a pooled HTTP/2 connection to ``key``, if
-        one is idle and usable; None means dial a fresh one. A pooled
-        connection that fails (closed while idle) is dropped; the request
-        is then re-sent on a fresh connection only when it is idempotent,
-        since the server may have processed it."""
+        """Run the request on a pooled HTTP/2 connection to ``key``, if one is idle and usable; None means dial a fresh one.
+        """
         var pooled = self._h2_pool.acquire(key)
         if not pooled:
             return None
@@ -1323,8 +837,8 @@ struct HttpClient(Movable):
         return Optional(resp^)
 
     def _h2_release(self, key: String, var link: H2Link, poolable: Bool) raises:
-        """Keep ``link`` for the next request to ``key`` (when it can take
-        one), else GOAWAY and close it."""
+        """Keep ``link`` for the next request to ``key`` (when it can take one), else GOAWAY and close it.
+        """
         if poolable and link.usable():
             self._h2_pool.release(key, link^)
         else:
@@ -1337,14 +851,7 @@ struct HttpClient(Movable):
         wire: String,
         body: List[UInt8],
     ) raises -> Optional[Response]:
-        """Drive one HTTP/1.1 request over a pooled ``TlsStream``.
-
-        Owns ``st``: on a clean keep-alive response the stream is
-        released back to the pool and the ``Response`` is returned; on a
-        stale connection (write/read failure -- the canonical idle-keep-
-        alive-closed signature) the stream is closed and ``None`` is
-        returned so the caller dials a fresh connection (RFC 7230
-        sec 6.3.1)."""
+        """Drive one HTTP/1.1 request over a pooled ``TlsStream``."""
         var io_failed = False
         try:
             var wb = wire.as_bytes()
@@ -1391,37 +898,7 @@ struct HttpClient(Movable):
         body_size: Int = -1,
         cancel: Cancel = Cancel.never(),
     ) raises -> Response:
-        """Send a request whose body is streamed from a ``ChunkSource``
-        using ``Transfer-Encoding: chunked``, without materializing the
-        full body in memory.
-
-        For large uploads (multi-MB / multi-GB) this keeps client memory
-        bounded to one chunk in flight: the source's ``next(cancel)`` is
-        pulled, framed as a chunked-transfer chunk, and written straight
-        to the socket. The body is never assembled into a single buffer.
-
-        This is an explicit bounded-memory path over HTTP/1.1 (cleartext
-        or TLS, ALPN forced to ``http/1.1``); it deliberately does not
-        go through connection pooling, redirects, retries, h2, or h3
-        (all of which buffer or re-send the body). Use :meth:`post` /
-        :meth:`send` for those.
-
-        Args:
-            method: HTTP method (e.g. ``"POST"`` / ``"PUT"``).
-            url: Target URL (absolute or relative to ``base_url``).
-            source: A ``ChunkSource`` yielding body chunks; pulled to
-                exhaustion (``next`` returns ``None``).
-            content_type: ``Content-Type`` header value. Defaults to
-                ``application/octet-stream``.
-            body_size: Total body length in bytes when known (sent as
-                ``Content-Length``); negative selects chunked framing.
-            cancel: Cancellation token checked while the body is pulled.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
+        """Send a request whose body is streamed from a ``ChunkSource`` using ``Transfer-Encoding: chunked``, without materializing the
         """
         var u = Url.parse(self._resolve_url(url))
 
@@ -1548,35 +1025,20 @@ struct HttpClient(Movable):
     # ── Context manager ───────────────────────────────────────────────────────
 
     def __enter__(var self) -> HttpClient:
-        """Transfer ownership of ``self`` into the ``with`` block.
-
-        Returns:
-            This ``HttpClient`` (moved).
-        """
+        """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
 
     # ── Factory ───────────────────────────────────────────────────────────────
 
     @staticmethod
     def default() -> HttpClient:
-        """Return a client with secure defaults (TLS verification enabled).
-
-        Returns:
-            An ``HttpClient`` with 30-second timeout and TLS verification.
-        """
+        """Return a client with secure defaults (TLS verification enabled)."""
         return HttpClient()
 
     # ── URL resolution ────────────────────────────────────────────────────────
 
     def _resolve_url(self, url: String) -> String:
-        """Prepend ``_base_url`` if ``url`` is a relative path.
-
-        Args:
-            url: The URL or path to resolve.
-
-        Returns:
-            Absolute URL string.
-        """
+        """Prepend ``_base_url`` if ``url`` is a relative path."""
         if self._base_url.byte_length() == 0:
             return url
         if url.startswith("http://") or url.startswith("https://"):
@@ -1586,13 +1048,7 @@ struct HttpClient(Movable):
     # ── Proxy (CONNECT tunnel + env policy) ────────────────────────────────────
 
     def _resolve_proxy(self, u: Url) raises -> String:
-        """Return the proxy URL to use for ``u`` per the standard env
-        policy, or ``""`` for a direct connection.
-
-        Honors ``NO_PROXY`` (comma-separated host suffixes; ``*`` bypasses
-        all), then ``HTTPS_PROXY`` / ``HTTP_PROXY`` by scheme, falling
-        back to ``ALL_PROXY`` (lowercase variants accepted, matching
-        curl / requests).
+        """Return the proxy URL to use for ``u`` per the standard env policy, or ``""`` for a direct connection.
         """
         var host = u.host.lower()
         var no = getenv("NO_PROXY", getenv("no_proxy", ""))
@@ -1621,9 +1077,7 @@ struct HttpClient(Movable):
     def _connect_tunnel(
         self, proxy_url: String, host: String, port: UInt16
     ) raises -> TcpStream:
-        """Open a TCP connection to ``proxy_url`` and establish a
-        ``CONNECT host:port`` tunnel, returning the tunneled stream ready
-        to carry the origin request (cleartext GET or a TLS handshake).
+        """Open a TCP connection to ``proxy_url`` and establish a ``CONNECT host:port`` tunnel, returning the tunneled stream ready
         """
         var pu = Url.parse(proxy_url)
         var tcp = _connect_with_fallback(pu.host, pu.port, self._timeout_ms)
@@ -1670,101 +1124,26 @@ struct HttpClient(Movable):
     # ── High-level helpers ────────────────────────────────────────────────────
 
     def get(self, url: String) raises -> Response:
-        """Perform a GET request.
-
-        Args:
-            url: The URL to request (``http://``, ``https://``, or relative
-                 path when ``base_url`` is set).
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
+        """Perform a GET request."""
         var req = Request(method=Method.GET, url=self._resolve_url(url))
         return self.send(req)
 
     def get_streaming(self, url: String) raises -> HttpStreamResponse:
-        """Stream a GET response body without buffering it.
-
-        Works on ``http://`` and ``https://`` alike. The wire is chosen
-        the way :meth:`send` chooses it, with one exception: ALPN
-        settles h2 versus HTTP/1.1 on TLS, and cleartext uses HTTP/1.1
-        unless :meth:`with_h2c` asked for prior-knowledge h2c. The
-        ``Upgrade: h2c`` handshake is the exception -- a streaming
-        response cannot be re-read if the origin declines the upgrade,
-        so this path stays on HTTP/1.1 rather than guessing.
-
-        The response head is parsed before this returns; the body is
-        pulled by :meth:`HttpStreamResponse.read_chunk`, so a
-        multi-gigabyte download costs one buffer rather than one
-        allocation the size of the body. The connection is exclusive to
-        this response and is not pooled.
-
-        **Changed in v0.11.** This used to be cleartext-only and raised
-        on ``https://``, with ``get_streaming_tls`` as its TLS twin
-        pinned to HTTP/1.1. One entry point covers both now and the
-        return type changed from ``HttpDownload[TcpStream]`` to
-        ``HttpStreamResponse``.
-
-        Args:
-            url: Absolute URL, or a path when the client has a base URL.
-
-        Returns:
-            The response head plus an incremental body reader.
-
-        Raises:
-            NetworkError: On a connect, TLS or read failure.
-            Error: On an unparseable URL.
-        """
+        """Stream a GET response body without buffering it."""
         var req = Request(method=String("GET"), url=self._resolve_url(url))
         return self.send_streaming(req^)
 
     def post_streaming(
         self, url: String, body: String
     ) raises -> HttpStreamResponse:
-        """POST a JSON body and stream the response.
-
-        The shape server-sent events and JSON-lines APIs want: a small
-        request, then a response read incrementally for as long as the
-        server keeps writing.
-
-        Args:
-            url: Absolute URL, or a path when the client has a base URL.
-            body: Request body, sent as ``application/json``.
-
-        Returns:
-            The response head plus an incremental body reader.
-
-        Raises:
-            NetworkError: On a connect, TLS or read failure.
-        """
+        """POST a JSON body and stream the response."""
         var req = Request(method=String("POST"), url=self._resolve_url(url))
         req.headers.set("content-type", "application/json")
         req.body = List[UInt8](body.as_bytes())
         return self.send_streaming(req^)
 
     def send_streaming(self, var req: Request) raises -> HttpStreamResponse:
-        """Send ``req`` and stream the response body.
-
-        The primitive the other two are written in terms of. Redirects,
-        retries and cookie handling apply only up to the point the head
-        is parsed; after that the body belongs to the caller and cannot
-        be replayed, so nothing re-sends it.
-
-        Args:
-            req: The request (ownership transferred). Framing headers on
-                it are ignored -- the writer owns framing.
-
-        Returns:
-            The response head plus an incremental body reader.
-
-        Raises:
-            NetworkError: On a connect, TLS or read failure.
-            Error: On an unparseable URL or an unusable header.
-        """
+        """Send ``req`` and stream the response body."""
         var u = Url.parse(self._resolve_url(req.url))
         var headers = prepare_stream_headers(
             req.method,
@@ -1898,16 +1277,7 @@ struct HttpClient(Movable):
         scheme: String,
         body: List[UInt8],
     ) raises -> HttpStreamResponse:
-        """Open an h2 stream and read its head, leaving the body unread.
-
-        Args:
-            t: The transport, TLS or cleartext (ownership transferred).
-            u: The parsed request URL.
-            method: Request method.
-            headers: Request headers, already vetted.
-            scheme: ``"https"`` after ALPN, ``"http"`` for h2c.
-            body: Request body, sent as DATA after the headers.
-        """
+        """Open an h2 stream and read its head, leaving the body unread."""
         var conn = Http2ClientConnection()
         var preface = conn.drain()
         if len(preface) > 0:
@@ -2038,38 +1408,13 @@ struct HttpClient(Movable):
     # ── Core ──────────────────────────────────────────────────────────────────
 
     def send(self, req: Request) raises -> Response:
-        """Send an HTTP request and return the response.
-
-        Follows redirects per the configured :class:`RedirectPolicy`
-        (default: follow all, capped at ``max_redirects``), transparently
-        decodes a compressed body when ``auto_decompress`` is on, and
-        replays / captures cookies when the jar is enabled. When
-        :meth:`with_retry` opted in, the whole exchange is retried on a
-        transient failure per the :class:`RetryPolicy`.
-
-        Args:
-            req: The request to send.
-
-        Returns:
-            The final (possibly redirected) ``Response``.
-
-        Raises:
-            NetworkError: On I/O failure.
-            TooManyRedirects: If the redirect cap is exceeded.
-            Error: On a cross-origin redirect refused by a
-                ``same_origin_only`` policy.
-        """
+        """Send an HTTP request and return the response."""
         if self._retry_enabled:
             return self._send_with_retry(req)
         return self._send_once(req)
 
     def _send_with_retry(self, req: Request) raises -> Response:
-        """Run :meth:`_send_once` under the client retry policy.
-
-        Retries on a raised error or a ``>= 500`` status, up to
-        ``policy.max_attempts`` total attempts, gated on method
-        idempotency unless the policy opts out. Backoff reuses the
-        server-middleware jittered-exponential schedule."""
+        """Run :meth:`_send_once` under the client retry policy."""
         var attempts = self._retry.max_attempts
         if attempts < 1:
             attempts = 1
@@ -2093,12 +1438,7 @@ struct HttpClient(Movable):
             attempt += 1
 
     def _send_once(self, req: Request) raises -> Response:
-        """One redirect-following exchange (no retry wrapper).
-
-        Threads the effective Authorization through each hop (cleared on
-        a cross-origin redirect unless the policy forwards it), attaches
-        / records cookies, auto-records ``Alt-Svc``, and decompresses the
-        final body."""
+        """One redirect-following exchange (no retry wrapper)."""
         var current_url = req.url
         var hops = 0
         var method = req.method
@@ -2187,9 +1527,8 @@ struct HttpClient(Movable):
             raise TooManyRedirects(current_url, hops)
 
     def _maybe_decompress(self, var resp: Response) raises -> Response:
-        """Decode a compressed response body in place when
-        ``auto_decompress`` is on. Identity / absent / multi-stacked /
-        unsupported encodings are left untouched."""
+        """Decode a compressed response body in place when ``auto_decompress`` is on.
+        """
         if not self._auto_decompress:
             return resp^
         var enc = resp.headers.get("Content-Encoding")
@@ -2219,23 +1558,7 @@ struct HttpClient(Movable):
         body: List[UInt8],
         auth_header: String,
     ) raises -> Response:
-        """Perform a single HTTP/1.1 request (no redirect handling).
-
-        Args:
-            method: HTTP method string.
-            url: Full URL string.
-            extra_headers: Headers from the original request.
-            body: Request body bytes.
-            auth_header: Effective Authorization value for this hop
-                (the redirect policy may have cleared it across a
-                cross-origin redirect).
-
-        Returns:
-            Parsed ``Response``.
-
-        Raises:
-            NetworkError: On I/O or parse failure.
-        """
+        """Perform a single HTTP/1.1 request (no redirect handling)."""
         var u = Url.parse(url)
 
         # Pooling is enabled only for cleartext h1. The TLS path
@@ -2429,14 +1752,7 @@ struct HttpClient(Movable):
         wire: String,
         body: List[UInt8],
     ) raises -> Response:
-        """Send one HTTP/1.1 request through the connection pool.
-
-        Tries to acquire an idle fd for ``key``; if that fails or
-        the pooled fd is stale (peer FIN'd the keep-alive while
-        idle), opens a fresh connection. On success, releases the
-        fd back to the pool when the response permits keep-alive,
-        otherwise closes it.
-        """
+        """Send one HTTP/1.1 request through the connection pool."""
         # First try a pooled fd.
         var pooled_fd = self._pool.acquire(key)
         var attempted_pooled = pooled_fd >= 0

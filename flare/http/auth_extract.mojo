@@ -108,8 +108,8 @@ def _b64_decode(s: String) raises AuthError -> List[UInt8]:
 def _strip_auth_scheme(
     authz: String, scheme: String
 ) raises AuthError -> String:
-    """Case-insensitively match ``scheme + " "`` after leading spaces and
-    return the trailing token."""
+    """Case-insensitively match ``scheme + " "`` after leading spaces and return the trailing token.
+    """
     var n = authz.byte_length()
     if n == 0:
         raise AuthError(_variant=2, detail=String(""))

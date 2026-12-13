@@ -1,53 +1,4 @@
-"""Reactor-integrated external streaming source.
-
-The synchronous ``ChunkSource`` (``flare.http.body``) is a *pull*: each
-``next`` returns the next chunk or ``None`` for EOF. That is exactly
-right for an in-process FIFO (e.g. ``SseChannel``) but it can never
-*wait* -- it has no way to say "nothing yet, the bytes are coming on
-another fd." A streaming proxy whose chunks arrive on a UDS / pipe /
-eventfd needs that third state, or every front re-implements an epoll
-loop and a hand-rolled fd->client copy.
-
-This module adds the missing state as a small, total API:
-
-- ``ChunkPoll`` -- a tri-state poll result. Exactly one of: a ready
-  chunk, "pending, wake me on this fd", or EOF. The three states are
-  constructed by named factories (``ready`` / ``pending`` / ``eof``) and
-  read by predicates, so an illegal combination (a chunk *and* a wait fd)
-  is unrepresentable.
-- ``AsyncChunkSource`` -- the async sibling of ``ChunkSource``: one
-  method, ``poll(cancel) -> ChunkPoll``. Synchronous sources keep using
-  ``ChunkSource``; this is purely additive.
-- ``UpstreamChunkSource`` -- the concrete impl a streaming proxy needs:
-  a single framed logical stream over a non-blocking connection. It
-  composes the frame codec (``FrameDemux``) for parsing and reports
-  ``pending(fd)`` on EAGAIN so the reactor parks instead of busy-polling.
-
-Composition with the typed streaming surface
---------------------------------------------
-
-A handler drives an ``AsyncChunkSource`` with no bespoke reactor code,
-no file descriptors, and no per-connection bookkeeping -- attach the
-source and let the framework pump it::
-
-    def on_open(mut self, mut conn: StreamConn) raises:
-        conn.attach_upstream(UpstreamChunkSource.connect(self.worker))
-
-    def on_upstream(mut self, mut conn: StreamConn) raises:
-        conn.relay_upstream()              # drains ready chunks, EOF -> close
-
-``attach_upstream`` takes the source (it reads the fd to watch
-internally and owns the source for the connection's lifetime, closing
-it on teardown), and ``relay_upstream`` is the standard drain loop:
-pull ready chunks into the client with backpressure, request close on
-EOF, park on pending. A front that needs custom per-chunk handling can
-still drive the source directly via ``conn.upstream().poll(...)``.
-
-The reactor calls ``on_upstream`` only when the attached fd is readable,
-so the ``pending`` branch is a genuine park, not a poll loop (no
-busy-poll between gaps). Watermark backpressure additionally gates the
-*upstream* read interest when the client is write-blocked.
-"""
+"""Reactor-integrated external streaming source."""
 
 from std.collections import Optional
 from std.ffi import c_int, c_size_t, get_errno, ErrNo
@@ -70,19 +21,7 @@ comptime _EOF: Int = 2
 
 
 struct ChunkPoll(Movable):
-    """The result of one ``AsyncChunkSource.poll`` -- a total tri-state.
-
-    Exactly one state holds:
-
-    - **ready**: a chunk is available now (``is_ready()``; take it with
-      ``take_chunk()``).
-    - **pending**: nothing yet; the caller should wait until ``wait_fd()``
-      is readable and poll again (``is_pending()``). No busy-poll.
-    - **eof**: the stream is complete; no more chunks (``is_eof()``).
-
-    Built only through ``ready`` / ``pending`` / ``eof`` so a chunk can
-    never coexist with a wait fd.
-    """
+    """The result of one ``AsyncChunkSource.poll`` -- a total tri-state."""
 
     var _state: Int
     """One of ``_READY`` / ``_PENDING`` / ``_EOF``."""
@@ -129,27 +68,19 @@ struct ChunkPoll(Movable):
 
     @always_inline
     def wait_fd(self) -> c_int:
-        """The fd to wait on (valid only when ``is_pending()``; ``-1``
-        otherwise)."""
+        """The fd to wait on (valid only when ``is_pending()``; ``-1`` otherwise).
+        """
         return self._fd
 
     def take_chunk(mut self) -> List[UInt8]:
-        """Move the ready chunk out (valid only when ``is_ready()``;
-        leaves the poll holding an empty chunk)."""
+        """Move the ready chunk out (valid only when ``is_ready()``; leaves the poll holding an empty chunk).
+        """
         var out = self._chunk^
         self._chunk = List[UInt8]()
         return out^
 
     def consume(mut self) raises -> Optional[List[UInt8]]:
-        """Collapse the ready/eof split into one move-out.
-
-        Returns ``Some(chunk)`` when a chunk is ready (moved out, as
-        ``take_chunk``) and ``None`` on EOF. Raises on ``pending``: a
-        pending poll must be parked on ``wait_fd()`` and re-polled, never
-        consumed. This is the one-call form for callers that drain to EOF
-        and have already handled the pending branch (the reactor only
-        delivers an upstream edge when the fd is readable, so a relay loop
-        sees only ready / eof)."""
+        """Collapse the ready/eof split into one move-out."""
         if self._state == _PENDING:
             raise Error("ChunkPoll.consume on a pending poll; park on wait_fd")
         if self._state == _EOF:
@@ -161,32 +92,10 @@ struct ChunkPoll(Movable):
 
 
 trait AsyncChunkSource(Deinitable, Movable):
-    """A byte-chunk source whose chunks may arrive on a registered fd.
-
-    The async sibling of ``ChunkSource``: instead of a blocking pull,
-    ``poll`` returns immediately with one of the three ``ChunkPoll``
-    states. A source that has data returns ``ready``; a source still
-    waiting for bytes on its fd returns ``pending(fd)`` (the caller parks
-    the response on that fd); a finished source returns ``eof``.
-
-    Implementors must not block in ``poll`` -- that is the whole point.
-    The ``cancel`` token lets a source short-circuit on client FIN /
-    deadline / drain.
-    """
+    """A byte-chunk source whose chunks may arrive on a registered fd."""
 
     def poll(mut self, cancel: Cancel) raises -> ChunkPoll:
-        """Return the next chunk, a pending-on-fd signal, or EOF.
-
-        Args:
-            cancel: Per-request cancel token; poll it to abort early.
-
-        Returns:
-            A ``ChunkPoll``: ``ready`` / ``pending`` / ``eof``.
-
-        Raises:
-            Error: On an unrecoverable source error; the reactor closes
-                the connection.
-        """
+        """Return the next chunk, a pending-on-fd signal, or EOF."""
         ...
 
 
@@ -194,25 +103,7 @@ trait AsyncChunkSource(Deinitable, Movable):
 
 
 struct UpstreamChunkSource(AsyncChunkSource, Movable):
-    """One framed logical stream over a non-blocking connection.
-
-    Owns a ``UnixStream`` to a worker and reads frames for a single
-    ``request_id`` off it. ``poll`` drains any buffered ``CHUNK`` frame,
-    else does one non-blocking read: a completed ``CHUNK`` -> ``ready``;
-    a ``DONE`` / connection EOF -> ``eof``; ``EAGAIN`` -> ``pending(fd)``
-    so the reactor waits on the fd instead of spinning; ``ERROR`` raises.
-
-    The frame parsing is the same ``FrameDemux`` the multiplexed
-    ``FrameMux`` uses, so a worker can speak one wire shape to both
-    the single-stream and multiplexed fronts.
-
-    One source owns one connection (a dedicated framed link).
-    The many-streams-over-one-connection case is the handler owning a
-    ``FrameMux`` as shared state and driving it directly; a future
-    ``FrameMux.open`` returning a lightweight per-stream handle is the
-    multiplexed evolution (it needs a shared-mux reference the fixed
-    trait method cannot carry).
-    """
+    """One framed logical stream over a non-blocking connection."""
 
     var conn: UnixStream
     """The owned framed upstream connection (set non-blocking at init)."""
@@ -223,16 +114,10 @@ struct UpstreamChunkSource(AsyncChunkSource, Movable):
     var _eof: Bool
     """Latched once DONE / connection-EOF is seen; further polls are EOF."""
     var _cancel_sent: Bool
-    """Latched once a CANCEL frame has been emitted, so a teardown that
-    both polls (cancel observed) and calls ``send_cancel`` sends it once."""
+    """Latched once a CANCEL frame has been emitted, so a teardown that both polls (cancel observed) and calls ``send_cancel`` sends it once."""
 
     def __init__(out self, var conn: UnixStream, request_id: UInt64 = 1) raises:
-        """Adopt ``conn`` (switched to non-blocking) for ``request_id``.
-
-        ``request_id`` defaults to ``1`` -- a dedicated single-stream link
-        carries one logical stream, so the id is meaningful only when a
-        front multiplexes several streams over one connection.
-        """
+        """Adopt ``conn`` (switched to non-blocking) for ``request_id``."""
         conn._socket.set_nonblocking(True)
         self.conn = conn^
         self.demux = FrameDemux()
@@ -244,17 +129,7 @@ struct UpstreamChunkSource(AsyncChunkSource, Movable):
     def connect(
         path: String, request_id: UInt64 = 1
     ) raises -> UpstreamChunkSource:
-        """Open a dedicated framed upstream over the UDS at ``path``.
-
-        The one-call convenience: dials the worker and adopts the
-        connection, so a front never assembles a ``UnixStream`` by hand
-        just to feed it here. Mirrors ``UnixStream.connect`` /
-        ``TcpStream.connect``.
-
-        ```mojo
-        var src = UpstreamChunkSource.connect("/run/backend.sock")
-        ```
-        """
+        """Open a dedicated framed upstream over the UDS at ``path``."""
         return UpstreamChunkSource(UnixStream.connect(path), request_id)
 
     @always_inline
@@ -263,15 +138,7 @@ struct UpstreamChunkSource(AsyncChunkSource, Movable):
         return self.conn._socket.fd
 
     def send_cancel(mut self) raises:
-        """Emit a CANCEL frame for this ``request_id`` upstream.
-
-        Tells the backend to stop producing tokens nobody will read --
-        e.g. the client disconnected mid-generation. Idempotent and
-        best-effort framed (a 13-byte CANCEL fits one write); after this
-        the source is EOF. Call it from a front's ``on_close`` when the
-        connection's ``cancel`` is set, and ``poll`` calls it too when it
-        observes cancellation on an upstream edge.
-        """
+        """Emit a CANCEL frame for this ``request_id`` upstream."""
         if self._cancel_sent:
             return
         self._cancel_sent = True

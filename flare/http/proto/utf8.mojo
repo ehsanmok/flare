@@ -1,24 +1,4 @@
-"""Lossy UTF-8 decoding for caller-supplied byte bodies.
-
-``String(unsafe_from_utf8=Span)`` is the wrong tool for bytes that
-arrive off the wire: it runs the stdlib UTF-8 validator internally
-despite its name (see ``proto/ascii.mojo``), and on malformed input that
-validator passes the bytes through in the default build -- yielding an
-ill-formed ``String`` -- and aborts the process under ``-D ASSERT=all``.
-Since a peer chooses the bytes, neither outcome is acceptable on
-``Request.text()`` / ``Response.text()`` / ``MultipartPart.text()``.
-
-:func:`utf8_lossy_string` gives those call sites a total function
-instead: well-formed input is copied verbatim, and each maximal
-ill-formed subpart becomes one U+FFFD REPLACEMENT CHARACTER (Unicode 15
-§3.9, "U+FFFD Substitution of Maximal Subparts"). The result is always
-well-formed UTF-8, so it can never abort and never produces an
-ill-formed ``String``.
-
-Protocols that must *reject* invalid UTF-8 rather than substitute --
-WebSocket TEXT frames under RFC 6455 §8.1 -- keep validating and
-raising instead; see ``WsFrame.text_payload``.
-"""
+"""Lossy UTF-8 decoding for caller-supplied byte bodies."""
 
 
 @always_inline
@@ -29,24 +9,7 @@ def _is_cont(b: UInt8) -> Bool:
 
 @always_inline
 def _step(data: Span[UInt8, _], i: Int, n: Int) -> Int:
-    """Classify the UTF-8 sequence starting at ``data[i]``.
-
-    Accepts exactly what RFC 3629 allows, matching the validator in
-    ``flare/io/byte_cursor.mojo``: overlong encodings, UTF-16
-    surrogates (U+D800..U+DFFF) and codepoints above U+10FFFF are all
-    ill-formed.
-
-    Args:
-        data: Source bytes.
-        i: Index of the sequence's lead byte.
-        n: ``len(data)``, hoisted by the caller.
-
-    Returns:
-        A positive length (1..4) when a well-formed sequence starts at
-        ``i``. Otherwise the negated length of the maximal subpart to
-        replace with a single U+FFFD -- that is, the lead byte plus
-        however many continuation bytes were themselves well-formed.
-    """
+    """Classify the UTF-8 sequence starting at ``data[i]``."""
     var b = data[i]
     if b <= 0x7F:
         return 1
@@ -91,15 +54,7 @@ def _step(data: Span[UInt8, _], i: Int, n: Int) -> Int:
 
 
 def utf8_lossy_string(data: Span[UInt8, _]) -> String:
-    """Decode ``data`` as UTF-8, substituting U+FFFD for bad sequences.
-
-    Args:
-        data: Source bytes, typically a caller-supplied message body.
-
-    Returns:
-        ``data`` as a ``String``, always well-formed UTF-8. Each maximal
-        ill-formed subpart is replaced by one U+FFFD.
-    """
+    """Decode ``data`` as UTF-8, substituting U+FFFD for bad sequences."""
     var n = len(data)
     if n == 0:
         return String("")

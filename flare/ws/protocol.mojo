@@ -1,29 +1,4 @@
-"""Sans-I/O WebSocket server protocol core (RFC 6455).
-
-``WsProtocol`` takes the bytes a client sent and hands back complete
-messages and the bytes to send in reply. Every carrier -- HTTP/1.1 on
-the reactor, HTTP/2 and HTTP/3 tunnels -- drives the same state machine,
-so they enforce the same rules:
-
-- client frames must be masked (1002, sec 5.1);
-- a frame's declared length is checked against the cap before its
-  payload is buffered, and a reassembled message against the same cap
-  before each fragment is appended (1009);
-- a CONTINUATION needs a message to continue, and a new data frame may
-  not start inside one (1002, sec 5.4);
-- a text message must be UTF-8 as a whole (1007, sec 8.1);
-- a PING is answered with a PONG; a PONG is ignored (sec 5.5.2-5.5.3);
-- a CLOSE is answered once, echoing a valid code and replacing an
-  invalid body with 1002 (sec 5.5.1, 7.4.1), and nothing is sent after
-  a CLOSE;
-- the queue of bytes waiting for the peer is bounded: past
-  ``max_outbox`` the connection fails with 1008 rather than buffer
-  without limit for a client that does not read.
-
-A protocol violation does not raise. The core queues the CLOSE the RFC
-calls for and reports a ``WS_EVENT_CLOSED`` event carrying that code;
-the carrier flushes ``outbox`` and drops the connection.
-"""
+"""Sans-I/O WebSocket server protocol core (RFC 6455)."""
 
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -44,12 +19,7 @@ comptime DEFAULT_MAX_OUTBOX_BYTES: Int = 4 * 1024 * 1024
 
 
 def _valid_close_code(code: Int) -> Bool:
-    """Whether ``code`` may appear in a received CLOSE frame.
-
-    RFC 6455 sec 7.4.1 defines 1000-1003 and 1007-1011, the IANA registry
-    adds 1012-1014, and 3000-4999 are for libraries and applications. The
-    reserved 1004, 1005, 1006 and 1015 must never be sent on the wire.
-    """
+    """Whether ``code`` may appear in a received CLOSE frame."""
     return (
         (code >= 1000 and code <= 1003)
         or (code >= 1007 and code <= 1014)
@@ -58,13 +28,7 @@ def _valid_close_code(code: Int) -> Bool:
 
 
 def _close_reply_payload(body: List[UInt8]) -> List[UInt8]:
-    """The body of the CLOSE that answers a received CLOSE with ``body``.
-
-    An empty body is echoed empty and a valid one echoes its status code
-    (RFC 6455 sec 5.5.1). A 1-byte body, an invalid code or a reason that
-    is not UTF-8 is a protocol error (sec 7.1.7, 7.4.1) and is answered
-    with 1002.
-    """
+    """The body of the CLOSE that answers a received CLOSE with ``body``."""
     var out = List[UInt8]()
     if len(body) == 0:
         return out^
@@ -96,8 +60,7 @@ struct WsEvent(Copyable, Movable):
     var payload: List[UInt8]
     """For a message: the reassembled payload."""
     var code: Int
-    """For a close: the code the session ended with (1005 when the peer
-    sent none)."""
+    """For a close: the code the session ended with (1005 when the peer sent none)."""
 
     def __init__(
         out self, kind: Int, is_text: Bool, var payload: List[UInt8], code: Int
@@ -112,12 +75,10 @@ struct WsProtocol(Copyable, Movable):
     """One server-side WebSocket session, without I/O."""
 
     var inbox: List[UInt8]
-    """Received bytes; those from ``_in_pos`` on are not decoded yet.
-    Carriers append to it."""
+    """Received bytes; those from ``_in_pos`` on are not decoded yet. Carriers append to it."""
     var _in_pos: Int
     var outbox: List[UInt8]
-    """Encoded frames waiting to be sent. Carriers send from the front
-    and call ``consumed``."""
+    """Encoded frames waiting to be sent. Carriers send from the front and call ``consumed``."""
     var max_message: Int
     """Largest frame payload, and largest reassembled message."""
     var max_outbox: Int
@@ -149,8 +110,8 @@ struct WsProtocol(Copyable, Movable):
         return self.failed or self.close_received
 
     def wants_input(self) -> Bool:
-        """Whether reading more is useful: the session is live and the
-        peer is draining what it was sent."""
+        """Whether reading more is useful: the session is live and the peer is draining what it was sent.
+        """
         return not self.finished() and len(self.outbox) <= self.max_outbox // 2
 
     def consumed(mut self, n: Int):
@@ -169,8 +130,8 @@ struct WsProtocol(Copyable, Movable):
         self._send_payload(WsOpcode.BINARY, Span[UInt8, _](data))
 
     def send_frame(mut self, frame: WsFrame) raises:
-        """Queue any server frame; a CLOSE goes through :meth:`close` so at
-        most one is ever sent."""
+        """Queue any server frame; a CLOSE goes through :meth:`close` so at most one is ever sent.
+        """
         if frame.opcode == WsOpcode.CLOSE:
             var code = WsCloseCode.NORMAL
             if len(frame.payload) >= 2:
@@ -182,9 +143,8 @@ struct WsProtocol(Copyable, Movable):
         self._send(frame)
 
     def event_frame(self, ev: WsEvent) -> WsFrame:
-        """``ev`` as the frame a frame-level handler expects: a whole TEXT
-        or BINARY message, or a CLOSE carrying the code the session ended
-        with."""
+        """``ev`` as the frame a frame-level handler expects: a whole TEXT or BINARY message, or a CLOSE carrying the code the session ended
+        """
         if ev.kind == WS_EVENT_MESSAGE:
             return WsFrame(
                 opcode=WsOpcode.TEXT if ev.is_text else WsOpcode.BINARY,
@@ -219,15 +179,7 @@ struct WsProtocol(Copyable, Movable):
             raise Error("WebSocket: peer is not reading; closed with 1008")
 
     def _send_payload(mut self, opcode: UInt8, payload: Span[UInt8, _]) raises:
-        """Queue one unmasked data frame without building a ``WsFrame``.
-
-        The header goes straight into ``outbox`` and the payload is
-        copied once. Byte-for-byte the frame :meth:`_send` would encode:
-        same close-sent guard, same ``max_outbox`` check after the
-        append, same 1008 on overflow. Control frames stay on
-        :meth:`_send`, whose encoder refuses RSV1 and oversized
-        control payloads.
-        """
+        """Queue one unmasked data frame without building a ``WsFrame``."""
         if self.close_sent:
             raise Error(
                 "WebSocket: CLOSE already sent; no more frames may be sent"
@@ -249,8 +201,8 @@ struct WsProtocol(Copyable, Movable):
         return WsEvent(WS_EVENT_CLOSED, False, List[UInt8](), code)
 
     def next_event(mut self) -> Optional[WsEvent]:
-        """Decode buffered frames until a message completes, the session
-        ends, or more bytes are needed (``None``)."""
+        """Decode buffered frames until a message completes, the session ends, or more bytes are needed (``None``).
+        """
         while not self.finished():
             var pending = Span[UInt8, _](self.inbox)[self._in_pos :]
             var need = ws_frame_length(pending)
@@ -342,10 +294,7 @@ struct WsProtocol(Copyable, Movable):
         return WsEvent(WS_EVENT_MESSAGE, is_text, payload^, 0)
 
     def _drop_inbox(mut self, n: Int):
-        """Mark ``n`` more bytes decoded. The undecoded tail is moved to
-        the front only once it is at most half the buffer, so each byte
-        is copied a bounded number of times however many frames it
-        arrived with."""
+        """Mark ``n`` more bytes decoded."""
         self._in_pos += n
         if self._in_pos >= len(self.inbox):
             self.inbox.clear()

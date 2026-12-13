@@ -1,31 +1,4 @@
-"""``flare.grpc.reflection`` -- gRPC server reflection (v1alpha).
-
-Server reflection lets a client (``grpcurl``, ``grpc_cli``, Postman)
-discover what a server exposes without a local ``.proto``. The service
-is ``grpc.reflection.v1alpha.ServerReflection`` with one bidi-streaming
-method ``ServerReflectionInfo`` -- each request message asks one of:
-
-* ``list_services`` (field 7): "what services do you serve?"
-* ``file_by_filename`` (field 3) / ``file_containing_symbol``
-  (field 4): "give me the descriptor for X".
-
-This module ships the wire codec for the request / response messages
-and a :class:`ReflectionService` that answers ``list_services`` from a
-registered service-name list and ``file_by_filename`` /
-``file_containing_symbol`` from a registered ``FileDescriptorProto``
-registry (the blobs ``tests/tools/proto_gen.py`` emits per ``.proto`` file).
-Lookups that miss return ``NOT_FOUND``. As a result ``grpcurl list``,
-``grpcurl describe``, and reflection-driven calls all work once the
-generated descriptors are registered.
-
-``ServerReflectionInfo`` is bidi-streaming;
-:class:`ReflectionBidiHandler` adapts :meth:`ReflectionService.answer`
-onto the :trait:`flare.grpc.GrpcBidiStreaming` server trait, so it is
-mountable via ``GrpcBidiService(ReflectionBidiHandler(svc))``.
-
-References:
-- https://github.com/grpc/grpc/blob/master/src/proto/grpc/reflection/v1alpha/reflection.proto
-"""
+"""``flare.grpc.reflection`` -- gRPC server reflection (v1alpha)."""
 
 from std.collections import Dict, List
 from std.collections.span import Span
@@ -50,14 +23,7 @@ comptime REFLECT_ERROR_RESPONSE: Int = 7
 
 @fieldwise_init
 struct ReflectionRequest(Copyable):
-    """Decoded ``ServerReflectionRequest`` -- which oneof arm is set
-    plus its string argument.
-
-    ``kind`` is the oneof field number (one of the ``REFLECT_*``
-    constants) or ``0`` when none of the recognised arms were present.
-    ``arg`` carries the string payload for the string-valued arms
-    (``list_services`` / ``file_by_filename`` /
-    ``file_containing_symbol``).
+    """Decoded ``ServerReflectionRequest`` -- which oneof arm is set plus its string argument.
     """
 
     var kind: Int
@@ -85,21 +51,13 @@ struct ReflectionRequest(Copyable):
 
 
 struct ReflectionService(Copyable):
-    """Answers ``ServerReflectionInfo`` requests.
-
-    Register every gRPC service path (``package.Service``) for
-    ``list_services``; register a serialized ``FileDescriptorProto`` per
-    ``.proto`` file (from :func:`tools.proto_gen` output) with its symbol
-    names for ``file_by_filename`` / ``file_containing_symbol``. Lookups
-    that miss return ``NOT_FOUND``.
-    """
+    """Answers ``ServerReflectionInfo`` requests."""
 
     var services: List[String]
     var descriptors: Dict[String, List[UInt8]]
     """Maps each filename to its serialized FileDescriptorProto bytes."""
     var symbol_index: Dict[String, String]
-    """Maps each fully-qualified symbol (``pkg.Service`` / ``pkg.Message``) to
-    the filename whose descriptor defines it."""
+    """Maps each fully-qualified symbol (``pkg.Service`` / ``pkg.Message``) to the filename whose descriptor defines it."""
 
     def __init__(out self):
         self.services = List[String]()
@@ -124,21 +82,14 @@ struct ReflectionService(Copyable):
         var descriptor: List[UInt8],
         symbols: List[String],
     ):
-        """Register a serialized ``FileDescriptorProto`` under
-        ``filename`` and index every ``symbols`` entry (service / message
-        fully-qualified names) to it for ``file_containing_symbol``."""
+        """Register a serialized ``FileDescriptorProto`` under ``filename`` and index every ``symbols`` entry (service / message
+        """
         for i in range(len(symbols)):
             self.symbol_index[symbols[i]] = filename
         self.descriptors[filename] = descriptor^
 
     def answer(self, request_bytes: Span[UInt8, _]) raises -> List[UInt8]:
-        """Decode one ``ServerReflectionRequest`` and encode the
-        matching ``ServerReflectionResponse`` bytes.
-
-        ``list_services`` names every registered service.
-        ``file_by_filename`` / ``file_containing_symbol`` return the
-        registered ``FileDescriptorProto`` (``NOT_FOUND`` on a miss). An
-        unrecognised arm returns ``UNIMPLEMENTED``.
+        """Decode one ``ServerReflectionRequest`` and encode the matching ``ServerReflectionResponse`` bytes.
         """
         var req = ReflectionRequest.decode(request_bytes)
         var w = ProtoWriter()
@@ -173,8 +124,8 @@ struct ReflectionService(Copyable):
     def _write_descriptor(
         self, mut w: ProtoWriter, filename: String, found: Bool
     ) raises:
-        """Append a FileDescriptorResponse (field 4) for ``filename`` or a
-        NOT_FOUND error when the descriptor is not registered."""
+        """Append a FileDescriptorResponse (field 4) for ``filename`` or a NOT_FOUND error when the descriptor is not registered.
+        """
         if not found or filename not in self.descriptors:
             w.write_message(
                 REFLECT_ERROR_RESPONSE,
@@ -206,11 +157,7 @@ struct ReflectionService(Copyable):
 
 @fieldwise_init
 struct ReflectionBidiHandler(Copyable, GrpcBidiStreaming):
-    """Bidi adapter that runs every inbound ``ServerReflectionRequest``
-    through :meth:`ReflectionService.answer`, framing each response as
-    its own LPM frame. Mount via
-    ``GrpcBidiService(ReflectionBidiHandler(svc))`` on
-    ``/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo``.
+    """Bidi adapter that runs every inbound ``ServerReflectionRequest`` through :meth:`ReflectionService.answer`, framing each response as
     """
 
     var service: ReflectionService

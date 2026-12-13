@@ -1,34 +1,9 @@
-"""Pool ledger: the accounting kernel of one worker's Postgres sub-pool.
-
-Decides who holds each connection slot, who waits and in what order, and
-when a fresh connection may be attempted. Sans-I/O: plain values in,
-plain values out; the clock is an argument. The sockets, sessions and
-wakers live in ``flare/pg/pool.mojo``, which routes every lease, return,
-close, wait, expiry and handoff through here.
-
-A slot is FREE, IDLE (holds a reusable connection) or LEASED to exactly
-one call. Calls are named by ids the caller never reuses. What holds
-after every method:
-
-- ``open == idle + leased``, ``opened - closed == open``, ``open <= cap``;
-- ``waiting > 0`` implies ``idle == 0`` and ``open == cap``;
-- ``waiting <= max_waiters``;
-- a lease ends once: ``finish`` by anyone but the slot's owner changes
-  nothing;
-- a slot goes IDLE only from a ``finish`` its owner called clean, and
-  never when it was marked broken;
-- a freed slot or connection goes to the oldest call still waiting;
-- ``closed_idle + closed_lifetime <= closed``; ``take`` never leases an
-  idle connection past ``idle_timeout_ms`` or ``max_lifetime_ms``, and
-  after ``give_back`` a slot holds a reusable connection only if it was
-  returned clean, unbroken and inside ``max_lifetime_ms``.
-"""
+"""Pool ledger: the accounting kernel of one worker's Postgres sub-pool."""
 
 comptime ACQ_QUEUED = -1
 """``acquire``: no slot; the call waits in the queue."""
 comptime ACQ_REFUSED = -2
-"""``acquire``: no slot and no wait (waiter cap, zero wait, or a new
-connection would be needed inside the reconnect backoff window)."""
+"""``acquire``: no slot and no wait (waiter cap, zero wait, or a new connection would be needed inside the reconnect backoff window)."""
 
 comptime OUT_NONE = 0
 """``finish``: the call goes on (it replaces a dead idle connection)."""
@@ -52,8 +27,7 @@ struct PgPoolLedger(Movable):
     var slot_owner: List[Int]
     """The call a LEASED slot belongs to, else -1."""
     var slot_live: List[Bool]
-    """The slot holds an established connection that was returned
-    clean (so a new lease may reuse it)."""
+    """The slot holds an established connection that was returned clean (so a new lease may reuse it)."""
     var slot_broken: List[Bool]
     var wait_call: List[Int]
     """Waiting calls, oldest first."""
@@ -138,9 +112,8 @@ struct PgPoolLedger(Movable):
         self._lease(slot, call)
 
     def acquire(mut self, call: Int, now: Int) -> Int:
-        """A slot for ``call``: one with an idle connection, else a free
-        one (``lease_live`` tells which), else ``ACQ_QUEUED`` or
-        ``ACQ_REFUSED``."""
+        """A slot for ``call``: one with an idle connection, else a free one (``lease_live`` tells which), else ``ACQ_QUEUED`` or
+        """
         var slot = self._find(SLOT_IDLE)
         if slot >= 0:
             self.idle -= 1
@@ -173,8 +146,8 @@ struct PgPoolLedger(Movable):
         return self.slot_live[slot]
 
     def granted(self, call: Int) -> Int:
-        """The slot leased to ``call`` (a waiter learns of a handoff
-        here), or -1."""
+        """The slot leased to ``call`` (a waiter learns of a handoff here), or -1.
+        """
         for s in range(self.cap):
             if self.slot_state[s] == SLOT_LEASED and self.slot_owner[s] == call:
                 return s
@@ -187,8 +160,8 @@ struct PgPoolLedger(Movable):
         return False
 
     def mark_broken(mut self, slot: Int, call: Int):
-        """The owner saw the connection break: it can no longer be
-        returned clean."""
+        """The owner saw the connection break: it can no longer be returned clean.
+        """
         if self.owns(slot, call) and not self.slot_broken[slot]:
             self.slot_broken[slot] = True
             self.broken += 1
@@ -196,14 +169,7 @@ struct PgPoolLedger(Movable):
     def finish(
         mut self, slot: Int, call: Int, clean: Bool, outcome: Int
     ) -> Int:
-        """End the lease ``call`` holds on ``slot``. ``clean``: the
-        connection is established, idle and outside any transaction, so
-        it is kept; otherwise it is closed and the slot freed.
-
-        Returns the waiting call that the connection (or the freed slot)
-        was handed to, for the caller to wake, or -1. A call that does
-        not own the slot changes nothing and gets -1.
-        """
+        """End the lease ``call`` holds on ``slot``."""
         if not self.owns(slot, call):
             return -1
         if outcome == OUT_OK:
@@ -237,8 +203,8 @@ struct PgPoolLedger(Movable):
         return -1
 
     def leave(mut self, call: Int) -> Bool:
-        """``call`` stops waiting (it was released). False when it was
-        not in the queue."""
+        """``call`` stops waiting (it was released). False when it was not in the queue.
+        """
         for i in range(len(self.wait_call)):
             if self.wait_call[i] == call:
                 _ = self.wait_call.pop(i)
@@ -248,8 +214,8 @@ struct PgPoolLedger(Movable):
         return False
 
     def expire(mut self, now: Int, mut expired: List[Int]):
-        """Remove every waiter whose deadline has passed and append it to
-        ``expired``. Deadlines are in queue order, so these are a prefix."""
+        """Remove every waiter whose deadline has passed and append it to ``expired``.
+        """
         while len(self.wait_call) > 0 and self.wait_deadline[0] <= now:
             expired.append(self.wait_call.pop(0))
             _ = self.wait_deadline.pop(0)
@@ -263,8 +229,8 @@ struct PgPoolLedger(Movable):
         return now >= self.retry_at
 
     def connect_failed(mut self, now: Int):
-        """A connection attempt failed before it was ready, for a
-        transport cause: back off, doubling up to one second."""
+        """A connection attempt failed before it was ready, for a transport cause: back off, doubling up to one second.
+        """
         if self.backoff_ms == 0:
             self.backoff_ms = BACKOFF_FIRST_MS
         elif self.backoff_ms < BACKOFF_MAX_MS:
@@ -288,10 +254,8 @@ struct PgPoolLedger(Movable):
         )
 
     def reap(mut self, now: Int, mut retired: List[Int]):
-        """Free every IDLE slot past ``max_lifetime_ms`` (counted in
-        ``closed_lifetime``) or else past ``idle_timeout_ms``
-        (``closed_idle``) and append it to ``retired``: the caller closes
-        those connections. A LEASED slot is never touched."""
+        """Free every IDLE slot past ``max_lifetime_ms`` (counted in ``closed_lifetime``) or else past ``idle_timeout_ms``
+        """
         if self.idle == 0 or (
             self.idle_timeout_ms <= 0 and self.max_lifetime_ms <= 0
         ):
@@ -316,8 +280,8 @@ struct PgPoolLedger(Movable):
             retired.append(s)
 
     def take(mut self, call: Int, now: Int, mut retired: List[Int]) -> Int:
-        """``reap``, then ``acquire``: an expired idle connection is never
-        leased. A freshly reserved slot is stamped born at ``now``."""
+        """``reap``, then ``acquire``: an expired idle connection is never leased.
+        """
         self.reap(now, retired)
         var r = self.acquire(call, now)
         if r >= 0 and not self.slot_live[r]:
@@ -327,11 +291,8 @@ struct PgPoolLedger(Movable):
     def give_back(
         mut self, slot: Int, call: Int, clean: Bool, outcome: Int, now: Int
     ) -> Int:
-        """``finish``, but a clean connection past ``max_lifetime_ms`` is
-        not kept (counted in ``closed_lifetime``; the caller closes it
-        with Terminate). Afterwards ``lease_live(slot)`` says whether the
-        connection was kept. A call that does not own the slot changes
-        nothing and gets -1."""
+        """``finish``, but a clean connection past ``max_lifetime_ms`` is not kept (counted in ``closed_lifetime``; the caller closes it
+        """
         if not self.owns(slot, call):
             return -1
         var retire = (

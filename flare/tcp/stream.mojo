@@ -1,21 +1,4 @@
-"""TCP stream: a connected, bidirectional byte stream.
-
-``TcpStream`` owns a ``RawSocket`` and exposes blocking read/write
-operations. ``TCP_NODELAY`` is set automatically on every new stream so
-callers get low-latency behaviour by default (Nagle's algorithm is
-disabled).
-
-Design rules enforced here:
-- ``write`` retries transparently on ``EINTR``.
-- ``write_all`` loops until every byte is sent.
-- ``read`` returning 0 means EOF — it is never converted to an error.
-- ``connect_timeout`` on macOS/arm64 delegates to ``flare_connect_timeout``
-  in ``libflare_tls.so`` to sidestep a Mojo ABI bug with variadic functions
-  (e.g. ``fcntl``) on that platform. On Linux, ``connect_timeout`` calls
-  ``fcntl`` / ``connect`` / ``poll`` / ``getsockopt`` directly via
-  ``external_call`` — ``OwnedDLHandle.get_function`` crashes on Linux when
-  calling into a freshly-loaded shared library.
-"""
+"""TCP stream: a connected, bidirectional byte stream."""
 
 from std.ffi import (
     OwnedDLHandle,
@@ -82,10 +65,7 @@ def _do_flare_connect_timeout(
     sa_len: c_uint,
     timeout_ms: c_int,
 ) raises -> c_int:
-    """Invoke ``flare_connect_timeout`` with ``lib`` borrowed across both
-    the symbol lookup and the call. See the ASAP-destruction discussion in
-    ``flare/tls/stream.mojo`` and ``flare/http/encoding.mojo`` for why this
-    indirection is required.
+    """Invoke ``flare_connect_timeout`` with ``lib`` borrowed across both the symbol lookup and the call.
     """
     var fn_ct = dl_sym[def(c_int, Int, c_uint, c_int) thin abi("C") -> c_int](
         lib, "flare_connect_timeout"
@@ -94,49 +74,13 @@ def _do_flare_connect_timeout(
 
 
 struct TcpStream(Movable, Readable, _ChunkWriter):
-    """A connected TCP socket.
-
-    Owns a ``RawSocket`` and exposes blocking read/write operations.
-    ``TCP_NODELAY`` is set automatically on every new stream so callers
-    get low-latency behaviour without any configuration.
-
-    This type is ``Movable`` but not ``Copyable`` — a TCP connection
-    cannot be duplicated without tracking both file descriptors.
-
-    The connection is closed automatically when the struct is destroyed.
-
-    Thread safety:
-        Not thread-safe . Do not share a ``TcpStream`` across
-        threads without external synchronisation.
-
-    Example:
-        ```mojo
-        from flare.tcp import TcpStream
-        from flare.net import SocketAddr
-
-        var stream = TcpStream.connect(SocketAddr.localhost(8080))
-        stream.write_all("hello".as_bytes())
-        var buf = List[UInt8](capacity=1024)
-        buf.resize(1024, 0)
-        var n = stream.read(buf.unsafe_ptr(), len(buf))
-        stream.close()
-        ```
-    """
+    """A connected TCP socket."""
 
     var _socket: RawSocket
     var _peer: SocketAddr
 
     def __init__(out self, var socket: RawSocket, peer: SocketAddr):
-        """Wrap an already-connected ``RawSocket``.
-
-        Args:
-            socket: An open, connected file descriptor (ownership transferred).
-            peer: The remote address.
-
-        Safety:
-            ``socket`` must be connected before calling this constructor.
-            ``TCP_NODELAY`` should already be set by the factory functions.
-        """
+        """Wrap an already-connected ``RawSocket``."""
         self._socket = socket^
         self._peer = peer
 
@@ -147,27 +91,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
 
     @staticmethod
     def connect(addr: SocketAddr) raises -> TcpStream:
-        """Open a blocking TCP connection to ``addr``.
-
-        Sets ``TCP_NODELAY`` automatically.
-
-        Args:
-            addr: The remote socket address to connect to.
-
-        Returns:
-            A connected ``TcpStream``.
-
-        Raises:
-            ConnectionRefused: If the remote port actively refuses.
-            ConnectionTimeout: If the OS connect timeout expires.
-            ConnectionReset: If the peer sends a TCP RST during connect.
-            NetworkError: For any other OS error.
-
-        Example:
-            ```mojo
-            var stream = TcpStream.connect(SocketAddr.localhost(8080))
-            ```
-        """
+        """Open a blocking TCP connection to ``addr``."""
         var family = AF_INET6 if addr.ip.is_v6() else AF_INET
         var sock = RawSocket(family, SOCK_STREAM)
         var sa = _build_sockaddr_in(addr)
@@ -191,34 +115,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     @staticmethod
     def connect_timeout(addr: SocketAddr, timeout_ms: Int) raises -> TcpStream:
         """Open a TCP connection, failing if it takes longer than ``timeout_ms``.
-
-        On macOS/arm64 this delegates to ``flare_connect_timeout`` in
-        ``libflare_tls.so`` to avoid a Mojo ABI bug where ``external_call``
-        silently corrupts variadic-function arguments (e.g. the third argument
-        of ``fcntl``) on that platform.
-
-        On Linux, the non-blocking connect + ``poll(POLLOUT)`` +
-        ``getsockopt(SO_ERROR)`` sequence is implemented directly via
-        ``external_call``. ``OwnedDLHandle.get_function`` crashes on Linux
-        when calling into a freshly-loaded shared library, so the C helper
-        cannot be used there.
-
-        Args:
-            addr: The remote socket address.
-            timeout_ms: Maximum time to wait in milliseconds (must be > 0).
-
-        Returns:
-            A connected ``TcpStream``.
-
-        Raises:
-            ConnectionTimeout: If the deadline expires before connecting.
-            ConnectionRefused: If the port actively refuses.
-            NetworkError: For any other OS error.
-
-        Example:
-            ```mojo
-            var stream = TcpStream.connect_timeout(SocketAddr.localhost(8080), 5000)
-            ```
         """
         var family = AF_INET6 if addr.ip.is_v6() else AF_INET
         var sock = RawSocket(family, SOCK_STREAM)
@@ -340,96 +236,26 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
 
     @staticmethod
     def connect(host: String, port: UInt16) raises -> TcpStream:
-        """Resolve ``host`` via DNS and open a blocking TCP connection.
-
-        Convenience overload that performs DNS resolution then calls
-        ``TcpStream.connect(SocketAddr(...))`` automatically.
-
-        Args:
-            host: Hostname or IP address string (e.g. ``"example.com"``).
-            port: TCP port number.
-
-        Returns:
-            A connected ``TcpStream``.
-
-        Raises:
-            DnsError: If ``host`` cannot be resolved.
-            ConnectionRefused: If the remote port actively refuses.
-            ConnectionTimeout: If the OS connect timeout expires.
-            NetworkError: For any other OS error.
-
-        Example:
-            ```mojo
-            var stream = TcpStream.connect("example.com", 80)
-            ```
-        """
+        """Resolve ``host`` via DNS and open a blocking TCP connection."""
         return _connect_with_fallback(host, port, 5000)
 
     @staticmethod
     def connect(
         host: String, port: UInt16, timeout_ms: Int
     ) raises -> TcpStream:
-        """Resolve ``host`` via DNS (dual-stack) and connect with a timeout.
-
-        Tries each resolved address in order (IPv4 and IPv6), falling back
-        to the next on failure.
-
-        Args:
-            host: Hostname or IP address string.
-            port: TCP port number.
-            timeout_ms: Maximum time to wait in milliseconds.
-
-        Returns:
-            A connected ``TcpStream``.
-
-        Raises:
-            DnsError: If ``host`` cannot be resolved.
-            ConnectionTimeout: If all addresses time out.
-            ConnectionRefused: If all addresses refuse.
-            NetworkError: For any other OS error.
-        """
+        """Resolve ``host`` via DNS (dual-stack) and connect with a timeout."""
         return _connect_with_fallback(host, port, timeout_ms)
 
     # ── Context manager ───────────────────────────────────────────────────────
 
     def __enter__(var self) -> TcpStream:
-        """Transfer ownership of ``self`` into the ``with`` block.
-
-        Returns:
-            This ``TcpStream`` (moved).
-        """
+        """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
 
     # ── I/O ───────────────────────────────────────────────────────────────────
 
     def read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
-        """Read up to ``size`` bytes from the stream into ``buf``.
-
-        Retries transparently on ``EINTR``. Returns 0 on EOF (the peer
-        closed the connection) — this is not an error.
-
-        Args:
-            buf: Destination buffer; the caller must provide at least
-                  ``size`` bytes of valid storage.
-            size: Maximum number of bytes to read.
-
-        Returns:
-            Number of bytes placed in ``buf``. **0 means EOF.**
-
-        Raises:
-            ConnectionReset: If the peer sent a TCP RST.
-            Timeout: If a recv timeout was set and expired.
-            NetworkError: For any other OS read error.
-
-        Example:
-            ```mojo
-            var buf = List[UInt8](capacity=4096)
-            buf.resize(4096, 0)
-            var n = stream.read(buf.unsafe_ptr(), len(buf))
-            if n == 0:
-                print("connection closed")
-            ```
-        """
+        """Read up to ``size`` bytes from the stream into ``buf``."""
         if size == 0:
             return 0
         while True:
@@ -448,25 +274,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (recv)", Int(e.value))
 
     def read_exact(mut self, buf: Pointer[UInt8, _], size: Int) raises:
-        """Read exactly ``size`` bytes into ``buf``.
-
-        Loops over ``read()`` until ``size`` bytes have been received.
-
-        Args:
-            buf: Destination buffer; must have at least ``size`` bytes.
-            size: Exact number of bytes to read.
-
-        Raises:
-            NetworkError: If EOF is reached before ``size`` bytes are received,
-                or on any other I/O error.
-
-        Example:
-            ```mojo
-            var exact = List[UInt8](capacity=8)
-            exact.resize(8, 0)
-            stream.read_exact(exact.unsafe_ptr(), 8)
-            ```
-        """
+        """Read exactly ``size`` bytes into ``buf``."""
         var received = 0
         while received < size:
             var n = self.read(buf.unsafe_offset(received), size - received)
@@ -481,28 +289,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             received += n
 
     def write(self, data: Span[UInt8, _]) raises -> Int:
-        """Write up to ``len(data)`` bytes to the stream.
-
-        A single call may write fewer bytes than requested (partial write).
-        Use ``write_all`` to guarantee all bytes are sent. Retries on
-        ``EINTR``.
-
-        Args:
-            data: The bytes to send.
-
-        Returns:
-            Number of bytes actually written (>= 1 if data is non-empty).
-
-        Raises:
-            BrokenPipe: If the peer has closed the read end.
-            Timeout: If a send timeout was set and expired.
-            NetworkError: For any other OS write error.
-
-        Example:
-            ```mojo
-            var n = stream.write("hello".as_bytes())
-            ```
-        """
+        """Write up to ``len(data)`` bytes to the stream."""
         var n = len(data)
         if n == 0:
             return 0
@@ -525,21 +312,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (send)", Int(e.value))
 
     def write_all(self, data: Span[UInt8, _]) raises:
-        """Write all of ``data``, looping until every byte is sent.
-
-        Args:
-            data: The bytes to send completely.
-
-        Raises:
-            BrokenPipe: If the peer closes before all bytes are sent.
-            NetworkError: For any other OS write error, or if ``send(2)``
-                returns 0 for a non-empty buffer (no progress is possible).
-
-        Example:
-            ```mojo
-            stream.write_all("Hello, server!".as_bytes())
-            ```
-        """
+        """Write all of ``data``, looping until every byte is sent."""
         write_all_chunks(self, data)
 
     def _write_chunk(self, data: Span[UInt8, _]) raises -> Int:
@@ -550,16 +323,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
 
     @staticmethod
     def connect_nonblocking(addr: SocketAddr) raises -> TcpStream:
-        """Start a TCP connect without waiting for it.
-
-        The socket is left in non-blocking mode. A connect still in
-        progress counts as success: wait for the fd to become writable,
-        then call :meth:`finish_connect`.
-
-        Raises:
-            ConnectionRefused: If the port refuses at once.
-            NetworkError: For any other immediate OS error.
-        """
+        """Start a TCP connect without waiting for it."""
         var family = AF_INET6 if addr.ip.is_v6() else AF_INET
         var sock = RawSocket(family, SOCK_STREAM)
         sock.set_nonblocking(True)
@@ -578,14 +342,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         return TcpStream(sock^, addr)
 
     def finish_connect(self) raises:
-        """The result of a :meth:`connect_nonblocking`, read from
-        ``SO_ERROR`` once the fd is writable.
-
-        Raises:
-            ConnectionRefused: If the port refused.
-            ConnectionTimeout: If the OS connect timeout expired.
-            NetworkError: For any other error, including a failing
-                ``getsockopt``.
+        """The result of a :meth:`connect_nonblocking`, read from ``SO_ERROR`` once the fd is writable.
         """
         var so_err = stack_allocation[1, c_int]()
         so_err.unsafe_write(c_int(0))
@@ -616,12 +373,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         )
 
     def try_read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
-        """One non-blocking ``recv``: bytes read (> 0), 0 at EOF, or -1
-        when it would block. ``size`` must be > 0.
-
-        Raises:
-            ConnectionReset: If the peer sent a TCP RST.
-            NetworkError: For any other OS read error.
+        """One non-blocking ``recv``: bytes read (> 0), 0 at EOF, or -1 when it would block.
         """
         while True:
             var got = _recv(self._socket.fd, buf, c_size_t(size), MSG_DONTWAIT)
@@ -637,13 +389,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (recv)", Int(e.value))
 
     def try_write(self, data: Span[UInt8, _]) raises -> Int:
-        """One non-blocking ``send``: bytes written (>= 0), or -1 when it
-        would block (also while a non-blocking connect is in progress).
-
-        Raises:
-            BrokenPipe: If the peer has closed the read end.
-            ConnectionReset: If the peer sent a TCP RST.
-            NetworkError: For any other OS write error.
+        """One non-blocking ``send``: bytes written (>= 0), or -1 when it would block (also while a non-blocking connect is in progress).
         """
         if len(data) == 0:
             return 0
@@ -668,10 +414,8 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (send)", Int(e.value))
 
     def peek_idle(self) -> Bool:
-        """Whether a pooled connection is still usable: one
-        ``recv(MSG_PEEK | MSG_DONTWAIT)``. True only when there is
-        nothing to read and the peer has not closed; pending bytes, EOF
-        and every error are False."""
+        """Whether a pooled connection is still usable: one ``recv(MSG_PEEK | MSG_DONTWAIT)``.
+        """
         var b = stack_allocation[1, UInt8]()
         while True:
             var got = _recv(
@@ -687,41 +431,22 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     # ── Introspection ─────────────────────────────────────────────────────────
 
     def fd(self) -> c_int:
-        """The underlying file descriptor, borrowed: the stream still
-        owns and closes it. For readiness registration, e.g.
-        ``Poll.readable(stream.fd())`` in a deferred response."""
+        """The underlying file descriptor, borrowed: the stream still owns and closes it.
+        """
         return self._socket.fd
 
     def peer_addr(self) -> SocketAddr:
-        """Return the remote socket address.
-
-        Returns:
-            The ``SocketAddr`` this stream is connected to.
-        """
+        """Return the remote socket address."""
         return self._peer
 
     def local_addr(self) raises -> SocketAddr:
-        """Return the local socket address assigned by the OS.
-
-        Returns:
-            The local ``SocketAddr`` (IP + ephemeral port).
-
-        Raises:
-            NetworkError: If ``getsockname(2)`` fails.
-        """
+        """Return the local socket address assigned by the OS."""
         return self._socket.local_addr()
 
     # ── Control ───────────────────────────────────────────────────────────────
 
     def shutdown_read(self) raises:
-        """Shut down the read half of the connection.
-
-        After this call, any subsequent ``read()`` returns 0 (EOF). The
-        peer will receive a FIN indicating no more data will be read.
-
-        Raises:
-            NetworkError: If ``shutdown(2)`` fails.
-        """
+        """Shut down the read half of the connection."""
         var rc = _shutdown(self._socket.fd, SHUT_RD)
         if rc < 0:
             var e = get_errno()
@@ -730,14 +455,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
             )
 
     def shutdown_write(self) raises:
-        """Shut down the write half of the connection.
-
-        Sends a FIN to the peer, signalling that no more data will be
-        written. The peer will see EOF on their next ``read()``.
-
-        Raises:
-            NetworkError: If ``shutdown(2)`` fails.
-        """
+        """Shut down the write half of the connection."""
         var rc = _shutdown(self._socket.fd, SHUT_WR)
         if rc < 0:
             var e = get_errno()
@@ -752,64 +470,26 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     # ── Options ───────────────────────────────────────────────────────────────
 
     def set_nodelay(self, enabled: Bool) raises:
-        """Toggle ``TCP_NODELAY`` (Nagle's algorithm).
-
-        Args:
-            enabled: ``True`` disables Nagle (low-latency); ``False`` re-enables it.
-        """
+        """Toggle ``TCP_NODELAY`` (Nagle's algorithm)."""
         self._socket.set_tcp_nodelay(enabled)
 
     def set_keepalive(self, enabled: Bool) raises:
-        """Toggle ``SO_KEEPALIVE``.
-
-        Args:
-            enabled: ``True`` to send keepalive probes on idle connections.
-        """
+        """Toggle ``SO_KEEPALIVE``."""
         self._socket.set_keepalive(enabled)
 
     def set_recv_timeout(self, ms: Int) raises:
-        """Set a per-read timeout.
-
-        After the timeout expires, ``read()`` raises ``Timeout``.
-
-        Args:
-            ms: Timeout in milliseconds. 0 disables the timeout.
-        """
+        """Set a per-read timeout."""
         self._socket.set_recv_timeout(ms)
 
     def set_send_timeout(self, ms: Int) raises:
-        """Set a per-write timeout.
-
-        After the timeout expires, ``write()`` raises ``Timeout``.
-
-        Args:
-            ms: Timeout in milliseconds. 0 disables the timeout.
-        """
+        """Set a per-write timeout."""
         self._socket.set_send_timeout(ms)
 
 
 def _connect_with_fallback(
     host: String, port: UInt16, timeout_ms: Int
 ) raises -> TcpStream:
-    """Resolve ``host`` and try each resolved address until one connects.
-
-    Uses ``resolve()`` (dual-stack DNS) and iterates through results in
-    OS-preferred order, falling back to the next address if connect fails
-    or times out. This handles environments where IPv6 is advertised by
-    DNS but unreachable on the local network.
-
-    Args:
-        host: Hostname to resolve.
-        port: TCP port.
-        timeout_ms: Per-address connect timeout in milliseconds.
-
-    Returns:
-        A connected ``TcpStream``.
-
-    Raises:
-        DnsError: If ``host`` cannot be resolved.
-        NetworkError: If every resolved address fails to connect.
-    """
+    """Resolve ``host`` and try each resolved address until one connects."""
     from ..dns import resolve
 
     var addrs = resolve(host)

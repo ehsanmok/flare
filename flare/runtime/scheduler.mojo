@@ -1,78 +1,4 @@
-"""Multicore scheduler: 1 shared listener, N reactors, N workers.
-
-Runs N single-threaded reactor loops in parallel, one per worker thread,
-all sharing a *single* listener fd. Each worker registers the
-listener fd in its own reactor with ``EPOLLEXCLUSIVE`` (on Linux
->= 4.5) so the kernel wakes exactly one worker per accept event.
-On macOS / kqueue the flag is unavailable and registration falls
-back to plain ``register`` — the practical behaviour is similar
-because non-blocking ``accept`` returns ``EAGAIN`` on the losers.
-
-This is the redesign of the multicore path. the prior implementation
-used N independent listeners bound with ``SO_REUSEPORT``; the
-kernel then distributed accepted connections across workers by
-hashing each connection's 4-tuple to one of the N listeners. That
-scheme has a known fairness gap under bursty arrival: a
-256-connection storm from a wrk2-style load generator can land
-80+ conns on one worker and 30 on another, producing
-hundreds-of-millisecond head-of-line tail latency on the
-overloaded worker(s). ``benchmark/configs/throughput_mc``
-shows the failure mode at p99 ≈ 1.7 s; the
-``EPOLLEXCLUSIVE``-based shared-listener design collapses the
-same workload's p99 to the millisecond range.
-
-Shutdown path: ``shutdown()`` flips a heap-allocated ``Bool`` that
-every worker polls on each reactor iteration. A stable heap address
-is used (instead of a field on the ``Scheduler`` struct) so the flag
-survives the NRVO-or-not move from ``Scheduler.start`` back to the
-caller. The main thread joins all workers, and only then closes the
-shared listener fd (once), before ``shutdown()`` returns.
-
-The listener is never closed to wake the workers. On Linux an fd that
-is also registered in a worker's ``epoll`` instance is kept alive by
-the kernel, so ``close()`` from another thread triggers no ``EPOLLHUP``
-and the workers stay blocked in ``epoll_wait`` until the 100 ms poll
-timeout fires; and closing it early let a worker that polled a batch
-before it saw the flag ``accept`` on a reused number (CONC-05). The
-heap flag is what breaks the loop.
-
-This module is :trait:`Frontend`-generic: every worker calls
-:meth:`Frontend.run_worker` once with its assigned listener fd
-and the shared stopping flag. The frontend value is moved
-(per-worker copies are made via ``F.copy()``; if that's expensive
-users should wrap their handler's expensive state behind an
-``Pointer`` or a similar shared-reference holder).
-
-The scheduler used to import directly from
-:mod:`flare.http._server_reactor_impl`,
-:mod:`flare.http._unified_reactor_impl`,
-:mod:`flare.http.handler`, :mod:`flare.http.server`,
-:mod:`flare.http.static_response`, and :mod:`flare.http2.server`.
-That layering violation (runtime depending on protocol modules)
-is gone now; the scheduler depends only on the
-:trait:`flare.runtime.Frontend` trait and concrete impls live
-where their protocol does
-(:class:`flare.http.HttpFrontend` /
-:class:`flare.http.StaticHttpFrontend`).
-
-Known limitations:
-
-- The stopping flag is a heap-allocated byte written from the main
-  thread and read from each worker through ``Atomic[UInt8]``
-  release-store / acquire-load (``store_stop_flag`` /
-  ``load_stop_flag``). This gives the workers a proper happens-before
-  edge on shutdown and lowers to a plain ``mov`` on x86-64 (TSO) and
-  to ``stlr`` / ``ldar`` on ARM64. The per-iteration re-materialisation
-  of the pointer inside the frontend's serving loop still defeats the
-  optimiser's LICM so every iteration re-reads the flag.
-- Worker panics that escape :meth:`Frontend.run_worker` are caught and
-  discarded in ``_worker_entry`` because pthread has no exception
-  channel. ``is_running()`` still reports ``True`` until the
-  ``ThreadHandle`` is joined, which is a mildly wrong signal for a
-  worker that crashed rather than shut down cleanly. Plumbing a
-  per-worker error cell back to the Scheduler is also scheduled for a future release.
-  .
-"""
+"""Multicore scheduler: 1 shared listener, N reactors, N workers."""
 
 from std.atomic import Atomic, Ordering
 from std.ffi import c_int, external_call
@@ -115,34 +41,7 @@ from ._libc_time import monotonic_now_ms
 
 @fieldwise_init
 struct ShutdownReport(Copyable, ImplicitlyCopyable):
-    """Per-worker drain summary returned by :meth:`Scheduler.drain`.
-
-    Originally defined under ``flare.http.server`` and imported back
-    by the scheduler; promoted into :mod:`flare.runtime` to break
-    the runtime → http import cycle. ``flare.http.server`` re-exports
-    this type so the public ``flare.http.ShutdownReport`` surface is
-    unchanged.
-
-    The per-worker registry that would let us count individual
-    in-flight connections lives on each worker's stack today;
-    until that registry is published back through a shared
-    atomic, ``in_flight_at_deadline`` is the coarse 0/1 signal
-    driven by whether the worker's join completed inside the
-    budget.
-
-    Fields:
-        drained: Connections that completed their in-flight work
-            inside the drain timeout. Best-effort.
-        timed_out: Connections that were force-closed because the
-            drain timeout elapsed before they finished. Best-effort.
-        in_flight_at_deadline: Connections still alive at the
-            instant the timeout fired (== ``timed_out`` after the
-            force-close completes).
-        crashed: 1 if this worker's last run exited crashed (poll
-            failure) rather than cleanly, else 0. Mirrors the
-            per-worker slot behind ``crashed_worker_count()`` so a
-            caller can attribute a crash to a specific worker.
-    """
+    """Per-worker drain summary returned by :meth:`Scheduler.drain`."""
 
     var drained: Int
     var timed_out: Int
@@ -155,16 +54,7 @@ struct ShutdownReport(Copyable, ImplicitlyCopyable):
 
 @always_inline
 def _scheduler_free_raw(raw: _OpaquePtr):
-    """Release a heap cell allocated via ``Pointer[...].alloc``.
-
-    Uses Mojo's native allocator pair (``.alloc`` / ``.free``) rather than
-    libc ``malloc``/``free`` via FFI: ``external_call["free", ...]``
-    conflicts with the stdlib's own ``free`` declaration at MLIR
-    legalization time when this module is pulled into a fuzz-environment
-    compile (mozz harness), which previously blocked the
-    ``fuzz-scheduler-shutdown`` harness from importing
-    ``flare.runtime.scheduler`` at all.
-    """
+    """Release a heap cell allocated via ``Pointer[...].alloc``."""
     raw.unsafe_free()
 
 
@@ -181,48 +71,7 @@ def _scheduler_free_ctxs[F: Frontend](addrs: List[Int]):
 
 
 struct Scheduler[F: Frontend](Movable):
-    """Owns ``num_workers`` workers, each running a frontend's
-    serving loop sharing a single listener fd (or its own
-    SO_REUSEPORT listener when the strategy demands).
-
-    Usage:
-        ```mojo
-        from flare.http import HttpFrontend
-        var frontend = HttpFrontend(handler^, config^)
-        var s = Scheduler[HttpFrontend[MyHandler]].start(
-            addr, frontend^, num_workers=4
-        )
-        # ... server running ...
-        s.shutdown()
-        ```
-
-    Notes:
-        - The scheduler stores the workers' ``ThreadHandle`` values and
-          a heap-allocated stopping flag. ``shutdown()`` writes through
-          that heap address and joins all workers.
-        - The stopping flag lives on the heap (not on this struct) so
-          its address survives the move from ``Scheduler.start`` back
-          to the caller; every worker captures that address once at
-          spawn time.
-        - **Listener strategy.** Default: each worker pre-binds
-          its own ``SO_REUSEPORT`` listener (the kernel hashes
-          new 4-tuples to one of N pre-bound listeners; matches
-          actix_web's listener strategy and gives the highest
-          steady-state throughput on dev-box workloads). Opt out
-          by exporting ``FLARE_REUSEPORT_WORKERS=0`` before
-          ``start`` to switch to a single shared listener bound
-          via ``bind_shared`` and registered with
-          ``Reactor.register_exclusive`` (``EPOLLEXCLUSIVE`` on
-          Linux >= 4.5) — the kernel wakes one worker per
-          accept event, idle workers absorb spikes, p99.99 σ
-          is uniformly tighter under sustained load for 7-22 %
-          less req/s depending on path (see
-          ``docs/benchmark.md``). Frontends that *require*
-          per-worker listeners (the io_uring buffer-ring
-          frontend) override this via
-          :meth:`Frontend.requires_per_worker_listener`.
-        - The frontend value is cloned into each worker via
-          ``F.copy()``.
+    """Owns ``num_workers`` workers, each running a frontend's serving loop sharing a single listener fd (or its own
     """
 
     # Workers are stored in a heap-allocated block of exactly
@@ -252,12 +101,7 @@ struct Scheduler[F: Frontend](Movable):
     # since a worker may still ``accept`` on it.
     var _shared_listener_fd: Int
     var _per_worker_listener_addrs: List[Int]
-    """When the io_uring buffer-ring path is active, the
-    Scheduler pre-binds one SO_REUSEPORT listener per worker on
-    its own thread (serialised binds avoid any concurrent-bind
-    race). Each entry is the heap address of an owned
-    ``TcpListener``; freed in ``shutdown()`` after all workers
-    join. Empty on the epoll path."""
+    """When the io_uring buffer-ring path is active, the Scheduler pre-binds one SO_REUSEPORT listener per worker on"""
     var _ctx_addrs: List[Int]
     # Heap-allocated Bool, owned by this Scheduler. Address is stable
     # across struct moves; every worker's ``_WorkerCtx.stopping_addr``
@@ -303,45 +147,7 @@ struct Scheduler[F: Frontend](Movable):
         pin_cores: Bool = True,
         extra_addrs: List[SocketAddr] = List[SocketAddr](),
     ) raises -> Scheduler[Self.F]:
-        """Spawn ``num_workers`` threads sharing one listener.
-
-        The scheduler binds its listener(s) according to
-        :meth:`Frontend.requires_per_worker_listener` plus the
-        ``FLARE_REUSEPORT_WORKERS`` env knob, then hands one fd
-        per worker into :meth:`Frontend.run_worker`. The frontend
-        encapsulates everything protocol-specific (handler,
-        request config, HTTP/2 settings, auto-protocol toggle,
-        backend selection); the runtime layer no longer knows
-        any of those flags exist.
-
-        Args:
-            addr: Address the listener(s) bind.
-            frontend: Per-worker run target. Cloned per worker
-                via :meth:`Frontend.copy`.
-            num_workers: Number of worker threads. Must be in
-                ``1..=256``; values outside that range raise.
-                The upper bound is a defensive guard against
-                runaway ``pthread_create`` + heap allocation.
-            pin_cores: If ``True`` (default), pin worker N to core
-                ``N % num_cpus``. No-op on macOS.
-            extra_addrs: Additional addresses to serve. Each worker
-                gets its own ``SO_REUSEPORT`` listener on every one,
-                so N addresses x M workers binds N*M listeners, all
-                serially on this thread. Empty (default) preserves
-                the single-address behaviour exactly. Every extra
-                address must be bindable with ``SO_REUSEPORT``, so
-                any earlier listener on it must already be closed.
-
-        Returns:
-            A running ``Scheduler`` whose workers will continue to
-            serve until ``shutdown()`` is called.
-
-        Raises:
-            Error: If ``num_workers`` is outside ``1..=256``, if the
-                listener fails to bind, or if spawning a worker fails;
-                partially-started workers are best-effort joined before
-                re-raising.
-        """
+        """Spawn ``num_workers`` threads sharing one listener."""
         if num_workers < 1 or num_workers > 256:
             raise Error(
                 "Scheduler.start: num_workers must be in 1..=256 (got "
@@ -646,8 +452,8 @@ struct Scheduler[F: Frontend](Movable):
         return s^
 
     def _abandon_start(mut self):
-        """Undo a ``start`` that failed before any worker was spawned:
-        free the listeners, stats cells, stop flag and worker array."""
+        """Undo a ``start`` that failed before any worker was spawned: free the listeners, stats cells, stop flag and worker array.
+        """
         self._free_resources()
         if Int(self._workers_ptr) != 0:
             _scheduler_free_raw(self._workers_ptr.unsafe_bitcast[UInt8]())
@@ -658,30 +464,12 @@ struct Scheduler[F: Frontend](Movable):
         self._workers_len = 0
 
     def _signal_stop(mut self):
-        """Flip the stop flag.
-
-        Idempotent. ``_stopping_addr == 0`` (never started / already
-        torn down) makes it a no-op.
-
-        The shared listener is deliberately *not* closed here. Every
-        worker holds its bare fd number, and one that polled a batch
-        before it saw the flag still accepts on it, so closing it now
-        would let that ``accept`` land on whatever the number names next
-        (or let a worker still starting up register a reused number).
-        ``_free_resources`` closes it once, after every worker joined;
-        the stop flag, polled at least every 100 ms, is what ends the
-        loops (CONC-05).
-        """
+        """Flip the stop flag."""
         if self._stopping_addr != 0:
             store_stop_flag(self._stopping_addr, True)
 
     def _join_workers(mut self):
-        """Join every worker thread and release the handle array.
-
-        Must run before reading the per-worker stats cells (the
-        acquire-load pairs with each worker's release-stores, which
-        are guaranteed visible once the worker's pthread has joined).
-        """
+        """Join every worker thread and release the handle array."""
         for i in range(self._workers_len):
             try:
                 self._workers_ptr.unsafe_offset(i)[].join()
@@ -697,8 +485,8 @@ struct Scheduler[F: Frontend](Movable):
             self._workers_len = 0
 
     def _record_crash_count(mut self):
-        """Snapshot how many workers exited crashed (call after join,
-        before freeing the stats cells)."""
+        """Snapshot how many workers exited crashed (call after join, before freeing the stats cells).
+        """
         var crashed = 0
         for i in range(len(self._stats_addrs)):
             if (
@@ -709,8 +497,8 @@ struct Scheduler[F: Frontend](Movable):
         self._last_crash_count = crashed
 
     def _free_per_worker_listeners(mut self):
-        """Close and free every pre-bound per-worker listener (primaries
-        and extras). Only call once no worker can still use them."""
+        """Close and free every pre-bound per-worker listener (primaries and extras).
+        """
         for i in range(len(self._per_worker_listener_addrs)):
             var pwl_raw = _OpaquePtr(
                 unsafe_from_address=self._per_worker_listener_addrs[i]
@@ -721,12 +509,7 @@ struct Scheduler[F: Frontend](Movable):
         self._per_worker_listener_addrs.clear()
 
     def _free_resources(mut self):
-        """Free ctxs, listeners, stats cells, and the stop flag.
-
-        Runs after ``_join_workers`` (no worker still references any of
-        these) and after ``_record_crash_count`` (the stats cells are
-        read before they are freed). Idempotent.
-        """
+        """Free ctxs, listeners, stats cells, and the stop flag."""
         _scheduler_free_ctxs[Self.F](self._ctx_addrs)
         self._ctx_addrs.clear()
 
@@ -754,74 +537,23 @@ struct Scheduler[F: Frontend](Movable):
             self._stopping_addr = 0
 
     def shutdown(mut self) raises:
-        """Signal every worker to stop and wait for them to join.
-
-        Flips the heap-allocated stopping flag (what breaks the
-        workers' loops), joins all worker threads, records the crash
-        count, and frees every worker context, listener (the shared
-        one is closed here, after the join), stats cell, and the
-        stopping-flag heap cell. Idempotent — a second call finds the state empty
-        and is a no-op.
-        """
+        """Signal every worker to stop and wait for them to join."""
         self._signal_stop()
         self._join_workers()
         self._record_crash_count()
         self._free_resources()
 
     def is_running(self) -> Bool:
-        """Return True if any worker has not yet joined.
-
-        Note: this only tracks join state. To tell a crash from a
-        clean shutdown after the workers have joined, read
-        ``crashed_worker_count()`` (populated by ``shutdown`` /
-        ``drain`` from the per-worker exit-status cells).
-        """
+        """Return True if any worker has not yet joined."""
         return self._workers_len > 0
 
     def crashed_worker_count(self) -> Int:
-        """Number of workers whose last run exited crashed (poll
-        failure), captured during the most recent ``shutdown`` /
-        ``drain``. 0 after a clean shutdown."""
+        """Number of workers whose last run exited crashed (poll failure), captured during the most recent ``shutdown`` /
+        """
         return self._last_crash_count
 
     def drain(mut self, timeout_ms: Int) raises -> List[ShutdownReport]:
-        """Graceful multi-worker shutdown.
-
-        Broadcasts the stopping flag to every worker, closes every
-        worker's listener socket, waits up to ``timeout_ms`` for
-        workers to drain in-flight work, then joins. Returns one
-        ``ShutdownReport`` per worker — best-effort counts based on
-        whether the worker joined inside the timeout.
-
-        Each worker publishes its live-connection count to a shared
-        per-worker stats cell on every reactor iteration (release
-        store), so once the worker joins the Scheduler reads a real
-        ``in_flight_at_deadline`` (acquire load) instead of the old
-        fabricated 0 / 1. Those remaining connections are force-closed
-        during the worker's graceful-shutdown pass, so ``timed_out``
-        mirrors that count. ``drained`` stays a coarse budget signal
-        (1 when a positive drain budget was given, 0 on a hard cut):
-        the reactor does not count naturally-completed connections, so
-        an exact "finished vs cut" split is not available in this
-        force-close model.
-
-        ``timeout_ms`` bounds the wait. A worker whose thread has not
-        returned by then (a handler that will not finish) is detached
-        and reported with ``drained == 0``; its context, stats cell and
-        listeners (its own, not the joined workers'), the shared listener
-        (opt-out shape), and the shared stop flag, are left allocated, since the
-        thread may still be using them. ``timeout_ms <= 0`` is a hard stop: no drain window,
-        and every worker is joined, as ``shutdown()`` does.
-
-        Args:
-            timeout_ms: Max ms to wait for the workers to drain.
-
-        Returns:
-            ``List[ShutdownReport]`` of length ``num_workers`` (the
-            count at start time). ``in_flight_at_deadline`` /
-            ``timed_out`` are the real per-worker live-connection
-            counts; ``drained`` is the budget signal.
-        """
+        """Graceful multi-worker shutdown."""
         var deadline_ms = timeout_ms if timeout_ms > 0 else 0
         var n_workers = len(self._stats_addrs)
 
@@ -946,10 +678,5 @@ struct Scheduler[F: Frontend](Movable):
 
 
 def default_worker_count() -> Int:
-    """Sensible default worker count: ``num_cpus()``.
-
-    For IO-bound HTTP plaintext the best throughput is usually
-    num_cpus workers; CPU-heavy handlers may prefer num_cpus // 2 to
-    leave headroom for the kernel network stack.
-    """
+    """Sensible default worker count: ``num_cpus()``."""
     return num_cpus()

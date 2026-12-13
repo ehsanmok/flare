@@ -1,6 +1,4 @@
-"""QUIC stream state, the per-stream record, and the events a frame
-batch produces. Re-exported by :mod:`flare.quic.state`.
-"""
+"""QUIC stream state, the per-stream record, and the events a frame batch produces."""
 
 from std.collections import List, Optional
 
@@ -26,14 +24,7 @@ comptime STREAM_STATE_CLOSED: Int = 6
 
 @fieldwise_init
 struct Stream(Copyable, ImplicitlyCopyable):
-    """Per-stream state for one bidi or uni QUIC stream.
-
-    The state field uses the seven STREAM_STATE_* constants;
-    transitions are driven by frames (STREAM with FIN, RESET_STREAM,
-    STOP_SENDING) routed through :func:`handle_frame_buf`. Send
-    and receive high-water-marks are tracked separately so flow
-    control can advance independently per direction.
-    """
+    """Per-stream state for one bidi or uni QUIC stream."""
 
     var id: UInt64
     var state: Int
@@ -71,40 +62,7 @@ def new_stream(id: UInt64, max_data: UInt64) -> Stream:
 
 @fieldwise_init
 struct ConnectionEvents(Copyable):
-    """Per-tick output of the connection state machine.
-
-    The driver calls :func:`handle_frame_buf` (one or more times)
-    with parsed frames, then reads :class:`ConnectionEvents` to
-    discover what state has changed:
-
-    * ``handshake_done`` -- TLS handshake completed this tick.
-    * ``connection_closed`` -- the peer closed the connection or
-      we did; ``error_code`` carries the reason.
-    * ``finished_streams`` -- streams whose recv side reached FIN
-      this tick (the caller delivers them up to the application).
-    * ``new_streams`` -- streams created by an inbound STREAM
-      frame that the local side hadn't seen before.
-    * ``crypto_frames`` -- CRYPTO frames (RFC 9000 §19.6) parsed
-      this tick. The sans-I/O state machine cannot drive the TLS
-      handshake adapter directly without breaking the no-I/O
-      contract; instead the parser appends every CRYPTO payload
-      here and the reactor wrapper drains the list
-      after :func:`handle_frame_buf` returns and forwards each
-      payload to its :class:`flare.tls.rustls_quic.RustlsQuicSession`
-      at the matching encryption level.
-    * ``stream_chunks`` -- STREAM frames (RFC 9000 §19.8) parsed
-      this tick. Same shape as ``crypto_frames``: the sans-I/O
-      state machine updates per-stream offsets + FIN bookkeeping
-      and appends the full :class:`StreamFrame` (stream id +
-      offset + payload + fin) here so the H3 reactor wrapper
-      can route per-stream bytes to
-      :class:`flare.http3.Http3Connection.feed_stream_chunk` /
-      :meth:`feed_uni_stream_chunk` after
-      :func:`handle_frame_buf` returns.
-    * ``next_deadline_us`` -- earliest absolute time the driver
-      should call back (for idle / PTO / loss detection); ``0``
-      means "no scheduled timer".
-    """
+    """Per-tick output of the connection state machine."""
 
     var handshake_done: Bool
     var connection_closed: Bool
@@ -115,38 +73,21 @@ struct ConnectionEvents(Copyable):
     var stream_chunks: List[StreamFrame]
     var next_deadline_us: UInt64
     var path_responses: List[List[UInt8]]
-    """PATH_RESPONSE payloads (§19.18) the driver must echo back on
-    the path a PATH_CHALLENGE arrived on, to prove reachability."""
+    """PATH_RESPONSE payloads (§19.18) the driver must echo back on the path a PATH_CHALLENGE arrived on, to prove reachability."""
     var retire_connection_ids: List[UInt64]
-    """Peer-CID sequence numbers the driver must RETIRE_CONNECTION_ID
-    (§19.16), queued when a NEW_CONNECTION_ID's ``retire_prior_to``
-    obsoletes a stored CID."""
+    """Peer-CID sequence numbers the driver must RETIRE_CONNECTION_ID (§19.16), queued when a NEW_CONNECTION_ID's ``retire_prior_to``"""
     var retired_local_cids: List[UInt64]
-    """Sequence numbers of connection IDs we issued that the peer
-    retired with RETIRE_CONNECTION_ID (§19.16); the driver stops routing
-    them and issues replacements."""
+    """Sequence numbers of connection IDs we issued that the peer retired with RETIRE_CONNECTION_ID (§19.16); the driver stops routing"""
     var path_validated: Bool
-    """Set when an inbound PATH_RESPONSE matched our outstanding
-    PATH_CHALLENGE: the new path is confirmed reachable (§8.2)."""
+    """Set when an inbound PATH_RESPONSE matched our outstanding PATH_CHALLENGE: the new path is confirmed reachable (§8.2)."""
     var acked_ranges: List[UInt64]
-    """Packet-number ranges inbound ACK frames acknowledged this tick
-    (§19.3.1), as flat ``[lo, hi]`` pairs in descending order. Loss
-    recovery retires its in-flight packets against them. It used to get
-    the ranges expanded into at most 256 packet numbers, so with more
-    than that in flight older acknowledged packets were later declared
-    lost and re-sent."""
+    """Packet-number ranges inbound ACK frames acknowledged this tick (§19.3.1), as flat ``[lo, hi]`` pairs in descending order."""
     var datagrams: List[List[UInt8]]
-    """RFC 9221 DATAGRAM payloads received this tick. The reactor /
-    application drains these after :func:`handle_frame_buf` returns;
-    unreliable, unordered, and not retransmitted on loss."""
+    """RFC 9221 DATAGRAM payloads received this tick."""
     var stop_sending_resets: List[StopSendingFrame]
-    """STOP_SENDING frames (§19.5) received for a stream whose send half
-    was not yet reset. RFC 9000 §3.5: the endpoint MUST answer each with a
-    RESET_STREAM (the driver knows the final size); a stream already in
-    ``Reset Sent`` is not listed, so the reply goes out once."""
+    """STOP_SENDING frames (§19.5) received for a stream whose send half was not yet reset."""
     var ack_ecn: List[EcnCounts]
-    """ECN counts (sec 19.3.2) of the ACK_ECN frames received this tick,
-    in order; an ACK without counts adds nothing."""
+    """ECN counts (sec 19.3.2) of the ACK_ECN frames received this tick, in order; an ACK without counts adds nothing."""
 
 
 def empty_events() -> ConnectionEvents:

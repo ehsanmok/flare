@@ -1,90 +1,4 @@
-"""``io_uring`` SQ/CQ ring driver.
-
-Sits on top of :mod:`flare.runtime.io_uring` (syscall FFI +
-ring setup) and :mod:`flare.runtime.io_uring_sqe` (SQE/CQE
-codec). Adds the **submission queue** + **completion queue**
-ring access via ``mmap(2)``, the atomic head/tail accessors
-the kernel-shared SPMC protocol requires, and the high-level
-``submit_sqe`` / ``reap_cqe`` API the upcoming ``UringReactor``
-calls every poll cycle.
-
-What this module provides
--------------------------
-
-* **``mmap``** + **``munmap``** FFI wrappers (libc constants
-  ``PROT_READ``, ``PROT_WRITE``, ``MAP_SHARED``, ``MAP_FAILED``).
-* **``IORING_OFF_*``** mmap offsets (``IORING_OFF_SQ_RING = 0``,
-  ``IORING_OFF_CQ_RING = 0x8000000``, ``IORING_OFF_SQES =
-  0x10000000``).
-* **``IoUringDriver(entries)``** — owning wrapper around
-  ``IoUringRing`` that performs the three mmaps the kernel ABI
-  requires:
-
-  1. The SQ ring control region at ``IORING_OFF_SQ_RING`` of
-     length ``sq_off.array + sq_entries * sizeof(__u32)``.
-  2. The CQ ring control region at ``IORING_OFF_CQ_RING`` of
-     length ``cq_off.cqes + cq_entries * sizeof(io_uring_cqe)``.
-  3. The SQE array at ``IORING_OFF_SQES`` of length
-     ``sq_entries * sizeof(io_uring_sqe)``.
-
-  All three ``munmap``'d on drop. The ring fd itself is owned
-  by the embedded ``IoUringRing`` and closed via its
-  destructor.
-
-* **Atomic head/tail accessors** — release-store on SQ tail
-  (we're producer), acquire-load on CQ tail (kernel is
-  producer), release-store on CQ head (we're consumer). Used
-  via ``__atomic_load_n`` / ``__atomic_store_n`` libgcc
-  builtins to get the right barriers per CPU; on x86-64 these
-  compile to plain mov + a compiler fence.
-
-* **High-level submit/reap API**:
-
-  - ``next_sqe() -> Pointer[UInt8, MutUntrackedOrigin]``
-    — return a writable pointer to the next free SQE slot
-    (caller fills via ``prep_*`` helpers from
-    :mod:`flare.runtime.io_uring_sqe`).
-  - ``commit_sqe()`` — advance the SQ tail (after the caller
-    finished writing the SQE).
-  - ``submit_and_wait(min_complete: Int) -> Int`` — call
-    ``io_uring_enter`` with the new SQ tail; returns the
-    number of SQEs the kernel consumed.
-  - ``reap_cqe() -> Optional[IoUringCqe]`` — return the next
-    pending CQE, or ``None`` if the CQ is empty. Advances
-    the CQ head atomically.
-  - ``cqe_count() -> Int`` — number of pending CQEs (kernel
-    tail - userspace head).
-  - ``submit_nop(user_data) -> Int`` — convenience: fill an
-    SQE with ``prep_nop``, commit, submit, reap one CQE.
-    Used by `test_io_uring_driver` for the SQ→CQ round-trip
-    smoke test.
-
-Concurrency contract
---------------------
-
-The kernel-shared SQ/CQ rings are SPSC (single-producer,
-single-consumer) per direction:
-
-* SQ direction: userspace is producer, kernel is consumer. We
-  release-store on tail; kernel acquire-loads on tail.
-* CQ direction: kernel is producer, userspace is consumer.
-  Kernel release-stores on tail; we acquire-load tail and
-  release-store our consumed-up-to head.
-
-flare's per-worker model means each ``IoUringDriver`` is owned
-by exactly one pthread (the worker reactor loop), so there's
-no inter-worker locking on the rings themselves. The atomic
-ops are only for the userspace-kernel boundary.
-
-References
-----------
-
-* ``man 2 io_uring_setup`` — describes the mmap region layout.
-* Jens Axboe, *Efficient IO with io_uring*
-  (https://kernel.dk/io_uring.pdf) §3 — the SQ/CQ ring protocol.
-* ``include/uapi/linux/io_uring.h`` — ``IORING_OFF_*``,
-  ``io_uring_sqe``, ``io_uring_cqe`` field layouts.
-"""
+"""``io_uring`` SQ/CQ ring driver."""
 
 from std.atomic import Atomic, Ordering
 from std.ffi import external_call, c_int, c_uint, c_size_t, c_long, get_errno
@@ -115,13 +29,9 @@ comptime PROT_READ: Int = 1
 comptime PROT_WRITE: Int = 2
 """``mmap`` page-protection flag: pages may be written."""
 comptime MAP_SHARED: Int = 1
-"""``mmap`` flag: changes are shared with backing store
-(required for io_uring's kernel-shared ring regions)."""
+"""``mmap`` flag: changes are shared with backing store (required for io_uring's kernel-shared ring regions)."""
 comptime MAP_POPULATE: Int = 0x8000
-"""``mmap`` flag (Linux-only): pre-fault page tables to avoid
-the per-page minor-fault cost on first access; the io_uring
-ring regions are typically a few KB so this is essentially
-free."""
+"""``mmap`` flag (Linux-only): pre-fault page tables to avoid the per-page minor-fault cost on first access; the io_uring"""
 
 # (void*) -1, the sentinel mmap returns on failure. We compare
 # against this as an unsigned 64-bit value.
@@ -130,42 +40,18 @@ comptime _MAP_FAILED_BITS: UInt64 = 0xFFFF_FFFF_FFFF_FFFF
 
 # io_uring's three named mmap offsets.
 comptime IORING_OFF_SQ_RING: UInt64 = 0
-"""``mmap`` offset for the SQ ring control region (head, tail,
-ring_mask, ring_entries, flags, dropped, array)."""
+"""``mmap`` offset for the SQ ring control region (head, tail, ring_mask, ring_entries, flags, dropped, array)."""
 comptime IORING_OFF_CQ_RING: UInt64 = 0x8000000
-"""``mmap`` offset for the CQ ring control region (head, tail,
-ring_mask, ring_entries, overflow, cqes, flags). On kernels with
-``IORING_FEAT_SINGLE_MMAP`` (5.4+), this region is overlaid on
-the SQ region and a single ``mmap(IORING_OFF_SQ_RING, ...)`` for
-the larger of the two sizes covers both. flare does the two
-mmaps separately for kernel-version-portability simplicity; the
-extra page-table entry is negligible."""
+"""``mmap`` offset for the CQ ring control region (head, tail, ring_mask, ring_entries, overflow, cqes, flags)."""
 comptime IORING_OFF_SQES: UInt64 = 0x10000000
-"""``mmap`` offset for the SQE array (the actual 64-byte SQE
-slots; the SQ ring's ``array`` field is an indirection table of
-``__u32`` indices into this array)."""
+"""``mmap`` offset for the SQE array (the actual 64-byte SQE slots; the SQ ring's ``array`` field is an indirection table of"""
 
 
 @always_inline
 def libc_mmap(
     length: Int, prot: Int, flags: Int, fd: Int, offset: UInt64
 ) -> Pointer[UInt8, MutUntrackedOrigin]:
-    """Wrap ``mmap(2)`` via libc's ``mmap`` symbol.
-
-    Args:
-        length: Bytes to map.
-        prot: ``PROT_READ | PROT_WRITE`` for the io_uring use.
-        flags: ``MAP_SHARED | MAP_POPULATE`` for the io_uring
-            use.
-        fd: ``IoUringRing.fd()``.
-        offset: One of ``IORING_OFF_SQ_RING`` /
-            ``IORING_OFF_CQ_RING`` / ``IORING_OFF_SQES``.
-
-    Returns:
-        Pointer to the mapped region on success; the
-        ``_MAP_FAILED_BITS`` sentinel pointer on failure (caller
-        must check via ``Int(rc) == Int(_MAP_FAILED_BITS)``).
-    """
+    """Wrap ``mmap(2)`` via libc's ``mmap`` symbol."""
     debug_assert[assert_mode="safe"](
         length > 0, "libc_mmap: length must be positive; got ", length
     )
@@ -195,8 +81,7 @@ def libc_mmap(
 
 @always_inline
 def libc_munmap(addr: Pointer[UInt8, MutUntrackedOrigin], length: Int) -> Int:
-    """Wrap ``munmap(2)``. Returns 0 on success, ``-errno`` on
-    failure."""
+    """Wrap ``munmap(2)``. Returns 0 on success, ``-errno`` on failure."""
     var rc = external_call["munmap", c_int](addr, c_size_t(length))
     if Int(rc) < 0:
         return -Int(get_errno().value)
@@ -210,16 +95,7 @@ def libc_munmap(addr: Pointer[UInt8, MutUntrackedOrigin], length: Int) -> Int:
 def _atomic_load_u32_acquire(
     ptr: Pointer[UInt8, MutUntrackedOrigin],
 ) -> UInt32:
-    """Acquire-load a 32-bit value out of the kernel-shared SQ/CQ
-    ring region.
-
-    Uses Mojo's ``Atomic[UInt32].load`` with
-    ``Ordering.ACQUIRE``, which lowers to a plain ``mov`` +
-    compiler fence on x86-64 (TSO) and to ``ldar`` on ARM64
-    (the proper acquire load).
-
-    The kernel guarantees the SQ/CQ head/tail fields are
-    4-byte aligned within the ring region.
+    """Acquire-load a 32-bit value out of the kernel-shared SQ/CQ ring region.
     """
     debug_assert[assert_mode="safe"](
         Int(ptr) != 0, "_atomic_load_u32_acquire: ptr must be non-NULL"
@@ -232,9 +108,7 @@ def _atomic_load_u32_acquire(
 def _atomic_load_u32_relaxed(
     ptr: Pointer[UInt8, MutUntrackedOrigin],
 ) -> UInt32:
-    """Relaxed-load a 32-bit value (no ordering guarantees).
-    Used for the ring_mask / cached-tail reads where the
-    surrounding logic provides the ordering."""
+    """Relaxed-load a 32-bit value (no ordering guarantees)."""
     debug_assert[assert_mode="safe"](
         Int(ptr) != 0, "_atomic_load_u32_relaxed: ptr must be non-NULL"
     )
@@ -246,9 +120,7 @@ def _atomic_load_u32_relaxed(
 def _atomic_store_u32_release(
     ptr: Pointer[UInt8, MutUntrackedOrigin], value: UInt32
 ) -> None:
-    """Release-store a 32-bit value into the kernel-shared
-    SQ/CQ ring region. Pairs with the kernel's acquire-load on
-    the same field."""
+    """Release-store a 32-bit value into the kernel-shared SQ/CQ ring region."""
     debug_assert[assert_mode="safe"](
         Int(ptr) != 0, "_atomic_store_u32_release: ptr must be non-NULL"
     )
@@ -260,10 +132,7 @@ def _atomic_store_u32_release(
 def _atomic_store_u32_relaxed(
     ptr: Pointer[UInt8, MutUntrackedOrigin], value: UInt32
 ) -> None:
-    """Relaxed-store a 32-bit value (no ordering guarantees).
-    Used for the SQ array's identity-mapping writes where the
-    surrounding submit_and_wait release-store on the SQ tail
-    provides the publishing barrier."""
+    """Relaxed-store a 32-bit value (no ordering guarantees)."""
     debug_assert[assert_mode="safe"](
         Int(ptr) != 0, "_atomic_store_u32_relaxed: ptr must be non-NULL"
     )
@@ -296,49 +165,12 @@ comptime _CQ_OFF_CQES_OFF: Int = 100  # u32
 
 
 def _ring_distance(tail: UInt32, head: UInt32) -> Int:
-    """Entries between ``head`` and ``tail`` on an io_uring ring.
-
-    The kernel's ring indices are free-running ``u32`` counters that
-    wrap at 2^32, so the distance has to be taken in wrapping ``UInt32``
-    arithmetic. Widening both to ``Int`` first gave a huge negative
-    number once the tail had wrapped and the head had not: the SQ read
-    as never full (slots were handed out over live SQEs) and
-    ``submit_and_wait`` submitted nothing, for good.
-    """
+    """Entries between ``head`` and ``tail`` on an io_uring ring."""
     return Int(tail - head)
 
 
 struct IoUringDriver(Movable):
-    """High-level driver for one io_uring ring (one fd, one
-    SQ/CQ pair, one SQE array).
-
-    Owns one ``IoUringRing`` (closes ring fd on drop) and three
-    ``mmap`` regions (``munmap``'d on drop). Exposes the
-    submit/reap API the upcoming ``UringReactor`` calls every
-    poll cycle.
-
-    Per-worker ownership: each pthread that runs a reactor loop
-    owns exactly one ``IoUringDriver``. The kernel-shared rings
-    are SPSC per direction (kernel + this one userspace thread),
-    so no inter-worker synchronisation is required.
-
-    Fields:
-        _ring: Owning ``IoUringRing`` (substrate; provides fd +
-            params).
-        _sq_ring_ptr: Mapped SQ ring control region.
-        _sq_ring_len: Length of the SQ ring mapping.
-        _cq_ring_ptr: Mapped CQ ring control region.
-        _cq_ring_len: Length of the CQ ring mapping.
-        _sqes_ptr: Mapped SQE array.
-        _sqes_len: Length of the SQE array mapping.
-        _sq_head_ptr / _sq_tail_ptr / _sq_ring_mask / _sq_array_ptr:
-            Cached pointers + values into the SQ ring control
-            region (no per-call offset arithmetic).
-        _cq_head_ptr / _cq_tail_ptr / _cq_ring_mask / _cq_cqes_ptr:
-            Same for the CQ region.
-        _sq_local_tail: Userspace-side cached SQ tail; bumped
-            by ``commit_sqe``, flushed to the kernel-visible
-            tail by ``submit_and_wait``.
+    """High-level driver for one io_uring ring (one fd, one SQ/CQ pair, one SQE array).
     """
 
     var _ring: IoUringRing
@@ -368,27 +200,7 @@ struct IoUringDriver(Movable):
         sq_thread_cpu: UInt32 = UInt32(0),
         sq_thread_idle: UInt32 = UInt32(0),
     ) raises:
-        """Set up an io_uring with ``entries`` SQEs and mmap
-        the three required regions (SQ ring, CQ ring, SQE array).
-
-        Args:
-            entries: Number of SQEs (kernel rounds up to a power
-                of two; max 32 768).
-            setup_flags: ``IORING_SETUP_*`` flags forwarded to
-                :class:`IoUringRing`. Default 0 keeps the
-                historical interrupt-driven, unbatched behaviour.
-                See :data:`flare.runtime.io_uring_sqe.IORING_SETUP_COOP_TASKRUN`
-                etc. for the bufring path's optimal mix.
-            sq_thread_cpu: SQPOLL CPU affinity (CPU id the kernel
-                pins the SQPOLL thread to); ignored unless
-                ``setup_flags`` includes ``IORING_SETUP_SQPOLL``.
-            sq_thread_idle: SQPOLL idle timeout in milliseconds
-                before the kernel parks the SQPOLL thread; ignored
-                unless ``setup_flags`` includes ``IORING_SETUP_SQPOLL``.
-
-        Raises:
-            Error: On ``io_uring_setup`` failure or any of the
-                three ``mmap`` calls failing.
+        """Set up an io_uring with ``entries`` SQEs and mmap the three required regions (SQ ring, CQ ring, SQE array).
         """
         comptime if not CompilationTarget.is_linux():
             raise Error(
@@ -502,8 +314,8 @@ struct IoUringDriver(Movable):
         self._sq_local_tail = _atomic_load_u32_relaxed(self._sq_tail_ptr)
 
     def __deinit__(deinit self):
-        """Unmap the three ring regions; the embedded
-        ``IoUringRing.__deinit__`` then closes the ring fd."""
+        """Unmap the three ring regions; the embedded ``IoUringRing.__deinit__`` then closes the ring fd.
+        """
         if Int(self._sqes_ptr) != 0:
             _ = libc_munmap(self._sqes_ptr, self._sqes_len)
         if Int(self._cq_ring_ptr) != 0:
@@ -536,19 +348,7 @@ struct IoUringDriver(Movable):
     # ── Submit path ───────────────────────────────────────────────────────────
 
     def next_sqe(self) -> Pointer[UInt8, MutUntrackedOrigin]:
-        """Return a writable 64-byte pointer to the next free
-        SQE slot.
-
-        Caller fills the slot via a ``prep_*`` helper from
-        :mod:`flare.runtime.io_uring_sqe`, then calls
-        :meth:`commit_sqe` to advance the cached SQ tail.
-        Multiple ``next_sqe → commit_sqe`` calls may be
-        interleaved before ``submit_and_wait`` flushes them to
-        the kernel.
-
-        Returns ``Pointer()`` (NULL) if the SQ is full
-        (cached tail - kernel head == sq_entries).
-        """
+        """Return a writable 64-byte pointer to the next free SQE slot."""
         # SQ-full check: cached_tail - kernel_head must be < sq_entries.
         var k_head = _atomic_load_u32_acquire(self._sq_head_ptr)
         var pending = _ring_distance(self._sq_local_tail, k_head)
@@ -562,13 +362,7 @@ struct IoUringDriver(Movable):
         return self._sqes_ptr.unsafe_offset(idx * IO_URING_SQE_BYTES)
 
     def commit_sqe(mut self) -> None:
-        """Advance the cached SQ tail by one. The kernel-visible
-        tail is not updated until :meth:`submit_and_wait` is
-        called.
-
-        Caller must have written a fully-formed SQE to the slot
-        returned by :meth:`next_sqe` before calling this.
-        """
+        """Advance the cached SQ tail by one."""
         var idx = Int(self._sq_local_tail & self._sq_ring_mask)
         # The SQ array is an indirection table: array[i] = SQE
         # index. We always set array[i] = i so the kernel reads
@@ -581,19 +375,7 @@ struct IoUringDriver(Movable):
         self._sq_local_tail = self._sq_local_tail + UInt32(1)
 
     def submit_and_wait(mut self, min_complete: Int) -> Int:
-        """Flush the cached SQ tail to the kernel and call
-        ``io_uring_enter``.
-
-        Args:
-            min_complete: 0 = non-blocking submit (kernel may
-                process SQEs but the call returns even if no
-                CQEs are ready). Positive = block until at least
-                this many CQEs are ready.
-
-        Returns:
-            On success, the number of SQEs the kernel consumed
-            (typically ``cached_tail - kernel_tail`` before the
-            store). On failure, ``-errno``.
+        """Flush the cached SQ tail to the kernel and call ``io_uring_enter``.
         """
         # release-store the new tail so the kernel sees the
         # SQEs we wrote.
@@ -618,15 +400,7 @@ struct IoUringDriver(Movable):
     def submit_and_wait_timeout(
         mut self, min_complete: Int, timeout_ms: Int
     ) -> Int:
-        """Like :meth:`submit_and_wait`, but waits at most ``timeout_ms``.
-
-        Needs ``IORING_ENTER_EXT_ARG`` (Linux 5.11+), older than every
-        feature the buffer-ring path already requires.
-
-        Returns:
-            As :meth:`submit_and_wait`; a wait that timed out returns
-            ``-ETIME`` (-62), which callers treat as "nothing arrived".
-        """
+        """Like :meth:`submit_and_wait`, but waits at most ``timeout_ms``."""
         var k_tail = _atomic_load_u32_relaxed(self._sq_tail_ptr)
         var to_submit = _ring_distance(self._sq_local_tail, k_tail)
         if to_submit > 0:
@@ -638,19 +412,14 @@ struct IoUringDriver(Movable):
     # ── Reap path ─────────────────────────────────────────────────────────────
 
     def cqe_count(self) -> Int:
-        """Return the number of pending CQEs (kernel-visible
-        tail - userspace head)."""
+        """Return the number of pending CQEs (kernel-visible tail - userspace head).
+        """
         var k_tail = _atomic_load_u32_acquire(self._cq_tail_ptr)
         var u_head = _atomic_load_u32_relaxed(self._cq_head_ptr)
         return _ring_distance(k_tail, u_head)
 
     def reap_cqe(mut self) -> Optional[IoUringCqe]:
-        """Return the next pending CQE, or ``None`` if the CQ
-        is empty.
-
-        Advances the CQ head with a release store so the kernel
-        knows the slot is free for the next CQE.
-        """
+        """Return the next pending CQE, or ``None`` if the CQ is empty."""
         var k_tail = _atomic_load_u32_acquire(self._cq_tail_ptr)
         var u_head = _atomic_load_u32_relaxed(self._cq_head_ptr)
         if u_head == k_tail:
@@ -664,12 +433,7 @@ struct IoUringDriver(Movable):
     # ── Convenience ───────────────────────────────────────────────────────────
 
     def submit_nop(mut self, user_data: UInt64) raises -> Int:
-        """Submit a single ``IORING_OP_NOP`` SQE and return the
-        result-code from ``io_uring_enter``.
-
-        Used by the SQ→CQ round-trip smoke test in
-        ``tests/test_io_uring_driver.mojo`` and as the simplest
-        sanity check on a fresh driver.
+        """Submit a single ``IORING_OP_NOP`` SQE and return the result-code from ``io_uring_enter``.
         """
         var slot = self.next_sqe()
         if Int(slot) == 0:

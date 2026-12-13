@@ -1,10 +1,4 @@
-"""The Capsule Protocol (RFC 9297 sec 3).
-
-A capsule is ``type (varint) || length (varint) || value`` on the data
-stream of a tunnel such as an extended CONNECT. Sans-I/O: the encoder
-appends to a caller-owned buffer and the parser reads from the front of
-one, returning ``None`` until a whole capsule is there.
-"""
+"""The Capsule Protocol (RFC 9297 sec 3)."""
 
 from flare.quic.varint import decode_varint, encode_varint
 
@@ -35,10 +29,8 @@ def _varint_len(first: UInt8) -> Int:
 def parse_capsule(
     buf: Span[UInt8, _], max_value: Int
 ) raises -> Optional[Tuple[Capsule, Int]]:
-    """The capsule at the front of ``buf`` and the bytes it spans, or
-    ``None`` while it is incomplete. A value longer than ``max_value``
-    raises before any of it is buffered, so a peer cannot make the
-    receiver hold an arbitrarily large capsule."""
+    """The capsule at the front of ``buf`` and the bytes it spans, or ``None`` while it is incomplete.
+    """
     if len(buf) == 0 or len(buf) < _varint_len(buf[0]):
         return None
     var t = decode_varint(buf)

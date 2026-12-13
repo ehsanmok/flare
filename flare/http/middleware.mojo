@@ -1,26 +1,4 @@
-"""Generic middleware library for .
-
-The ``Handler`` trait is already a perfectly good middleware
-abstraction: a middleware is a handler that wraps another handler.
-This module bundles the middlewares every flare app eventually
-needs:
-
-- ``Logger[Inner]`` — log method / url / status / latency.
-- ``RequestId[Inner]`` — attach an opaque request id (read on
-  inbound, echo on outbound).
-- ``Compress[Inner]`` — content-encoding negotiation
-  (``Accept-Encoding`` q-values per RFC 9110 paragraph 12.5.3),
-  encoding the response body in gzip or brotli.
-- ``CatchPanic[Inner]`` — turn any ``raise`` from the inner
-  handler into a sanitised 500 response so the connection is not
-  torn down (the ``HttpServer`` already does this; ``CatchPanic``
-  is for inner-only middleware stacks where the server isn't
-  reached).
-
-Each middleware is generic over its inner ``Handler`` so the chain
-stays monomorphised — no virtual dispatch, no allocation per
-request.
-"""
+"""Generic middleware library for ."""
 
 from std.os import getenv
 from std.time import perf_counter_ns
@@ -40,12 +18,7 @@ from ..utils.dylib import pinned_flare_lib
 
 
 struct Logger[Inner: Handler & Copyable](Copyable, Handler):
-    """Log method, url, status, and latency around the inner handler.
-
-    Output goes to stdout via ``print``. The format is intentionally
-    machine-grep-friendly so you can pipe it through ``jq`` /
-    ``awk`` without a structured-logging dep.
-    """
+    """Log method, url, status, and latency around the inner handler."""
 
     var inner: Self.Inner
     """The wrapped handler."""
@@ -89,12 +62,7 @@ struct Logger[Inner: Handler & Copyable](Copyable, Handler):
 
 
 struct RequestId[Inner: Handler & Copyable](Copyable, Handler):
-    """Echo the inbound ``X-Request-Id`` header back on the response.
-
-    If absent on the inbound side, a deterministic id derived from
-    ``perf_counter_ns`` is generated. Useful for request tracing
-    when paired with the upstream gateway / load balancer.
-    """
+    """Echo the inbound ``X-Request-Id`` header back on the response."""
 
     var inner: Self.Inner
 
@@ -111,11 +79,7 @@ struct RequestId[Inner: Handler & Copyable](Copyable, Handler):
 
 
 struct AltSvc[Inner: Handler & Copyable](Copyable, Handler):
-    """Advertise an HTTP/3 endpoint with ``Alt-Svc`` (RFC 7838, RFC 9114
-    sec 3.1.1) on every response, so a browser that reached the server
-    over HTTP/1.1 or HTTP/2 moves to HTTP/3 for later requests. Wrap the
-    handler served on the TCP listener of a server bound with
-    ``bind_with_http3``. A handler's own ``Alt-Svc`` is kept.
+    """Advertise an HTTP/3 endpoint with ``Alt-Svc`` (RFC 7838, RFC 9114 sec 3.1.1) on every response, so a browser that reached the server
     """
 
     var inner: Self.Inner
@@ -155,11 +119,7 @@ struct _AcceptEncodingPick(Copyable, Defaultable):
 
 
 def _parse_q(src: Span[UInt8, _], start: Int, end: Int) -> Int:
-    """Parse the ``q=`` value ``src[start:end]`` into a 0-1000 integer
-    (3-decimal scaled).
-
-    Accepts ``q=0``, ``q=0.5``, ``q=0.999``, ``q=1.0``. Out-of-range
-    or malformed values fall back to 1000 (max).
+    """Parse the ``q=`` value ``src[start:end]`` into a 0-1000 integer (3-decimal scaled).
     """
     var n = end
     var i = start
@@ -191,29 +151,7 @@ def _parse_q(src: Span[UInt8, _], start: Int, end: Int) -> Int:
 
 
 def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:
-    """Pick the best ``Content-Encoding`` for an ``Accept-Encoding``.
-
-    Walks every comma-separated entry, parses ``;q=<weight>`` per
-    RFC 9110 paragraph 12.5.3, and returns the highest-q coding from
-    {``br``, ``gzip``, ``identity``} that the client accepts. Ties
-    break on brotli > gzip > identity (matches nginx default).
-
-    A coding's weight is the largest weight of an entry naming it; a
-    coding with no entry of its own takes the weight of ``*`` ("any
-    content coding not explicitly listed"), so the result does not
-    depend on entry order and ``identity;q=0, *`` never selects the
-    refused identity (APP-20). When every weight is 0 the pick is
-    ``identity`` with quality 0. The header is parsed in place, with
-    no allocation per entry.
-
-    Args:
-        accept: Raw ``Accept-Encoding`` header value.
-        brotli_ok: Whether brotli is linkable on this build.
-
-    Returns:
-        ``_AcceptEncodingPick`` with the chosen encoding (defaults
-        to ``identity`` / q=1000 when the header is absent).
-    """
+    """Pick the best ``Content-Encoding`` for an ``Accept-Encoding``."""
     if accept.byte_length() == 0:
         return _AcceptEncodingPick()
     return _pick_encoding(_accept_encoding_weights(accept), brotli_ok)
@@ -221,8 +159,8 @@ def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:
 
 @fieldwise_init
 struct _AcceptWeights(Copyable):
-    """Largest weight (0-1000) of an ``Accept-Encoding`` entry naming
-    each coding; -1 when no entry names it."""
+    """Largest weight (0-1000) of an ``Accept-Encoding`` entry naming each coding; -1 when no entry names it.
+    """
 
     var br: Int
     var gzip: Int
@@ -232,16 +170,15 @@ struct _AcceptWeights(Copyable):
 
 @always_inline
 def _is_strip_ws(c: UInt8) -> Bool:
-    """The octets ``String.strip`` removes: SP, HTAB, LF, VT, FF, CR and
-    0x1C-0x1E."""
+    """The octets ``String.strip`` removes: SP, HTAB, LF, VT, FF, CR and 0x1C-0x1E.
+    """
     return c == 32 or (c >= 9 and c <= 13) or (c >= 28 and c <= 30)
 
 
 def _is_coding(
     src: Span[UInt8, _], a: Int, b: Int, coding: StaticString
 ) -> Bool:
-    """Whether ``src[a:b]`` is the lowercase ``coding``, ignoring ASCII
-    case."""
+    """Whether ``src[a:b]`` is the lowercase ``coding``, ignoring ASCII case."""
     var t = coding.as_bytes()
     if b - a != len(t):
         return False
@@ -255,13 +192,7 @@ def _is_coding(
 
 
 def _accept_encoding_weights(accept: String) -> _AcceptWeights:
-    """Parse ``accept`` once, in place, into the per-coding weights.
-
-    Entries split on ``,``; each is trimmed, its name (before ``;``)
-    trimmed again and matched against ``*``, ``br``, ``gzip`` and
-    ``identity`` ignoring ASCII case; the first ``q=`` / ``Q=`` in its
-    parameters gives the weight (default 1000). Builds no ``String``.
-    """
+    """Parse ``accept`` once, in place, into the per-coding weights."""
     var w = _AcceptWeights(br=-1, gzip=-1, identity=-1, star=-1)
     var src = accept.as_bytes()
     var n = len(src)
@@ -310,9 +241,7 @@ def _accept_encoding_weights(accept: String) -> _AcceptWeights:
 
 
 def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
-    """The coding ``w`` prefers. A coding with no entry of its own takes
-    the weight of ``*`` (none = 0); brotli counts only when
-    ``brotli_ok``."""
+    """The coding ``w`` prefers."""
     var pick = _AcceptEncodingPick()
     var star_w = max(w.star, 0)
     var w_br = 0
@@ -337,14 +266,7 @@ def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
 
 
 def _brotli_available() -> Bool:
-    """Whether ``libflare_brotli.so`` loads.
-
-    The answer comes from the pinned process-wide handle, so after the
-    first call it costs a global-table lookup, not a syscall. It also
-    finds the library wherever the loader would, where the old
-    ``access(2)`` probe of the resolved path missed a library found on
-    the loader's search path.
-    """
+    """Whether ``libflare_brotli.so`` loads."""
     try:
         _ = pinned_flare_lib["brotli"]()
         return True
@@ -353,27 +275,7 @@ def _brotli_available() -> Bool:
 
 
 struct Compress[Inner: Handler & Copyable](Copyable, Handler):
-    """Negotiate ``Content-Encoding`` per RFC 9110 paragraph 12.5.3.
-
-    Inspects the inbound ``Accept-Encoding`` header, picks the
-    highest-q entry from {``br``, ``gzip``, ``identity``}, and
-    encodes the inner response body accordingly. Sets
-    ``Content-Encoding`` on the response. ``Vary: Accept-Encoding``
-    is set on every response whose representation depends on the
-    request (body at least ``min_size_bytes``, not already encoded,
-    not partial), including those left as identity, so shared caches
-    never serve the identity variant to a client that accepts gzip.
-
-    Bodies smaller than ``min_size_bytes`` (default 1024) are passed
-    through untouched — the per-request encoder overhead beats the
-    transfer-time savings on small bodies. Partial-content responses
-    (status 206, or any response carrying ``Content-Range``, such as
-    ``FileServer`` answering a ``Range:`` request) are passed through
-    unencoded so ``Content-Range`` keeps matching the body.
-
-    Whether the brotli library is loadable is checked once at
-    construction, not per request.
-    """
+    """Negotiate ``Content-Encoding`` per RFC 9110 paragraph 12.5.3."""
 
     var inner: Self.Inner
     var min_size_bytes: Int
@@ -439,13 +341,7 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
 
 
 struct CatchPanic[Inner: Handler & Copyable](Copyable, Handler):
-    """Convert any ``raise`` from the inner handler into a 500.
-
-    Useful when stacking middleware below the server's own
-    error-sanitisation layer (e.g. inside a router branch). The
-    server's ``HttpServer.serve`` path already wraps the top-level
-    handler this way; this is for inner stacks.
-    """
+    """Convert any ``raise`` from the inner handler into a 500."""
 
     var inner: Self.Inner
     var body: String

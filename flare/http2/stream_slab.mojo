@@ -1,56 +1,4 @@
-"""HTTP/2 per-connection stream slab.
-
-The per-connection :class:`flare.http2.state.Connection` keeps a
-table of every open / half-closed / recently-closed stream so the
-state machine can resolve incoming frames against the right stream
-in O(1). Stream IDs only increase and are never reused on a
-connection (RFC 9113 §5.1.1), but the ids present at any instant
-span a narrow recent window: ``SETTINGS_MAX_CONCURRENT_STREAMS`` is
-typically 100 and closed streams are pruned once the table grows.
-
-## Design
-
-``StreamSlab`` is a two-tier container parametric over the stream
-value type ``S``. The slab is defined in this leaf module so the
-state machine module can depend on the slab without forcing the
-slab to know the concrete ``Stream`` shape (which would create a
-``state <-> stream_slab`` cycle).
-
-The fast tier is a ring of ``FAST_CAPACITY`` slots. An id maps to
-slot ``(sid >> 1) & (FAST_CAPACITY - 1)`` (halving first, so the
-single parity a server or a client opens uses every slot), and
-each slot records the id that owns it. A slot is read only when
-its owner tag equals the requested id, so a reused slot never
-returns another stream's state. As old streams are popped their
-slots free up for the ids one lap later, so a long-lived
-connection stays on the array path for its whole life.
-
-An id whose slot is held by a different id, or a negative id,
-goes to an overflow ``Dict[Int, S]`` with the same semantics. An
-id never moves between tiers while present, and the overflow Dict
-is consulted only while it holds entries, so the steady state
-never hashes.
-
-## API
-
-Drop-in replacement for ``Dict[Int, S]`` at every call site in
-:mod:`flare.http2.state` and the surrounding ``server`` /
-``client`` modules. Specifically:
-
-- ``slab[sid]`` -- read-only view of the value at ``sid``. Raises
-  if absent (matches ``Dict.__getitem__``).
-- ``slab[sid] = value`` -- insert or overwrite.
-- ``slab.edit(sid)`` -- mutable reference to the value at ``sid``,
-  edited in place. Raises if absent. The active count and ready list
-  follow the edit: the next ``edit``, ``slab[sid] = v`` or ``pop``
-  settles it, and ``active_count`` / ``ready_ids`` account for an
-  edit still open.
-- ``sid in slab`` -- O(1) membership check.
-- ``slab.get(sid)`` -> ``Optional[S]`` -- non-raising read.
-- ``len(slab)`` -- total count across both tiers.
-- ``slab.ids()`` / ``slab.items()`` -- eager copies for callers
-  that scan the table; the order is unspecified.
-"""
+"""HTTP/2 per-connection stream slab."""
 
 from std.collections import Dict, Optional
 
@@ -81,42 +29,28 @@ trait SlabEntry:
 struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     Copyable, Defaultable, Sized
 ):
-    """Stream table parametric over the value type ``S``.
-
-    Owns every per-stream ``S`` value the HTTP/2 connection has
-    open. See module docstring for the design rationale.
-    """
+    """Stream table parametric over the value type ``S``."""
 
     var fast: List[Self.S]
-    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`. An
-    empty slot holds ``S()``; :attr:`fast_sid` says which are in
-    use. Plain values rather than ``Optional[S]``: assigning an
-    ``Optional`` of a large struct costs more than a Dict insert.
-    Allocated once at construction; never resized."""
+    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`."""
 
     var fast_sid: List[Int]
-    """Owner id of each slot in :attr:`fast`, ``-1`` exactly when
-    the slot is empty."""
+    """Owner id of each slot in :attr:`fast`, ``-1`` exactly when the slot is empty."""
 
     var fast_count: Int
-    """Number of occupied slots in :attr:`fast`. Maintained on
-    every write so :meth:`__len__` is O(1)."""
+    """Number of occupied slots in :attr:`fast`. Maintained on every write so :meth:`__len__` is O(1)."""
 
     var overflow: Dict[Int, Self.S]
-    """Ids whose slot was held by another id when they were
-    inserted, plus negative ids. Empty on most connections."""
+    """Ids whose slot was held by another id when they were inserted, plus negative ids."""
 
     var overflow_count: Int
-    """Count of entries in :attr:`overflow`. Lets lookups skip the
-    Dict entirely while it is empty."""
+    """Count of entries in :attr:`overflow`. Lets lookups skip the Dict entirely while it is empty."""
     var active: Int
     """Entries whose ``slab_active()`` holds, kept exact by every write."""
     var ready: List[Int]
-    """Ids whose ``slab_ready()`` holds, ascending. Like :attr:`active`,
-    it leaves out the effect of an edit not yet settled."""
+    """Ids whose ``slab_ready()`` holds, ascending."""
     var edit_sid: Int
-    """Id handed out by the last :meth:`edit` and not yet settled,
-    ``-1`` when none is open."""
+    """Id handed out by the last :meth:`edit` and not yet settled, ``-1`` when none is open."""
     var edit_active: Bool
     """``slab_active()`` of the edited entry when the edit began."""
     var edit_ready: Bool
@@ -158,14 +92,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         return self._in_fast(sid) or self._in_overflow(sid)
 
     def __getitem__(self, sid: Int) raises -> ref[self] Self.S:
-        """Read-only view of the value at ``sid``.
-
-        Raises if ``sid`` is not present, matching
-        ``Dict.__getitem__`` semantics so existing call sites
-        that gate on a prior ``sid in slab`` check don't change.
-        Writes go through :meth:`edit`, ``__setitem__`` or ``pop`` so
-        the tracked count and ready list stay exact.
-        """
+        """Read-only view of the value at ``sid``."""
         # Both tiers are fields of ``self``, and any write needs ``mut
         # self``, so tying the view to ``self`` is what keeps it valid.
         if self._in_fast(sid):
@@ -210,19 +137,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             self.ready.insert(i, sid)
 
     def edit(mut self, sid: Int) raises -> ref[self] Self.S:
-        """Mutable reference to the value at ``sid``, edited in place.
-
-        Raises if ``sid`` is absent. Replaces the copy and write-back of
-        ``v = slab[sid].copy(); ...; slab[sid] = v^``. The entry's
-        active and ready flags are re-read when the edit settles, at
-        the next ``edit``, ``__setitem__`` or ``pop``. Until then
-        :meth:`active_count` and :meth:`ready_ids` apply the pending
-        difference, so both stay exact without a closing call.
-
-        The reference is valid until the next slab call: a ``pop`` or
-        an insert can free or move the entry, and the compiler does not
-        reject a use after one, so keep each edit straight-line.
-        """
+        """Mutable reference to the value at ``sid``, edited in place."""
         # shortcut: the reference's validity is by convention, as for
         # ``__getitem__``; switch to an update that takes a closure if an
         # edit ever needs a scope that is not straight-line.
@@ -273,12 +188,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         self.overflow[sid] = value^
 
     def pop(mut self, sid: Int) raises -> Self.S:
-        """Remove and return the value at ``sid``.
-
-        Raises if absent, matching ``Dict.pop`` semantics. The
-        slot is reset to ``S()`` and its owner tag cleared, so the
-        id is gone and nothing of the old value stays in the slot.
-        """
+        """Remove and return the value at ``sid``."""
         self._settle()
         if self._in_fast(sid):
             var slot = Self._slot(sid)
@@ -296,12 +206,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         return out^
 
     def get(self, sid: Int) -> Optional[Self.S]:
-        """Non-raising read.
-
-        Returns ``None`` if absent. The caller does its own
-        copy; we return ``Optional[Self.S]`` so the slab keeps
-        ownership of the slot.
-        """
+        """Non-raising read."""
         if self._in_fast(sid):
             return Optional[Self.S](self.fast[Self._slot(sid)].copy())
         if self.overflow_count == 0:
@@ -350,8 +255,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         return out^
 
     def items(self) -> List[Tuple[Int, Self.S]]:
-        """Eager copy of every ``(sid, value)`` pair, in unspecified
-        order."""
+        """Eager copy of every ``(sid, value)`` pair, in unspecified order."""
         var out = List[Tuple[Int, Self.S]](capacity=len(self))
         for slot in range(FAST_CAPACITY):
             if self.fast_sid[slot] != -1:

@@ -1,9 +1,4 @@
-"""``PgPool`` and ``PgCall``: the I/O driver of ``flare.pg``.
-
-``PgPool`` is a shared handle to one pool with one sub-pool per worker
-thread (capped by ``PgConfig.max_connections``). Every lease, return,
-close, wait, expiry and handoff goes through :mod:`flare.pg._pool_ledger`.
-"""
+"""``PgPool`` and ``PgCall``: the I/O driver of ``flare.pg``."""
 
 from std.atomic import Atomic
 from std.collections import Optional

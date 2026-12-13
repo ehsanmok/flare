@@ -1,30 +1,4 @@
-"""``flare.grpc.proto`` -- proto3 wire-format codec.
-
-gRPC payloads are protobuf messages. Until now handler bodies had to
-hand-roll ``List[UInt8]`` payloads with no serializer; this module is
-that serializer -- the runtime the generated code (or a hand-written
-message struct) targets.
-
-proto3 binary wire format (https://protobuf.dev/programming-guides/encoding/):
-a message is a flat sequence of ``(tag, value)`` records. The tag is a
-varint ``(field_number << 3) | wire_type``:
-
-* 0 ``VARINT``  -- int32/64, uint32/64, sint32/64 (zigzag), bool, enum
-* 1 ``I64``     -- fixed64, sfixed64, double
-* 2 ``LEN``     -- string, bytes, embedded message, packed repeated
-* 5 ``I32``     -- fixed32, sfixed32, float
-
-:class:`ProtoWriter` appends typed fields to an owned buffer;
-:class:`ProtoReader` walks a buffer field by field and decodes by wire
-type, with :meth:`ProtoReader.skip` for unknown fields (proto3 forward
-compatibility). proto3 omits scalar fields equal to their default
-(``0`` / ``false`` / empty) on the wire -- the writers here are
-low-level (they always emit), so the caller / codegen applies the
-default-skip policy.
-
-This is a sans-I/O codec: bytes in, bytes out. No reflection, no
-descriptors -- those live in :mod:`flare.grpc.reflection`.
-"""
+"""``flare.grpc.proto`` -- proto3 wire-format codec."""
 
 from std.collections import List
 from std.memory import stack_allocation
@@ -40,8 +14,8 @@ comptime WIRE_I32: Int = 5
 
 @always_inline
 def _zigzag_encode(v: Int64) -> UInt64:
-    """ZigZag map a signed 64-bit int to an unsigned varint payload
-    (proto3 ``sint32`` / ``sint64``): ``(n << 1) ^ (n >> 63)``."""
+    """ZigZag map a signed 64-bit int to an unsigned varint payload (proto3 ``sint32`` / ``sint64``): ``(n << 1) ^ (n >> 63)``.
+    """
     return UInt64((v << 1) ^ (v >> 63))
 
 
@@ -53,11 +27,7 @@ def _zigzag_decode(v: UInt64) -> Int64:
 
 @always_inline
 def _f64_from_bits(bits: UInt64) -> Float64:
-    """Reinterpret a 64-bit pattern as a ``Float64`` (IEEE-754).
-
-    The stdlib exposes ``Float64.to_bits()`` but no inverse, so we
-    round-trip through a 1-cell stack slot and a pointer bitcast.
-    """
+    """Reinterpret a 64-bit pattern as a ``Float64`` (IEEE-754)."""
     var p = stack_allocation[1, UInt64]()
     p[unsafe_offset=0] = bits
     return p.unsafe_bitcast[Float64]()[unsafe_offset=0]
@@ -75,17 +45,7 @@ def _f32_from_bits(bits: UInt32) -> Float32:
 
 
 struct ProtoWriter(Copyable):
-    """Accumulates proto3-encoded fields into an owned byte buffer.
-
-    Example:
-        ```mojo
-        var w = ProtoWriter()
-        w.write_string(1, "hello")     # field 1: string
-        w.write_int64(2, 42)           # field 2: int64
-        w.write_bool(3, True)          # field 3: bool
-        var payload = w.take()         # List[UInt8] ready for LPM framing
-        ```
-    """
+    """Accumulates proto3-encoded fields into an owned byte buffer."""
 
     var buf: List[UInt8]
 
@@ -158,13 +118,7 @@ struct ProtoWriter(Copyable):
         self.write_fixed32(field, UInt32(value.to_bits()))
 
     def write_bytes(mut self, field: Int, value: Span[UInt8, _]):
-        """A length-delimited field: the tag, the length, then the bytes.
-
-        The bytes are copied in one go. A byte at a time is invisible on a
-        string field and is the whole cost of a large one — Arrow Flight puts
-        a record batch in `data_body`, so this copy is as big as the data the
-        server is sending.
-        """
+        """A length-delimited field: the tag, the length, then the bytes."""
         self._tag(field, WIRE_LEN)
         self._raw_varint(UInt64(len(value)))
         self.buf.extend(value)
@@ -181,30 +135,13 @@ struct ProtoWriter(Copyable):
 
 
 struct ProtoReader(Copyable):
-    """Walks a proto3-encoded buffer field by field.
-
-    Typical loop::
-
-        var r = ProtoReader(payload)
-        while r.has_more():
-            var tw = r.read_tag()       # (field_number, wire_type)
-            if tw[0] == 1 and tw[1] == WIRE_LEN:
-                var name = r.read_string()
-            elif tw[0] == 2 and tw[1] == WIRE_VARINT:
-                var age = r.read_int64()
-            else:
-                r.skip(tw[1])           # unknown field: forward-compat
-    """
+    """Walks a proto3-encoded buffer field by field."""
 
     var data: List[UInt8]
     var pos: Int
 
     def __init__(out self, buf: Span[UInt8, _]):
-        """Takes its own copy, so the reader outlives the span it was given.
-
-        One copy, for the same reason `write_bytes` makes one: a response
-        being decoded is as large as the payload in it.
-        """
+        """Takes its own copy, so the reader outlives the span it was given."""
         self.data = List[UInt8]()
         self.data.extend(buf)
         self.pos = 0
@@ -289,8 +226,8 @@ struct ProtoReader(Copyable):
         return String(unsafe_from_utf8=Span[UInt8, _](b))
 
     def skip(mut self, wire: Int) raises:
-        """Advance past one field's value of the given wire type
-        (proto3 unknown-field forward compatibility)."""
+        """Advance past one field's value of the given wire type (proto3 unknown-field forward compatibility).
+        """
         if wire == WIRE_VARINT:
             _ = self._raw_varint()
         elif wire == WIRE_I64:

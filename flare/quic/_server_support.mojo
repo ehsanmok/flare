@@ -1,18 +1,4 @@
-"""``flare.quic._server_support`` -- non-I/O helpers for the QUIC
-server reactor.
-
-Holds the pure helper functions and per-slot reassembly carriers
-that :mod:`flare.quic.server` composes. Split out of ``server.mojo``
-to keep the reactor file within the file-size budget; nothing here
-touches the socket -- it is byte math, ASCII key parsing, the
-monotonic clock shim, and the per-level CRYPTO reassembly state.
-
-References:
-- RFC 9000 §13.2.4 "Limiting Ranges by Tracking ACK Frames".
-- RFC 9000 §19.3.1 "ACK Ranges".
-- RFC 9000 §19.6 "CRYPTO Frames" -- per-level handshake stream.
-- RFC 9000 §19.8 "STREAM Frames".
-"""
+"""``flare.quic._server_support`` -- non-I/O helpers for the QUIC server reactor."""
 
 from std.collections import List
 from std.ffi import c_int, external_call
@@ -33,12 +19,7 @@ from ..tls.rustls_quic import QuicEncryptionLevel
 
 
 def _bufsize_from_env(name: String, default: Int) -> Int:
-    """Read a byte-count override from environment ``name``.
-
-    Returns ``default`` when the variable is unset or not a valid
-    non-negative integer. A value of ``0`` is honored and means "leave
-    the kernel default in place".
-    """
+    """Read a byte-count override from environment ``name``."""
     var raw = getenv(name)
     if raw.byte_length() == 0:
         return default
@@ -59,26 +40,16 @@ comptime _ACK_MAX_RANGES: Int = 32
 
 
 def _ack_floor(flat: List[UInt64]) -> UInt64:
-    """The floor stored in ``flat``: one above the highest packet number
-    whose range :func:`_ack_record` ever dropped at the cap, or 0.
-
-    ``flat`` is a list of ``[low, high]`` pairs, so a trailing slot at an
-    odd index is free; the floor lives there (every pair reader loops on
-    ``i + 1 < len(flat)`` and never sees it)."""
+    """The floor stored in ``flat``: one above the highest packet number whose range :func:`_ack_record` ever dropped at the cap, or 0.
+    """
     if len(flat) % 2 == 1:
         return flat[len(flat) - 1]
     return UInt64(0)
 
 
 def _ack_contains(flat: List[UInt64], pn: UInt64) -> Bool:
-    """Whether ``pn`` was already received, per the ranges
-    :func:`_ack_record` keeps. A number below the floor lies in a range
-    that was dropped at the cap: it was either received or too old to
-    tell, so it counts as seen and a replay of an old packet is dropped
-    rather than run again (RFC 9000 sec 13.2.3: a receiver may forget a
-    range only if it will not accept packets in it). The floor never
-    moves down, so a later merge of two ranges cannot make a dropped
-    number read as new."""
+    """Whether ``pn`` was already received, per the ranges :func:`_ack_record` keeps.
+    """
     var i = 0
     while i + 1 < len(flat):
         if flat[i] <= pn and pn <= flat[i + 1]:
@@ -88,18 +59,7 @@ def _ack_contains(flat: List[UInt64], pn: UInt64) -> Bool:
 
 
 def _ack_record(mut flat: List[UInt64], pn: UInt64):
-    """Insert ``pn`` into the disjoint received-pn ranges held in
-    ``flat`` (a [low, high] pair list kept descending by ``high``).
-
-    Re-normalizes by collecting the pairs, adding ``[pn, pn]``,
-    sorting ascending, merging overlapping/adjacent ranges, capping
-    to :data:`_ACK_MAX_RANGES` (keeping the highest), then storing
-    back descending. The range count stays tiny so the cost is
-    negligible per packet.
-
-    When the cap drops ranges, the floor (see :func:`_ack_floor`) rises
-    to one above the highest dropped number and is stored in the trailing
-    slot, so :func:`_ack_contains` keeps treating them as received.
+    """Insert ``pn`` into the disjoint received-pn ranges held in ``flat`` (a [low, high] pair list kept descending by ``high``).
     """
     # In-order arrival, the common case: extend the newest range in
     # place instead of rebuilding and re-sorting every range.
@@ -157,12 +117,7 @@ def _ack_record(mut flat: List[UInt64], pn: UInt64):
 
 
 def _ack_from_ranges(flat: List[UInt64], ack_delay: UInt64) raises -> AckFrame:
-    """Build an :class:`AckFrame` from the descending [low, high]
-    pair list ``flat`` produced by :func:`_ack_record`.
-
-    The first (highest) range supplies ``largest_acknowledged`` and
-    ``first_ack_range``; each lower range becomes an explicit
-    gap/length pair per RFC 9000 sec 19.3.1.
+    """Build an :class:`AckFrame` from the descending [low, high] pair list ``flat`` produced by :func:`_ack_record`.
     """
     if len(flat) < 2:
         raise Error("_ack_from_ranges: empty range set")
@@ -196,16 +151,7 @@ def _encode_h3_stream_frame(
     stream_bytes: Span[UInt8, _],
     fin: Bool,
 ) raises:
-    """Append one QUIC STREAM frame (RFC 9000 sec 19.8) carrying
-    ``stream_bytes`` for ``stream_id`` at byte ``offset`` to ``out``.
-
-    Frame type bits: ``0b00001 | OFF | LEN | FIN``. OFF + LEN are
-    always set (explicit offset + length) so multiple STREAM frames
-    coalesce unambiguously into one packet payload AND a single
-    large response can be fragmented across several packets at
-    increasing offsets; FIN per the caller's flag (only the final
-    fragment of a stream sets it). Used by the coalescing 1-RTT
-    drain (:meth:`QuicListener._drain_1rtt_coalesced`).
+    """Append one QUIC STREAM frame (RFC 9000 sec 19.8) carrying ``stream_bytes`` for ``stream_id`` at byte ``offset`` to ``out``.
     """
     _encode_h3_stream_header(out, stream_id, offset, len(stream_bytes), fin)
     out.extend(stream_bytes)
@@ -218,9 +164,8 @@ def _encode_h3_stream_header(
     length: Int,
     fin: Bool,
 ) raises:
-    """Append the header of a STREAM frame (see
-    :func:`_encode_h3_stream_frame`) whose ``length`` data bytes the
-    caller appends right after it."""
+    """Append the header of a STREAM frame (see :func:`_encode_h3_stream_frame`) whose ``length`` data bytes the
+    """
     var frame_type: Int = 0x08 | 0x04 | 0x02
     if fin:
         frame_type |= 0x01
@@ -231,20 +176,7 @@ def _encode_h3_stream_header(
 
 
 def _inbound_level_for_datagram(datagram: Span[UInt8, _]) -> Int:
-    """Derive the QUIC encryption level of an inbound datagram
-    from its first byte.
-
-    The MSB of the first byte is the header-form bit: 1 == long
-    header, 0 == short header.  Long-header type bits 4-5 encode
-    the packet type per RFC 9000 §17.2 (0=Initial, 1=0-RTT,
-    2=Handshake, 3=Retry).  Short-header packets are always 1-RTT
-    (RFC 9000 §17.3).
-
-    Returns the matching :data:`QuicEncryptionLevel` codepoint.
-    Empty datagrams and Retry packets fall back to INITIAL --
-    Retry doesn't carry CRYPTO so the level choice is moot for
-    the rustls dispatch (Retry decode is a separate path that
-    never reaches `_dispatch_crypto_frames`).
+    """Derive the QUIC encryption level of an inbound datagram from its first byte.
     """
     if len(datagram) < 1:
         return QuicEncryptionLevel.INITIAL
@@ -263,17 +195,7 @@ def _inbound_level_for_datagram(datagram: Span[UInt8, _]) -> Int:
 
 
 def _ready_sentinel() -> List[UInt8]:
-    """Single-byte readiness marker stamped onto
-    :attr:`QuicConnection.rx_handshake_secret` /
-    `.tx_handshake_secret` / `.rx_1rtt_secret` / `.tx_1rtt_secret`
-    when rustls installs per-level `Keys`.
-
-    rustls keeps `quic::Secrets` sealed (`pub(crate)`) and only
-    hands back trait-object key handles, so post-Initial AEAD
-    routes through `RustlsQuicSession.packet_{encrypt,decrypt}` +
-    `.header_{encrypt,decrypt}`. The Mojo side never sees raw
-    traffic secrets; the sentinel just flips the
-    `len(rx_*_secret) == 0` readiness gates.
+    """Single-byte readiness marker stamped onto :attr:`QuicConnection.rx_handshake_secret` /
     """
     var out = List[UInt8]()
     out.append(UInt8(0xFF))
@@ -283,11 +205,8 @@ def _ready_sentinel() -> List[UInt8]:
 def _effective_idle_ms(
     local_ms: UInt64, peer_ms: UInt64, pto_ms: UInt64
 ) -> UInt64:
-    """The effective idle timeout in ms, or 0 for none (RFC 9000 sec 10.1,
-    18.2): the minimum of the two advertised values, the sole non-zero one
-    when only one side advertises, none when both are 0 (or absent). A
-    timeout is never shorter than three PTOs, so an endpoint is not closed
-    while a probe it sent is still waiting for its answer."""
+    """The effective idle timeout in ms, or 0 for none (RFC 9000 sec 10.1, 18.2): the minimum of the two advertised values, the sole non-zero one
+    """
     var m: UInt64
     if local_ms == UInt64(0):
         m = peer_ms
@@ -301,14 +220,7 @@ def _effective_idle_ms(
 
 
 def _monotonic_ms() -> UInt64:
-    """Return the monotonic clock in milliseconds.
-
-    Uses ``clock_gettime(CLOCK_MONOTONIC, ...)`` with the per-OS clock
-    id (1 on Linux, 6 on macOS; see ``_CLOCK_MONOTONIC``). Same shape
-    as :func:`flare.http._reactor.keepalive_scan._monotonic_ms` but
-    returns ``UInt64`` so it composes with :class:`TimerWheel`
-    without an extra cast.
-    """
+    """Return the monotonic clock in milliseconds."""
     var buf = stack_allocation[16, UInt8]()
     for i in range(16):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -327,15 +239,7 @@ def _monotonic_ms() -> UInt64:
 
 
 def _random_bytes(n: Int) raises -> List[UInt8]:
-    """Return ``n`` bytes from the OS CSPRNG.
-
-    Used for server-issued Connection IDs, stateless-reset tokens and
-    the reset / Retry keys (RFC 9000 sec 5.1.1 / 10.3: all must be
-    unguessable). It read ``/dev/urandom`` and, if that failed, fell
-    back to a fill derived from the millisecond clock, which an
-    attacker can guess to within a few values; a short read also left
-    it indexing past the bytes it got. It raises instead now.
-    """
+    """Return ``n`` bytes from the OS CSPRNG."""
     from flare.crypto.random import random_bytes
 
     return random_bytes(n)
@@ -346,33 +250,14 @@ def _random_bytes(n: Int) raises -> List[UInt8]:
 
 @fieldwise_init
 struct _SessionSlot(Copyable):
-    """Per-slot rustls QUIC session state.
-
-    Non-owning carrier: the per-listener slab
-    (:attr:`QuicListener.tls_sessions`) is the sole owner of the
-    Rust-side ``Box<Session>``. Every per-connection bridge call
-    routes the FFI through the listener's pinned
-    ``tls_acceptor._lib`` borrow so :class:`OwnedDLHandle`'s
-    refcount keeps ``libflare_rustls_quic.so`` mapped across the
-    call. The slab's element type is ``_SessionSlot`` rather than
-    :class:`flare.tls.rustls_quic.RustlsQuicSession` because the
-    latter is ``Movable``-only and ``List[T]`` requires
-    ``T: Copyable``. Carrier copy is safe: the integer ``handle``
-    is a non-owning view, and the slab's :meth:`QuicListener.__deinit__`
-    is the unique site that calls
-    :func:`flare.tls._rustls_quic_ffi._do_session_free` -- never
-    a slot's destructor.
-    """
+    """Per-slot rustls QUIC session state."""
 
     var handle: Int
-    """Raw ``Box<Session>*`` (as ``Int``); 0 = NULL sentinel
-    (empty-PEM config or acceptor-rejected accept). The dispatcher
-    treats 0 as the silent-drop path per RFC 9001 §5.2."""
+    """Raw ``Box<Session>*`` (as ``Int``); 0 = NULL sentinel (empty-PEM config or acceptor-rejected accept)."""
 
 
 comptime CRYPTO_REASM_WINDOW: Int = 65536
-"""Most CRYPTO bytes buffered ahead of the contiguous prefix, per level.
-A TLS 1.3 flight with a long certificate chain fits comfortably."""
+"""Most CRYPTO bytes buffered ahead of the contiguous prefix, per level."""
 comptime CRYPTO_REASM_MAX_FRAGMENTS: Int = 256
 """Most out-of-order CRYPTO fragments held at once, per level."""
 comptime QUIC_CRYPTO_BUFFER_EXCEEDED: UInt64 = 0x0D
@@ -380,16 +265,7 @@ comptime QUIC_TRANSPORT_PARAMETER_ERROR: UInt64 = 0x08
 
 
 struct _CryptoStream(Copyable, Defaultable):
-    """Per-level inbound CRYPTO reassembly buffer.
-
-    QUIC delivers CRYPTO frames carrying an offset into a
-    per-encryption-level handshake byte stream (RFC 9000 sec 19.6),
-    and a peer may fragment + reorder them within a single packet.
-    rustls's ``read_hs`` consumes the handshake stream strictly in
-    order, so the bridge must reassemble the contiguous prefix
-    before feeding it. Out-of-order fragments are held until the
-    gap ahead of them fills.
-    """
+    """Per-level inbound CRYPTO reassembly buffer."""
 
     var expected: UInt64
     var frag_offsets: List[UInt64]
@@ -404,17 +280,7 @@ struct _CryptoStream(Copyable, Defaultable):
         self.buffered = 0
 
     def insert(mut self, offset: UInt64, data: List[UInt8]) raises:
-        """Buffer one CRYPTO fragment for later contiguous drain.
-
-        Raises ``CRYPTO_BUFFER_EXCEEDED`` (RFC 9000 sec 20.1) for a
-        fragment that ends more than :data:`CRYPTO_REASM_WINDOW` bytes
-        past the contiguous prefix, or once that many bytes or
-        :data:`CRYPTO_REASM_MAX_FRAGMENTS` fragments are held. Any offset
-        used to be buffered, and the drain rescans every fragment per
-        step, so an unauthenticated peer could grow both memory and CPU
-        without limit before any handshake. A fragment wholly below the
-        prefix (a retransmit) is dropped without being stored.
-        """
+        """Buffer one CRYPTO fragment for later contiguous drain."""
         var end = offset + UInt64(len(data))
         if end <= self.expected:
             return
@@ -429,10 +295,8 @@ struct _CryptoStream(Copyable, Defaultable):
         self.buffered += len(data)
 
     def drain_contiguous(mut self) -> List[UInt8]:
-        """Pop and concatenate every buffered fragment that
-        extends the contiguous prefix from :attr:`expected`,
-        trimming overlaps and dropping fully-consumed fragments.
-        Returns the newly contiguous bytes (possibly empty)."""
+        """Pop and concatenate every buffered fragment that extends the contiguous prefix from :attr:`expected`,
+        """
         var out = List[UInt8]()
         var progress = True
         while progress:
@@ -465,12 +329,7 @@ struct _CryptoStream(Copyable, Defaultable):
 
 
 struct _CryptoReasm(Copyable, Defaultable):
-    """Per-slot CRYPTO reassembly across encryption levels.
-
-    Indexed by :class:`QuicEncryptionLevel` codepoint (INITIAL=0,
-    EARLY_DATA=1, HANDSHAKE=2, APPLICATION=3); EARLY_DATA carries
-    no CRYPTO but the slot is kept so indexing stays direct.
-    """
+    """Per-slot CRYPTO reassembly across encryption levels."""
 
     var levels: List[_CryptoStream]
 

@@ -1,30 +1,4 @@
-"""``flare.http._reactor`` -- per-connection state-machine sub-package.
-
-This sub-package owns the per-connection halves of the reactor-backed
-HTTP server, split across three sibling files:
-
-* :mod:`flare.http._reactor.conn_handle` -- the ``ConnHandle`` state
-  machine itself, the ``BYTE_SOURCE_*`` comptime tags shared by the
-  reader entry points, and the per-conn helpers parameterised on
-  those tags.
-* :mod:`flare.http._reactor.keepalive_scan` -- ``STATE_*`` constants,
-  ``StepResult`` return shape, monotonic-clock reader, byte-level
-  case-insensitive matchers for the response serializer, raw-bytes
-  HTTP/1.0 / ``Connection: close`` scanner, h2c upgrade detection
-  wrapper.
-* :mod:`flare.http._reactor.write_path` -- response serialisation:
-  H1 response → wire bytes, static-response → wire bytes, error
-  response builder, h2c ``101 Switching Protocols`` queue helper.
-
-The sister module ``flare.http._server_reactor_impl`` owns the
-I/O-bearing pieces (reactor entry-point loops, ``Pool[ConnHandle]``
-glue, io_uring buffer-ring glue) and re-exports every public
-symbol below for back-compat with existing imports across
-``flare/http/``, ``flare/http2/``, ``flare/runtime/``, the test suite,
-and the fuzz corpus.
-
-Internal namespace: nothing here is part of the public ``flare`` API.
-"""
+"""``flare.http._reactor`` -- per-connection state-machine sub-package."""
 
 from .conn_handle import (
     BYTE_SOURCE_BUFRING,

@@ -1,23 +1,10 @@
-"""Internal libc event-loop syscall bindings -- not part of the public API.
-
-The lowest-level epoll (Linux) and kqueue (macOS) wrappers, their struct
-constants and byte-layout helpers, plus the eventfd/pipe wakeup
-primitives that drive the reactor in :mod:`flare.runtime`. Split out of
-``flare/net/_libc.mojo`` to keep that module within the file-size budget;
-``_libc`` re-exports every name so existing
-``from flare.net._libc import EPOLLIN`` (and every other epoll/kqueue
-constant or wrapper) call site keeps resolving unchanged.
-
-Platform struct-layout quirks are documented inline below.
-"""
+"""Internal libc event-loop syscall bindings -- not part of the public API."""
 
 from std.ffi import external_call, c_int, c_uint
 from std.memory import Pointer
 from std.sys.info import CompilationTarget
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Event-loop syscalls: epoll (Linux) + kqueue (macOS)
-# ──────────────────────────────────────────────────────────────────────────────
 #
 # These power the reactor in ``flare.runtime`` (Stage 1). epoll and kqueue
 # have different semantics but the reactor presents a common API over both.
@@ -84,8 +71,7 @@ comptime EV_CLEAR: UInt16 = 0x0020
 comptime EV_EOF: UInt16 = 0x8000
 comptime EV_ERROR: UInt16 = 0x4000
 comptime EV_RECEIPT: UInt16 = 0x0040
-"""Report every change back as an EV_ERROR entry whose ``data`` is its
-errno (0 for success), and return no pending events from that call."""
+"""Report every change back as an EV_ERROR entry whose ``data`` is its errno (0 for success), and return no pending events from that call."""
 
 # ``fflags`` bits for EVFILT_USER (cross-thread wakeup).
 comptime NOTE_TRIGGER: UInt32 = 0x01000000
@@ -101,25 +87,14 @@ comptime KEVENT_FFLAGS_OFF: Int = 12  # uint32_t, 4 bytes
 comptime KEVENT_DATA_OFF: Int = 16  # intptr_t, 8 bytes
 comptime KEVENT_UDATA_OFF: Int = 24  # void*, 8 bytes
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Epoll struct-field helpers (Linux)
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _epoll_event_set(
     buf: Pointer[UInt8, _], events: UInt32, data_u64: UInt64
 ) where type_of(buf).mut:
-    """Populate one ``struct epoll_event`` in-place.
-
-    The caller must provide a ``EPOLL_EVENT_SIZE``-byte buffer.
-
-    Args:
-        buf: Pointer to uninitialised epoll_event buffer.
-        events: ``EPOLLIN | EPOLLOUT | EPOLLET | ...`` bitmask.
-        data_u64: Token stored in ``data.u64`` (used by reactor as its
-                  per-fd opaque handle).
-    """
+    """Populate one ``struct epoll_event`` in-place."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_epoll_event_set: null epoll_event buffer"
     )
@@ -172,9 +147,7 @@ def _epoll_event_read_data(buf: Pointer[UInt8, _]) -> UInt64:
     return v
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Kevent struct-field helpers (macOS)
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
@@ -187,18 +160,7 @@ def _kevent_set(
     data: Int64,
     udata: UInt64,
 ) where type_of(buf).mut:
-    """Populate one ``struct kevent`` in-place.
-
-    Args:
-        buf: Pointer to ``KEVENT_SIZE``-byte buffer.
-        ident: Identifier (usually an fd).
-        filter: ``EVFILT_READ``, ``EVFILT_WRITE``, ``EVFILT_TIMER``,
-                ``EVFILT_USER``.
-        flags: ``EV_ADD | EV_ENABLE | EV_ONESHOT | ...``.
-        fflags: Filter-specific flags (e.g. ``NOTE_TRIGGER`` for EVFILT_USER).
-        data: Filter-specific data (e.g. timer duration).
-        udata: User token, stored in ``udata`` field.
-    """
+    """Populate one ``struct kevent`` in-place."""
     # ident: 8 bytes LE
     for i in range(8):
         buf.unsafe_offset(KEVENT_IDENT_OFF + i).unsafe_write(
@@ -277,8 +239,8 @@ def _kevent_read_fflags(buf: Pointer[UInt8, _]) -> UInt32:
 
 @always_inline
 def _kevent_read_data(buf: Pointer[UInt8, _]) -> Int64:
-    """Read the ``data`` field from a ``kevent`` buffer: the errno of a
-    change reported with EV_ERROR."""
+    """Read the ``data`` field from a ``kevent`` buffer: the errno of a change reported with EV_ERROR.
+    """
     var v: UInt64 = 0
     for i in range(8):
         v |= UInt64(
@@ -298,21 +260,12 @@ def _kevent_read_udata(buf: Pointer[UInt8, _]) -> UInt64:
     return v
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Epoll syscalls (Linux)
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _epoll_create1(flags: c_int) -> c_int:
-    """Wrapper around ``epoll_create1(2)``.
-
-    Args:
-        flags: ``0`` or ``EPOLL_CLOEXEC``.
-
-    Returns:
-        New epoll fd on success, -1 on error.
-    """
+    """Wrapper around ``epoll_create1(2)``."""
     return external_call["epoll_create1", c_int](flags)
 
 
@@ -320,19 +273,7 @@ def _epoll_create1(flags: c_int) -> c_int:
 def _epoll_ctl(
     epfd: c_int, op: c_int, fd: c_int, event: Pointer[UInt8, _]
 ) -> c_int:
-    """Wrapper around ``epoll_ctl(2)``.
-
-    Args:
-        epfd: epoll fd from ``epoll_create1``.
-        op: ``EPOLL_CTL_ADD``, ``EPOLL_CTL_MOD``, or ``EPOLL_CTL_DEL``.
-        fd: Target fd to register/modify/remove.
-        event: Pointer to a populated ``epoll_event`` buffer (ignored for
-               ``EPOLL_CTL_DEL`` but kernel still expects non-NULL on some
-               kernels; pass a valid buffer even for DEL).
-
-    Returns:
-        0 on success, -1 on error.
-    """
+    """Wrapper around ``epoll_ctl(2)``."""
     return external_call["epoll_ctl", c_int](
         epfd, op, fd, event.unsafe_bitcast[NoneType]()
     )
@@ -345,42 +286,18 @@ def _epoll_wait(
     maxevents: c_int,
     timeout_ms: c_int,
 ) -> c_int:
-    """Wrapper around ``epoll_wait(2)``.
-
-    Args:
-        epfd: epoll fd.
-        events: Pointer to an array of ``maxevents`` ``epoll_event``
-                    structs (each ``EPOLL_EVENT_SIZE`` bytes).
-        maxevents: Maximum events to return; must be > 0.
-        timeout_ms: Milliseconds to block; -1 blocks indefinitely, 0 polls.
-
-    Returns:
-        Number of events written to ``events`` on success (0 on timeout),
-        -1 on error (errno set; EINTR is normal).
-    """
+    """Wrapper around ``epoll_wait(2)``."""
     return external_call["epoll_wait", c_int](
         epfd, events.unsafe_bitcast[NoneType](), maxevents, timeout_ms
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Kqueue syscalls (macOS)
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _kqueue() -> c_int:
-    """Wrapper around ``kqueue(2)``.
-
-    macOS only; on Linux the symbol does not exist in libc, so we gate the
-    ``external_call`` behind a ``comptime if`` to keep the JIT's symbol
-    resolver from failing the whole module at link time. Linux callers
-    always take the epoll path and never invoke this function at runtime;
-    the stub return of ``-1`` is just a compile-time placeholder.
-
-    Returns:
-        New kqueue fd on success, -1 on error (always -1 on Linux).
-    """
+    """Wrapper around ``kqueue(2)``."""
     comptime if CompilationTarget.is_macos():
         return external_call["kqueue", c_int]()
     else:
@@ -396,32 +313,7 @@ def _kevent(
     nevents: c_int,
     timeout: Pointer[UInt8, _],
 ) -> c_int:
-    """Wrapper around ``kevent(2)``.
-
-    Registers the ``changelist`` (``nchanges`` events) and waits for events
-    on ``eventlist`` (up to ``nevents`` events).
-
-    macOS only: on Linux the ``kevent`` symbol is absent, so the
-    ``external_call`` is guarded by a ``comptime if`` to prevent the JIT
-    from rejecting the whole module at link time. Linux callers take the
-    epoll path; the stub return of ``-1`` is just a compile-time
-    placeholder so the Mojo module still type-checks there.
-
-    Args:
-        kq: kqueue fd.
-        changelist: Pointer to array of changes (kevent structs). May be
-                    NULL (pass stack_allocation base) if ``nchanges == 0``.
-        nchanges: Number of entries in ``changelist``.
-        eventlist: Pointer to output array for received events.
-        nevents: Max events to receive.
-        timeout: Pointer to ``struct timespec`` (16 bytes: tv_sec + tv_nsec).
-                    Pass NULL for infinite, or a populated timespec for
-                    bounded wait.
-
-    Returns:
-        Number of events placed in ``eventlist`` (0 on timeout), -1 on
-        error (always -1 on Linux).
-    """
+    """Wrapper around ``kevent(2)``."""
     comptime if CompilationTarget.is_macos():
         return external_call["kevent", c_int](
             kq,
@@ -435,44 +327,16 @@ def _kevent(
         return c_int(-1)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Wakeup primitives: eventfd (Linux) + pipe (cross-platform fallback)
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _eventfd(initval: c_uint, flags: c_int) -> c_int:
-    """Wrapper around ``eventfd(2)`` (Linux only).
-
-    Creates a counter-backed fd used as a cross-thread wakeup primitive.
-    Writing any 8-byte uint64 increments the counter; reading drains.
-    With ``EFD_NONBLOCK``, reads return EAGAIN when the counter is 0.
-
-    Args:
-        initval: Initial value of the internal counter.
-        flags: ``EFD_CLOEXEC | EFD_NONBLOCK | EFD_SEMAPHORE``.
-
-    Returns:
-        New eventfd on success, -1 on error.
-
-    Note:
-        Linux only. On macOS callers should use ``_pipe`` + self-pipe trick.
-    """
+    """Wrapper around ``eventfd(2)`` (Linux only)."""
     return external_call["eventfd", c_int](initval, flags)
 
 
 @always_inline
 def _pipe(fds: Pointer[c_int, _]) -> c_int:
-    """Wrapper around ``pipe(2)``.
-
-    Creates a pair of connected fds: ``fds[0]`` is the read end, ``fds[1]``
-    is the write end. Used for the self-pipe wakeup trick on macOS and as a
-    fallback on Linux.
-
-    Args:
-        fds: Pointer to a 2-element ``c_int`` array; filled in on success.
-
-    Returns:
-        0 on success, -1 on error.
-    """
+    """Wrapper around ``pipe(2)``."""
     return external_call["pipe", c_int](fds.unsafe_bitcast[NoneType]())

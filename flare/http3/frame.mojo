@@ -1,30 +1,4 @@
-"""HTTP/3 frame codec (RFC 9114 §7).
-
-Every HTTP/3 frame on a request stream has the same shape:
-
-```
-Frame {
-  Type   (varint),
-  Length (varint),
-  Frame Payload (..),
-}
-```
-
-The frame *type* selects the payload schema. RFC 9114 §7.2 lists
-the seven core types (DATA, HEADERS, CANCEL_PUSH, SETTINGS,
-PUSH_PROMISE, GOAWAY, MAX_PUSH_ID); receivers are required to
-*ignore* (not error on) unknown types so the wire format can be
-extended without protocol negotiation.
-
-This module is intentionally sans-I/O: the codec works on byte
-spans + buffers and never touches a socket or a QUIC stream
-adapter. The codec layer is the load-bearing primitive the
-future reactor + QUIC stream multiplexer will compose on top of.
-
-References:
-- RFC 9114 §7 "HTTP/3 Frames".
-- RFC 9000 §16 (varint format; reused via :mod:`flare.quic.varint`).
-"""
+"""HTTP/3 frame codec (RFC 9114 §7)."""
 
 from std.collections import List
 from std.collections.span import Span
@@ -48,8 +22,7 @@ comptime H3_FRAME_TYPE_GOAWAY: UInt64 = 0x07
 comptime H3_FRAME_TYPE_MAX_PUSH_ID: UInt64 = 0x0D
 
 comptime H3_FRAME_TYPE_H2_PRIORITY: UInt64 = 0x02
-"""HTTP/2 PRIORITY's type, reserved in HTTP/3 (RFC 9114 sec 7.2.8, 11.2.1):
-receipt on any stream is ``H3_FRAME_UNEXPECTED``."""
+"""HTTP/2 PRIORITY's type, reserved in HTTP/3 (RFC 9114 sec 7.2.8, 11.2.1):"""
 comptime H3_FRAME_TYPE_H2_PING: UInt64 = 0x06
 """HTTP/2 PING's type, reserved in HTTP/3 (see :data:`H3_FRAME_TYPE_H2_PRIORITY`)."""
 comptime H3_FRAME_TYPE_H2_WINDOW_UPDATE: UInt64 = 0x08
@@ -71,11 +44,7 @@ comptime H3_SETTINGS_H3_DATAGRAM: UInt64 = 0x33
 
 @fieldwise_init
 struct Http3FrameType(Copyable):
-    """Wraps a varint-encoded frame type. ``raw`` is the wire
-    value; ``is_known()`` checks whether the type is one of the
-    seven core types defined by RFC 9114. Receivers must ignore
-    unknown types rather than erroring; the wrapper exists so
-    callers can switch on the value cleanly."""
+    """Wraps a varint-encoded frame type."""
 
     var raw: UInt64
 
@@ -91,10 +60,8 @@ struct Http3FrameType(Copyable):
         )
 
     def is_reserved_grease(self) -> Bool:
-        """RFC 9114 §7.2.8 reserves frame types of the form
-        ``0x1f * N + 0x21`` as "grease" -- senders emit them to
-        ensure receivers tolerate unknown types. The codec keeps
-        the check inline so callers can audit grease tolerance."""
+        """RFC 9114 §7.2.8 reserves frame types of the form ``0x1f * N + 0x21`` as "grease" -- senders emit them to
+        """
         if self.raw < UInt64(0x21):
             return False
         return (Int(self.raw) - 0x21) % 0x1F == 0
@@ -102,12 +69,7 @@ struct Http3FrameType(Copyable):
 
 @fieldwise_init
 struct Http3Frame(Copyable):
-    """Parsed HTTP/3 frame: type + payload bytes.
-
-    ``payload`` is a deep copy of the wire bytes that follow the
-    type/length varints; callers own the buffer so the original
-    receive buffer can be advanced/recycled.
-    """
+    """Parsed HTTP/3 frame: type + payload bytes."""
 
     var frame_type: Http3FrameType
     var payload: List[UInt8]
@@ -118,13 +80,7 @@ def encode_http3_frame(
     payload: Span[UInt8, _],
     mut out: List[UInt8],
 ) raises:
-    """Append a complete RFC 9114 §7 frame (type varint, length
-    varint, payload bytes) to ``out``.
-
-    The caller owns the buffer and may reuse the same
-    ``List[UInt8]`` across frames so the underlying allocation
-    amortises across the stream. The encoder appends only; it
-    never reads from or truncates the existing contents.
+    """Append a complete RFC 9114 §7 frame (type varint, length varint, payload bytes) to ``out``.
     """
     # Sizing raises for a type over 2^62-1 before ``out`` is touched.
     # ``reserve`` allocates exactly, so grow geometrically: a buffer
@@ -143,17 +99,7 @@ def encode_http3_frame(
 
 
 def decode_http3_frame(buf: Span[UInt8, _]) raises -> Http3Frame:
-    """Decode the first complete frame at the start of ``buf``.
-
-    Raises ``Error`` on a truncated input (a partial varint or a
-    declared length that overruns ``buf``). The decoder does *not*
-    advance past the frame on its own; the caller computes the
-    consumed length as ``decode_varint(type).consumed +
-    decode_varint(length).consumed + length``. This keeps the
-    frame-level API focused on payload extraction; the
-    framer-level API (stream cursor management) is the job of the
-    HTTP/3 connection driver in a later cycle.
-    """
+    """Decode the first complete frame at the start of ``buf``."""
     if len(buf) == 0:
         raise Error("h3 frame: empty buffer")
     var type_var = decode_varint(buf)
@@ -185,8 +131,7 @@ def decode_http3_frame(buf: Span[UInt8, _]) raises -> Http3Frame:
 
 @fieldwise_init
 struct Http3Setting(Copyable):
-    """A single ``identifier: value`` pair inside a SETTINGS
-    frame's payload."""
+    """A single ``identifier: value`` pair inside a SETTINGS frame's payload."""
 
     var identifier: UInt64
     var value: UInt64
@@ -196,18 +141,7 @@ def encode_http3_settings(
     settings: List[Http3Setting],
     mut out: List[UInt8],
 ) raises:
-    """Append the body of an HTTP/3 SETTINGS frame to ``out``.
-
-    Writes the ``identifier`` / ``value`` varint pairs in order;
-    the result is the *payload* only. Wrap it in
-    :func:`encode_http3_frame` with type
-    :data:`H3_FRAME_TYPE_SETTINGS` to get a complete frame.
-
-    The caller owns the buffer and may reuse the same
-    ``List[UInt8]`` across calls so the underlying allocation
-    amortises across the stream. The encoder appends only; it
-    never reads from or truncates the existing contents.
-    """
+    """Append the body of an HTTP/3 SETTINGS frame to ``out``."""
     for i in range(len(settings)):
         var id_bytes = encode_varint(settings[i].identifier)
         var val_bytes = encode_varint(settings[i].value)
@@ -218,14 +152,7 @@ def encode_http3_settings(
 
 
 def decode_http3_settings(payload: Span[UInt8, _]) raises -> List[Http3Setting]:
-    """Decode a SETTINGS-frame payload into a list of pairs.
-
-    Raises if the payload is malformed (truncated varint, dangling
-    identifier without a value). Duplicate identifiers are *not*
-    rejected here -- RFC 9114 requires receivers to detect this
-    and respond with H3_SETTINGS_ERROR, but that policy belongs
-    to the connection driver, not the codec.
-    """
+    """Decode a SETTINGS-frame payload into a list of pairs."""
     var out = List[Http3Setting]()
     var offset = 0
     var n = len(payload)

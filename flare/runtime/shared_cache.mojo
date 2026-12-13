@@ -1,59 +1,4 @@
-"""Cross-worker TTL cache.
-
-``SharedCache`` is an in-process byte cache that every worker of a
-server can read and write: ``put(key, value, ttl_ms)``, ``get(key,
-out)``, ``invalidate(key)``. It holds any bytes (rows, rendered
-fragments, tokens) and knows nothing about HTTP.
-
-## Sharing model
-
-``SharedCache`` is a handle. Every copy -- including the per-worker
-``H.copy()`` that ``HttpServer.serve(h, num_workers=N)`` makes of a
-handler that holds one -- points at one store, and the store is freed
-when the last copy is dropped, from whichever thread drops it (atomic
-reference count).
-
-The store follows ``docs/concurrency.md``: no Mojo-managed object
-crosses threads. Keys and values are copied into heap blocks the store
-owns and copied back out into the caller's ``out`` buffer, so a caller
-never holds a pointer into the store.
-
-## Locking
-
-The store is split into up to ``_MAX_SHARDS`` shards, each guarded by
-its own ``pthread_mutex_t``. An operation locks exactly one shard, for
-one hash lookup plus one ``memcpy`` of the value; no lock is held
-across I/O, a clock read, or an allocation of a new entry, and evicted
-entries are freed after the unlock. The mutex is a real (sleeping)
-lock rather than a spin, so a preempted holder does not burn the other
-workers' cores.
-
-## Bounds
-
-``max_entries`` and ``max_bytes`` are split evenly over the shards, so
-at every instant the store holds at most ``max_entries`` entries and
-``max_bytes`` value bytes. Two consequences of the split:
-
-- The largest value one ``put`` accepts is ``max_value_bytes()``
-  (``max_bytes // shards``, at least ``max_bytes // 16``), not
-  ``max_bytes``.
-- A shard evicts its own oldest entries when it is full, so the store
-  can evict before the global totals are reached.
-
-Keys are not charged to ``max_bytes``; they are bounded by
-``MAX_KEY_BYTES`` instead, and a longer key is rejected. The store's
-memory is therefore at most ``max_bytes + max_entries *
-(MAX_KEY_BYTES + 64)`` plus the fixed tables.
-
-Eviction is oldest-written-first within a shard (a ``put`` for an
-existing key counts as a new write). Expired entries are removed when
-a ``get`` finds them, and otherwise age out through eviction.
-
-Work per operation is one bucket-chain walk, bounded by the shard's
-entry cap. The key hash is seeded per store but is not a keyed PRF, so
-do not rely on it against a peer who chooses keys to collide; the
-bound above is what holds.
-"""
+"""Cross-worker TTL cache."""
 
 from std.atomic import Atomic
 from std.memory import Layout, Pointer, alloc, unsafe_memcpy
@@ -136,8 +81,8 @@ def _entry_value(e: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
 
 
 def _key_is(e: Int, key: Span[UInt8, _]) -> Bool:
-    """Whether entry ``e``, whose key is ``len(key)`` bytes long, has
-    exactly the bytes of ``key``."""
+    """Whether entry ``e``, whose key is ``len(key)`` bytes long, has exactly the bytes of ``key``.
+    """
     var stored = _entry_key(e)
     for i in range(len(key)):
         if stored[unsafe_offset=i] != key[i]:
@@ -170,8 +115,8 @@ def _find(sh: Int, nbuckets: Int, h: Int, key: Span[UInt8, _]) -> Int:
 
 
 def _unlink(sh: Int, nbuckets: Int, e: Int):
-    """Take ``e`` out of the locked shard ``sh`` (bucket chain, write-
-    order list and both counters). The caller frees it after unlocking."""
+    """Take ``e`` out of the locked shard ``sh`` (bucket chain, write- order list and both counters).
+    """
     var s = _cells(sh)
     var c = _cells(e)
     var link = _cells(s[unsafe_offset=_SH_BUCKETS]).unsafe_offset(
@@ -221,46 +166,13 @@ def _free_store(store: Int):
 
 
 struct SharedCache(Copyable):
-    """Handle to a bounded TTL cache shared by every copy of the handle.
-
-    Safe to use from any thread; see the module docstring for the
-    sharing, locking and bounds rules.
-
-    Example:
-        ```mojo
-        from flare.http import Handler, Request, Response, ok
-        from flare.runtime import SharedCache
-
-        @fieldwise_init
-        struct Profile(Copyable, Handler):
-            var cache: SharedCache
-
-            def serve(self, req: Request) raises -> Response:
-                var body = List[UInt8]()
-                if not self.cache.get(req.url, body):
-                    body = render_profile(req)  # the slow path
-                    _ = self.cache.put(req.url, body, 5_000)
-                return ok(String(unsafe_from_utf8=body))
-
-        # srv.serve(Profile(SharedCache(max_entries=4096,
-        #     max_bytes=8 << 20)), num_workers=4)
-        ```
-    """
+    """Handle to a bounded TTL cache shared by every copy of the handle."""
 
     var _store: Int
     """Address of the store block; never 0."""
 
     def __init__(out self, *, max_entries: Int, max_bytes: Int) raises:
-        """Create an empty store.
-
-        Args:
-            max_entries: Most entries the store holds at once.
-            max_bytes: Most value bytes the store holds at once.
-
-        Raises:
-            Error: If either cap is not positive, or a shard lock
-                cannot be created.
-        """
+        """Create an empty store."""
         if max_entries <= 0 or max_bytes <= 0:
             raise Error("SharedCache: max_entries and max_bytes must be > 0")
         # At least 8 entries and 1 byte per shard, so small caches keep
@@ -315,28 +227,12 @@ struct SharedCache(Copyable):
         return Int(s.unsafe_offset(_S_SHARDS + i * _SH_CELLS))
 
     def max_value_bytes(self) -> Int:
-        """Largest value a single ``put`` accepts (``max_bytes`` split
-        over the shards)."""
+        """Largest value a single ``put`` accepts (``max_bytes`` split over the shards).
+        """
         return _cells(self._store)[unsafe_offset=_S_CAP_BYTES]
 
     def put(self, key: String, value: Span[UInt8, _], ttl_ms: Int) -> Bool:
-        """Store a copy of ``value`` under ``key`` for ``ttl_ms``.
-
-        Replaces any previous value for ``key``, evicting the shard's
-        oldest entries as needed to stay within the caps.
-
-        Args:
-            key: Entry key, at most ``MAX_KEY_BYTES`` bytes.
-            value: Bytes to copy in, at most ``max_value_bytes()``.
-            ttl_ms: Lifetime in milliseconds, measured from this call
-                on the monotonic clock.
-
-        Returns:
-            True when stored. False when rejected -- ``ttl_ms <= 0``,
-            the key is too long, or the value is too large -- in which
-            case nothing is stored and any previous value for ``key``
-            is removed too.
-        """
+        """Store a copy of ``value`` under ``key`` for ``ttl_ms``."""
         var s = _cells(self._store)
         var k = key.as_bytes()
         var klen = len(k)
@@ -413,16 +309,7 @@ struct SharedCache(Copyable):
         return self.put(key, Span[UInt8, _](value), ttl_ms)
 
     def get(self, key: String, mut out: List[UInt8]) -> Bool:
-        """Copy the live value for ``key`` into ``out``.
-
-        ``out`` is cleared first, so it never carries bytes from an
-        earlier use: on a hit it holds exactly the stored value, on a
-        miss it is empty.
-
-        Returns:
-            True on a hit; False when ``key`` is absent, expired,
-            invalidated or evicted.
-        """
+        """Copy the live value for ``key`` into ``out``."""
         out.clear()
         var s = _cells(self._store)
         var k = key.as_bytes()
@@ -453,12 +340,7 @@ struct SharedCache(Copyable):
         return hit
 
     def invalidate(self, key: String) -> Bool:
-        """Remove ``key``. After this returns, ``get(key)`` misses on
-        every copy of the handle until the next ``put``.
-
-        Returns:
-            True when an entry (live or expired) was removed.
-        """
+        """Remove ``key``."""
         var k = key.as_bytes()
         var h = _hash(self._store, k)
         var nbuckets = _cells(self._store)[unsafe_offset=_S_NBUCKETS]

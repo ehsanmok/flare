@@ -1,39 +1,4 @@
-"""HTTP/3 response-stream reader -- sans-I/O stateful decoder.
-
-The client-side mirror of :mod:`flare.http3.request_reader`. Where the
-server's request reader fires a callback per frame, this reader keeps
-the response head and trailers while accepting reassembled bidi-stream
-bytes. DATA is available immediately, even within an incomplete frame.
-Drain it incrementally or collect an assembled :class:`Http3Response`.
-
-A response stream carries, in order (RFC 9114 §4.1):
-
-  HEADERS frame  (``:status`` pseudo-header + application headers)
-  DATA frame     (zero or more, response body)
-  HEADERS frame  (optional trailers)
-
-then the QUIC stream FIN. Control-stream frame types (SETTINGS,
-GOAWAY, ...) are illegal on a request stream and surface a protocol
-error (RFC 9114 §6.2).
-
-Usage:
-
-```mojo
-var reader = Http3ResponseReader.new()
-reader.feed(chunk0)
-reader.feed(chunk1)
-reader.signal_fin()
-if reader.is_complete():
-    var resp = reader.take_response()
-```
-
-Sans-I/O contract: the reader holds zero socket / QUIC references;
-the QUIC client driver feeds it the per-stream reassembled bytes.
-
-References:
-- RFC 9114 §4 (HTTP Message Exchanges) + §7 (Frames).
-- RFC 9204 (QPACK) -- field-section decoder used for HEADERS.
-"""
+"""HTTP/3 response-stream reader -- sans-I/O stateful decoder."""
 
 from std.collections import List
 from std.collections.span import Span
@@ -66,13 +31,7 @@ comptime H3_RESPONSE_STATE_DONE: Int = 3
 
 @fieldwise_init
 struct Http3Response(Copyable):
-    """An assembled HTTP/3 response.
-
-    ``status`` is the ``:status`` pseudo-header (RFC 9114 §4.3.2);
-    ``headers`` are the application response headers (``:status``
-    stripped); ``body`` is the concatenation of every DATA frame;
-    ``trailers`` is the optional trailing field section.
-    """
+    """An assembled HTTP/3 response."""
 
     var status: Int
     var headers: List[QpackHeader]
@@ -82,30 +41,14 @@ struct Http3Response(Copyable):
 
 @fieldwise_init
 struct Http3BodyChunk(Copyable):
-    """One incremental slice of a streaming HTTP/3 response body.
-
-    Returned by :meth:`flare.http3.client.Http3ClientConnection.poll_body`.
-    ``data`` is the body bytes that became available on this poll
-    (possibly empty); ``done`` is True once the response stream has
-    finished (QUIC FIN), after which no further DATA will arrive and
-    the trailers / final status are retrievable via
-    :meth:`take_if_complete`."""
+    """One incremental slice of a streaming HTTP/3 response body."""
 
     var data: List[UInt8]
     var done: Bool
 
 
 struct Http3ResponseReader(Copyable):
-    """Per-stream stateful HTTP/3 response decoder.
-
-    Feed reassembled request-stream bytes via :meth:`feed`; the
-    reader drains every complete frame it can and accumulates the
-    response. A partial trailing frame is buffered in :attr:`inbox`
-    until the next :meth:`feed`. Mark the QUIC FIN with
-    :meth:`signal_fin`; once HEADERS are parsed and FIN is seen
-    :meth:`is_complete` returns True and :meth:`take_response`
-    yields the assembled :class:`Http3Response`.
-    """
+    """Per-stream stateful HTTP/3 response decoder."""
 
     var state: Int
     var inbox: List[UInt8]
@@ -149,10 +92,7 @@ struct Http3ResponseReader(Copyable):
         return Self(max_field_section_bytes)
 
     def feed(mut self, chunk: Span[UInt8, _]) raises:
-        """Append ``chunk`` to the inbox and drain every complete
-        frame. Stops at the first incomplete frame (buffered) or
-        on a protocol error (state -> DONE, message in
-        :attr:`error`)."""
+        """Append ``chunk`` to the inbox and drain every complete frame."""
         if self.state == H3_RESPONSE_STATE_DONE:
             return
         if self.fin_received and len(chunk) > 0:
@@ -177,8 +117,8 @@ struct Http3ResponseReader(Copyable):
             self._fail("Content-Length does not match response body")
 
     def is_complete(self) -> Bool:
-        """Whether a full response head has been parsed and the
-        stream has finished (FIN), or the reader is DONE."""
+        """Whether a full response head has been parsed and the stream has finished (FIN), or the reader is DONE.
+        """
         if self.state == H3_RESPONSE_STATE_DONE:
             return True
         var have_head = self.state != H3_RESPONSE_STATE_INIT
@@ -188,12 +128,7 @@ struct Http3ResponseReader(Copyable):
         return len(self.error.as_bytes()) > 0
 
     def head_ready(self) -> Bool:
-        """Whether the response head (``:status`` + headers) has been
-        parsed. True as soon as the first HEADERS frame is decoded --
-        before the body or FIN arrive -- so a streaming caller can
-        read :meth:`status_code` / :meth:`headers_copy` and begin
-        draining the body with :meth:`drain_body` while DATA is still
-        in flight. False on a protocol error before the head."""
+        """Whether the response head (``:status`` + headers) has been parsed."""
         return (
             self.state == H3_RESPONSE_STATE_BODY
             or self.state == H3_RESPONSE_STATE_TRAILERS
@@ -204,29 +139,22 @@ struct Http3ResponseReader(Copyable):
         return self.status
 
     def headers_copy(self) -> List[QpackHeader]:
-        """A copy of the application response headers parsed so far
-        (``:status`` already stripped). Valid once :meth:`head_ready`
-        is True."""
+        """A copy of the application response headers parsed so far (``:status`` already stripped).
+        """
         var out = List[QpackHeader](capacity=len(self.headers))
         for i in range(len(self.headers)):
             out.append(self.headers[i].copy())
         return out^
 
     def drain_body(mut self) -> List[UInt8]:
-        """Move out the body bytes accumulated since the last drain,
-        leaving the reader ready to accumulate more DATA. This is the
-        streaming counterpart to :meth:`take_response`: a caller polls
-        the connection, drains the available body chunk, and repeats
-        until :meth:`is_complete`, never holding the whole body in
-        memory at once. Trailers (if any) are still available via
-        :meth:`take_response` after completion."""
+        """Move out the body bytes accumulated since the last drain, leaving the reader ready to accumulate more DATA.
+        """
         var out = self.body^
         self.body = List[UInt8]()
         return out^
 
     def take_response(mut self) raises -> Http3Response:
-        """Move out the assembled response. Raises if a protocol
-        error fired or the response head was never parsed."""
+        """Move out the assembled response."""
         if self.has_error():
             raise Error("h3 response reader: " + self.error)
         if self.state == H3_RESPONSE_STATE_INIT:
@@ -247,11 +175,7 @@ struct Http3ResponseReader(Copyable):
         self.error = message
 
     def _drain(mut self) raises:
-        """Consume available DATA/unknown payload bytes and complete HEADERS.
-
-        Only a bounded header block or partial frame header is retained in
-        inbox; a large DATA frame never forces full-frame buffering.
-        """
+        """Consume available DATA/unknown payload bytes and complete HEADERS."""
         var cursor = 0
         while self.state != H3_RESPONSE_STATE_DONE and cursor < len(self.inbox):
             if self._remaining > 0:
@@ -402,8 +326,8 @@ struct Http3ResponseReader(Copyable):
         # already skipped by the caller's cursor advance).
 
     def _apply_head(mut self, var fields: List[QpackHeader]) raises:
-        """Split the first field section into ``:status`` + the
-        application response headers."""
+        """Split the first field section into ``:status`` + the application response headers.
+        """
         var saw_status = False
         var regular = False
         for i in range(len(fields)):
@@ -470,9 +394,8 @@ struct Http3ResponseReader(Copyable):
 
 
 def _parse_status(value: String) raises -> Int:
-    """Parse the ``:status`` pseudo-header value (a 3-digit status
-    code, RFC 9114 §4.3.2) into an Int. Raises on a non-numeric or
-    out-of-range value."""
+    """Parse the ``:status`` pseudo-header value (a 3-digit status code, RFC 9114 §4.3.2) into an Int.
+    """
     var bytes = value.as_bytes()
     if len(bytes) != 3:
         raise Error("h3 response reader: :status must have three digits")

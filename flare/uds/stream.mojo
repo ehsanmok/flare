@@ -1,19 +1,4 @@
-"""Connected AF_UNIX byte stream.
-
-``UnixStream`` is the UDS sibling of :class:`flare.tcp.TcpStream`.
-The wire shape is identical (``read`` / ``write`` / ``write_all``
-/ ``shutdown`` / ``close``); the differences are limited to the
-address-family layer:
-
-- Peer address is a path string (or empty when the peer side
-  didn't bind).
-- ``TCP_NODELAY`` doesn't apply (no Nagle on UDS); the constructor
-  skips it.
-- ``MSG_NOSIGNAL`` still applies — a writer to a peer that has
-  closed must not get ``SIGPIPE`` on Linux. macOS uses
-  ``SO_NOSIGPIPE`` which the underlying ``RawSocket`` already
-  sets in :class:`flare.net.socket.RawSocket.__init__`.
-"""
+"""Connected AF_UNIX byte stream."""
 
 from std.ffi import (
     c_int,
@@ -49,43 +34,14 @@ from ._libc import AF_UNIX, SOCKADDR_UN_SIZE, fill_sockaddr_un
 
 
 struct UnixStream(Movable, _ChunkWriter):
-    """A connected AF_UNIX byte stream.
-
-    Owns a ``RawSocket`` (kind = ``SOCK_STREAM``, family =
-    ``AF_UNIX``). ``Movable`` but not ``Copyable`` — same
-    rationale as :class:`flare.tcp.TcpStream`: a connection is a
-    single owned resource, duplicating it without tracking both
-    fds leads to double-close.
-
-    Closed automatically when the struct is destroyed.
-
-    Thread safety:
-        Not thread-safe. Do not share across threads without
-        external synchronisation.
-
-    Example:
-        ```mojo
-        from flare.uds import UnixStream
-
-        var s = UnixStream.connect("/tmp/sidecar.sock")
-        s.write_all("ping".as_bytes())
-        s.close()
-        ```
-    """
+    """A connected AF_UNIX byte stream."""
 
     var _socket: RawSocket
     var _peer_path: String
-    """Filesystem path of the peer side of the connection. Empty
-    string when the peer didn't bind a path (the standard
-    accept-side shape — server-accepted streams have no peer
-    address since the client side is anonymous)."""
+    """Filesystem path of the peer side of the connection."""
 
     def __init__(out self, var socket: RawSocket, peer_path: String):
-        """Wrap an already-connected ``RawSocket``.
-
-        Safety: ``socket`` must be connected (kind = SOCK_STREAM,
-        family = AF_UNIX) before calling this constructor.
-        """
+        """Wrap an already-connected ``RawSocket``."""
         self._socket = socket^
         self._peer_path = peer_path
 
@@ -96,12 +52,7 @@ struct UnixStream(Movable, _ChunkWriter):
 
     @staticmethod
     def connect(path: String) raises -> UnixStream:
-        """Connect to an AF_UNIX listener bound at ``path``.
-
-        Raises :class:`ConnectionRefused` if no listener is bound
-        at the path (mirrors TCP's ``ECONNREFUSED`` shape).
-        Raises :class:`NetworkError` for other connect(2) errors.
-        """
+        """Connect to an AF_UNIX listener bound at ``path``."""
         var sock = RawSocket(AF_UNIX, SOCK_STREAM)
         var sa = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
         for i in range(Int(SOCKADDR_UN_SIZE)):
@@ -119,12 +70,7 @@ struct UnixStream(Movable, _ChunkWriter):
     # ── I/O ──────────────────────────────────────────────────────────────
 
     def read(self, buf: Pointer[UInt8, _], n: Int) raises -> Int:
-        """Read up to ``n`` bytes into ``buf``. Returns 0 on EOF.
-
-        Retries transparently on ``EINTR``. Raises
-        :class:`ConnectionReset` on ``ECONNRESET``,
-        :class:`NetworkError` on every other failure.
-        """
+        """Read up to ``n`` bytes into ``buf``. Returns 0 on EOF."""
         while True:
             var got = _recv(self._socket.fd, buf, c_size_t(n), c_int(0))
             if got >= 0:
@@ -137,12 +83,7 @@ struct UnixStream(Movable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (recv)", Int(e.value))
 
     def write(self, buf: Pointer[UInt8, _], n: Int) raises -> Int:
-        """Write at most ``n`` bytes from ``buf``. Returns the byte
-        count actually written (may be less than ``n``).
-
-        Retries on ``EINTR``. Raises :class:`BrokenPipe` on
-        ``EPIPE``, :class:`NetworkError` on every other failure.
-        """
+        """Write at most ``n`` bytes from ``buf``."""
         while True:
             var sent = _send(self._socket.fd, buf, c_size_t(n), MSG_NOSIGNAL)
             if sent >= 0:
@@ -155,12 +96,7 @@ struct UnixStream(Movable, _ChunkWriter):
             raise NetworkError(_strerror(e.value) + " (send)", Int(e.value))
 
     def write_all(self, data: Span[UInt8, _]) raises:
-        """Write every byte of ``data``, looping until done.
-
-        Raises :class:`BrokenPipe` on ``EPIPE`` and :class:`NetworkError` on
-        every other failure, including a ``send(2)`` return of 0 for a
-        non-empty buffer (no progress is possible).
-        """
+        """Write every byte of ``data``, looping until done."""
         write_all_chunks(self, data)
 
     def _write_chunk(self, data: Span[UInt8, _]) raises -> Int:
@@ -201,15 +137,10 @@ struct UnixStream(Movable, _ChunkWriter):
     # ── Introspection ────────────────────────────────────────────────────
 
     def peer_path(self) -> String:
-        """Return the filesystem path of the peer side, or ``""``
-        when the peer didn't bind a path."""
+        """Return the filesystem path of the peer side, or ``""`` when the peer didn't bind a path.
+        """
         return self._peer_path
 
     def as_raw_fd(self) -> c_int:
-        """Return the underlying file descriptor.
-
-        The returned fd is borrowed; its lifetime is tied to
-        ``self``. Callers must not ``close(fd)`` themselves; let
-        ``UnixStream`` own the close. Same contract as
-        :meth:`flare.tcp.TcpStream.as_raw_fd`."""
+        """Return the underlying file descriptor."""
         return self._socket.fd

@@ -1,52 +1,4 @@
-"""Zero-copy HTTP request view.
-
-``RequestView[origin]`` borrows method, URL, headers, and body
-from the connection's ``read_buf`` rather than owning them. For a
-13-byte plaintext request the difference is invisible (a few
-``String`` allocations vs. a few offsets); for a 1MB / 16MB
-multipart upload it's the difference between one ``memcpy`` of
-the whole body and zero.
-
-Pieces in place:
-
-- ``RequestView[origin]`` value type (this file).
-- ``parse_request_view(data: Span[UInt8, origin]) raises ->
-  RequestView[origin]`` parser that scans the request line +
-  headers + body slice without per-header / per-token
-  allocations.
-- ``RequestView.into_owned() raises -> Request`` materialises a
-  ``Request`` for handlers that need to keep request
-  state past one event-loop iteration.
-
-Pieces that **come later**:
-
-- A ``ViewHandler`` trait whose ``serve_view`` takes
-  ``RequestView[origin]`` directly. Today's ``Handler.serve``
-  signature stays as-is; the reactor's read path can adopt a
-  view-based ``run_reactor_loop_view`` once the trait surface
-  lands.
-- Replacing ``_parse_http_request_bytes`` with the view parser
-  inside the cancel-aware reactor path. The view parser exists
-  here as a standalone public function; the reactor will adopt
-  it once the trait integration is settled.
-
-The shape and public API of ``RequestView`` are stable; the
-integration step is purely "switch the reactor's internal call
-site," which lands without breaking handlers. The integration
-portion is a follow-up alongside the reactor surgery.
-
-Example:
-
-    var raw = "GET /a?q=1 HTTP/1.1\r\nHost: x\r\n\r\n".as_bytes()
-    var view = parse_request_view(Span[UInt8, _](raw))
-    print(view.method) # GET
-    print(view.url) # /a?q=1
-    print(view.headers.get("Host")) # x
-    print(len(view.body)) # 0
-
-    # Materialise an owned ``Request`` if you need one:
-    var owned = view.into_owned()
-"""
+"""Zero-copy HTTP request view."""
 
 from std.collections import Dict
 from std.memory import unsafe_memcpy
@@ -69,8 +21,7 @@ comptime _LF: UInt8 = 10
 
 @always_inline
 def _find_byte(data: Span[UInt8, _], start: Int, target: UInt8) -> Int:
-    """Return index of first ``target`` at or after ``start``, or
-    -1 if not found."""
+    """Return index of first ``target`` at or after ``start``, or"""
     var n = len(data)
     var p = data.unsafe_ptr()
     var i = start
@@ -97,8 +48,8 @@ def _is_http_version(v: String) -> Bool:
 
 @always_inline
 def _scan_content_length(view: HeaderMapView) -> Int:
-    """Return the ``Content-Length`` value, 0 if absent, or -1 when it
-    is not a plain decimal of at most 18 digits (the caller rejects)."""
+    """Return the ``Content-Length`` value, 0 if absent, or -1 when it is not a plain decimal of at most 18 digits (the caller rejects).
+    """
     var v = view.get("Content-Length")
     var n = v.byte_length()
     if n == 0:
@@ -110,36 +61,7 @@ def _scan_content_length(view: HeaderMapView) -> Int:
 
 
 struct RequestView[origin: Origin](Movable):
-    """Borrowed HTTP request.
-
-    Stores **one** ``Span[UInt8, origin]`` (the underlying buffer)
-    plus offset-and-length pairs for the URL, body, and the
-    individual headers. Per-field accessors (``url()``,
-    ``body()``, ``header(name)``) reconstruct the borrowed slice
-    on demand from the buffer. This avoids Mojo's borrow-checker
-    rejection of "two ``[origin]``-tied fields aliasing the same
-    memory" that a flatter design (one ``StringSlice`` for URL +
-    one ``Span`` for body + one ``HeaderMapView`` for headers)
-    triggers.
-
-    Fields:
-        method: ASCII method token (``"GET"``, ``"POST"``,
-                       ...). Owned ``String``.
-        version: HTTP version (``"HTTP/1.1"``). Owned.
-        peer: Kernel-reported peer ``SocketAddr``.
-        expose_errors: Whether 4xx response bodies may echo
-                       handler-error messages.
-        buf: Underlying byte buffer borrowed from the
-                       caller (typically ``ConnHandle.read_buf``).
-        url_start / url_len: Byte range of the request URL
-                               within ``buf``.
-        body_start / body_len: Byte range of the request body
-                               within ``buf``.
-        header_offsets: Flat ``List[Int]`` of stride 4
-                               (name_start, name_len, value_start,
-                               value_len) — the same shape
-                               ``HeaderMapView`` uses internally.
-    """
+    """Borrowed HTTP request."""
 
     var method: String
     var version: String
@@ -192,24 +114,12 @@ struct RequestView[origin: Origin](Movable):
         return self.buf[self.body_start : self.body_start + self.body_len]
 
     def headers(self) -> HeaderMapView[Self.origin]:
-        """Build a ``HeaderMapView`` over this view's headers.
-
-        Cheap: copies the offsets list (typically a few ints) and
-        re-binds the buffer span. The returned view shares the
-        same ``origin``.
-        """
+        """Build a ``HeaderMapView`` over this view's headers."""
         var offsets_copy = self.header_offsets.copy()
         return HeaderMapView[Self.origin](buf=self.buf, offsets=offsets_copy^)
 
     def into_owned(self) raises -> Request:
-        """Materialise a ``Request`` whose fields are owned
-        copies of the borrowed bytes.
-
-        Use when a handler needs to keep request state past one
-        event-loop iteration (background work, audit logging,
-        cross-request bookkeeping). Allocates: one ``String`` for
-        the URL, one ``HeaderMap`` worth of headers, one
-        ``List[UInt8]`` for the body.
+        """Materialise a ``Request`` whose fields are owned copies of the borrowed bytes.
         """
         var body_owned = List[UInt8](capacity=self.body_len)
         body_owned.resize(self.body_len, UInt8(0))
@@ -250,40 +160,7 @@ def parse_request_view[
     expose_errors: Bool = False,
     body_len_override: Int = -1,
 ) raises -> RequestView[origin]:
-    """Parse an HTTP/1.1 request from a byte buffer into a
-    ``RequestView`` borrowing into the buffer.
-
-    Mirrors ``_parse_http_request_bytes`` in shape and validation
-    rules but produces a borrowed view: no per-header ``String``
-    allocation, no body copy. The body slice points into ``data``.
-
-    Args:
-        data: Raw HTTP/1.1 request bytes (request line +
-                         headers + body, terminated or not).
-        max_header_size: Cap on header bytes; raises if exceeded.
-        max_body_size: Cap on body length; raises if Content-Length
-                         exceeds.
-        max_uri_length: Cap on URI length; raises if exceeded.
-        peer: Kernel-reported peer address; threaded onto
-                         the view.
-        expose_errors: Whether 4xx response bodies may echo handler
-                         error messages.
-        body_len_override: When non-negative, the body is the
-                         ``body_len_override`` bytes that start right
-                         after the header block, whatever
-                         ``Content-Length`` says. The reactor uses this
-                         after decoding a chunked body in place.
-
-    Returns:
-        A ``RequestView`` borrowing every byte-range field from
-        ``data``. The view's lifetime is tied to ``data``'s
-        ``origin``.
-
-    Raises:
-        Error: On malformed request line (no spaces / wrong
-            number of components), URI exceeding the cap, headers
-            exceeding the cap, body exceeding the cap, or the
-            ``HeaderMapView`` parser rejecting a header line.
+    """Parse an HTTP/1.1 request from a byte buffer into a ``RequestView`` borrowing into the buffer.
     """
     var n = len(data)
     if n == 0:
@@ -426,16 +303,7 @@ def parse_request_view[
 
 @always_inline
 def _find_crlfcrlf(data: Span[UInt8, _], start: Int) -> Int:
-    """Return the index of the empty CRLF / LF-only line that
-    terminates a header block (the byte just past the empty
-    line's last LF — i.e. the start of the body), or ``-1`` if
-    not found.
-
-    Mirrors ``flare.http._scan.find_crlfcrlf`` semantics on a
-    ``Span``: returns ``i + 1`` for the position past the empty
-    LF (or ``i + 1`` past the second LF in the CRLFCRLF case).
-
-    Accepts CRLF and bare LF terminators.
+    """Return the index of the empty CRLF / LF-only line that terminates a header block (the byte just past the empty
     """
     var n = len(data)
     var p = data.unsafe_ptr()

@@ -1,16 +1,4 @@
-"""Shared lock-free worker-pool primitives for ``flare.pg`` and ``flare.redis``.
-
-Provides:
-- Refcounted ``Int`` cell-block helpers (``pool_cells``, ``pool_atomic``,
-  ``pool_blob``, ``pool_text``, ``pool_string``, ``pool_free_blob``,
-  ``pool_find_thread_cell``) so immutable config/SQL bytes and per-worker
-  sub-pool pointers are shared across threads with zero ``String``/``List``
-  crossing thread boundaries.
-- ``WaiterCore``: waker map + ``TimerFd`` deadline arming/expiry shared by
-  both Postgres and Redis sub-pools.
-- ``NbConnIo``: non-blocking TCP / TLS transport that reads directly into
-  ``rbuf`` via ``unsafe_uninit_length`` (no intermediate scratch buffer).
-"""
+"""Shared lock-free worker-pool primitives for ``flare.pg`` and ``flare.redis``."""
 
 from std.atomic import Atomic
 from std.collections import Dict, Optional
@@ -104,11 +92,7 @@ def pool_free_blob(shared: Int, pair: Int):
 
 
 def pool_find_thread_cell(shared: Int, threads_offset: Int, claim: Bool) -> Int:
-    """Return the cell index for the calling thread's sub-pool slot.
-
-    Returns ``-1`` if absent and ``claim`` is False, or ``-2`` if all
-    ``MAX_POOL_THREADS`` slots are occupied by other threads.
-    """
+    """Return the cell index for the calling thread's sub-pool slot."""
     var tid = Int64(Int(current_thread_id()))
     for i in range(MAX_POOL_THREADS):
         var cell = threads_offset + 2 * i
@@ -219,9 +203,6 @@ struct NbConnIo(Movable):
         mut self, mut buf: List[UInt8], limit: Int = POOL_CHUNK
     ) raises -> Int:
         """Read up to ``limit`` bytes directly into ``buf`` without zero-fill.
-
-        Returns byte count (> 0), 0 at EOF, ``POOL_WANT_READ``, or
-        ``POOL_WANT_WRITE``.
         """
         var old_len = len(buf)
         buf.resize(unsafe_uninit_length=old_len + limit)
@@ -251,11 +232,7 @@ struct NbConnIo(Movable):
         return n
 
     def write_span(mut self, data: Span[UInt8, _], mut wpos: Int) raises -> Int:
-        """Write ``data[wpos:]`` until drained or would-block.
-
-        Returns 0 when all bytes are sent, else ``POOL_WANT_READ`` or
-        ``POOL_WANT_WRITE``.
-        """
+        """Write ``data[wpos:]`` until drained or would-block."""
         while wpos < len(data):
             var rest = data[wpos:]
             var n: Int

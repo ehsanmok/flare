@@ -1,22 +1,4 @@
-"""Fluent-ish per-request builder for the HTTP client.
-
-``HttpClient.get(url)`` / ``post(url, body)`` cover the common cases but
-take nothing else -- no per-request headers, query parameters, or
-content-type without hand-rolling a ``Request`` and calling
-``client.send(req)``. ``RequestBuilder`` is the ergonomic middle ground:
-accumulate method, URL, headers, query parameters, and a typed body,
-then ``build()`` a ``Request`` to hand to ``client.send``.
-
-    var b = RequestBuilder(Method.POST, "https://api.example.com/items")
-    b.header("Authorization", "Bearer " + token)
-    b.query("page", "2")
-    b.json('{"name":"widget"}')
-    var resp = client.send(b^.build())
-
-Query values are percent-encoded (``flare.http.form.urlencode``) and
-appended to the URL, so callers pass raw values. The builder is
-move-only (it owns a ``HeaderMap`` + body buffer); ``build`` consumes it.
-"""
+"""Fluent-ish per-request builder for the HTTP client."""
 
 from .form import urlencode
 from .headers import HeaderMap
@@ -47,8 +29,8 @@ struct RequestBuilder(Movable):
         self._headers.append(name, value)
 
     def query(mut self, name: String, value: String):
-        """Add a query parameter; ``name`` and ``value`` are
-        percent-encoded and joined with ``&``."""
+        """Add a query parameter; ``name`` and ``value`` are percent-encoded and joined with ``&``.
+        """
         if self._query.byte_length() > 0:
             self._query += "&"
         self._query += urlencode(name) + "=" + urlencode(value)
@@ -70,12 +52,7 @@ struct RequestBuilder(Movable):
         self._content_type = "application/json"
 
     def build(var self) raises -> Request:
-        """Materialise the ``Request`` (consumes the builder).
-
-        Query parameters are appended to the URL (``?`` or ``&`` as
-        appropriate); accumulated headers are copied; ``Content-Type``
-        is set from the typed-body helpers when present.
-        """
+        """Materialise the ``Request`` (consumes the builder)."""
         var url = self._url
         if self._query.byte_length() > 0:
             if url.find("?") != -1:

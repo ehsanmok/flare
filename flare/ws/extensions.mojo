@@ -1,45 +1,15 @@
-"""``Sec-WebSocket-Extensions`` header parser + emitter (RFC 6455
-§9 + RFC 7692 §7).
-
-The header is a comma-separated list of *extension offers*; each
-offer has a token name and an optional ``;``-separated list of
-``key`` or ``key=value`` parameters. Whitespace around tokens is
-folded; quoted-string parameter values are unquoted on parse and
-re-quoted on emit when they contain bytes outside the RFC 6455
-``token`` set.
-
-This module deliberately stays narrow: it only emits / accepts
-the parameters used by ``permessage-deflate`` (RFC 7692 §7.1.1):
-
-- ``server_no_context_takeover``        (flag)
-- ``client_no_context_takeover``        (flag)
-- ``server_max_window_bits``            (int 8..15)
-- ``client_max_window_bits``            (int 8..15, may also be a
-  flag with no value when offered by the client)
-
-Public surface:
-
-- :class:`ExtensionOffer` -- one parsed offer.
-- :func:`parse_extensions(header)` -> ``List[ExtensionOffer]``.
-- :func:`build_permessage_deflate_offer(cfg)` -> ``String`` (client
-  side: emit our offer).
-- :func:`negotiate_permessage_deflate(offers, cfg)` -> the
-  ``(accepted_header_value, negotiated_cfg)`` pair (server side:
-  pick the first acceptable offer; raises if none match).
-"""
+"""``Sec-WebSocket-Extensions`` header parser + emitter (RFC 6455 §9 + RFC 7692 §7)."""
 
 from .permessage_deflate import PermessageDeflateConfig
 
 
 struct ExtensionParameter(Copyable, Defaultable):
-    """One ``;``-separated parameter inside an
-    :class:`ExtensionOffer`."""
+    """One ``;``-separated parameter inside an :class:`ExtensionOffer`."""
 
     var name: String
     """Lowercased parameter token (e.g. ``"client_max_window_bits"``)."""
     var value: String
-    """Parameter value; empty string when the parameter is a flag.
-    Quoted-string values have surrounding quotes stripped."""
+    """Parameter value; empty string when the parameter is a flag."""
 
     def __init__(out self):
         self.name = ""
@@ -67,9 +37,8 @@ struct ExtensionOffer(Copyable, Defaultable):
         self.params = List[ExtensionParameter]()
 
     def get(imm self, name: String) raises -> Optional[String]:
-        """Return the value for parameter ``name`` (case-folded)
-        if present; ``None`` otherwise. Flag-shaped parameters
-        return ``Some("")``."""
+        """Return the value for parameter ``name`` (case-folded) if present; ``None`` otherwise.
+        """
         for i in range(len(self.params)):
             if self.params[i].name == name:
                 return Optional[String](self.params[i].value.copy())
@@ -84,12 +53,7 @@ struct ExtensionOffer(Copyable, Defaultable):
 
 
 def _ascii_lower(s: String) -> String:
-    """ASCII lowercase a token (fast path; non-ASCII is left
-    alone -- RFC 6455 tokens are ASCII-only anyway).
-
-    Renamed from the older ``_lc`` for consistency with the
-    rest of the codebase (which spells the helper
-    ``_ascii_lower``).
+    """ASCII lowercase a token (fast path; non-ASCII is left alone -- RFC 6455 tokens are ASCII-only anyway).
     """
     var out = String(capacity_bytes=s.byte_length())
     for b in s.as_bytes():
@@ -164,14 +128,7 @@ def _parse_one_offer(piece: String) raises -> ExtensionOffer:
 
 
 def parse_extensions(header: String) raises -> List[ExtensionOffer]:
-    """Parse one ``Sec-WebSocket-Extensions`` header value into
-    its constituent offers.
-
-    Multiple header values are comma-joined per RFC 6455 §9.1.
-    The empty header returns an empty list (no offers).
-
-    Args:
-        header: The raw ``Sec-WebSocket-Extensions`` value.
+    """Parse one ``Sec-WebSocket-Extensions`` header value into its constituent offers.
     """
     var trimmed = _strip(header)
     if trimmed.byte_length() == 0:
@@ -190,21 +147,7 @@ def parse_extensions(header: String) raises -> List[ExtensionOffer]:
 
 
 def build_permessage_deflate_offer(cfg: PermessageDeflateConfig) -> String:
-    """Build the client-side ``Sec-WebSocket-Extensions`` value for
-    a ``permessage-deflate`` offer.
-
-    Always emits ``permessage-deflate`` plus any parameters that
-    differ from the RFC default. The offer always carries
-    ``client_no_context_takeover`` and
-    ``server_no_context_takeover`` so the negotiated mode is
-    deterministic.
-
-    Args:
-        cfg: The :class:`PermessageDeflateConfig` to translate.
-
-    Returns:
-        The header value (e.g.
-        ``"permessage-deflate; client_no_context_takeover; server_no_context_takeover"``).
+    """Build the client-side ``Sec-WebSocket-Extensions`` value for a ``permessage-deflate`` offer.
     """
     if not cfg.enabled:
         return ""
@@ -222,8 +165,6 @@ def build_permessage_deflate_offer(cfg: PermessageDeflateConfig) -> String:
 
 def _parse_window_bits(val: String) -> Int:
     """Parse strict RFC 7692 §7.1.2 window-bits integer (8..15, no leading 0).
-
-    Returns the integer in 8..15, or -1 if invalid.
     """
     var b = val.as_bytes()
     var n = len(b)
@@ -245,25 +186,7 @@ def _parse_window_bits(val: String) -> Int:
 def negotiate_permessage_deflate(
     offers: List[ExtensionOffer], cfg: PermessageDeflateConfig
 ) raises -> Optional[Tuple[String, PermessageDeflateConfig]]:
-    """Server-side negotiation (RFC 7692 §7.1): pick the first acceptable
-    ``permessage-deflate`` offer.
-
-    Returns ``None`` if the client offered nothing acceptable or
-    the server has the extension disabled. Otherwise returns the
-    ``(Sec-WebSocket-Extensions response value, negotiated_cfg)``
-    pair the caller writes into the 101 response.
-
-    RFC 7692 §7.1.2 window-bits compliance:
-    - Unknown or duplicate parameters, or values attached to
-      ``*_no_context_takeover``, decline the offer.
-    - ``server_max_window_bits`` MUST carry an integer in ``8..15``;
-      because the no-context compressor operates at 15 bits, any
-      offer requesting ``server_max_window_bits < 15`` (or an invalid
-      / missing value) is declined rather than silently upgraded.
-    - ``client_max_window_bits`` may be a bare flag or an integer in
-      ``8..15``; valid values are honoured (an inflater at 15 bits
-      decodes any 8..15-bit stream), while out-of-range / non-numeric
-      values decline the offer.
+    """Server-side negotiation (RFC 7692 §7.1): pick the first acceptable ``permessage-deflate`` offer.
     """
     if not cfg.enabled:
         return None

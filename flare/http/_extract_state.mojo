@@ -1,9 +1,4 @@
-"""``State[T]`` -- registration-time injection field for ``Extracted[H]``.
-
-Split out of ``flare/http/extract.mojo`` to keep that module under the
-file-size budget; ``flare.http.extract`` re-exports :class:`State` so
-``from flare.http import State`` keeps resolving.
-"""
+"""``State[T]`` -- registration-time injection field for ``Extracted[H]``."""
 
 from ._extract_core import Extractor
 from .request import Request
@@ -12,19 +7,7 @@ from .request import Request
 struct State[T: Copyable & Defaultable & Deinitable](
     Copyable, Defaultable, Extractor
 ):
-    """A handler field carrying registration-time state, not request data.
-
-    ``State[T]`` is a no-op :trait:`Extractor`: its ``apply`` reads
-    nothing from the request, so the value set when the handler
-    prototype was registered survives ``Extracted[H]``'s per-request
-    prototype copy. Use it for shared, request-independent state -- a
-    DB pool, config, a cache handle -- next to the request-derived
-    extractor fields. The direct analogue of axum's ``State(db)``.
-
-    ``T`` must be ``Copyable & Defaultable & Deinitable`` (the same bound
-    the enclosing handler struct needs). See :class:`Extracted` for a
-    full registration example.
-    """
+    """A handler field carrying registration-time state, not request data."""
 
     var value: Self.T
 

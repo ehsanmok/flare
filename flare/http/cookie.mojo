@@ -1,17 +1,4 @@
-"""HTTP cookie support (RFC 6265).
-
-Provides ``Cookie`` for individual cookies and ``CookieJar`` for managing
-collections of cookies on both request and response sides.
-
-Example:
-    ```mojo
-    from flare.http.cookie import Cookie, CookieJar
-
-    var jar = CookieJar()
-    jar.set(Cookie("session", "abc123", secure=True, http_only=True))
-    var header = jar.to_request_header() # "session=abc123"
-    ```
-"""
+"""HTTP cookie support (RFC 6265)."""
 
 from std.collections.span import Span
 from std.format import Writable, Writer
@@ -26,18 +13,7 @@ struct SameSite:
 
 
 struct Cookie(Copyable):
-    """An HTTP cookie (RFC 6265).
-
-    Fields:
-        name: Cookie name (must not be empty).
-        value: Cookie value.
-        domain: Domain attribute (empty = not set).
-        path: Path attribute (empty = not set).
-        max_age: Max-Age in seconds (-1 = not set, 0 = delete).
-        secure: Secure flag (HTTPS only).
-        http_only: HttpOnly flag (not accessible to JavaScript).
-        same_site: SameSite attribute (empty = not set).
-    """
+    """An HTTP cookie (RFC 6265)."""
 
     var name: String
     var value: String
@@ -70,12 +46,7 @@ struct Cookie(Copyable):
 
     @staticmethod
     def session(name: String, value: String) -> Cookie:
-        """A cookie with the attributes a session cookie should have:
-        ``Path=/``, ``Secure``, ``HttpOnly``, ``SameSite=Lax``.
-
-        The plain constructor leaves all three flags off, which is the
-        RFC 6265 default but the wrong one for anything that
-        authenticates a user.
+        """A cookie with the attributes a session cookie should have: ``Path=/``, ``Secure``, ``HttpOnly``, ``SameSite=Lax``.
         """
         return Cookie(
             name,
@@ -87,22 +58,7 @@ struct Cookie(Copyable):
         )
 
     def to_set_cookie_header(self) raises -> String:
-        """Serialise this cookie as a ``Set-Cookie`` header value.
-
-        Validates against RFC 6265 sec 4.1.1 first. ``;`` is the
-        attribute separator, so a value or path holding one used to
-        inject attributes of the sender's choosing -- ``value =
-        "x; Domain=.evil.com"`` widened the cookie's scope.
-        ``SameSite=None`` implies ``Secure``, which browsers require.
-
-        Returns:
-            The full ``Set-Cookie`` value string.
-
-        Raises:
-            Error: On an empty or non-token name, a value outside
-                cookie-octet, a ``Domain`` or ``Path`` with a control
-                byte or ``;``, or an unknown ``SameSite``.
-        """
+        """Serialise this cookie as a ``Set-Cookie`` header value."""
         if self.name.byte_length() == 0 or not _all_token(self.name):
             raise Error("Set-Cookie: invalid cookie name")
         if not _is_cookie_value(self.value):
@@ -213,16 +169,7 @@ def _is_av_value(s: String) -> Bool:
 
 
 def parse_cookie_header(header: String) -> List[Cookie]:
-    """Parse a ``Cookie`` request header value into individual cookies.
-
-    Format: ``name1=value1; name2=value2; ...``
-
-    Args:
-        header: The ``Cookie`` header value string.
-
-    Returns:
-        A list of ``Cookie`` instances (name + value only).
-    """
+    """Parse a ``Cookie`` request header value into individual cookies."""
     var cookies = List[Cookie]()
     var pos = 0
     var n = header.byte_length()
@@ -278,14 +225,7 @@ def parse_cookie_header(header: String) -> List[Cookie]:
 
 
 def parse_set_cookie_header(header: String) -> Cookie:
-    """Parse a ``Set-Cookie`` response header value.
-
-    Args:
-        header: The ``Set-Cookie`` header value string.
-
-    Returns:
-        A ``Cookie`` with all attributes populated.
-    """
+    """Parse a ``Set-Cookie`` response header value."""
     var ptr = header.unsafe_ptr()
     var n = header.byte_length()
 
@@ -384,11 +324,7 @@ def parse_set_cookie_header(header: String) -> Cookie:
 
 
 struct CookieJar(Copyable, Defaultable):
-    """A collection of cookies for request/response management.
-
-    Stores cookies by name. Supports serialisation to request ``Cookie``
-    header and response ``Set-Cookie`` headers.
-    """
+    """A collection of cookies for request/response management."""
 
     var _cookies: List[Cookie]
 
@@ -396,11 +332,7 @@ struct CookieJar(Copyable, Defaultable):
         self._cookies = List[Cookie]()
 
     def set(mut self, var cookie: Cookie):
-        """Add or replace a cookie by name.
-
-        Args:
-            cookie: The cookie to set (ownership taken).
-        """
+        """Add or replace a cookie by name."""
         for i in range(len(self._cookies)):
             if self._cookies[i].name == cookie.name:
                 self._cookies[i] = cookie^
@@ -408,28 +340,14 @@ struct CookieJar(Copyable, Defaultable):
         self._cookies.append(cookie^)
 
     def get(self, name: String) -> String:
-        """Return the value of a cookie by name, or ``""`` if absent.
-
-        Args:
-            name: Cookie name.
-
-        Returns:
-            Cookie value or empty string.
-        """
+        """Return the value of a cookie by name, or ``""`` if absent."""
         for i in range(len(self._cookies)):
             if self._cookies[i].name == name:
                 return self._cookies[i].value
         return ""
 
     def remove(mut self, name: String) -> Bool:
-        """Remove a cookie by name.
-
-        Args:
-            name: Cookie name to remove.
-
-        Returns:
-            True if a cookie was removed.
-        """
+        """Remove a cookie by name."""
         var new_list = List[Cookie]()
         var removed = False
         for i in range(len(self._cookies)):
@@ -452,11 +370,7 @@ struct CookieJar(Copyable, Defaultable):
         return len(self._cookies)
 
     def to_request_header(self) -> String:
-        """Serialise all cookies as a ``Cookie`` request header value.
-
-        Returns:
-            ``"name1=value1; name2=value2; ..."`` format string.
-        """
+        """Serialise all cookies as a ``Cookie`` request header value."""
         var out = String(capacity_bytes=256)
         for i in range(len(self._cookies)):
             if i > 0:

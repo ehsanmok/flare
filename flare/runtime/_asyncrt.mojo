@@ -1,64 +1,4 @@
-"""AsyncRT task backend for ``ThreadHandle``: flare's thread engine.
-
-AsyncRT is the work-queue runtime the Mojo stdlib and the rest of the
-Modular stack run on. Every Mojo binary links it
-(``libKGENCompilerRTShared``) and creates the pool before ``main``.
-Putting flare's threads on that same pool means one thread engine per
-process instead of two fighting over the cores.
-
-The FFI surface is the C shims in ``Mojo/lib/CompilerRT/AsyncRT.cpp``
-that the stdlib's own ``std.runtime._asyncrt`` uses, and nothing more,
-since AsyncRT is internal and those entry points can change between
-Mojo releases:
-
-- ``KGEN_CompilerRT_AsyncRT_Execute(void (*)(int8_t *), int8_t *,
-  ssize_t worker_id)`` enqueues a plain C callback. No coroutine is
-  involved: the callback is a trampoline that runs the flare start
-  routine and then completes the task's chain.
-- ``InitializeChain`` / ``Complete`` / ``Wait`` / ``DestroyChain`` on
-  an ``AsyncValueRef<Chain>`` (one pointer) give join.
-- ``std.runtime.parallelism_level`` for the pool size.
-
-Join waits on the chain, and a chain wait called from a pool worker
-*donates* the worker: it runs other queued tasks inline until the
-chain is ready. That is what makes nested fork/join work on a fixed
-pool (a parent that blocked its worker outright would deadlock once
-every worker held a parent waiting on a queued child). The cost is
-that a donating waiter may pick up any queued task. For a short task
-that only delays the waiter; for a task that never returns it would never
-get back, so such tasks do not belong on the pool (see below).
-
-A forked child has no pool. ``fork`` copies only the calling thread,
-so the child inherits AsyncRT's queue but none of its workers: a task
-enqueued there never runs, and on macOS enqueueing can crash outright
-(AsyncRT wakes workers through libdispatch, which traps when used
-after ``fork``). So the child must not call into AsyncRT at all.
-``asyncrt_pool_alive`` tells the two apart without doing so: a live
-pool has its ``parallelism_level()`` worker threads, while a child
-starts with one thread. ``ThreadHandle.spawn`` falls back to a dedicated
-OS thread when the pool is dead (a pre-fork server, or the fork-based
-server tests).
-
-Things that must not run here, and use ``ThreadHandle.spawn_os``
-instead:
-
-- Anything that never returns, serving loops included. Process exit
-  releases the AsyncRT device, which shuts the work queue down and
-  waits for running tasks, so a task that loops forever hangs exit. A
-  loop that holds a pool worker also stalls every other user of the
-  pool: a stdlib ``parallelize`` never finishes while it runs.
-- Anything that lives as long as a connection. The pool has a fixed
-  number of workers (it does not grow when a task blocks), so one
-  task per connection starves it.
-
-Task cell layout (four ``Int64`` slots, native allocator):
-
-- ``[0]`` the start routine's argument address.
-- ``[1]`` state: ``RUNNING``, ``DONE`` or ``DETACHED``. The task and
-  the handle race on it with CAS; see ``_asyncrt_trampoline``.
-- ``[2]`` started flag, set when the task begins running.
-- ``[3]`` the ``AsyncValueRef<Chain>`` storage.
-"""
+"""AsyncRT task backend for ``ThreadHandle``: flare's thread engine."""
 
 from std.atomic import Atomic, Ordering
 from std.ffi import _get_global, c_int, external_call
@@ -129,19 +69,7 @@ def _destroy_cell(cell: Int):
 def _asyncrt_trampoline[
     start: def(_OpaquePtr) thin -> _OpaquePtr
 ](cell_ptr: _OpaquePtr):
-    """AsyncRT work item: run ``start(arg)``, then publish completion.
-
-    Must not raise: it runs on an AsyncRT worker with no error channel,
-    the same contract as a pthread start routine.
-
-    The state CAS comes before the chain completes. After
-    ``RUNNING -> DONE`` the joiner owns the cell and may free it as soon
-    as the chain is ready, so completing the chain is the last touch.
-    ``Complete`` takes its own reference to the chain before emplacing,
-    so it never reads the cell after waking the joiner. If the handle
-    was detached first nobody will join, and the task completes the
-    chain and frees the cell itself.
-    """
+    """AsyncRT work item: run ``start(arg)``, then publish completion."""
     var cell = Int(cell_ptr)
     Atomic[Int64].store[ordering=Ordering.RELEASE](
         _slot(cell, _CELL_STARTED), 1
@@ -161,12 +89,7 @@ def _asyncrt_trampoline[
 def asyncrt_spawn[
     start: def(_OpaquePtr) thin -> _OpaquePtr
 ](arg: _OpaquePtr) -> UInt64:
-    """Enqueue ``start(arg)`` on the AsyncRT pool.
-
-    Returns the task cell's address, which the ``ThreadHandle`` stores
-    in place of a ``pthread_t``. Never fails: the work queue is
-    unbounded, and the task runs once a pool worker is free.
-    """
+    """Enqueue ``start(arg)`` on the AsyncRT pool."""
     var raw = alloc(Layout[Int64](count=_CELL_SLOTS)).unsafe_leak()
     for i in range(_CELL_SLOTS):
         raw.unsafe_offset(i).unsafe_write(Int64(0))
@@ -191,24 +114,14 @@ def asyncrt_spawn[
 
 
 def asyncrt_join(cell_id: UInt64):
-    """Wait for the task at ``cell_id`` to finish, then free its cell.
-
-    From a pool worker the wait donates the worker to other queued
-    tasks; from any other thread (``main`` of a built binary included)
-    it just blocks. Under ``mojo run`` main is itself a pool worker.
-    """
+    """Wait for the task at ``cell_id`` to finish, then free its cell."""
     var cell = Int(cell_id)
     _chain_wait(cell)
     _destroy_cell(cell)
 
 
 def asyncrt_detach(cell_id: UInt64):
-    """Let the task at ``cell_id`` finish on its own.
-
-    ``RUNNING -> DETACHED`` makes the task free the cell when it
-    returns. If the task already claimed ``DONE`` it is about to
-    complete the chain (or has), so wait for that and free here.
-    """
+    """Let the task at ``cell_id`` finish on its own."""
     var cell = Int(cell_id)
     if not _cas_state(cell, _STATE_RUNNING, _STATE_DETACHED):
         _chain_wait(cell)
@@ -223,20 +136,7 @@ comptime _NUDGE_EVERY_NS: Int = 1_000_000
 
 
 def asyncrt_wait_started(cell_id: UInt64):
-    """Block until the task at ``cell_id`` has begun running.
-
-    Polls rather than waiting on a chain, so the caller never donates
-    itself and never runs the task it is waiting for.
-
-    While it waits it enqueues a no-op task every millisecond. AsyncRT
-    pokes a sleeping worker only when one is suspended at the moment a
-    task is enqueued, and otherwise counts on the awake workers to drain
-    the queue. Serving loops break that assumption: enqueued back to
-    back, each awake worker takes one and never returns, and a loop
-    still queued can be left there while the remaining workers go to
-    sleep (the stress scheduler hit this). Each nudge's enqueue wakes a
-    sleeper, which then finds the stranded loop.
-    """
+    """Block until the task at ``cell_id`` has begun running."""
     var cell = Int(cell_id)
     var last = perf_counter_ns()
     while _load(cell, _CELL_STARTED) == 0:
@@ -287,13 +187,7 @@ def _pool_cell() -> Int:
 
 
 def _process_thread_count(pid: Int32) -> Int:
-    """Threads in this process, or -1 if the OS would not say.
-
-    macOS: ``proc_pidinfo(PROC_PIDTASKINFO)``, whose ``proc_taskinfo``
-    is 96 bytes with ``pti_threadnum`` (an int32) at offset 84. Linux:
-    field 20 (``num_threads``) of ``/proc/self/stat``, counted after the
-    ``)`` that closes the command name, since the name may hold spaces.
-    """
+    """Threads in this process, or -1 if the OS would not say."""
     comptime if CompilationTarget.is_macos():
         comptime PROC_PIDTASKINFO: c_int = 4
         comptime TASKINFO_SIZE: Int = 96
@@ -327,18 +221,7 @@ def _process_thread_count(pid: Int32) -> Int:
 
 
 def asyncrt_pool_alive() -> Bool:
-    """True when this process's AsyncRT pool has its worker threads.
-
-    False in a child forked from a Mojo process (see the module
-    docstring). Decided without calling into AsyncRT: the pool is
-    alive when the process has at least ``parallelism_level() + 1``
-    threads (the pool's workers plus the caller). A forked child starts
-    with one. It would only be misjudged if it created that many threads
-    of its own before its first flare spawn. If the OS won't report a
-    count, the pool is assumed alive, which matches the behaviour
-    without this check. Cached per pid, so after the first call in a
-    process this is one ``getpid`` and two loads.
-    """
+    """True when this process's AsyncRT pool has its worker threads."""
     var cell = _pool_cell()
     var pid32 = external_call["getpid", Int32]()
     var pid = Int64(Int(pid32))

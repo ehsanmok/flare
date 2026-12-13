@@ -1,68 +1,4 @@
-"""WebSocket permessage-deflate extension (RFC 7692).
-
-Per-message DEFLATE compression for WebSocket data frames. The
-extension is negotiated via ``Sec-WebSocket-Extensions`` during
-the opening handshake (see :mod:`flare.ws.extensions`); after a
-successful negotiation the peers compress every TEXT/BINARY data
-frame individually -- the RSV1 bit signals that the payload is
-DEFLATE-encoded (RFC 7692 §6).
-
-Wire shape (RFC 7692 §7.2):
-
-- The compressed payload is a *raw* DEFLATE stream (no zlib or
-  gzip header) terminated with a sync flush.
-- The encoder MUST drop the trailing 4 bytes ``0x00 0x00 0xff 0xff``
-  before placing the bytes on the wire (the spec calls this
-  "removing the empty deflate block").
-- The decoder MUST append the same 4 bytes back to the payload
-  before passing it to ``inflate``.
-
-Two codec paths are exposed:
-
-- **No-context-takeover** (the default; safest under RFC
-  7692 §7.1.1.1 / §7.1.1.2): every message is compressed against
-  a fresh sliding window. The free functions
-  :func:`compress_message` and :func:`decompress_message`
-  re-initialise the LZ77 state per call; no z_stream lives
-  between messages.
-
-- **Context-takeover** (RFC 7692 §7.1.1 default mode): the LZ77
-  sliding window persists across messages on both sides. Use
-  :class:`PermessageDeflateContext`; each instance owns a pair
-  of heap-allocated z_streams (one for the encoder, one for the
-  decoder). Carrying context typically halves the compressed
-  size on small repetitive payloads at the cost of ~256 KiB of
-  zlib state per connection.
-
-Shared invariants:
-
-- The one-shot compressor uses ``max_window_bits = 15``; offers
-  requesting ``server_max_window_bits < 15`` are declined during
-  negotiation per RFC 7692 §7.1.2.1, while valid
-  ``client_max_window_bits`` in 8..15 are honoured.
-- A per-message decompressed-size cap (default 16 MiB) is
-  enforced before any allocation -- the same zip-bomb defense
-  applied across the rest of flare's compression paths.
-- The compressor uses :data:`DEFAULT_DEFLATE_LEVEL` = 6 (zlib's
-  default); callers may override per-direction via
-  :class:`PermessageDeflateConfig` (no-context) or via
-  :meth:`PermessageDeflateContext.__init__` (with-context).
-
-Public surface:
-
-- :class:`PermessageDeflateConfig` -- per-side knobs.
-- :func:`compress_message(plaintext, level)` -> ``List[UInt8]``.
-- :func:`decompress_message(compressed, max_decompressed_bytes)`
-  -> ``List[UInt8]``; raises if the cap is exceeded.
-- :class:`PermessageDeflateContext` -- persistent compressor +
-  decompressor for the context-takeover branch.
-
-Higher-level frame integration (RSV1 dispatch on send/recv) lives
-in :mod:`flare.ws.client_h2` for the h2 path and as a flag on
-:class:`flare.ws.frame.WsFrame.rsv1` for the h1 path -- the codec
-side is fully isolated here so the compression-oracle hardening
-review only needs to scrutinise this single file.
-"""
+"""WebSocket permessage-deflate extension (RFC 7692)."""
 
 from std.ffi import OwnedDLHandle, c_int
 from std.memory import Pointer, unsafe_memcpy
@@ -71,32 +7,15 @@ from ..utils.dylib import find_flare_lib, dl_sym
 
 
 def _find_flare_zlib_lib() -> String:
-    """Return the path to ``libflare_zlib.so``.
-
-    Thin wrapper over :func:`flare.utils.dylib.find_flare_lib`
-    pinned to the ``"zlib"`` shim name. Replaces the previous
-    ``from ..http.encoding import _find_flare_zlib_lib`` so the
-    ``flare.ws`` package no longer depends on ``flare.http`` for
-    FFI plumbing (WS shouldn't reach into HTTP just to find a
-    dylib).
-    """
+    """Return the path to ``libflare_zlib.so``."""
     return find_flare_lib("zlib")
 
 
 comptime DEFAULT_DEFLATE_LEVEL: Int = 6
-"""``zlib``'s default compression level (1..9, where 9 is slowest /
-densest). Used when :class:`PermessageDeflateConfig` doesn't
-override per-direction."""
+"""``zlib``'s default compression level (1..9, where 9 is slowest / densest)."""
 
 comptime DEFAULT_MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024
-"""Per-message decompressed-size cap (16 MiB). The decoder bails
-with an Error before allocating output past this size; callers
-should treat the failure as a protocol violation and close the
-connection with :data:`WsCloseCode.MESSAGE_TOO_BIG` (1009).
-This is the simplest defense against zip-bomb / compression-oracle
-payloads -- attackers who can pick the plaintext can otherwise
-inflate a few-byte ciphertext into many MiB of decompressed
-output, exhausting the server."""
+"""Per-message decompressed-size cap (16 MiB)."""
 
 comptime _SYNC_FLUSH_TRAILER: List[UInt8] = [
     UInt8(0x00),
@@ -104,56 +23,32 @@ comptime _SYNC_FLUSH_TRAILER: List[UInt8] = [
     UInt8(0xFF),
     UInt8(0xFF),
 ]
-"""RFC 7692 §7.2.1: the empty-deflate-block trailer the encoder
-removes and the decoder appends back."""
+"""RFC 7692 §7.2.1: the empty-deflate-block trailer the encoder removes and the decoder appends back."""
 
 
 struct PermessageDeflateConfig(Copyable, Defaultable):
-    """Per-side knobs for the permessage-deflate extension.
-
-    All four RFC 7692 §7.1 parameters are surfaced for negotiation
-    + symmetry, even though the codec implementation always
-    runs with ``no_context_takeover`` on both sides (see module
-    docstring). ``max_window_bits`` <= 15 is accepted; the codec
-    never produces output that violates the cap because raw
-    deflate with windowBits = -15 already keeps the window at
-    most 32 KiB.
-    """
+    """Per-side knobs for the permessage-deflate extension."""
 
     var enabled: Bool
-    """Master switch. ``False`` (the default) means the extension
-    is neither offered (client) nor accepted (server) during the
-    handshake."""
+    """Master switch."""
 
     var server_no_context_takeover: Bool
-    """Whether the server MUST reset its LZ77 context at the end
-    of each message. The codec always enforces ``True`` regardless
-    of this value -- surfaced for handshake honesty."""
+    """Whether the server MUST reset its LZ77 context at the end of each message."""
 
     var client_no_context_takeover: Bool
-    """Whether the client MUST reset its LZ77 context at the end
-    of each message. The codec always enforces ``True`` regardless
-    of this value -- surfaced for handshake honesty."""
+    """Whether the client MUST reset its LZ77 context at the end of each message."""
 
     var server_max_window_bits: Int
-    """Max bits in the LZ77 sliding window the server is willing
-    to use. Range 8..15; the codec always operates at 15."""
+    """Max bits in the LZ77 sliding window the server is willing to use."""
 
     var client_max_window_bits: Int
-    """Same as :attr:`server_max_window_bits` for the client
-    side."""
+    """Same as :attr:`server_max_window_bits` for the client side."""
 
     var compression_level: Int
-    """``zlib`` compression level for outgoing messages (1..9, 0 =
-    no compression, -1 = zlib default). Defaults to
-    :data:`DEFAULT_DEFLATE_LEVEL`."""
+    """``zlib`` compression level for outgoing messages (1..9, 0 = no compression, -1 = zlib default)."""
 
     var max_decompressed_bytes: Int
-    """Per-message decompressed-size cap (bytes). Defaults to
-    :data:`DEFAULT_MAX_DECOMPRESSED_BYTES` (16 MiB). Set to a
-    smaller value on memory-constrained servers; do **not** raise
-    above 64 MiB without first auditing the rest of the
-    request-pipeline for unbounded buffering."""
+    """Per-message decompressed-size cap (bytes)."""
 
     def __init__(out self):
         self.enabled = False
@@ -173,20 +68,7 @@ def _do_compress_raw_deflate(
     data: Span[UInt8, _],
     level: c_int,
 ) raises -> List[UInt8]:
-    """Compress ``data`` as a raw DEFLATE stream via
-    ``flare_compress_raw_deflate``.
-
-    The wrapper always emits ``Z_SYNC_FLUSH`` so the output ends
-    with the empty-deflate-block trailer ``0x00 0x00 0xff 0xff``.
-    Callers are responsible for stripping those 4 bytes before
-    placing the result on the wire (RFC 7692 §7.2.1).
-
-    Args:
-        lib: Borrowed handle to ``libflare_zlib.so`` (kept mapped
-            across the FFI call).
-        data: Plaintext input.
-        level: zlib compression level passed through to
-            ``deflateInit2``.
+    """Compress ``data`` as a raw DEFLATE stream via ``flare_compress_raw_deflate``.
     """
     var fn_compress = dl_sym[
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
@@ -218,24 +100,7 @@ def _do_compress_raw_deflate(
 def compress_message(
     data: Span[UInt8, _], level: Int = DEFAULT_DEFLATE_LEVEL
 ) raises -> List[UInt8]:
-    """Compress one WebSocket message per RFC 7692 §7.2.1.
-
-    Returns the raw-DEFLATE-encoded bytes with the trailing
-    ``0x00 0x00 0xff 0xff`` sync marker stripped. The caller
-    places the result in a WS data frame with the RSV1 bit set
-    (RFC 7692 §6).
-
-    Args:
-        data: Plaintext message bytes.
-        level: ``zlib`` compression level (1..9; 0 = no compression;
-            -1 = zlib default).
-
-    Returns:
-        The compressed payload, ready for the wire.
-
-    Raises:
-        Error: If the underlying zlib call reports an error.
-    """
+    """Compress one WebSocket message per RFC 7692 §7.2.1."""
     if len(data) == 0:
         # RFC 7692 §7.2.3.6: an empty payload compresses to a single
         # 0x00 byte; the strip-trailer rule still applies. Emit
@@ -274,19 +139,7 @@ def _do_decompress_raw_inflate_capped(
     data: Span[UInt8, _],
     max_out: Int,
 ) raises -> List[UInt8]:
-    """Decompress raw DEFLATE input, growing the output buffer up
-    to ``max_out`` bytes; raise if the decoder would exceed the
-    cap.
-
-    Uses ``flare_decompress`` with ``windowBits = -15`` (raw
-    inflate). ``max_out`` is the per-message decompressed-size
-    cap from :class:`PermessageDeflateConfig`.
-
-    Args:
-        lib: Borrowed handle to ``libflare_zlib.so``.
-        data: The compressed payload (with the sync trailer
-            already re-appended).
-        max_out: The decompressed-size cap.
+    """Decompress raw DEFLATE input, growing the output buffer up to ``max_out`` bytes; raise if the decoder would exceed the
     """
     var fn_decomp = dl_sym[
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
@@ -329,27 +182,7 @@ def decompress_message(
     data: Span[UInt8, _],
     max_decompressed_bytes: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decompress one WebSocket message per RFC 7692 §7.2.2.
-
-    Re-appends the ``0x00 0x00 0xff 0xff`` sync marker the encoder
-    stripped, then runs raw DEFLATE inflate. The decompressed
-    output is capped at ``max_decompressed_bytes`` to defuse
-    zip-bomb / compression-oracle payloads -- exceeding the cap
-    raises an Error and the caller MUST close the connection
-    with status code 1009 (MESSAGE_TOO_BIG).
-
-    Args:
-        data: The on-wire compressed payload (sync marker stripped).
-        max_decompressed_bytes: The per-message size cap. Defaults
-            to :data:`DEFAULT_MAX_DECOMPRESSED_BYTES` (16 MiB).
-
-    Returns:
-        The plaintext message bytes.
-
-    Raises:
-        Error: If the cap is exceeded or zlib reports a
-            non-recoverable error.
-    """
+    """Decompress one WebSocket message per RFC 7692 §7.2.2."""
     if len(data) == 0:
         raise Error(
             "permessage-deflate: empty payload (RFC 7692 §7.2.2 forbids"
@@ -375,8 +208,7 @@ def decompress_message(
 def _do_pmd_compressor_new(
     imm lib: OwnedDLHandle, level: c_int, window_bits: c_int
 ) raises -> Int:
-    """Allocate a persistent deflate z_stream via FFI. Returns the
-    opaque handle (an ``intptr_t``-encoded ``z_stream*``)."""
+    """Allocate a persistent deflate z_stream via FFI."""
     var fn_new = dl_sym[def(c_int, c_int) thin abi("C") -> Int](
         lib, "flare_pmd_compressor_new"
     )
@@ -405,8 +237,8 @@ def _pmd_run_all(
     inflating: Bool,
     max_out: Int,
 ) raises -> List[UInt8]:
-    """Feed ``data`` once through a persistent stream and return all of
-    its Z_SYNC_FLUSH output (``flare_pmd_*_all``)."""
+    """Feed ``data`` once through a persistent stream and return all of its Z_SYNC_FLUSH output (``flare_pmd_*_all``).
+    """
     var out_ptr = List[Int](length=1, fill=0)
     var n: Int64
     if inflating:
@@ -492,56 +324,26 @@ def _do_pmd_decompressor_free(
 
 
 struct PermessageDeflateContext(Movable):
-    """Persistent compressor + decompressor for permessage-deflate
-    with **context-takeover** (RFC 7692 §7.1).
-
-    Owns one ``z_stream`` per direction; the LZ77 sliding window
-    survives across :meth:`compress` / :meth:`decompress` calls
-    so subsequent messages benefit from the dictionary built up
-    by earlier ones. This is the default mode of RFC 7692 -- the
-    ``server_no_context_takeover`` / ``client_no_context_takeover``
-    extension parameters are the *opt-out* knobs.
-
-    Lifetime: one instance per direction-pair per connection.
-    The destructor calls ``deflateEnd`` / ``inflateEnd`` and
-    ``free`` so leaking an instance leaks ~256 KiB of zlib state
-    plus the LZ77 dictionary. The struct is :class:`Movable` but
-    deliberately not :class:`Copyable`: copying a live handle
-    would double-free.
-
-    Single-threaded per instance. Two threads calling
-    :meth:`compress` simultaneously is undefined behaviour
-    (matches zlib's own contract). The WebSocket adapter
-    serialises send + receive per-connection, so this constraint
-    is cheap to honour.
+    """Persistent compressor + decompressor for permessage-deflate with **context-takeover** (RFC 7692 §7.1).
     """
 
     var _comp_handle: Int
-    """Opaque ``z_stream*`` for the encoder. ``0`` after move /
-    explicit close to make double-free harmless."""
+    """Opaque ``z_stream*`` for the encoder."""
 
     var _decomp_handle: Int
     """Opaque ``z_stream*`` for the decoder."""
 
     var max_decompressed_bytes: Int
-    """Per-message decompressed-size cap. Set at construction;
-    enforced on every :meth:`decompress` call."""
+    """Per-message decompressed-size cap."""
 
     var _level: Int
-    """zlib compression level. Saved so :meth:`reset_compressor`
-    can re-initialise the encoder when the peer requested
-    no_context_takeover mid-flight."""
+    """zlib compression level."""
 
     var _window_bits: Int
-    """Negative window-bits value used for raw deflate. Saved so
-    :meth:`reset_*` calls can re-initialise without parameter
-    drift."""
+    """Negative window-bits value used for raw deflate."""
 
     var _lib: OwnedDLHandle
-    """Cached handle to ``libflare_zlib.so``, opened once for the
-    context's lifetime instead of per ``compress`` / ``decompress``
-    message. Used only via the ``read lib`` borrow helpers, the same
-    safe field-cache pattern as ``TlsStream`` / ``TlsSession``."""
+    """Cached handle to ``libflare_zlib.so``, opened once for the context's lifetime instead of per ``compress`` / ``decompress``"""
 
     def __init__(
         out self,
@@ -549,22 +351,7 @@ struct PermessageDeflateContext(Movable):
         window_bits: Int = -15,
         max_decompressed_bytes: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
     ) raises:
-        """Allocate a persistent compressor + decompressor pair.
-
-        Args:
-            level: ``zlib`` compression level (1..9; 0 = no
-                compression; -1 = zlib default).
-            window_bits: Negative for raw deflate, matching the
-                RFC 7692 §7.1.2.1 negotiated max-window-bits
-                value. Default ``-15`` = 32 KiB sliding window.
-            max_decompressed_bytes: Per-message decompressed-size
-                cap; defaults to
-                :data:`DEFAULT_MAX_DECOMPRESSED_BYTES` (16 MiB).
-
-        Raises:
-            Error: If either ``flare_pmd_*_new`` returns a zlib
-                error code, or the heap allocation fails.
-        """
+        """Allocate a persistent compressor + decompressor pair."""
         self._lib = OwnedDLHandle(_find_flare_zlib_lib())
         var c = _do_pmd_compressor_new(
             self._lib, c_int(level), c_int(window_bits)
@@ -603,8 +390,8 @@ struct PermessageDeflateContext(Movable):
         self._window_bits = window_bits
 
     def __init__(out self, *, deinit move: Self):
-        """Transfer ownership; the source is consumed via
-        ``deinit`` so its destructor is never invoked."""
+        """Transfer ownership; the source is consumed via ``deinit`` so its destructor is never invoked.
+        """
         self._comp_handle = move._comp_handle
         self._decomp_handle = move._decomp_handle
         self.max_decompressed_bytes = move.max_decompressed_bytes
@@ -613,8 +400,8 @@ struct PermessageDeflateContext(Movable):
         self._lib = move._lib^
 
     def __deinit__(deinit self):
-        """Release both z_streams through the FFI; safe to call
-        on a moved-from instance (handles are zero)."""
+        """Release both z_streams through the FFI; safe to call on a moved-from instance (handles are zero).
+        """
         if self._comp_handle == 0 and self._decomp_handle == 0:
             return
         # Best-effort cleanup; surfaces of failures are limited
@@ -628,22 +415,7 @@ struct PermessageDeflateContext(Movable):
             pass
 
     def compress(mut self, data: Span[UInt8, _]) raises -> List[UInt8]:
-        """Compress one message fragment with context-takeover.
-
-        The LZ77 dictionary built up by prior calls is preserved,
-        so subsequent messages benefit from cross-message
-        repetition. The trailing ``0x00 0x00 0xff 0xff`` sync
-        marker is stripped before return per RFC 7692 §7.2.1.
-
-        Args:
-            data: Plaintext bytes.
-
-        Returns:
-            Compressed payload, ready for the wire (with RSV1=1).
-
-        Raises:
-            Error: If zlib returns a negative error code.
-        """
+        """Compress one message fragment with context-takeover."""
         if self._comp_handle == 0:
             raise Error("permessage-deflate: compress on a released context")
         if len(data) == 0:
@@ -670,25 +442,7 @@ struct PermessageDeflateContext(Movable):
         return out^
 
     def decompress(mut self, data: Span[UInt8, _]) raises -> List[UInt8]:
-        """Decompress one message fragment with context-takeover.
-
-        Re-appends the ``0x00 0x00 0xff 0xff`` sync marker the
-        encoder stripped, then inflates against the persistent
-        z_stream. The output is capped at
-        :attr:`max_decompressed_bytes` to defuse zip-bomb /
-        compression-oracle payloads.
-
-        Args:
-            data: On-wire compressed payload (sync marker
-                stripped).
-
-        Returns:
-            Decompressed plaintext.
-
-        Raises:
-            Error: If the cap is exceeded or zlib reports a
-                non-recoverable error.
-        """
+        """Decompress one message fragment with context-takeover."""
         if self._decomp_handle == 0:
             raise Error("permessage-deflate: decompress on a released context")
         if len(data) == 0:

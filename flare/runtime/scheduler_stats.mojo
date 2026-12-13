@@ -1,13 +1,4 @@
-"""Cross-thread stop flag and per-worker stats cell.
-
-Shared by ``scheduler.mojo`` (which allocates and reads them) and
-``_worker.mojo`` (which writes them), so they live here rather than in
-either -- importing one from the other would be a cycle.
-
-``scheduler.mojo`` re-exports every name below, so the existing
-``from flare.runtime.scheduler import load_stop_flag`` call sites in
-the reactor loops keep working unchanged.
-"""
+"""Cross-thread stop flag and per-worker stats cell."""
 
 from std.atomic import Atomic, Ordering
 from std.memory import Pointer
@@ -61,12 +52,9 @@ comptime WORKER_STAT_INFLIGHT: Int = 0
 comptime WORKER_STAT_STATUS: Int = 1
 """Slot index: worker exit status (see ``WORKER_STATUS_*``)."""
 comptime WORKER_STAT_DONE: Int = 2
-"""Slot index: 1 once the worker's thread has returned from
-``run_worker``, whatever the frontend reported. ``Scheduler.drain``
-waits on it with a deadline instead of blocking in ``pthread_join``."""
+"""Slot index: 1 once the worker's thread has returned from ``run_worker``, whatever the frontend reported."""
 comptime WORKER_STAT_GROUP: Int = 3
-"""Slot index: address of the scheduler's accept-balancing group block
-(``flare.runtime._balance``), or 0 when balancing is off."""
+"""Slot index: address of the scheduler's accept-balancing group block (``flare.runtime._balance``), or 0 when balancing is off."""
 comptime WORKER_STAT_INDEX: Int = 4
 """Slot index: this worker's index inside the balancing group."""
 comptime WORKER_STAT_SLOTS: Int = 5

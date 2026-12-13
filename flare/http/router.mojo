@@ -1,54 +1,4 @@
-"""HTTP request router with method dispatch + path parameters.
-
-A ``Router`` is a ``Handler`` that dispatches each request to a
-per-(method, path) inner handler. It supports:
-
-- **Literal segments**: ``"/users"`` matches exactly ``/users``.
-- **Parameter segments**: ``":id"`` matches one segment of any non-empty
-  value; the captured value lands in ``req.params[name]``.
-- **Wildcard tail**: a final segment ``"*"`` matches the rest of the
-  path (captured as ``req.param("*")``, including path separators).
-- **Method dispatch**: ``get`` / ``post`` / ``put`` / ``patch`` /
-  ``delete`` / ``head`` register one handler per (method, path) pair.
-
-Unknown paths return **404 Not Found**; known paths called with the
-wrong method return **405 Method Not Allowed** with a synthesised
-``Allow:`` header listing the supported methods.
-
-Sub-router mounting (``mount(prefix, sub)``) attaches a whole nested
-``Router`` under a literal path prefix (e.g. ``/api/v1``). The mounted
-router is owned by value behind the same ``ArcPointer`` refcount the
-struct-handler registry uses, so Router copies (one per worker) share
-the mounted subtree without double-freeing it. A mounted prefix owns
-its entire subtree: direct routes registered on the parent take
-priority, and any unmatched request whose path starts with the prefix
-is delegated (with the prefix stripped) to the sub-router, which runs
-its own method dispatch and 404/405 synthesis.
-
-Example:
-
-```mojo
-from flare.http import Router, Request, Response, ok, not_found
-
-def home(req: Request) raises -> Response:
-    return ok("home")
-
-def get_user(req: Request) raises -> Response:
-    return ok("user " + req.param("id"))
-
-def main() raises:
-    var r = Router()
-    r.get("/", home)
-    r.get("/users/:id", get_user)
-
-    # `r` is a Handler; pass it to HttpServer.serve.
-```
-
-This first release uses a simple runtime match (linear scan per depth
-plus a per-entry segment compare). A compile-time trie lives on the
-roadmap; the public Router API will not change when the trie
-lands, only the internal representation.
-"""
+"""HTTP request router with method dispatch + path parameters."""
 
 from std.collections import Dict, Optional
 from std.memory import ArcPointer
@@ -66,12 +16,7 @@ from .server import not_found
 
 
 struct _Segment(Copyable):
-    """A single compiled path segment.
-
-    ``kind`` is 0 for literal, 1 for parameter (``":name"``), 2 for
-    wildcard tail (``"*"``). ``text`` is the literal text for
-    ``kind=0`` or the parameter name for ``kind=1``.
-    """
+    """A single compiled path segment."""
 
     var kind: Int
     var text: String
@@ -89,11 +34,7 @@ comptime _STAR: UInt8 = 42
 
 @always_inline
 def _segs_to_openapi_template(segs: List[_Segment]) -> String:
-    """Render compiled segments as an OpenAPI path template.
-
-    Literal -> verbatim; ``:name`` -> ``{name}``; wildcard ``*`` ->
-    ``{path}``. The empty segment list (root) renders as ``/``.
-    """
+    """Render compiled segments as an OpenAPI path template."""
     if len(segs) == 0:
         return "/"
     var out = String("")
@@ -109,10 +50,7 @@ def _segs_to_openapi_template(segs: List[_Segment]) -> String:
 
 
 def _split_path(path: String) -> List[String]:
-    """Split a path on ``/``. Drops empty segments produced by a
-    leading or trailing ``/`` so ``"/users/"`` and ``"users"`` both
-    yield ``["users"]``.
-    """
+    """Split a path on ``/``."""
     var out = List[String]()
     var n = path.byte_length()
     if n == 0:
@@ -134,8 +72,7 @@ def _split_path(path: String) -> List[String]:
 
 
 def _compile_segments(path: String) raises -> List[_Segment]:
-    """Turn a route pattern like ``"/users/:id/posts"`` into a list of
-    ``_Segment`` values the matcher can consume one at a time.
+    """Turn a route pattern like ``"/users/:id/posts"`` into a list of ``_Segment`` values the matcher can consume one at a time.
     """
     var raw = _split_path(path)
     var segs = List[_Segment]()
@@ -160,21 +97,14 @@ def _compile_segments(path: String) raises -> List[_Segment]:
 
 
 comptime _ROUTE_KIND_FN: Int = 0
-"""Route handler is a plain ``def(Request) raises -> Response``
-wrapped in ``FnHandler``. ``handler_idx`` indexes into
-``Router._handlers``."""
+"""Route handler is a plain ``def(Request) raises -> Response`` wrapped in ``FnHandler``."""
 
 comptime _ROUTE_KIND_STRUCT: Int = 1
-"""Route handler is an arbitrary ``H: Handler`` struct
-(). ``handler_idx`` indexes into
-``Router._struct_handlers``; the struct lives behind a
-heap-allocated opaque pointer with monomorphised serve / destroy
-thunks (see ``_StructHandler``)."""
+"""Route handler is an arbitrary ``H: Handler`` struct (). ``handler_idx`` indexes into"""
 
 
 struct _Route(Copyable):
-    """Compiled pattern + method + handler index into the router's
-    handler storage.
+    """Compiled pattern + method + handler index into the router's handler storage.
     """
 
     var method: String
@@ -197,13 +127,7 @@ struct _Route(Copyable):
 
 
 struct _Mount(Copyable):
-    """A mounted sub-router: a literal path prefix plus an index into
-    the shared struct-handler registry where the boxed
-    ``_MountedRouter`` wrapper lives.
-
-    ``segs`` are literal-only (mount prefixes are static); a request
-    whose leading path segments equal ``segs`` is delegated to the
-    wrapper, which strips the prefix before calling the sub-router.
+    """A mounted sub-router: a literal path prefix plus an index into the shared struct-handler registry where the boxed
     """
 
     var segs: List[_Segment]
@@ -236,26 +160,14 @@ struct _Mount(Copyable):
 def _struct_serve_thunk[
     H: Handler & Copyable
 ](addr: Int, req: Request) raises -> Response:
-    """Thunk that materialises the boxed ``H`` from its address
-    and forwards to ``H.serve``.
-
-    Monomorphised per ``H`` at the call site so Mojo emits a direct
-    call to the inlined ``H.serve`` body — no per-request trait
-    dispatch.
-
-    Routes through ``Pool[H].get_ptr`` rather than reconstructing
-    the ``Pointer`` arithmetic in-line — keeps the unsafe
-    pointer plumbing confined to ``flare/runtime/``.
+    """Thunk that materialises the boxed ``H`` from its address and forwards to ``H.serve``.
     """
     var ptr = Pool[H].get_ptr(addr)
     return ptr[].serve(req).lower()
 
 
 def _struct_destroy_thunk[H: Handler & Copyable](addr: Int) -> None:
-    """Thunk that destroys + frees the heap-allocated ``H`` at
-    ``addr``. Called once per route from ``Router.__deinit__`` via
-    the parallel ``_struct_destroy_thunks`` list.
-    """
+    """Thunk that destroys + frees the heap-allocated ``H`` at ``addr``."""
     Pool[H].free(addr)
 
 
@@ -296,24 +208,14 @@ def _struct_destroy_thunk[H: Handler & Copyable](addr: Int) -> None:
 
 
 struct _StructHandlerRegistry(Movable):
-    """Shared registry of boxed Handler-struct addresses + thunks.
-
-    Lives behind an ``ArcPointer`` on every ``Router``; the last
-    Router drop runs this destructor, which walks
-    ``destroy_thunks`` and frees each boxed handler exactly once.
-    Intentionally not ``Copyable``: the only legitimate way to
-    share it is through the ``ArcPointer``, which handles refcount
-    bumps for us.
-    """
+    """Shared registry of boxed Handler-struct addresses + thunks."""
 
     var addrs: List[Int]
     """Heap addresses of boxed ``H: Handler`` structs."""
     var serve_thunks: List[def(Int, Request) raises thin -> Response]
-    """Monomorphised serve thunks; ``serve_thunks[i]`` is the
-    thunk for ``addrs[i]``."""
+    """Monomorphised serve thunks; ``serve_thunks[i]`` is the thunk for ``addrs[i]``."""
     var destroy_thunks: List[def(Int) thin -> None]
-    """Monomorphised destroy thunks; ``destroy_thunks[i]`` is the
-    thunk for ``addrs[i]``."""
+    """Monomorphised destroy thunks; ``destroy_thunks[i]`` is the thunk for ``addrs[i]``."""
 
     def __init__(out self):
         self.addrs = List[Int]()
@@ -321,12 +223,7 @@ struct _StructHandlerRegistry(Movable):
         self.destroy_thunks = List[def(Int) thin -> None]()
 
     def __deinit__(deinit self):
-        """Run every destroy thunk and free the boxed handlers.
-
-        Called once -- by the last ``ArcPointer`` drop -- so the
-        owned heap allocations are freed exactly once regardless
-        of how many Router copies existed.
-        """
+        """Run every destroy thunk and free the boxed handlers."""
         for i in range(len(self.addrs)):
             var addr = self.addrs[i]
             if addr != 0:
@@ -337,51 +234,18 @@ struct _StructHandlerRegistry(Movable):
 
 
 struct Router(Copyable, Defaultable, Handler):
-    """HTTP router with method dispatch, path parameters, and nesting.
-
-    Accepts both plain ``def(Request) raises -> Response`` functions
-    (wrapped internally in ``FnHandler``) **and** arbitrary
-    ``H: Handler & Copyable`` structs (boxed via ``_StructHandler``
-    with monomorphised serve / destroy thunks).
-    Use the latter to register
-    ``Extracted[H]()``, app-state-bearing handlers, middleware
-    wrappers, and any other stateful Handler.
-
-    Routes are stored as ``(method, compiled-segments,
-    handler-kind, handler-index)`` quadruples; ``handler-kind``
-    selects ``_handlers`` (FnHandler list) or ``_struct_handlers``
-    (boxed Handler structs) for the actual call site.
-
-    Example:
-        ```mojo
-        var r = Router()
-        r.get("/", home) # def(Request)
-        r.get("/users/:id", Extracted[GetUser]()) # Handler struct
-        ```
-    """
+    """HTTP router with method dispatch, path parameters, and nesting."""
 
     var _routes: List[_Route]
     """Per-Router routing table; deep-copied on each Router clone."""
     var _handlers: List[FnHandler]
     """Per-Router function-handler list; deep-copied on each clone."""
     var _mounts: List[_Mount]
-    """Per-Router mounted-subtree table; deep-copied on each clone.
-    Each entry indexes the shared registry where the boxed
-    ``_MountedRouter`` wrapper lives, so mounted sub-routers are
-    shared (and freed once) the same way struct handlers are."""
+    """Per-Router mounted-subtree table; deep-copied on each clone."""
     var _struct_registry: ArcPointer[_StructHandlerRegistry]
-    """Shared registry of boxed Handler-struct addresses + thunks.
-
-    All Router copies share the same registry via
-    :attr:`ArcPointer`; the auto-derived ``Copyable`` bumps the
-    refcount on copy and the last drop runs the registry's
-    destructor (which walks the destroy thunks). This replaces an
-    earlier hand-rolled refcount cell.
-    """
+    """Shared registry of boxed Handler-struct addresses + thunks."""
     var _fallback: Optional[FnHandler]
-    """Optional custom fallback invoked when no route matched and no
-    mount claimed the path. When unset, ``serve`` returns the default
-    404 (or 405 when the path exists under other methods)."""
+    """Optional custom fallback invoked when no route matched and no mount claimed the path."""
 
     def __init__(out self):
         """Create an empty router (no routes)."""
@@ -400,12 +264,7 @@ struct Router(Copyable, Defaultable, Handler):
         path: String,
         handler: def(Request) raises thin -> Response,
     ) raises:
-        """Register ``handler`` for ``GET path``.
-
-        Args:
-            path: Route pattern (e.g. ``"/users/:id"``).
-            handler: The function to call on a match.
-        """
+        """Register ``handler`` for ``GET path``."""
         self._add_fn(Method.GET, path, handler)
 
     def post(
@@ -476,13 +335,7 @@ struct Router(Copyable, Defaultable, Handler):
         mut self,
         handler: def(Request) raises thin -> Response,
     ):
-        """Set a custom fallback handler.
-
-        Invoked when no registered route matched and no mounted
-        sub-router claimed the path. Replaces the default 404 body
-        (the 405 path for a known path under other methods still
-        fires first). Registering twice keeps the last handler.
-        """
+        """Set a custom fallback handler."""
         self._fallback = Optional[FnHandler](FnHandler(handler))
 
     def _add_fn(
@@ -502,97 +355,61 @@ struct Router(Copyable, Defaultable, Handler):
     def get[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``GET path``.
-
-        ``H`` is type-erased into ``_StructHandler`` via heap
-        allocation + monomorphised serve / destroy thunks; the
-        per-request dispatch is a direct call through the cached
-        thunk pointer with no trait-table lookup.
-
-        Use this overload to register ``Extracted[H]()``, app-state
-        handlers, middleware-wrapped handlers, and any user-defined
-        Handler struct. The ``def(Request) raises -> Response``
-        overload above continues to work unchanged.
-
-        Args:
-            path: Route pattern (e.g. ``"/users/:id"``).
-            handler: A ``Handler & Copyable`` instance;
-                     ownership transfers into the Router (the
-                     Router owns the heap allocation and frees it
-                     in its destructor).
-        """
+        """Register ``handler`` (a Handler struct) for ``GET path``."""
         self._add_struct[H](Method.GET, path, handler^)
 
     def post[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``POST path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``POST path``."""
         self._add_struct[H](Method.POST, path, handler^)
 
     def put[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``PUT path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``PUT path``."""
         self._add_struct[H](Method.PUT, path, handler^)
 
     def patch[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``PATCH path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``PATCH path``."""
         self._add_struct[H](Method.PATCH, path, handler^)
 
     def delete[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``DELETE path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``DELETE path``."""
         self._add_struct[H](Method.DELETE, path, handler^)
 
     def head[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``HEAD path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``HEAD path``."""
         self._add_struct[H](Method.HEAD, path, handler^)
 
     def options[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``OPTIONS path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``OPTIONS path``."""
         self._add_struct[H](Method.OPTIONS, path, handler^)
 
     def trace[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``TRACE path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``TRACE path``."""
         self._add_struct[H](Method.TRACE, path, handler^)
 
     def connect[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
-        """Register ``handler`` (a Handler struct) for ``CONNECT path``.
-        See ``get[H]`` for the type-erasure shape."""
+        """Register ``handler`` (a Handler struct) for ``CONNECT path``."""
         self._add_struct[H](Method.CONNECT, path, handler^)
 
     def _add_struct[
         H: Handler & Copyable
     ](mut self, method: String, path: String, var handler: H) raises:
-        """Heap-allocate ``handler`` via ``Pool[H]`` (which gates
-        on ``size_of[H]() > 0`` internally for ZST handlers like
-        ``Extracted[GetUser]``), capture monomorphised serve /
-        destroy thunks, append to the route + struct-handler
-        tables.
-
-        Per the follow-up cleanup, this routes through
-        ``Pool[H]`` rather than reaching into ``alloc[H]``
-        directly — keeps the unsafe-pointer plumbing confined to
-        ``flare/runtime/`` and drops the ``_Boxed[H]``
-        1-byte phantom pad now that ``size_of`` is public.
+        """Heap-allocate ``handler`` via ``Pool[H]`` (which gates on ``size_of[H]() > 0`` internally for ZST handlers like
         """
         var segs = _compile_segments(path)
         var addr = Pool[H].alloc_move(handler^)
@@ -612,24 +429,7 @@ struct Router(Copyable, Defaultable, Handler):
     # ── Sub-router mounting ─────────────────────────────────────────────────
 
     def mount(mut self, prefix: String, var sub: Router) raises:
-        """Mount ``sub`` under the literal path ``prefix``.
-
-        Every request whose path starts with ``prefix`` (and which no
-        directly-registered route on this Router already handled) is
-        delegated to ``sub`` with ``prefix`` stripped, so ``sub`` sees
-        paths relative to its mount point. ``sub`` performs its own
-        method dispatch and 404/405 synthesis.
-
-        The sub-router is boxed into the shared struct-handler registry
-        (heap-allocated, monomorphised destroy thunk) so it is owned by
-        value and freed exactly once on the last Router drop -- the same
-        ownership model as struct handlers.
-
-        Args:
-            prefix: A literal path prefix, e.g. ``"/api/v1"``. Parameter
-                    (``:id``) and wildcard (``*``) segments are rejected.
-            sub:    The sub-router to mount; ownership transfers in.
-        """
+        """Mount ``sub`` under the literal path ``prefix``."""
         var psegs = _compile_segments(prefix)
         for i in range(len(psegs)):
             if psegs[i].kind != 0:
@@ -658,8 +458,8 @@ struct Router(Copyable, Defaultable, Handler):
         return self._routes[i].method
 
     def route_openapi_template(self, i: Int) -> String:
-        """Route ``i``'s path as an OpenAPI template: ``:id`` -> ``{id}``,
-        wildcard ``*`` -> ``{path}`` (``/`` for the empty root)."""
+        """Route ``i``'s path as an OpenAPI template: ``:id`` -> ``{id}``, wildcard ``*`` -> ``{path}`` (``/`` for the empty root).
+        """
         return _segs_to_openapi_template(self._routes[i].segs)
 
     def route_path_params(self, i: Int) -> List[String]:
@@ -673,8 +473,8 @@ struct Router(Copyable, Defaultable, Handler):
     # ── Handler impl ─────────────────────────────────────────────────────────
 
     def _call_route(self, i: Int, req: Request) raises -> Response:
-        """Run route ``i``'s handler: a ``_ROUTE_KIND_FN`` handler directly,
-        a struct handler through the serve thunk captured at registration."""
+        """Run route ``i``'s handler: a ``_ROUTE_KIND_FN`` handler directly, a struct handler through the serve thunk captured at registration.
+        """
         if self._routes[i].handler_kind == _ROUTE_KIND_FN:
             return self._handlers[self._routes[i].handler_idx].serve(req)
         var sh_idx = self._routes[i].handler_idx
@@ -682,11 +482,7 @@ struct Router(Copyable, Defaultable, Handler):
         return reg.serve_thunks[sh_idx](reg.addrs[sh_idx], req)
 
     def serve(self, req: Request) raises -> Response:
-        """Dispatch ``req`` to the matching handler.
-
-        Returns the handler's response, or a 404 / 405 if no
-        route matches.
-        """
+        """Dispatch ``req`` to the matching handler."""
         var end = _path_end(req.url)
         var allowed = List[String]()
         for i in range(len(self._routes)):
@@ -739,14 +535,7 @@ struct Router(Copyable, Defaultable, Handler):
 
 
 struct _MountedRouter(Copyable, Handler):
-    """Boxed wrapper that strips a mount prefix and forwards to a
-    nested ``Router``.
-
-    Stored in the parent Router's struct-handler registry; its
-    ``serve`` rebuilds the request path with the first
-    ``prefix_segs`` segments removed (preserving the query string and
-    any captured params) before delegating, so the sub-router matches
-    against paths relative to its mount point.
+    """Boxed wrapper that strips a mount prefix and forwards to a nested ``Router``.
     """
 
     var sub: Router
@@ -776,9 +565,8 @@ struct _MountedRouter(Copyable, Handler):
 
 @always_inline
 def _seg_start(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
-    """First byte of the next path segment at or after ``pos`` (skipping
-    ``/``), or ``end`` when none is left. Empty segments are skipped,
-    exactly as ``_split_path`` drops them."""
+    """First byte of the next path segment at or after ``pos`` (skipping ``/``), or ``end`` when none is left.
+    """
     var i = pos
     while i < end and p[unsafe_offset=i] == _SLASH:
         i += 1
@@ -795,14 +583,7 @@ def _seg_end(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
 
 
 def _match(url: String, end: Int, pattern: List[_Segment]) -> Bool:
-    """Whether the path ``url[0:end]`` matches ``pattern``.
-
-    Walks the path segment by segment in place and allocates nothing,
-    so trying a route that does not match costs only byte compares.
-    The segments seen are those of ``_split_path(_path_only(url))``:
-    literals compare whole segments byte for byte, ``:name`` accepts
-    any segment and a trailing ``*`` needs at least one segment.
-    """
+    """Whether the path ``url[0:end]`` matches ``pattern``."""
     var p = url.unsafe_ptr()
     var pos = 0
     for j in range(len(pattern)):
@@ -826,11 +607,8 @@ def _match(url: String, end: Int, pattern: List[_Segment]) -> Bool:
 
 
 def _capture(url: String, end: Int, pattern: List[_Segment], mut req: Request):
-    """Write the captures of ``pattern`` on ``url[0:end]`` into
-    ``req``'s params. Only called once ``_match`` has accepted the path
-    and the method, so a route that loses never leaves a capture
-    behind. A repeated ``:name`` keeps its last value; ``*`` is the
-    remaining non-empty segments joined with one ``/``."""
+    """Write the captures of ``pattern`` on ``url[0:end]`` into ``req``'s params.
+    """
     var p = url.unsafe_ptr()
     var pos = 0
     for j in range(len(pattern)):
@@ -864,8 +642,7 @@ def _has_captures(pattern: List[_Segment]) -> Bool:
 
 
 def _method_not_allowed(allowed: List[String]) raises -> Response:
-    """Synthesise a 405 Method Not Allowed response with an ``Allow``
-    header listing the supported methods.
+    """Synthesise a 405 Method Not Allowed response with an ``Allow`` header listing the supported methods.
     """
     var allow_value = String("")
     for i in range(len(allowed)):
@@ -887,8 +664,8 @@ def _method_not_allowed(allowed: List[String]) raises -> Response:
 
 
 def _prefix_match(url_segs: List[String], prefix: List[_Segment]) -> Bool:
-    """True if ``url_segs`` starts with every literal segment in
-    ``prefix`` (the bare prefix itself counts as a match)."""
+    """True if ``url_segs`` starts with every literal segment in ``prefix`` (the bare prefix itself counts as a match).
+    """
     if len(url_segs) < len(prefix):
         return False
     for i in range(len(prefix)):
@@ -910,8 +687,8 @@ def _query_of(url: String) -> String:
 
 @always_inline
 def _path_end(url: String) -> Int:
-    """Index of the first ``?`` in ``url`` (end of the path), else its
-    length."""
+    """Index of the first ``?`` in ``url`` (end of the path), else its length.
+    """
     var n = url.byte_length()
     var p = url.unsafe_ptr()
     for i in range(n):

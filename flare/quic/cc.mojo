@@ -1,32 +1,4 @@
-"""QUIC congestion control (RFC 9002 section 7): Reno + CUBIC (HyStart++).
-
-Sans-I/O, sans-clock controllers: the caller feeds byte counts and the
-monotonic millisecond clock; the controller answers "may I send another
-``bytes`` right now?" via :meth:`can_send` and grows / shrinks the
-congestion window on ACK / loss. No socket, no timer -- the
-:mod:`flare.quic._loss_recovery` bookkeeping and the client / server
-send paths own those and consult a controller through the
-:trait:`CongestionController` contract.
-
-Two algorithms ship:
-
-- :struct:`RenoController` -- the RFC 9002 section 7.3 NewReno reference
-  (slow start + AIMD congestion avoidance). Simple, robust, the safe
-  default.
-- :struct:`CubicController` -- RFC 9438 CUBIC with the RFC 9406
-  HyStart++ slow-start exit. Better throughput on high
-  bandwidth-delay-product paths (the case HTTP/3 over WAN hits).
-
-:struct:`CcChoice` selects between them. Both share the RFC 9002
-constants below and the in-recovery guard (one window reduction per
-round-trip, keyed on the lost packet's send time).
-
-These controllers model the window only -- they do not pace
-egress (no inter-packet send timer). The QUIC send path uses the window
-as a gate (burst up to ``cwnd - bytes_in_flight``); add a pacer
-(RFC 9002 section 7.7) only if a profile shows bursty loss. The upgrade
-path is a ``next_send_time`` accessor here plus a timer in the reactor.
-"""
+"""QUIC congestion control (RFC 9002 section 7): Reno + CUBIC (HyStart++)."""
 
 from std.collections import List
 
@@ -34,12 +6,10 @@ from std.collections import List
 # -- Shared RFC 9002 constants ------------------------------------------------
 
 comptime MAX_DATAGRAM_SIZE: UInt64 = 1200
-"""Assumed max UDP payload (RFC 9002 kMaxDatagramSize); the window is an
-integer multiple of this in spirit, tracked in bytes."""
+"""Assumed max UDP payload (RFC 9002 kMaxDatagramSize); the window is an integer multiple of this in spirit, tracked in bytes."""
 
 comptime INITIAL_WINDOW: UInt64 = 10 * MAX_DATAGRAM_SIZE
-"""RFC 9002 section 7.2 recommended initial window: ``min(10*MDS,
-max(2*MDS, 14720))`` == ``10*1200 == 12000`` here."""
+"""RFC 9002 section 7.2 recommended initial window: ``min(10*MDS, max(2*MDS, 14720))`` == ``10*1200 == 12000`` here."""
 
 comptime MINIMUM_WINDOW: UInt64 = 2 * MAX_DATAGRAM_SIZE
 """Floor the window never drops below (RFC 9002 kMinimumWindow)."""
@@ -61,8 +31,7 @@ comptime _CUBIC_C: Float64 = 0.4
 comptime _HS_MIN_RTT_THRESH_MS: UInt64 = 4
 comptime _HS_MAX_RTT_THRESH_MS: UInt64 = 16
 comptime _HS_N_RTT_SAMPLE: Int = 8
-"""HyStart++ needs at least this many RTT samples in a round before it
-will conclude the delay has risen and exit slow start early."""
+"""HyStart++ needs at least this many RTT samples in a round before it will conclude the delay has risen and exit slow start early."""
 
 
 # -- Choice tag ---------------------------------------------------------------
@@ -70,13 +39,7 @@ will conclude the delay has risen and exit slow start early."""
 
 @fieldwise_init
 struct CcChoice(Copyable):
-    """Which congestion controller a connection uses.
-
-    ``CcChoice.reno()`` / ``CcChoice.cubic()`` are the two values; the
-    QUIC send path reads :attr:`kind` to pick the controller. Kept a
-    tiny tagged value (not a Mojo enum) so it round-trips through config
-    structs and comparisons cheaply.
-    """
+    """Which congestion controller a connection uses."""
 
     var kind: Int
 
@@ -102,12 +65,7 @@ struct CcChoice(Copyable):
 
 
 trait CongestionController(Copyable):
-    """The window-management contract the QUIC send path consults.
-
-    A controller owns the congestion window (in bytes) and updates it on
-    ACK / loss. It never touches a socket or a clock; the caller passes
-    byte counts, RTT samples (ms), and the monotonic clock (ms).
-    """
+    """The window-management contract the QUIC send path consults."""
 
     def window(self) -> UInt64:
         """Current congestion window in bytes."""
@@ -124,8 +82,8 @@ trait CongestionController(Copyable):
         ...
 
     def on_congestion_event(mut self, sent_time_ms: UInt64, now_ms: UInt64):
-        """React to loss of a packet sent at ``sent_time_ms`` (one
-        window reduction per round-trip)."""
+        """React to loss of a packet sent at ``sent_time_ms`` (one window reduction per round-trip).
+        """
         ...
 
 
@@ -133,8 +91,7 @@ trait CongestionController(Copyable):
 
 
 struct RenoController(CongestionController, Copyable):
-    """RFC 9002 section 7.3 NewReno: slow start until ``cwnd`` reaches
-    ``ssthresh``, then additive-increase / multiplicative-decrease.
+    """RFC 9002 section 7.3 NewReno: slow start until ``cwnd`` reaches ``ssthresh``, then additive-increase / multiplicative-decrease.
     """
 
     var cwnd: UInt64
@@ -181,16 +138,7 @@ struct RenoController(CongestionController, Copyable):
 
 
 struct CubicController(CongestionController, Copyable):
-    """RFC 9438 CUBIC with the RFC 9406 HyStart++ slow-start exit.
-
-    In slow start the window grows exponentially (like Reno) but
-    HyStart++ watches per-round minimum RTT: a sustained delay rise
-    means the path queue is filling, so it exits slow start before a
-    loss (setting ``ssthresh = cwnd``). In congestion avoidance the
-    window follows the CUBIC cubic curve around ``w_max`` (the window at
-    the last loss), with a Reno-friendly floor so it never underperforms
-    Reno on short-RTT paths.
-    """
+    """RFC 9438 CUBIC with the RFC 9406 HyStart++ slow-start exit."""
 
     var cwnd: UInt64
     var ssthresh: UInt64
@@ -234,9 +182,8 @@ struct CubicController(CongestionController, Copyable):
         return bytes_in_flight + bytes <= self.cwnd
 
     def _hystart_round(mut self, rtt_ms: UInt64):
-        """Feed one RTT sample into the HyStart++ round tracker; exit
-        slow start early if the per-round minimum RTT has risen past the
-        clamped threshold over enough samples."""
+        """Feed one RTT sample into the HyStart++ round tracker; exit slow start early if the per-round minimum RTT has risen past the
+        """
         if rtt_ms < self._curr_round_min_rtt:
             self._curr_round_min_rtt = rtt_ms
         self._rtt_sample_count += 1
@@ -256,8 +203,8 @@ struct CubicController(CongestionController, Copyable):
                 self._in_slow_start = False
 
     def _maybe_advance_round(mut self, bytes: UInt64):
-        """A round-trip's worth of bytes has been acked: roll the
-        per-round HyStart++ minimum RTT forward."""
+        """A round-trip's worth of bytes has been acked: roll the per-round HyStart++ minimum RTT forward.
+        """
         self._round_bytes_acked += bytes
         if self._round_bytes_acked >= self._round_end_window:
             self._last_round_min_rtt = self._curr_round_min_rtt

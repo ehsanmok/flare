@@ -1,9 +1,4 @@
-"""Pure helpers split out of :mod:`flare.quic.state` to keep it under the
-per-file size cap: ACK range expansion and the pre-1-RTT frame filter.
-
-Both are re-exported by :mod:`flare.quic.state` (and ``flare.quic``), so
-``from flare.quic.state import expand_ack_ranges`` keeps working.
-"""
+"""Pure helpers split out of :mod:`flare.quic.state` to keep it under the per-file size cap: ACK range expansion and the pre-1-RTT frame filter."""
 
 from std.collections import List
 from std.collections.span import Span
@@ -12,21 +7,11 @@ from .frame import AckFrame
 
 
 comptime _ACK_EXPAND_CAP: Int = 256
-"""Cap how many individual packet numbers one ACK is expanded into.
-Bounds the work an adversarial ACK with huge ranges can cause; our
-own flows ack a handful of packets per frame. A peer that
-genuinely acks more than 256 packets in one frame just gets the
-newest 256 retired here -- the rest retire on the next ACK."""
+"""Cap how many individual packet numbers one ACK is expanded into."""
 
 
 def expand_ack_ranges(ack: AckFrame) -> List[UInt64]:
-    """Expand an ACK frame's ranges (RFC 9000 §19.3.1) into the
-    explicit list of acknowledged packet numbers, newest first,
-    capped at :data:`_ACK_EXPAND_CAP`.
-
-    The first range covers ``[largest - first_ack_range, largest]``;
-    each subsequent range starts ``gap + 2`` below the previous
-    range's smallest and spans ``length + 1`` packets.
+    """Expand an ACK frame's ranges (RFC 9000 §19.3.1) into the explicit list of acknowledged packet numbers, newest first,
     """
     var out = List[UInt64]()
     var largest = ack.largest_acknowledged
@@ -62,11 +47,8 @@ def expand_ack_ranges(ack: AckFrame) -> List[UInt64]:
 
 
 def append_ack_ranges(ack: AckFrame, mut out: List[UInt64]):
-    """Append an ACK frame's ranges (RFC 9000 §19.3.1) to ``out`` as
-    flat ``[lo, hi]`` pairs, newest first. The work is the frame's range
-    count, whatever the ranges span. A range that would reach below
-    packet number 0 ends the list (the frame parser rejects such a frame
-    as FRAME_ENCODING_ERROR before this runs)."""
+    """Append an ACK frame's ranges (RFC 9000 §19.3.1) to ``out`` as flat ``[lo, hi]`` pairs, newest first.
+    """
     var hi = ack.largest_acknowledged
     if ack.first_ack_range > hi:
         return
@@ -86,12 +68,7 @@ def append_ack_ranges(ack: AckFrame, mut out: List[UInt64]):
 
 
 def frame_allowed_before_1rtt(buf: Span[UInt8, _]) -> Bool:
-    """Whether the frame at the start of ``buf`` may appear in an
-    Initial or Handshake packet (RFC 9000 sec 12.4, table 3).
-
-    Only PADDING, PING, ACK, CRYPTO and the transport CONNECTION_CLOSE
-    are permitted there. Every frame type flare knows fits in one varint
-    byte, so the first byte is the type.
+    """Whether the frame at the start of ``buf`` may appear in an Initial or Handshake packet (RFC 9000 sec 12.4, table 3).
     """
     if len(buf) == 0:
         return True

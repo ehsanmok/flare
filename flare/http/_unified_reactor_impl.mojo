@@ -15,45 +15,7 @@
 # structurally distinct and unifying it would add complexity
 # rather than remove it.
 
-"""Unified reactor loop: HTTP/1.1 + HTTP/2 on the same listener.
-
-Wires :class:`flare.http._server_reactor_impl.ConnHandle` (HTTP/1.1)
-and :class:`flare.http._h2_conn_handle.Http2ConnHandle` (HTTP/2)
-behind a single accept loop that auto-detects the wire protocol per
-connection by peeking the first 24 bytes for the RFC 9113 §3.4
-client connection preface (``"PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n"``).
-
-Per-connection lifecycle:
-
-::
-
-    accept -> PendingConnHandle (buffer up to 24 bytes)
-                   |
-       +-----------+----------+
-       v                      v
-     PROTO_HTTP1           PROTO_HTTP2
-       |                      |
-       v                      v
-     ConnHandle            Http2ConnHandle
-   (existing HTTP/1.1)   (HTTP/2 driver in the reactor)
-
-Both terminal handles dispatch through the same
-:meth:`flare.http.Handler.serve` callback, so the user's
-application code is unchanged: a :class:`flare.http.Router`,
-a middleware-wrapped chain -- they
-all serve identically over both wire protocols. The unified loop
-exists so the user never has to choose: every accepted
-connection auto-dispatches to the right per-conn state machine.
-
-Single-listener variant (:func:`run_unified_reactor_loop`) is
-the single-threaded entry point used by
-:meth:`HttpServer.serve(handler, num_workers=1)`. The shared
-variant (:func:`run_unified_reactor_loop_shared`) is the
-multi-worker entry point used when ``num_workers >= 2``: the
-:class:`Scheduler` owns the listener, every worker borrows the
-fd and registers it with ``EPOLLEXCLUSIVE`` (Linux) so the
-kernel wakes one worker per accept event.
-"""
+"""Unified reactor loop: HTTP/1.1 + HTTP/2 on the same listener."""
 
 from std.builtin.debug_assert import debug_assert
 from std.collections import Dict, Optional
@@ -140,10 +102,8 @@ from ._server_reactor_impl import (
 )
 
 
-# ────────────────────────────────────────────────────────────────────────────
 # Tagged-pointer dispatch encoding lives in ``_reactor/tagged_dispatch.mojo``
 # (split out for file size); imported here unchanged.
-# ────────────────────────────────────────────────────────────────────────────
 from ._reactor.tagged_dispatch import (
     _TAG_SHIFT,
     _ADDR_MASK,
@@ -183,19 +143,7 @@ def _drive_h1[
     mut timers: Dict[Int, UInt64],
     ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Bool:
-    """Drive one HTTP/1.1 ConnHandle through ``on_readable`` (with
-    the same 3-cycle inline fast-path the standalone HTTP/1.1
-    reactor uses) and apply the resulting StepResult.
-
-    If a step returns ``h2c_upgrade=True`` (the 101 Switching
-    Protocols response has flushed and the conn must migrate to
-    HTTP/2), :func:`_migrate_h1_to_h2` is called to swap the
-    conn-dict entry; the function then immediately drives the new
-    Http2ConnHandle once so the server's initial SETTINGS frame
-    flushes without a kernel round-trip.
-
-    Returns ``True`` when the connection is finished (caller
-    must clean it up); ``False`` to keep it live.
+    """Drive one HTTP/1.1 ConnHandle through ``on_readable`` (with the same 3-cycle inline fast-path the standalone HTTP/1.1
     """
     var ch_ptr = _conn_ptr_from_int(addr)
     var step_done: Bool
@@ -315,13 +263,7 @@ def _apply_step_h2(
     mut timers: Dict[Int, UInt64],
     h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Translate an :class:`Http2ConnHandle` step into reactor + timer ops.
-
-    Identical to :func:`_apply_step` but typed for Http2ConnHandle's
-    ``last_interest`` field (the actual reactor.modify call shape
-    is the same; we just need the type-correct pointer field
-    update so the keep-alive interest cache works).
-    """
+    """Translate an :class:`Http2ConnHandle` step into reactor + timer ops."""
     debug_assert[assert_mode="safe"](
         fd >= 0,
         "_apply_step_h2: fd must be non-negative; got ",
@@ -410,9 +352,8 @@ def _cleanup_conn_unified(
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ):
-    """Unregister, cancel timers, and free whichever per-conn handle
-    owns ``fd``. Single-dict variant -- dispatches by the kind tag
-    packed into ``conns[fd]``."""
+    """Unregister, cancel timers, and free whichever per-conn handle owns ``fd``.
+    """
     # Cancel, not just forget. A timer left in the wheel fires later
     # with this fd number as its payload; if the kernel has handed the
     # number to a new connection by then, the expiry closed *that*
@@ -460,8 +401,8 @@ def _cleanup_conn_unified(
 
 
 def _unified_h1_addr(packed: Int) -> Int:
-    """The ``ConnHandle`` address behind ``packed``, or 0 when the
-    connection is not HTTP/1.1 (for ``_rearm_unexpired``)."""
+    """The ``ConnHandle`` address behind ``packed``, or 0 when the connection is not HTTP/1.1 (for ``_rearm_unexpired``).
+    """
     return _addr(packed) if _kind(packed) == KIND_H1 else 0
 
 
@@ -489,23 +430,7 @@ def _migrate_h1_to_h2(
     mut conns: Dict[Int, Int],
     ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Bool:
-    """Migrate an h1 ``ConnHandle`` to an h2 :class:`Http2ConnHandle`.
-
-    Triggered by ``ConnHandle.on_writable`` returning a
-    :class:`StepResult` with ``h2c_upgrade=True`` after the
-    ``101 Switching Protocols`` response has flushed (RFC 7540
-    §3.2). Snapshots the saved ``Request`` + decoded
-    ``HTTP2-Settings`` payload from the h1 handle, builds an
-    Http2ConnHandle pre-seeded with those (the original request
-    becomes stream id 1), and swaps the conn-dict entry from
-    ``KIND_H1`` to ``KIND_H2``. The h1 handle's heap allocation is
-    freed; its TCP fd is inherited by the new h2 handle.
-
-    Returns ``True`` on success; ``False`` if the dict entry was
-    missing or the migration raised mid-transition (the entry is
-    already removed in that case so the caller should NOT attempt
-    cleanup).
-    """
+    """Migrate an h1 ``ConnHandle`` to an h2 :class:`Http2ConnHandle`."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -568,22 +493,7 @@ def _migrate_tls(
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
-    """Promote a handshaken ``TlsConnHandle`` to h1 or h2 by ALPN.
-
-    The TLS twin of :func:`_migrate_pending`. Where the cleartext path
-    peeks 24 bytes for the HTTP/2 preface, here the protocol was already
-    settled during the handshake, so the negotiated ALPN decides: ``h2``
-    goes to :class:`Http2ConnHandle`, anything else (including a client
-    that offered no ALPN) goes to h1.
-
-    Both halves of the connection move: the fd is detached and rewrapped
-    exactly as ``_migrate_pending`` does, and the ``SSL*`` is passed via
-    ``TlsTransport.release`` / ``adopt`` because an ``Pointer``
-    deref has no tracked origin to ``^``-move a field out of.
-
-    Returns ``True`` on success; ``False`` means the entry was already
-    removed and the caller must not clean up again.
-    """
+    """Promote a handshaken ``TlsConnHandle`` to h1 or h2 by ALPN."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -658,14 +568,7 @@ def _migrate_pending(
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
-    """Promote a pending conn to either ConnHandle or Http2ConnHandle.
-
-    Mutates the dict entry **in place**: replaces the
-    KIND_PENDING-tagged value with a KIND_H1- or KIND_H2-tagged
-    one. Returns ``True`` on success; ``False`` means the
-    migration failed AND the entry has been removed (caller
-    should not attempt cleanup -- the pending was already freed).
-    """
+    """Promote a pending conn to either ConnHandle or Http2ConnHandle."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -763,15 +666,7 @@ def _adopt_unified_stream(
     idle_timeout_ms: Int,
     tls_ctx_addr: Int,
 ):
-    """Register an accepted (non-blocking) stream on this worker.
-
-    Cleartext listeners produce a KIND_PENDING
-    :class:`PendingConnHandle` that peeks for the HTTP/2 preface. When
-    ``tls_ctx_addr`` is non-zero the connection starts as a KIND_TLS
-    :class:`TlsConnHandle` instead and the protocol is settled by ALPN
-    at the end of the handshake. A failed allocation or registration
-    drops the stream, which closes it.
-    """
+    """Register an accepted (non-blocking) stream on this worker."""
     var client_fd = Int(stream._socket.fd)
     var addr: Int
     var kind: Int
@@ -849,21 +744,7 @@ def _accept_loop_unified_fd(
     tls_ctx_addr: Int = 0,
     bal: Balancer = Balancer(),
 ):
-    """Accept every available connection on ``listener_fd`` and
-    register it in the shared ``conns`` table.
-
-    Used by every single-listener unified loop variant (dedicated,
-    shared/EPOLLEXCLUSIVE, multi-listener); the dedicated variant
-    extracts the listener fd before calling.
-
-    ``max_connections`` (0 = unlimited) caps the per-worker live table
-    and the errno decides the stop/skip action -- same admission
-    contract as the HTTP/1.1 ``_accept_loop_fd`` (D8).
-
-    When ``bal`` is enabled and this worker holds clearly more
-    connections than the least-loaded peer, the new stream goes to that
-    peer instead (see ``flare.runtime._balance``); otherwise it stays
-    here, as before.
+    """Accept every available connection on ``listener_fd`` and register it in the shared ``conns`` table.
     """
     while True:
         if max_connections > 0 and len(conns) >= max_connections:
@@ -929,17 +810,7 @@ def _unified_handle_conn_event[
     peer_hup: Bool = False,
     parks: Int = 0,
 ) raises:
-    """Dispatch one reactor event for an already-known connection fd.
-
-    Caller has filtered out wakeup events and listener-accept
-    events; ``fd`` is in ``conns``; ``packed`` is the tagged
-    pointer pulled from ``conns[fd]``. The body branches on
-    ``_kind(packed)`` exactly the way the three duplicate copies
-    used to: HTTP/1.1 hot path first (most common in production
-    keep-alive workloads), then HTTP/2, then the cold pending
-    (preface-peek) path which migrates to KIND_H1 / KIND_H2 and
-    drives the chosen handle once to consume any prefetched bytes.
-    """
+    """Dispatch one reactor event for an already-known connection fd."""
     var k = _kind(packed)
 
     # Hot path: HTTP/1.1 keep-alive (the most common kind in
@@ -1177,21 +1048,7 @@ def _drain_remaining_conns_unified(
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ) raises -> Int:
-    """Flip ``Cancel.SHUTDOWN`` on every live connection, then close it.
-
-    Called from the shutdown tail of each loop variant. Listener fds
-    (when applicable) are not in ``conns`` and are closed by the caller;
-    the loop only borrows them.
-
-    The flip is what the legacy epoll loop always did and the unified
-    loop never did: cancel-aware handlers (``CancelHandler`` /
-    ``ViewHandler``) and streaming bodies poll the cell and can stop
-    producing, instead of having the socket yanked mid-chunk. Plain
-    ``Handler``s ignore Cancel and run to completion, unchanged.
-
-    Returns the number of connections that were still live, which the
-    caller reports as ``in_flight_at_deadline``.
-    """
+    """Flip ``Cancel.SHUTDOWN`` on every live connection, then close it."""
     var leftover = List[Int]()
     for kv in conns.items():
         leftover.append(kv.key)
@@ -1237,9 +1094,8 @@ def _park_deliver_unified[
     ws_hooks: Optional[WsH2Hooks],
     parks: Int,
 ) raises:
-    """Queue the response of a parked request that just ended on its
-    connection, then drive the connection's writable side (which also
-    serves a pipelined request that waited behind it)."""
+    """Queue the response of a parked request that just ended on its connection, then drive the connection's writable side (which also
+    """
     var fd = done.conn
     if not done.resp or fd not in conns:
         return
@@ -1288,10 +1144,8 @@ def _park_phase_unified[
     mut timers: Dict[Int, UInt64],
     ws_hooks: Optional[WsH2Hooks],
 ) raises:
-    """Run every queued park entry once: first polls, polls after a
-    readiness event or a wake, deadline and reset releases. Entries
-    queued while this runs wait for the next turn, so a wake loop cannot
-    starve I/O."""
+    """Run every queued park entry once: first polls, polls after a readiness event or a wake, deadline and reset releases.
+    """
     var slots = List[Int]()
     var gens = List[Int]()
     park_take_ready(parks, slots, gens)
@@ -1318,9 +1172,8 @@ def _park_drain_unified(
     conns: Dict[Int, Int],
     mut reactor: Reactor,
 ):
-    """The loop is stopping: release what is still parked with
-    ``SHUTDOWN`` and try once to write each a 503 before the connections
-    are closed."""
+    """The loop is stopping: release what is still parked with ``SHUTDOWN`` and try once to write each a 503 before the connections
+    """
     var left = park_table(parks)[].drain_deadline(reactor)
     for i in range(len(left)):
         var fd = left[i].conn
@@ -1358,23 +1211,7 @@ def _run_unified_loop_for_fd[
     extra_fds: List[Int] = List[Int](),
     park_ctl: Int = 0,
 ) raises:
-    """Shared body for the unified reactor loops.
-
-    Identical poll-and-dispatch core for the dedicated
-    (``is_shared=False``) and shared (``is_shared=True``) variants;
-    the only listener-side difference is ``register`` vs
-    ``register_exclusive``.
-
-    ``listener_fd`` registers under ``token = LISTENER_TOKEN`` (a value no
-    fd can take, so a client that ``accept`` hands fd 0 is not mistaken for
-    the listener), which keeps the single-listener path a straight token
-    compare. ``extra_fds`` (the
-    N x M case: this worker's own listener on each *additional*
-    address) register under ``token = fd`` and are routed through an
-    fd set consulted before the ``conns`` lookup. When ``extra_fds`` is
-    empty -- the overwhelmingly common case -- the set is never built
-    and the dispatch is byte-for-byte what it was.
-    """
+    """Shared body for the unified reactor loops."""
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()
@@ -1564,30 +1401,7 @@ def run_unified_reactor_loop[
     extra_fds: List[Int] = List[Int](),
     park_ctl: Int = 0,
 ) raises:
-    """Single-threaded reactor loop that auto-dispatches HTTP/1.1 vs
-    HTTP/2 per connection.
-
-    Args:
-        listener: Bound + listening :class:`TcpListener`. Caller
-            retains ownership; we only borrow for accept.
-        config: HTTP/1.1 server configuration (used by the
-            :class:`ConnHandle` state machine and timer wheel).
-        h2_config: HTTP/2 server configuration (used by every
-            :class:`Http2ConnHandle` we instantiate when the
-            preface peek decides a connection is h2).
-        handler: User's request handler.
-        stopping: External stop flag; checked each loop iteration
-            via a fresh :class:`Pointer` so the optimiser
-            cannot LICM-hoist the load (the multicore Scheduler
-            mutates it from another thread).
-        ws_hooks: WebSocket-over-h2 sidecar, if one is attached.
-        tls_ctx_addr: ``SSL_CTX`` for TLS connections, 0 for cleartext.
-        extra_fds: Listeners on the additional addresses given to
-            :meth:`HttpServer.bind`; borrowed, closed by the server.
-
-    Delegates to :func:`_run_unified_loop_for_fd[H, False]` after
-    extracting the listener fd; identical to the shared variant
-    except for ``register`` vs ``register_exclusive``.
+    """Single-threaded reactor loop that auto-dispatches HTTP/1.1 vs HTTP/2 per connection.
     """
     from flare.net.socket import RawSocket, INVALID_FD, AF_INET, SOCK_STREAM
 
@@ -1638,24 +1452,7 @@ def run_unified_reactor_loop_shared[
     ws_hooks: Optional[WsH2Hooks] = None,
     park_ctl: Int = 0,
 ) raises:
-    """Multi-worker variant of :func:`run_unified_reactor_loop`.
-
-    The :class:`Scheduler` owns the listener; this worker borrows
-    the fd and registers it with ``EPOLLEXCLUSIVE`` so the kernel
-    wakes one worker per accept event (Linux >= 4.5; macOS
-    degrades to plain ``register`` -- the wakeup pattern is
-    "wake-all, one-wins" but practical behaviour is similar
-    because ``accept(2)`` on the losers returns ``EAGAIN``).
-
-    ``extra_fds`` carries this worker's listeners on the *additional*
-    addresses of a multi-address :meth:`HttpServer.bind` server -- one fd per
-    extra address, per worker. That is the N x M shape: N addresses
-    times M workers, each pairing owning its own ``SO_REUSEPORT``
-    listener, rather than N addresses on one worker (multi-listener)
-    or one address across M workers (multi-worker).
-
-    Delegates to :func:`_run_unified_loop_for_fd[H, True]`.
-    """
+    """Multi-worker variant of :func:`run_unified_reactor_loop`."""
     _run_unified_loop_for_fd[H, True](
         listener_fd,
         config,

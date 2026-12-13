@@ -1,39 +1,4 @@
-"""HTTP/3 (QUIC) client connection pool.
-
-Idle-connection reuse for the :meth:`flare.http.HttpClient._send_http3`
-path. A QUIC + TLS handshake is far more expensive than a TCP one, so
-keeping an established, control-streams-open
-:class:`flare.http3.client.Http3ClientConnection` around and reusing it for
-the next request to the same origin is the dominant latency win for
-back-to-back h3 requests.
-
-The pool mirrors :class:`flare.http.client_pool.ClientPool`:
-
-* Keyed on ``host:port`` -- one LIFO idle deque per origin (warmest
-  connection reused first).
-* Per-host idle cap + wallclock idle-timeout eviction on
-  :meth:`acquire`.
-* A thin ``Copyable`` handle over a single heap-allocated
-  ``_PoolState`` (pointer-backed interior mutability) so the
-  owning ``HttpClient`` can acquire / release from a ``read self``
-  method (``_send_http3`` stays read-self, like the Alt-Svc store). The
-  OWNER frees the state in ``__deinit__``; copies must not.
-
-Unlike the h1 pool -- which stores raw fds (``Int``) -- this pool
-stores whole ``Http3ClientConnection`` values. They are ``Movable`` (a
-socket fd + a rustls session can't be copied), so each idle
-connection lives in its own heap cell via :class:`flare.runtime.pool.Pool`
-and the deque holds the cell addresses (with a parallel
-``addr -> insertion-ms`` map for idle-timeout eviction, mirroring the
-h1 pool's per-fd timestamp map). ``acquire`` moves the connection out
-of its cell; ``release`` moves a connection into a fresh cell.
-Dropping a cell runs ``UdpSocket.__deinit__`` which closes the fd;
-:meth:`free` first sends a graceful CONNECTION_CLOSE.
-
-A ``dials`` counter records how many times the owner had to open a
-fresh connection (a pool miss). Tests assert it stays at 1 across two
-sequential same-origin requests, proving reuse.
-"""
+"""HTTP/3 (QUIC) client connection pool."""
 
 from std.collections import Dict, List, Optional
 from std.memory import Layout, Pointer, alloc
@@ -47,50 +12,38 @@ comptime _MAX_TOKENS: Int = 256
 
 @fieldwise_init
 struct _PoolState(Movable):
-    """Mutable state behind a :class:`QuicConnectionPool` handle.
-
-    Heap-allocated once; all access goes through the typed pointer
-    re-materialised by :meth:`QuicConnectionPool._state`.
-    """
+    """Mutable state behind a :class:`QuicConnectionPool` handle."""
 
     var entries: Dict[String, List[Int]]
-    """``host:port -> [cell_addr, ...]`` LIFO idle deque of
-    ``Http3ClientConnection`` heap-cell addresses."""
+    """``host:port -> [cell_addr, ...]`` LIFO idle deque of ``Http3ClientConnection`` heap-cell addresses."""
 
     var ts_ms: Dict[Int, Int]
-    """``cell_addr -> insertion monotonic-ms``, for idle-timeout
-    eviction. Drained alongside ``entries`` so a freed cell never
-    lingers."""
+    """``cell_addr -> insertion monotonic-ms``, for idle-timeout eviction."""
 
     var max_idle_per_host: Int
     """Per-origin idle cap. Releases above this close the connection."""
 
     var idle_timeout_ms: Int
-    """Max wallclock age before an idle connection is evicted on the
-    next :meth:`acquire`. ``0`` disables timeout eviction."""
+    """Max wallclock age before an idle connection is evicted on the next :meth:`acquire`."""
 
     var dials: Int
-    """Count of pool-miss dials the owner reported via
-    :meth:`note_dial` -- observability + reuse assertions."""
+    """Count of pool-miss dials the owner reported via :meth:`note_dial` -- observability + reuse assertions."""
 
     var tokens: Dict[String, List[UInt8]]
-    """``host:port -> `` the server's latest NEW_TOKEN token, presented
-    on the next dial to skip a Retry (RFC 9000 sec 8.1.3)."""
+    """``host:port -> `` the server's latest NEW_TOKEN token, presented on the next dial to skip a Retry (RFC 9000 sec 8.1.3)."""
 
 
 struct IdleConnPool[T: PoolableConn](Copyable):
-    """Idle client-connection pool handle (pointer-backed), one LIFO
-    deque of connections per origin key. Used for HTTP/3
-    (:data:`QuicConnectionPool`) and HTTP/2
-    (:class:`flare.http._client.h2_pool.H2Link`)."""
+    """Idle client-connection pool handle (pointer-backed), one LIFO deque of connections per origin key.
+    """
 
     var _addr: Int
     """Heap address of the ``_PoolState``; ``0`` = pooling off."""
 
     @staticmethod
     def disabled() -> Self:
-        """The no-op handle: every acquire misses, every release
-        drops the connection."""
+        """The no-op handle: every acquire misses, every release drops the connection.
+        """
         return Self(0)
 
     @staticmethod
@@ -98,9 +51,7 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         max_idle_per_host: Int = 8,
         idle_timeout_ms: Int = 90_000,
     ) -> Self:
-        """Allocate an enabled pool. Non-raising (the allocation +
-        moves can't raise) so it can initialize a ``read self``
-        ``HttpClient`` field eagerly, like the Alt-Svc store."""
+        """Allocate an enabled pool."""
         var p = alloc(Layout[_PoolState](count=1)).unsafe_leak()
         p.unsafe_write(
             _PoolState(
@@ -131,13 +82,13 @@ struct IdleConnPool[T: PoolableConn](Copyable):
 
     @staticmethod
     def build_key(host: String, port: Int) -> String:
-        """Canonical ``host:port`` lookup key (port always explicit so
-        a ``:443`` connection never lands in a ``:8443`` bucket)."""
+        """Canonical ``host:port`` lookup key (port always explicit so a ``:443`` connection never lands in a ``:8443`` bucket).
+        """
         return host + ":" + String(port)
 
     def note_dial(imm self) -> None:
-        """Record that the owner opened a fresh connection (pool
-        miss). No-op when pooling is disabled."""
+        """Record that the owner opened a fresh connection (pool miss). No-op when pooling is disabled.
+        """
         if not self.enabled():
             return
         var sp = self._state()
@@ -150,10 +101,8 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         return self._state()[].dials
 
     def acquire(imm self, key: String) raises -> Optional[Self.T]:
-        """Move out the most-recently-released idle connection for
-        ``key``, evicting any that exceeded the idle timeout first.
-        Returns ``None`` on a miss (pooling off, deque empty, or all
-        survivors timed out)."""
+        """Move out the most-recently-released idle connection for ``key``, evicting any that exceeded the idle timeout first.
+        """
         if not self.enabled():
             return None
         var sp = self._state()
@@ -182,9 +131,8 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         return None
 
     def release(imm self, key: String, var h3: Self.T) raises:
-        """Hand ``h3`` back for reuse, or drop it (closing the fd via
-        its destructor) when pooling is off or the per-host cap is
-        reached."""
+        """Hand ``h3`` back for reuse, or drop it (closing the fd via its destructor) when pooling is off or the per-host cap is
+        """
         if not self.enabled():
             h3.retire()
             return
@@ -207,8 +155,8 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         sp[].ts_ms[addr] = monotonic_now_ms()
 
     def remember_token(imm self, key: String, token: List[UInt8]) raises:
-        """Keep ``token`` for ``key``; at most :data:`_MAX_TOKENS`
-        origins are remembered."""
+        """Keep ``token`` for ``key``; at most :data:`_MAX_TOKENS` origins are remembered.
+        """
         if not self.enabled() or len(token) == 0:
             return
         var sp = self._state()
@@ -232,9 +180,8 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         return total
 
     def free(mut self) raises -> None:
-        """Gracefully CONNECTION_CLOSE + drop every idle connection
-        and free the state. Idempotent on a disabled / moved-from
-        handle."""
+        """Gracefully CONNECTION_CLOSE + drop every idle connection and free the state.
+        """
         if self._addr == 0:
             return
         var sp = self._state()

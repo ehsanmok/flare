@@ -1,19 +1,4 @@
-"""Derive an :class:`OpenApiSpec` from a runtime :class:`Router`.
-
-Walks the router's registered route table -- method + path template +
-path-parameter names -- and builds a spec whose ``paths`` group by
-template with one operation per method. Path parameters (``:name``
-segments) surface as required ``path`` parameters; every operation gets a
-default ``200`` response.
-
-ponytail: this derives the *structural* surface the runtime Router
-retains (methods, path templates, path params). Request/response body
-schemas and query/header parameters live on the typed ``Extracted[H]``
-handler, which the Router erases at registration -- deriving those needs
-a comptime walk of ``reflect[H]`` at the registration site (the
-ComptimeRouter path), not runtime introspection. Mounted sub-routers are
-not walked yet (top-level routes only).
-"""
+"""Derive an :class:`OpenApiSpec` from a runtime :class:`Router`."""
 
 from flare.http.router import Router
 
@@ -27,8 +12,8 @@ from .spec import (
 
 
 def _sanitize_op_id(method: String, template: String) -> String:
-    """Build a stable operationId from method + template (non-alnum ->
-    ``_``)."""
+    """Build a stable operationId from method + template (non-alnum -> ``_``).
+    """
     var out = method
     var p = template.unsafe_ptr()
     for i in range(template.byte_length()):
@@ -45,12 +30,7 @@ def _sanitize_op_id(method: String, template: String) -> String:
 def spec_from_router(
     r: Router, title: String, version: String
 ) raises -> OpenApiSpec:
-    """Build an :class:`OpenApiSpec` from ``r``'s registered routes.
-
-    Operations under the same template are merged into one
-    :class:`OpenApiPath`; first-seen template order is preserved so the
-    emitted JSON is deterministic.
-    """
+    """Build an :class:`OpenApiSpec` from ``r``'s registered routes."""
     var spec = OpenApiSpec.new(title, version)
     for i in range(r.route_count()):
         var template = r.route_openapi_template(i)

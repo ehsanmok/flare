@@ -1,57 +1,11 @@
-"""Per-worker monotonic Date-header cache.
-
-`Date: <IMF-fixdate>` per RFC 9110 §6.6.1 / RFC 5322 §3.3:
-
-    Sun, 06 Nov 1994 08:49:37 GMT       ; 29 bytes, fixed width
-
-Naive implementations call ``time(NULL) + gmtime_r(...) + strftime(...)``
-once per response, paying ~3 syscalls / library calls + a TZ lookup on
-every keep-alive request. Under TFB plaintext at 220K req/s + 4 workers,
-that's ~880K Date-header formats / s — measurable.
-
-This cache amortises the formatting cost to **once per second per
-cache**: each access compares a cached "epoch second" against the
-current ``CLOCK_REALTIME`` second; on a miss it re-formats the buffer
-in place, on a hit it returns the same 29-byte buffer immediately.
-
-Not shared: the HTTP/1.1 reactor holds one ``DateCache`` per connection,
-on the connection's worker thread, and calls ``refresh()`` itself before
-it serialises a response (once per pipelined pass). There is no
-cross-thread contention, no atomic, no mutex.
-
-Algorithm: branch-free Howard Hinnant ``civil_from_days`` inverse for
-the year/month/day decomposition (same routine
-``flare.http.structured_logger`` uses for ISO-8601 timestamps and
-``flare.http.conditional`` uses for HTTP-date parsing), then a 29-byte
-direct write into a stack / heap buffer. No allocations on the hot
-path past first construction.
-
-The cache exposes ``current_bytes`` (returns a borrow over the cached
-buffer) and ``current_string`` (allocates a fresh `String` copy when
-the caller needs ownership). Middleware that emits ``Date`` headers
-into a wire buffer should prefer ``current_bytes`` to avoid a per-
-request copy — the underlying 29-byte buffer is stable until the
-next ``refresh()`` call from the same worker.
-
-Example:
-
-    var cache = DateCache()
-    cache.refresh()  # idempotent; no-op when already on the current second
-    var buf = cache.current_bytes()  # Span[UInt8, ...]
-    # ... copy buf into wire buffer with memcpy ...
-
-The cache is **not** thread-safe. Each worker constructs its own.
-"""
+"""Per-worker monotonic Date-header cache."""
 
 from std.ffi import c_int, external_call
 from std.memory import Pointer, stack_allocation
 
 
 comptime _IMF_FIXDATE_LEN: Int = 29
-"""Length of an IMF-fixdate string (RFC 5322 §3.3).
-
-    Sun, 06 Nov 1994 08:49:37 GMT  (29 bytes)
-    """
+"""Length of an IMF-fixdate string (RFC 5322 §3.3)."""
 
 comptime _SECS_PER_DAY: Int = 86400
 
@@ -71,24 +25,7 @@ comptime _SECS_PER_DAY: Int = 86400
 def civil_to_unix_seconds(
     y: Int, m: Int, d: Int, hh: Int, mm: Int, ss: Int
 ) -> Int:
-    """Return Unix epoch seconds for ``(y, m, d, hh, mm, ss)`` UTC.
-
-    Howard Hinnant's ``days_from_civil`` (forward) identity. The
-    intermediate cast of ``m - 3`` into a year-shifted month
-    folds February's leap-day handling into the year arithmetic.
-
-    Args:
-        y: Civil year (e.g. ``2026``).
-        m: Civil month, 1..12.
-        d: Civil day-of-month, 1..31.
-        hh: Hour-of-day, 0..23.
-        mm: Minute-of-hour, 0..59.
-        ss: Second-of-minute, 0..59.
-
-    Returns:
-        Unix-epoch seconds (signed; negative for dates before
-        1970-01-01).
-    """
+    """Return Unix epoch seconds for ``(y, m, d, hh, mm, ss)`` UTC."""
     var year = y - (1 if m <= 2 else 0)
     var era = year // 400  # floor division: no negative-year adjustment
     var yoe = year - era * 400  # [0, 399]
@@ -101,21 +38,7 @@ def civil_to_unix_seconds(
 
 @fieldwise_init
 struct CivilTime(Copyable):
-    """Civil (Gregorian) date-time + day-of-week derived from a
-    Unix epoch second.
-
-    Fields:
-        year: Civil year (e.g. ``2026``).
-        month: Civil month, 1..12.
-        day: Civil day-of-month, 1..31.
-        hour: Hour-of-day, 0..23.
-        minute: Minute-of-hour, 0..59.
-        second: Second-of-minute, 0..59.
-        day_of_week: 0=Sun, 1=Mon, ..., 6=Sat.
-
-    The ``day_of_week`` is derived directly from Unix days
-    (epoch was a Thursday → ``+4`` offset before mod-7); callers
-    that don't need it can ignore the field.
+    """Civil (Gregorian) date-time + day-of-week derived from a Unix epoch second.
     """
 
     var year: Int
@@ -128,18 +51,7 @@ struct CivilTime(Copyable):
 
 
 def unix_seconds_to_civil(unix_secs: Int) -> CivilTime:
-    """Decompose a Unix epoch second into a :class:`CivilTime`.
-
-    Howard Hinnant's ``civil_from_days`` (inverse) identity,
-    branch-free over the proleptic Gregorian calendar.
-
-    Args:
-        unix_secs: Unix-epoch seconds (signed; negative is fine).
-
-    Returns:
-        :class:`CivilTime` with the year/month/day/hour/minute/
-        second/day_of_week decomposition.
-    """
+    """Decompose a Unix epoch second into a :class:`CivilTime`."""
     var days = unix_secs // _SECS_PER_DAY
     var sod = unix_secs - days * _SECS_PER_DAY  # second-of-day
     var hh = sod // 3600
@@ -179,12 +91,7 @@ def unix_seconds_to_civil(unix_secs: Int) -> CivilTime:
 
 @always_inline
 def _day_of_week_short(dow: Int) -> SIMD[DType.uint8, 4]:
-    """Return the 3-byte short weekday name + a trailing comma byte for
-    ``dow`` (0=Sun ... 6=Sat).
-
-    Packed into a 4-byte SIMD so the call site can store with a single
-    aligned write. The ``,`` byte is included because ``Day, ``-shaped
-    output writes "Sun," / "Mon," / ... at the same offset.
+    """Return the 3-byte short weekday name + a trailing comma byte for ``dow`` (0=Sun ... 6=Sat).
     """
     if dow == 0:
         return SIMD[DType.uint8, 4](
@@ -218,11 +125,7 @@ def _day_of_week_short(dow: Int) -> SIMD[DType.uint8, 4]:
 
 @always_inline
 def _month_short(m: Int) -> SIMD[DType.uint8, 4]:
-    """Return the 3-byte short month name + trailing space for month
-    ``m`` (1=Jan ... 12=Dec).
-
-    Trailing space included so the caller can do a single 4-byte
-    aligned store at the ``DD ``-month-`` HH`` boundary.
+    """Return the 3-byte short month name + trailing space for month ``m`` (1=Jan ... 12=Dec).
     """
     if m == 1:
         return SIMD[DType.uint8, 4](
@@ -278,13 +181,7 @@ def _month_short(m: Int) -> SIMD[DType.uint8, 4]:
 def _write_two_digits(
     p: Pointer[UInt8, _], offset: Int, n: Int
 ) where type_of(p).mut:
-    """Write a zero-padded two-digit decimal at ``p + offset``.
-
-    Caller guarantees ``0 <= n < 100``; the assert verifies
-    that contract under ``-D ASSERT=safe`` so a regression in
-    the civil-from-days arithmetic is caught at the write site
-    instead of becoming garbled wire bytes.
-    """
+    """Write a zero-padded two-digit decimal at ``p + offset``."""
     debug_assert[assert_mode="safe"](
         offset >= 0 and offset + 2 <= _IMF_FIXDATE_LEN,
         "_write_two_digits: offset out of range; got ",
@@ -303,10 +200,7 @@ def _write_two_digits(
 def _write_four_digits(
     p: Pointer[UInt8, _], offset: Int, n: Int
 ) where type_of(p).mut:
-    """Write a zero-padded four-digit decimal at ``p + offset``.
-
-    Caller guarantees ``0 <= n < 10000``.
-    """
+    """Write a zero-padded four-digit decimal at ``p + offset``."""
     debug_assert[assert_mode="safe"](
         offset >= 0 and offset + 4 <= _IMF_FIXDATE_LEN,
         "_write_four_digits: offset out of range; got ",
@@ -332,20 +226,7 @@ def _write_four_digits(
 
 @always_inline
 def _realtime_seconds() -> Int:
-    """Return the current ``CLOCK_REALTIME`` epoch second.
-
-    ``CLOCK_REALTIME`` is constant 0 on Linux + macOS (the value is
-    portable across both platforms).
-
-    The 16-byte stack scratch buffer is zero-initialised so a
-    rare ``clock_gettime`` failure (sandbox / cgroup denial /
-    EINVAL) returns the Unix epoch (0) rather than a UB read of
-    uninitialised stack memory. The accompanying
-    ``debug_assert[assert_mode="safe"]`` makes that failure
-    visible in tests + ``ASSERT=safe`` builds without aborting
-    release builds — see
-    ``.agent/rules/sanitizers-and-bounds-checking.mdc`` §4.6.
-    """
+    """Return the current ``CLOCK_REALTIME`` epoch second."""
     var buf = stack_allocation[16, UInt8]()
     for i in range(16):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -364,20 +245,7 @@ def _realtime_seconds() -> Int:
 def _format_imf_fixdate(
     unix_secs: Int, p: Pointer[UInt8, _]
 ) where type_of(p).mut:
-    """Format ``unix_secs`` as a 29-byte IMF-fixdate at ``p[0:29]``.
-
-    Layout:
-
-        Sun, 06 Nov 1994 08:49:37 GMT
-        0123456789012345678901234567 8
-        0         1         2
-
-    Branch-free civil-from-days arithmetic via the canonical
-    :func:`unix_seconds_to_civil` helper (Howard Hinnant's
-    inverse identity), shared with
-    :mod:`flare.http.structured_logger` and
-    :mod:`flare.http.conditional`.
-    """
+    """Format ``unix_secs`` as a 29-byte IMF-fixdate at ``p[0:29]``."""
     var ct = unix_seconds_to_civil(unix_secs)
 
     # "Day, " (4-byte day-of-week + comma at offset 3, then a space at 4).
@@ -415,36 +283,7 @@ def _format_imf_fixdate(
 
 
 struct DateCache(Movable):
-    """Per-worker IMF-fixdate cache.
-
-    Holds a 29-byte buffer rendered for the most-recently-observed
-    ``CLOCK_REALTIME`` second. ``refresh()`` recomputes the buffer
-    iff the wall-clock second has advanced; subsequent
-    ``current_bytes`` / ``current_string`` calls return the cached
-    formatting.
-
-    Construction primes the buffer immediately so
-    ``current_bytes()`` is always safe to call.
-
-    The cache is **per-worker**, not process-shared. Each reactor
-    worker constructs its own; there's no atomic / mutex / lock.
-
-    Fields:
-        _buf: ``List[UInt8]`` of fixed length 29 holding the
-              currently-cached IMF-fixdate bytes.
-        _epoch_second: The Unix-epoch second the buffer was rendered
-                       for. ``-1`` until the first ``refresh()``.
-
-    Usage:
-
-        ```mojo
-        var cache = DateCache()
-        # ... per-request:
-        cache.refresh()
-        var date_bytes = cache.current_bytes()
-        # memcpy date_bytes into the wire buffer
-        ```
-    """
+    """Per-worker IMF-fixdate cache."""
 
     var _buf: List[UInt8]
     var _epoch_second: Int
@@ -457,18 +296,7 @@ struct DateCache(Movable):
         self.refresh()
 
     def refresh(mut self):
-        """Re-render the buffer iff the wall-clock second has advanced.
-
-        This is the only operation that calls ``clock_gettime`` —
-        per-request consumers that just want the cached bytes call
-        ``current_bytes()`` directly without a refresh check (they
-        accept up-to-1-second staleness, the cost of *not* doing
-        ``clock_gettime`` per request).
-
-        Server hot paths typically call ``refresh()`` once per
-        reactor tick (or once per ``N`` requests) and then read
-        the cached bytes for every response within that window.
-        """
+        """Re-render the buffer iff the wall-clock second has advanced."""
         var now = _realtime_seconds()
         if now == self._epoch_second:
             return
@@ -476,27 +304,15 @@ struct DateCache(Movable):
         _format_imf_fixdate(now, self._buf.unsafe_ptr())
 
     def current_bytes(self) -> Span[UInt8, origin_of(self._buf)]:
-        """Return a borrow over the cached 29-byte IMF-fixdate buffer.
-
-        The returned span is stable until the next ``refresh()``
-        call on this cache from this worker.
-        """
+        """Return a borrow over the cached 29-byte IMF-fixdate buffer."""
         return Span[UInt8, origin_of(self._buf)](self._buf)
 
     def current_string(self) -> String:
-        """Return a freshly-allocated ``String`` copy of the cached
-        IMF-fixdate.
-
-        Most hot paths should prefer ``current_bytes()`` + memcpy
-        into the wire buffer; this convenience helper is for callers
-        that want a ``String`` (e.g. assigning into a ``HeaderMap``).
+        """Return a freshly-allocated ``String`` copy of the cached IMF-fixdate.
         """
         return String(unsafe_from_utf8=self.current_bytes())
 
     def epoch_second(self) -> Int:
-        """Return the Unix-epoch second the buffer is currently
-        rendered for, or ``-1`` if the cache has not been refreshed.
-
-        Mostly useful for tests that pin the freshness invariant.
+        """Return the Unix-epoch second the buffer is currently rendered for, or ``-1`` if the cache has not been refreshed.
         """
         return self._epoch_second

@@ -1,21 +1,4 @@
-"""``gRPC`` status codes and trailer carrier.
-
-A gRPC call ends with a *trailer* header set containing at least
-``grpc-status`` (a decimal integer 0..16). Successful calls
-return ``grpc-status: 0`` (OK); failed calls return a non-zero
-code plus an optional ``grpc-message`` (a Percent-Encoded UTF-8
-human description, capped at a few KiB by most clients).
-
-This module defines the 16 standard status code constants and a
-small :class:`GrpcStatus` carrier callers can pass through their
-handler chain. The actual trailer-emitting code lives in the
-HTTP/2 server adapter (a later commit); this module is purely
-the data model.
-
-References:
-- https://github.com/grpc/grpc/blob/master/doc/statuscodes.md
-- https://grpc.github.io/grpc/core/md_doc_statuscodes.html
-"""
+"""``gRPC`` status codes and trailer carrier."""
 
 from std.collections import List, Optional
 from std.collections.span import Span
@@ -32,18 +15,6 @@ from flare.http.proto.utf8 import utf8_lossy_string
 @fieldwise_init
 struct GrpcStatus(Copyable):
     """An RPC outcome: numeric code + optional human message + optional binary detail.
-
-    Status codes are stable across implementations -- a Mojo
-    handler returning ``GRPC_STATUS_NOT_FOUND`` will surface as
-    the same code in a Go / Python / C++ client. The optional
-    ``message`` carries free-text context for diagnostics; it
-    must not be used for branching by the client.
-
-    ``details`` carries the optional ``grpc-status-details-bin``
-    payload (RFC 4648 §4 base64 on the wire; opaque bytes here so
-    the application can attach a serialised
-    ``google.rpc.Status`` proto, a typed error envelope, or any
-    other binary frame the client knows how to parse).
     """
 
     # ── Canonical status codes (grpc-status wire values) ───────────────
@@ -86,10 +57,7 @@ struct GrpcStatus(Copyable):
         return Self(code=code, message=message, details=None)
 
     def with_details(self, var details: List[UInt8]) -> Self:
-        """Return a copy of this status with the ``grpc-status-
-        details-bin`` payload attached. The caller owns the bytes;
-        the trailer emitter base64-encodes them when serialising
-        the trailing HEADERS field set.
+        """Return a copy of this status with the ``grpc-status- details-bin`` payload attached.
         """
         return Self(
             code=self.code,
@@ -101,10 +69,7 @@ struct GrpcStatus(Copyable):
         return self.code == GRPC_STATUS_OK
 
     def name(self) -> String:
-        """Return the canonical short name for the status code.
-        Unknown numeric codes (outside 0..16) return
-        ``"UNKNOWN_CODE_<n>"`` so logs always have something to
-        grep for."""
+        """Return the canonical short name for the status code."""
         if self.code == GRPC_STATUS_OK:
             return String("OK")
         if self.code == GRPC_STATUS_CANCELLED:
@@ -170,14 +135,7 @@ comptime _HEX: String = "0123456789ABCDEF"
 
 
 def grpc_message_encode(message: String) -> String:
-    """Percent-encode ``message`` for the ``grpc-message`` field.
-
-    gRPC's PROTOCOL-HTTP2 carries the message as percent-encoded UTF-8:
-    every byte outside ``0x20..0x7E``, and ``%`` itself, becomes
-    ``%XX``. Sent raw, a non-ASCII message reached clients as mojibake
-    and a CR or LF in it was a field-injection vector on any transport
-    that did not reject it.
-    """
+    """Percent-encode ``message`` for the ``grpc-message`` field."""
     var out = List[UInt8](capacity=message.byte_length())
     for b in message.as_bytes():
         if b < 0x20 or b > 0x7E or b == UInt8(ord("%")):
@@ -200,12 +158,7 @@ def _hex_val(b: UInt8) -> Int:
 
 
 def grpc_message_decode(value: String) -> String:
-    """Undo :func:`grpc_message_encode` on a received ``grpc-message``.
-
-    The spec asks a receiver not to fail on a malformed value, so a
-    ``%`` not followed by two hex digits is kept as it is, and bytes
-    that do not decode to valid UTF-8 are replaced, not raised on.
-    """
+    """Undo :func:`grpc_message_encode` on a received ``grpc-message``."""
     var src = value.as_bytes()
     var out = List[UInt8](capacity=len(src))
     var i = 0

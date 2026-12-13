@@ -1,18 +1,11 @@
-"""``PgError`` and ``PgErrorKind``: the one error type of ``flare.pg``.
-
-``message`` is for logs only: at most 256 bytes of printable ASCII
-(every other byte is written as ``\\xNN``), holding the server's ``M``
-field or a fixed flare string. It never carries the ``D`` detail field,
-a password, salt, nonce or proof.
-"""
+"""``PgError`` and ``PgErrorKind``: the one error type of ``flare.pg``."""
 
 
 struct PgErrorKind:
     comptime SERVER: Int = 1
     """ErrorResponse for this statement; the connection is reused."""
     comptime UNAVAILABLE: Int = 2
-    """Connect refused, TLS refused or failed, EOF/RST, FATAL from server.
-    Retryable: the request may succeed on a new connection."""
+    """Connect refused, TLS refused or failed, EOF/RST, FATAL from server."""
     comptime AUTH: Int = 3
     """Auth failed, or the server asked for a refused method."""
     comptime PROTOCOL: Int = 4
@@ -20,9 +13,7 @@ struct PgErrorKind:
     comptime LIMIT: Int = 5
     """Over ``max_result_bytes``, or another protocol cap."""
     comptime INTERNAL: Int = 6
-    """Misuse or a local failure, not caused by the server: a call
-    polled off its thread or after it failed, too many threads on one
-    pool."""
+    """Misuse or a local failure, not caused by the server: a call polled off its thread or after it failed, too many threads on one"""
 
 
 comptime _MAX_MESSAGE = 256

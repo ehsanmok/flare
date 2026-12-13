@@ -1,14 +1,4 @@
-"""Reactor handle for an HTTP/1.1 connection upgraded to WebSocket.
-
-The unified reactor migrates a ``KIND_H1`` connection here once its 101
-has flushed. The handle owns the socket and a
-:class:`flare.ws.server_reactor.WsSession`: readable edges append to the
-session's inbox and run it to completion of whatever events the bytes
-make, writable edges drain its outbox. The handler copy it owns is told
-about the end of the connection exactly once, whichever path ends it --
-closing handshake, protocol violation, peer drop, idle timeout, or server
-drain -- because :func:`_ws_conn_free_addr` does it before freeing.
-"""
+"""Reactor handle for an HTTP/1.1 connection upgraded to WebSocket."""
 
 from std.collections import Dict
 from std.ffi import ErrNo, c_int, c_size_t, get_errno
@@ -39,8 +29,7 @@ struct WsConnHandle(Movable):
     var hooks: WsReactorHooks
     var handler_addr: Int
     var close_code: Int
-    """Code the session ended with; 1006 until a closing handshake or a
-    violation sets one."""
+    """Code the session ended with; 1006 until a closing handshake or a violation sets one."""
     var notified: Bool
     var peer_gone: Bool
     var last_interest: Int
@@ -273,9 +262,8 @@ def _migrate_h1_to_ws(
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) raises -> Bool:
-    """Swap ``conns[fd]`` from the h1 handle that sent the 101 to a
-    ``WsConnHandle`` and run its first step. True when the connection is
-    already done (the caller cleans up, or found it gone)."""
+    """Swap ``conns[fd]`` from the h1 handle that sent the 101 to a ``WsConnHandle`` and run its first step.
+    """
     if fd not in conns:
         return True
     var h1_addr = _addr(conns[fd])

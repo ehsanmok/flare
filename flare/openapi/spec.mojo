@@ -1,23 +1,4 @@
-"""OpenAPI 3.1 spec data model + JSON serializer.
-
-The model mirrors the OpenAPI 3.1 schema at the surface flare's
-comptime spec generator can populate from a router. We don't
-attempt a full schema reflector here -- only the structural
-elements a handler chain can produce mechanically:
-
-- ``info`` (title + version)
-- ``paths``: per-URI list of operations
-- per-operation: summary, parameters, requestBody, responses
-
-The emitter writes a deterministic JSON document with
-alphabetically-sorted object keys so two builds of the same
-router produce byte-identical output (useful for caching the
-Swagger UI bundle, diffing spec changes in PRs, etc.).
-
-References:
-- https://spec.openapis.org/oas/v3.1.0
-- JSON Schema 2020-12: https://json-schema.org/specification.html
-"""
+"""OpenAPI 3.1 spec data model + JSON serializer."""
 
 from std.collections import List
 
@@ -160,13 +141,7 @@ def _emit_operation(op: OpenApiOperation) -> String:
 
 
 def emit_openapi_json(spec: OpenApiSpec) -> String:
-    """Serialise an OpenAPI spec to JSON.
-
-    The output is deterministic: object keys appear in a fixed
-    order (alphabetical at every depth where the spec doesn't
-    impose its own ordering), so two builds of the same router
-    produce byte-identical documents.
-    """
+    """Serialise an OpenAPI spec to JSON."""
     var out = String("{")
     out += '"openapi":"3.1.0"'
     out += ',"info":{"title":' + _json_escape(spec.info.title)

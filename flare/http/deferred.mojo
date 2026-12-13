@@ -1,42 +1,4 @@
-"""Deferred responses: finish a request later without blocking the worker.
-
-A handler that has to wait (a database, an upstream HTTP call, a cache
-fill) returns ``defer(p)``, where ``p`` implements :trait:`Pending`. The
-return value is an ordinary ``Response`` (a placeholder), so ``Router``,
-middleware and extractors compose unchanged. The worker *parks* the
-request and calls ``p.poll`` only when the fd it named is ready or its
-:struct:`Waker` was called; ``poll`` eventually returns the final
-``Response``. ``p.release(reason)`` is called exactly once on every
-exit. See ``docs/features.md#deferred-responses`` for the rules and the
-limits.
-
-Supported by ``HttpServer.serve`` (h1, h2, h2c, TLS, one or N workers)
-and ``HttpServer.serve_http3``. Every other loop answers 500 and
-releases the ``Pending`` with ``CancelReason.REJECTED``.
-
-Example:
-    ```mojo
-    struct UpstreamGet(Pending):
-        var conn: TcpStream
-        var body: List[UInt8]
-        var armed: Bool
-
-        def poll(mut self, mut park: Park) raises -> Poll:
-            if not self.armed:
-                self.armed = True
-                return Poll.readable(self.conn.fd())
-            var buf = List[UInt8](length=4096, fill=0)
-            var n = self.conn.read(buf.unsafe_ptr(), 4096)
-            if n == 0:
-                return Poll.ready(ok(String(unsafe_from_utf8=self.body)))
-            for i in range(n):
-                self.body.append(buf[i])
-            return Poll.readable(self.conn.fd())
-
-        def release(mut self, reason: Int):
-            self.conn.close()
-    ```
-"""
+"""Deferred responses: finish a request later without blocking the worker."""
 
 from std.atomic import Atomic, Ordering
 from std.collections import Optional
@@ -52,35 +14,14 @@ from .response import Response
 
 
 trait Pending(Deinitable, Movable):
-    """The continuation of a deferred request. User-implemented.
-
-    Owns everything it needs: copies of request fields, its upstream
-    socket or a handle into a per-worker client, buffers. It must not
-    borrow from the ``Request``.
-    """
+    """The continuation of a deferred request. User-implemented."""
 
     def poll(mut self, mut park: Park) raises -> Poll:
-        """Advance the request. Called on the owning worker only: once
-        after the handler returns ``defer(self)``, then each time the
-        source named by the previous ``Poll`` is ready. Never re-entered,
-        never called after ``release``.
-
-        The first call runs before any readiness, so it must not read a
-        blocking socket. A raise becomes a sanitized 500 and
-        ``release(CancelReason.REJECTED)``.
-        """
+        """Advance the request."""
         ...
 
     def release(mut self, reason: Int):
-        """Called exactly once, last, on every exit, with a
-        ``CancelReason``: ``NONE`` (poll returned ``Poll.ready``),
-        ``PEER_CLOSED``, ``TIMEOUT`` (the ``defer`` deadline, capped
-        at ``handler_timeout_ms``),
-        ``SHUTDOWN`` (drain deadline) or ``REJECTED`` (park limit, a
-        raising ``poll``, an invalid fd, or a path that cannot park).
-
-        Close owned fds here: the worker no longer watches them. The
-        value is destroyed right after.
+        """Called exactly once, last, on every exit, with a ``CancelReason``: ``NONE`` (poll returned ``Poll.ready``),
         """
         ...
 
@@ -92,8 +33,7 @@ comptime POLL_WOKEN: Int = 3
 
 
 struct Poll(Movable):
-    """What ``Pending.poll`` reports. Built only by the four factories,
-    so a response and a wait cannot be mixed."""
+    """What ``Pending.poll`` reports."""
 
     var kind: Int
     var fd: Int
@@ -128,10 +68,7 @@ struct Poll(Movable):
 
 
 struct Waker(Copyable, ImplicitlyCopyable):
-    """Resumes one parked request from another component on the same
-    worker. A handle (ledger address, slot, generation): cheap to copy,
-    and harmless once the request has ended. Valid while the worker that
-    issued it is serving."""
+    """Resumes one parked request from another component on the same worker."""
 
     var _ledger: Int
     var _slot: Int
@@ -143,15 +80,7 @@ struct Waker(Copyable, ImplicitlyCopyable):
         self._gen = gen
 
     def wake(self) raises -> Bool:
-        """Mark the request ready, whatever it is parked on; it is polled
-        before the loop next blocks. Repeated wakes before that poll
-        coalesce into one.
-
-        Returns False, and counts ``ParkStats.stale_wakes``, when the
-        request has already completed or been released. Raises when
-        called from any thread but the owning worker's: a cross-thread
-        producer signals through an fd (an ``eventfd``) that the
-        ``Pending`` parks on.
+        """Mark the request ready, whatever it is parked on; it is polled before the loop next blocks.
         """
         if self._ledger == 0:
             raise Error("Waker.wake: not bound to a parked request")
@@ -179,8 +108,8 @@ struct Park:
         self._gen = gen
 
     def cancel(self) -> Cancel:
-        """This request's cancel token: ``SHUTDOWN`` once a drain has
-        started, so ``poll`` can answer early."""
+        """This request's cancel token: ``SHUTDOWN`` once a drain has started, so ``poll`` can answer early.
+        """
         return Cancel(self._cell)
 
     def waker(self) -> Waker:
@@ -193,8 +122,8 @@ comptime _PollFn = def(Int, mut Park) raises thin -> Poll
 
 
 struct _BoxHead:
-    """The three leading words of every ``_Boxed[P]``, readable without
-    knowing ``P`` (``_pending_box._PendingHead`` reads the first)."""
+    """The three leading words of every ``_Boxed[P]``, readable without knowing ``P`` (``_pending_box._PendingHead`` reads the first).
+    """
 
     var release_fn: _ReleaseFn
     var poll_fn: _PollFn
@@ -202,8 +131,8 @@ struct _BoxHead:
 
 
 struct _Boxed[P: Pending](Movable):
-    """The heap box behind a ``PendingBox``: the erased thunks, then the
-    user's ``Pending``. One allocation per deferral."""
+    """The heap box behind a ``PendingBox``: the erased thunks, then the user's ``Pending``.
+    """
 
     var release_fn: _ReleaseFn
     var poll_fn: _PollFn
@@ -241,31 +170,7 @@ def pending_deadline_ms(box: Int) -> Int:
 
 
 def defer[P: Pending](var pending: P, deadline_ms: Int = 0) -> Response:
-    """Box ``pending`` and return the placeholder ``Response`` (status 0,
-    empty body). Return it from the handler; middleware may add headers
-    to it, and they are merged into the final response.
-
-    Parameters:
-        P: The user's ``Pending`` type.
-
-    Args:
-        pending: The continuation; the worker owns it from here and calls
-            ``release`` on it exactly once.
-        deadline_ms: This request's deadline in milliseconds, measured
-            from the moment it is parked. It can only shorten the server's
-            ``handler_timeout_ms``: the request expires after
-            ``min(deadline_ms, handler_timeout_ms)``. ``0`` or less keeps
-            ``handler_timeout_ms``.
-
-    Returns:
-        The placeholder response (``is_deferred()`` is True). If boxing
-        fails (out of memory) it is a plain status-0 response, sent as 500.
-
-    Example:
-        ```mojo
-        def serve(self, req: Request) raises -> Response:
-            return defer(LookupPending(req.url), deadline_ms=250)
-        ```
+    """Box ``pending`` and return the placeholder ``Response`` (status 0, empty body).
     """
     var resp = Response(status=0)
     try:
@@ -283,10 +188,8 @@ def defer[P: Pending](var pending: P, deadline_ms: Int = 0) -> Response:
 
 
 struct ParkStats(Copyable, ImplicitlyCopyable):
-    """Deferred-request counters summed over a server's workers
-    (``HttpServer.park_stats()``). At rest ``admitted == completed +
-    released_peer + released_timeout + released_shutdown + released_error
-    + parked``."""
+    """Deferred-request counters summed over a server's workers (``HttpServer.park_stats()``).
+    """
 
     var parked: Int
     """Currently parked."""
@@ -325,8 +228,8 @@ def _ctl_cell(addr: Int, i: Int) -> Pointer[Int64, MutUntrackedOrigin]:
 
 
 def park_ctl_new() -> Int:
-    """The heap block a server shares with its workers: the
-    :struct:`ParkStats` counters (in field order) and the drain flag."""
+    """The heap block a server shares with its workers: the :struct:`ParkStats` counters (in field order) and the drain flag.
+    """
     var p = alloc(Layout[Int64](count=_PARK_CTL_CELLS)).unsafe_leak()
     for i in range(_PARK_CTL_CELLS):
         p[unsafe_offset=i] = 0

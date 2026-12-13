@@ -1,16 +1,4 @@
-"""DNS hostname resolution via libc ``getaddrinfo(3)``.
-
-References:
-    - https://man7.org/linux/man-pages/man3/getaddrinfo.3.html
-    - ``flare/net/_libc.mojo`` for low-level FFI wrappers
-
-Memory safety contract:
-    ``_freeaddrinfo`` MUST be called on the linked-list head in ALL code
-    paths — including every error path that follows a successful
-    ``_getaddrinfo`` call. This invariant is maintained by calling
-    ``_freeaddrinfo(head)`` before every ``raise`` and at the successful
-    return path.
-"""
+"""DNS hostname resolution via libc ``getaddrinfo(3)``."""
 
 from std.ffi import (
     c_int,
@@ -40,35 +28,7 @@ from ..net.error import DnsError, AddressParseError
 
 
 def resolve(host: String) raises -> List[IpAddr]:
-    """Resolve a hostname to a list of IP addresses.
-
-    Calls ``getaddrinfo(3)`` which respects ``/etc/hosts``,
-    ``/etc/resolv.conf``, and ``nsswitch.conf``. Returns both IPv4 and
-    IPv6 results in OS-preference order.
-
-    Args:
-        host: Hostname or numeric IP string to resolve
-              (e.g. ``"example.com"``, ``"localhost"``, ``"127.0.0.1"``).
-
-    Returns:
-        A non-empty ``List[IpAddr]``. The first entry is the OS-preferred
-        address for this host.
-
-    Raises:
-        AddressParseError: If ``host`` is empty, longer than 253 bytes
-            (one trailing root dot, as in ``"example.com."``, is not
-            counted), has a label over 63 bytes, or contains a NUL, CR, LF
-            or ``@``. The too-long message quotes the first 20 bytes of the
-            host, cut at a character boundary so the text stays valid UTF-8.
-        DnsError: On NXDOMAIN, timeout, or system resolver failure.
-
-    Example:
-        ```mojo
-        var addrs = resolve("localhost")
-        for a in addrs:
-            print(a[])
-        ```
-    """
+    """Resolve a hostname to a list of IP addresses."""
     if host.byte_length() == 0:
         raise AddressParseError("empty hostname")
 
@@ -187,24 +147,7 @@ def resolve(host: String) raises -> List[IpAddr]:
 
 
 def resolve_v4(host: String) raises -> List[IpAddr]:
-    """Resolve a hostname, returning only IPv4 results.
-
-    Args:
-        host: Hostname to resolve.
-
-    Returns:
-        A non-empty ``List[IpAddr]`` containing only IPv4 addresses.
-
-    Raises:
-        AddressParseError: If ``host`` is empty.
-        DnsError: If no IPv4 address is found, or resolution fails.
-
-    Example:
-        ```mojo
-        var addrs = resolve_v4("localhost")
-        print(addrs[0]) # 127.0.0.1
-        ```
-    """
+    """Resolve a hostname, returning only IPv4 results."""
     var all = resolve(host)
     var v4 = List[IpAddr]()
     for a in all:
@@ -216,18 +159,7 @@ def resolve_v4(host: String) raises -> List[IpAddr]:
 
 
 def resolve_v6(host: String) raises -> List[IpAddr]:
-    """Resolve a hostname, returning only IPv6 results.
-
-    Args:
-        host: Hostname to resolve.
-
-    Returns:
-        A non-empty ``List[IpAddr]`` containing only IPv6 addresses.
-
-    Raises:
-        AddressParseError: If ``host`` is empty.
-        DnsError: If no IPv6 address is found, or resolution fails.
-    """
+    """Resolve a hostname, returning only IPv6 results."""
     var all = resolve(host)
     var v6 = List[IpAddr]()
     for a in all:
@@ -242,15 +174,7 @@ def resolve_v6(host: String) raises -> List[IpAddr]:
 
 
 def _ipv4_from_sockaddr(sa_ptr: Int) -> String:
-    """Extract an IPv4 address string from a ``sockaddr_in`` pointer.
-
-    Args:
-        sa_ptr: Integer address of a ``sockaddr_in`` struct.
-
-    Returns:
-        Dotted-decimal string (e.g. ``"127.0.0.1"``), or empty string on
-        ``inet_ntop`` failure.
-    """
+    """Extract an IPv4 address string from a ``sockaddr_in`` pointer."""
     var sa = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=sa_ptr)
     var ntop = stack_allocation[64, UInt8]()
     for i in range(64):
@@ -276,14 +200,7 @@ def _ipv4_from_sockaddr(sa_ptr: Int) -> String:
 
 
 def _ipv6_from_sockaddr(sa_ptr: Int) -> String:
-    """Extract an IPv6 address string from a ``sockaddr_in6`` pointer.
-
-    Args:
-        sa_ptr: Integer address of a ``sockaddr_in6`` struct.
-
-    Returns:
-        Colon-hex string (e.g. ``"::1"``), or empty string on failure.
-    """
+    """Extract an IPv6 address string from a ``sockaddr_in6`` pointer."""
     comptime _pm = platform_map[T=Int, ...]
     comptime AF_INET6_VAL: c_int = c_int(_pm["AF_INET6", linux=10, macos=30]())
 

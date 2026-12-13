@@ -1,39 +1,4 @@
-"""`flare.ws.auto_client` -- ALPN-driven WebSocket client dispatcher.
-
-WebSocket has two carrying wires:
-
-* HTTP/1.1 ``Upgrade: websocket`` (RFC 6455) -- the original
-  bootstrap. Always available.
-* HTTP/2 Extended CONNECT (RFC 8441) -- the modern variant. The
-  server MUST advertise ``SETTINGS_ENABLE_CONNECT_PROTOCOL = 1``
-  for the client to use it.
-
-The choice between the two is naturally ALPN-driven: when the
-TLS handshake on a ``wss://`` URL negotiates ALPN ``"h2"`` and
-the h2 SETTINGS frame includes ``ENABLE_CONNECT_PROTOCOL = 1``,
-the client runs WS-over-h2; otherwise it falls back to the
-HTTP/1.1 path.
-
-Builds on the WS-over-h2 primitive
-(:class:`flare.ws.WsOverH2Stream` +
-:func:`flare.ws.bootstrap_ws_over_h2`). The pure decision logic
-lives in :func:`decide_wire`; the 13-case test corpus in
-:mod:`tests.ws.test_ws_autoclient` pins every observable outcome.
-
-:meth:`WsAutoClient.connect` drives the TLS handshake, inspects
-the negotiated ALPN, and routes to :class:`flare.ws.WsClient`
-(HTTP/1.1 Upgrade) or :class:`flare.ws.WsOverH2Stream` (HTTP/2
-Extended CONNECT). The caller queries :attr:`chosen_wire` after
-:meth:`connect` returns to learn which path was taken; the
-path-specific carrier is exposed via :meth:`take_h1_client` /
-:meth:`take_h2_carrier`.
-
-References:
-
-- RFC 6455 "The WebSocket Protocol" -- HTTP/1.1 path.
-- RFC 8441 "Bootstrapping WebSockets with HTTP/2" -- h2 path.
-- RFC 7301 "ALPN" -- the wire-selection mechanism.
-"""
+"""`flare.ws.auto_client` -- ALPN-driven WebSocket client dispatcher."""
 
 from std.collections import List, Optional
 from std.memory import Pointer
@@ -57,77 +22,42 @@ from .client_h2 import WsOverH2Stream, bootstrap_ws_over_h2
 
 
 struct WsWireChoice:
-    """Stable codepoints for the wire :class:`WsAutoClient` picks
-    after the runtime negotiation completes. The reactor / call-
-    site dispatches on these to pick the carrier driver.
+    """Stable codepoints for the wire :class:`WsAutoClient` picks after the runtime negotiation completes.
     """
 
     comptime UNDETERMINED: Int = 0
-    """The dispatcher hasn't run :meth:`WsAutoClient.connect` yet.
-    The initial carrier state."""
+    """The dispatcher hasn't run :meth:`WsAutoClient.connect` yet. The initial carrier state."""
 
     comptime HTTP_1_1: Int = 1
-    """RFC 6455 over an HTTP/1.1 Upgrade stream.  Used when:
-    - the URL scheme is ``ws://`` (no TLS, no ALPN), OR
-    - ``prefer_h2 = False``, OR
-    - the TLS handshake negotiated ALPN ``http/1.1``, OR
-    - the negotiated h2 connection didn't advertise
-      ``ENABLE_CONNECT_PROTOCOL = 1`` (RFC 8441 §3)."""
+    """RFC 6455 over an HTTP/1.1 Upgrade stream.  Used when:"""
 
     comptime HTTP_2: Int = 2
-    """RFC 8441 Extended CONNECT over an HTTP/2 stream.  Used
-    when the URL scheme is ``wss://``, ``prefer_h2 = True``,
-    the TLS handshake negotiated ALPN ``h2``, and the negotiated
-    h2 connection's SETTINGS frame includes
-    ``ENABLE_CONNECT_PROTOCOL = 1``."""
+    """RFC 8441 Extended CONNECT over an HTTP/2 stream."""
 
     comptime FAILED: Int = 3
-    """The dispatcher attempted to connect but the underlying
-    TCP / TLS / h2 handshake failed before reaching the
-    application protocol decision.  See
-    :attr:`WsAutoClient.last_error` for the per-attempt reason."""
+    """The dispatcher attempted to connect but the underlying TCP / TLS / h2 handshake failed before reaching the"""
 
 
 # ── Configuration carrier ──────────────────────────────────────────────
 
 
 struct WsAutoClientConfig(Copyable, Defaultable):
-    """Inputs to :class:`WsAutoClient`'s wire-selection.
-
-    The carrier holds the URL + the protocol preferences; the
-    dispatcher consults this carrier when running its decision
-    sequence.  The carrier is value-typed + copyable so call
-    sites can build a base config, clone it, and tweak per-call.
-    """
+    """Inputs to :class:`WsAutoClient`'s wire-selection."""
 
     var url: String
-    """The target URL.  ``ws://`` skips TLS + uses the HTTP/1.1
-    wire unconditionally; ``wss://`` runs TLS + consults
-    :attr:`prefer_h2` and the ALPN outcome."""
+    """The target URL."""
 
     var prefer_h2: Bool
-    """When True (default), the client advertises both ``h2``
-    and ``http/1.1`` in ALPN and runs WS-over-h2 if the server
-    picks ``h2`` AND advertises
-    ``ENABLE_CONNECT_PROTOCOL = 1``.  When False the client
-    advertises only ``http/1.1`` and skips the h2 path entirely.
-    """
+    """When True (default), the client advertises both ``h2`` and ``http/1.1`` in ALPN and runs WS-over-h2 if the server"""
 
     var subprotocols: List[String]
-    """RFC 6455 §1.9 / RFC 8441 §5.1 Sec-WebSocket-Protocol
-    candidates.  Empty list means "no subprotocol request",
-    which is the protocol's default."""
+    """RFC 6455 §1.9 / RFC 8441 §5.1 Sec-WebSocket-Protocol candidates."""
 
     var extensions: List[String]
-    """RFC 6455 §9.1 / RFC 8441 §5.1 Sec-WebSocket-Extensions
-    candidates (e.g. ``"permessage-deflate; client_no_context_takeover"``).
-    Empty list means "no extension request"."""
+    """RFC 6455 §9.1 / RFC 8441 §5.1 Sec-WebSocket-Extensions candidates (e.g."""
 
     var tls_config: TlsConfig
-    """Caller-supplied TLS configuration. The dispatcher rewrites
-    :attr:`TlsConfig.alpn` based on :attr:`prefer_h2` but
-    otherwise honours the verify-mode, CA-bundle, and mTLS
-    inputs as-is."""
+    """Caller-supplied TLS configuration."""
 
     def __init__(out self):
         self.url = String("")
@@ -146,25 +76,7 @@ def decide_wire(
     negotiated_alpn: String,
     h2_advertises_connect_protocol: Bool,
 ) -> Int:
-    """The pure WS-wire decision the dispatcher executes after the
-    TLS handshake completes.
-
-    Inputs:
-
-    - ``url_scheme`` -- ``"ws"`` (cleartext) or ``"wss"`` (TLS).
-    - ``prefer_h2`` -- whether the carrier advertised ALPN ``h2``
-      alongside ``http/1.1``.
-    - ``negotiated_alpn`` -- the protocol the TLS handshake
-      picked; empty when no ALPN was negotiated (cleartext or
-      old TLS).
-    - ``h2_advertises_connect_protocol`` -- whether the h2 peer's
-      SETTINGS frame advertised ``ENABLE_CONNECT_PROTOCOL = 1``
-      per RFC 8441 §3.  Only meaningful when the negotiated ALPN
-      is ``h2``.
-
-    The function is pure + testable without any I/O.  The runtime
-    dispatcher (:meth:`WsAutoClient.connect`) plumbs the real
-    values from the TLS + h2 layers into this call.
+    """The pure WS-wire decision the dispatcher executes after the TLS handshake completes.
     """
     if url_scheme == "ws":
         return WsWireChoice.HTTP_1_1
@@ -187,15 +99,7 @@ def decide_wire(
 
 
 struct _WsAutoH2Carrier(Movable):
-    """Owns the live h2 carriers an h2-path connect produces.
-
-    Holds the TLS stream the h2 connection rides on, the
-    :class:`Http2ClientConnection` driver, the
-    :class:`WsOverH2Stream` adapter, the stream id allocated for
-    the Extended CONNECT tunnel, and the ``Sec-WebSocket-Key``
-    used in the bootstrap headers (kept around so tests + future
-    debug surface can compare against the expected ``Accept``).
-    """
+    """Owns the live h2 carriers an h2-path connect produces."""
 
     var tls: TlsStream
     var h2: Http2ClientConnection
@@ -222,47 +126,26 @@ struct _WsAutoH2Carrier(Movable):
 
 
 struct WsAutoClient(Movable):
-    """High-level WebSocket client that picks the carrying wire
-    at runtime based on negotiated ALPN + h2 SETTINGS.
-
-    The carrier exposes the *decision*; the underlying I/O lives
-    in the existing :class:`flare.ws.WsClient` (h1 path) and
-    :class:`flare.ws.WsOverH2Stream` (h2 path).  The dispatcher
-    is the small piece on top that picks between them.
-
-    Call :meth:`connect` to drive the TLS handshake + ALPN
-    inspection + per-path bootstrap; query :attr:`chosen_wire`
-    + :meth:`is_h2_path` afterwards to learn which carrier won.
-    The path-specific handle is accessible via
-    :meth:`take_h1_client` (HTTP/1.1) or :meth:`take_h2_carrier`
-    (HTTP/2).
+    """High-level WebSocket client that picks the carrying wire at runtime based on negotiated ALPN + h2 SETTINGS.
     """
 
     var config: WsAutoClientConfig
     """The inputs the dispatcher consults."""
 
     var chosen_wire: Int
-    """Set by :meth:`connect` once the wire-selection completes.
-    Starts at :data:`WsWireChoice.UNDETERMINED`."""
+    """Set by :meth:`connect` once the wire-selection completes."""
 
     var last_error: String
-    """Per-connection-attempt failure reason.  Empty until
-    :attr:`chosen_wire` transitions to :data:`WsWireChoice.FAILED`.
-    """
+    """Per-connection-attempt failure reason."""
 
     var subprotocol: String
-    """The subprotocol the server selected, ``""`` for none. Set by
-    :meth:`connect` on either wire."""
+    """The subprotocol the server selected, ``""`` for none. Set by :meth:`connect` on either wire."""
 
     var _h1_client: Optional[WsClient]
-    """The HTTP/1.1 WS carrier when the dispatcher picked the h1
-    path. Populated by :meth:`connect`; consumed by
-    :meth:`take_h1_client`."""
+    """The HTTP/1.1 WS carrier when the dispatcher picked the h1 path."""
 
     var _h2_carrier: Optional[_WsAutoH2Carrier]
-    """The HTTP/2 Extended CONNECT carrier when the dispatcher
-    picked the h2 path. Populated by :meth:`connect`; consumed
-    by :meth:`take_h2_carrier`."""
+    """The HTTP/2 Extended CONNECT carrier when the dispatcher picked the h2 path."""
 
     def __init__(out self, var config: WsAutoClientConfig):
         self.config = config^
@@ -273,9 +156,8 @@ struct WsAutoClient(Movable):
         self._h2_carrier = None
 
     def url_scheme(self) -> String:
-        """Return ``"ws"`` or ``"wss"`` -- the parsed scheme from
-        ``config.url``.  Empty string when the URL doesn't start
-        with one of those two schemes (caller-supplied bug)."""
+        """Return ``"ws"`` or ``"wss"`` -- the parsed scheme from ``config.url``.
+        """
         var bytes = self.config.url.as_bytes()
         if len(bytes) >= 6:
             if (
@@ -301,21 +183,18 @@ struct WsAutoClient(Movable):
     # ── Public state accessors ─────────────────────────────────────────
 
     def is_h1_path(self) -> Bool:
-        """``True`` after a successful connect picked HTTP/1.1.
-        Pairs with :meth:`take_h1_client`."""
+        """``True`` after a successful connect picked HTTP/1.1. Pairs with :meth:`take_h1_client`.
+        """
         return self.chosen_wire == WsWireChoice.HTTP_1_1
 
     def is_h2_path(self) -> Bool:
-        """``True`` after a successful connect picked HTTP/2
-        Extended CONNECT. Pairs with :meth:`take_h2_carrier`."""
+        """``True`` after a successful connect picked HTTP/2 Extended CONNECT.
+        """
         return self.chosen_wire == WsWireChoice.HTTP_2
 
     def take_h1_client(mut self) raises -> WsClient:
-        """Consume + return the HTTP/1.1 :class:`WsClient` the
-        dispatcher opened. Must only be called after a successful
-        connect that left :attr:`chosen_wire` at HTTP_1_1; raises
-        otherwise. Idempotently transitions the dispatcher into a
-        consumed state -- subsequent calls raise."""
+        """Consume + return the HTTP/1.1 :class:`WsClient` the dispatcher opened.
+        """
         if self.chosen_wire != WsWireChoice.HTTP_1_1:
             raise Error(
                 "WsAutoClient.take_h1_client: dispatcher did not pick"
@@ -335,11 +214,8 @@ struct WsAutoClient(Movable):
     def take_h2_carrier(
         mut self,
     ) raises -> _WsAutoH2Carrier:
-        """Consume + return the h2 path carrier (TLS stream + h2
-        driver + WS-over-h2 adapter). Must only be called after a
-        successful connect that left :attr:`chosen_wire` at
-        HTTP_2; raises otherwise. Idempotently transitions the
-        dispatcher into a consumed state."""
+        """Consume + return the h2 path carrier (TLS stream + h2 driver + WS-over-h2 adapter).
+        """
         if self.chosen_wire != WsWireChoice.HTTP_2:
             raise Error(
                 "WsAutoClient.take_h2_carrier: dispatcher did not pick"
@@ -359,36 +235,7 @@ struct WsAutoClient(Movable):
     # ── Connect ────────────────────────────────────────────────────────
 
     def connect(mut self) raises:
-        """Run the runtime connection sequence.
-
-        The steps are:
-
-        1. Parse the URL scheme.
-        2. ``ws://``: open a cleartext :class:`WsClient` (no ALPN
-           involved). Sets :attr:`chosen_wire` to HTTP_1_1.
-        3. ``wss://`` + ``prefer_h2 = False``: open a TLS
-           :class:`WsClient` with ALPN ``["http/1.1"]``. Sets
-           :attr:`chosen_wire` to HTTP_1_1.
-        4. ``wss://`` + ``prefer_h2 = True``: open a TLS handshake
-           with ALPN ``["h2", "http/1.1"]``. Read
-           :meth:`TlsStream.alpn_selected`:
-
-           a. ``"h2"``: drive the h2 preface, wait for the peer's
-              SETTINGS frame, gate on
-              :meth:`Http2ClientConnection.peer_supports_extended_connect`,
-              bootstrap_ws_over_h2 on a fresh stream id, await
-              the server's :status = 200 response, and store the
-              h2 carrier. Sets :attr:`chosen_wire` to HTTP_2.
-
-           b. ``"http/1.1"`` or ``""`` (no ALPN extension): close
-              the discovery TLS handshake + open a fresh TLS
-              :class:`WsClient` advertising only ``http/1.1``.
-              Sets :attr:`chosen_wire` to HTTP_1_1.
-
-        On any failure :attr:`chosen_wire` flips to FAILED,
-        :attr:`last_error` records the failing message, and the
-        exception is re-raised.
-        """
+        """Run the runtime connection sequence."""
         try:
             self._connect_impl()
         except e:
@@ -461,16 +308,7 @@ struct WsAutoClient(Movable):
     def _open_h2_path(
         mut self, var tls: TlsStream, u: Url, protocols: String
     ) raises:
-        """Drive the h2 connection preface + SETTINGS exchange,
-        then bootstrap the Extended CONNECT stream. Stores the
-        resulting carrier on :attr:`_h2_carrier`.
-
-        Note: the dispatcher does not enable
-        ``SETTINGS_ENABLE_CONNECT_PROTOCOL`` on its OWN
-        :class:`Http2ClientConnection` (the client doesn't need
-        the bit -- only the server advertises it). We do require
-        the peer to advertise it; otherwise we raise so the
-        caller can retry with ``prefer_h2 = False``.
+        """Drive the h2 connection preface + SETTINGS exchange, then bootstrap the Extended CONNECT stream.
         """
         var h2 = Http2ClientConnection()
 

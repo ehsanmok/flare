@@ -1,50 +1,4 @@
-"""Mojo bindings for the server-side TLS FFI helpers.
-
-Exposes the C-side functions added to
-``flare/tls/ffi/openssl_wrapper.cpp`` for the server-side SSL_CTX
-+ SSL lifecycle. Mirrors the ``flare/tls/stream.mojo`` binding
-pattern: ``OwnedDLHandle`` to ``libflare_tls.so``, individually
-typed ``get_function`` calls per FFI export.
-
-Minimum-friction surface for the C7 reactor state machine:
-
-- ``ServerCtx``: holds an ``SSL_CTX*`` (as ``Int``) plus the
-  loaded ``OwnedDLHandle``.
-- ``ServerCtx.new(cert_path, key_path)``: combine new + load.
-- ``ServerCtx.set_alpn(protos)``: ALPN preference (servers
-  bound here advertise + select via the C-side callback).
-- ``ServerCtx.set_verify_client_cert(ca_path)``: mTLS opt-in.
-- ``ServerCtx.reload(cert_path, key_path)``: cert rotation.
-- ``ServerCtx.new_accept(fd)``: returns an ``Int`` SSL handle.
-- ``ServerSsl``: holds the SSL handle + a borrow on the loaded
-  library; ``do_handshake`` returns 0 / 1 / 2 / -1 per the C
-  contract; ``alpn_selected``, ``protocol``, ``cipher``, and
-  ``sni_host`` read introspection state.
-
-Wiring into ``TlsAcceptor`` (whose reactor-side handshake state
-machine is not yet mounted) plugs into the reactor
-``STATE_TLS_HANDSHAKE`` path; this file is the FFI layer those
-wires use.
-
-## OwnedDLHandle / ASAP-destruction discipline
-
-Mojo's ASAP destruction policy reclaims an ``OwnedDLHandle`` right
-after its last Mojo-visible use. In a naive ``var lib =
-OwnedDLHandle(...); var fn = lib.get_function(...); fn(...)``
-sequence the runtime considers ``lib`` dead immediately after
-``get_function`` returns and runs the destructor (``dlclose``)
-before ``fn`` is invoked, leaving the cached function pointer
-dangling into freed memory. The same applies in subtler ways to
-struct-field handles when the JIT can prove no further field reads
-follow within a method.
-
-The discipline this file follows: every FFI call goes through a
-``_do_*(imm lib: OwnedDLHandle, ...)`` borrow helper that does
-both ``get_function`` and the invocation inside the borrow. Public
-methods open the handle (or read it from ``self._lib``) and
-delegate. Same idiom as ``flare.http.encoding._do_compress`` and
-``flare.http.middleware._flare_fs_access``.
-"""
+"""Mojo bindings for the server-side TLS FFI helpers."""
 
 from std.ffi import c_int, OwnedDLHandle
 from std.memory import Pointer
@@ -215,8 +169,7 @@ comptime SSL_IO_WANT_WRITE: Int = -2
 comptime SSL_IO_CLOSED: Int = -3
 comptime SSL_IO_FATAL: Int = -4
 comptime SSL_IO_EOF_UNCLEAN: Int = -5
-"""The peer closed without close_notify (``flare_ssl_read_blocking``
-only). A close-delimited body cannot tell this from truncation."""
+"""The peer closed without close_notify (``flare_ssl_read_blocking`` only)."""
 
 
 def _do_ssl_read_ex(
@@ -288,12 +241,7 @@ comptime _FnSslFree = def(Int) thin abi("C") -> None
 
 
 struct _TlsHotFns(Copyable, Movable):
-    """Cached OpenSSL C-shim pointers resolved once per ``TlsTransport``.
-
-    Eliminates per-call ``dlsym`` lookups on every non-blocking ``recv``,
-    ``send``, ``pending``, ``has_pending``, and handshake step. The owning
-    ``TlsTransport`` keeps its ``OwnedDLHandle`` alive across every call.
-    """
+    """Cached OpenSSL C-shim pointers resolved once per ``TlsTransport``."""
 
     var read_ex: _FnSslIoEx
     var write_ex: _FnSslIoEx
@@ -315,20 +263,13 @@ struct _TlsHotFns(Copyable, Movable):
 
 
 struct ServerCtx(Movable):
-    """Server-side ``SSL_CTX`` wrapper.
-
-    Owns the underlying ``SSL_CTX*`` and the loaded
-    ``libflare_tls.so`` handle. Drop runs ``flare_ssl_ctx_free``
-    so the OpenSSL reference is released.
-    """
+    """Server-side ``SSL_CTX`` wrapper."""
 
     var _addr: Int
-    """Raw ``SSL_CTX*`` as an ``Int``. Zero means uninitialised
-    or already freed."""
+    """Raw ``SSL_CTX*`` as an ``Int``. Zero means uninitialised or already freed."""
 
     var _lib: OwnedDLHandle
-    """Pinned library handle so dlclose doesn't tear the .so out
-    from under any in-flight ``SSL`` we created."""
+    """Pinned library handle so dlclose doesn't tear the .so out from under any in-flight ``SSL`` we created."""
 
     def __init__(out self, var lib: OwnedDLHandle, addr: Int):
         self._lib = lib^
@@ -343,11 +284,7 @@ struct ServerCtx(Movable):
 
     @staticmethod
     def new(cert_path: String, key_path: String) raises -> ServerCtx:
-        """Construct a server ``SSL_CTX`` configured with TLS 1.2+
-        / forward-secret AEAD ciphers and the supplied cert /
-        key. Session tickets and the server session cache start off;
-        ``enable_session_tickets`` is the only way to turn them on.
-        Raises on cert load / key mismatch / null alloc.
+        """Construct a server ``SSL_CTX`` configured with TLS 1.2+ / forward-secret AEAD ciphers and the supplied cert /
         """
         var lib = OwnedDLHandle(_find_flare_lib())
         var addr = _do_ssl_ctx_new_server(lib, cert_path, key_path)
@@ -359,18 +296,14 @@ struct ServerCtx(Movable):
         return ServerCtx(lib^, addr)
 
     def reload(self, cert_path: String, key_path: String) raises:
-        """Reload cert + key without restarting. Raises on file
-        load error / key mismatch, and leaves the context serving the
-        pair it had when it does."""
+        """Reload cert + key without restarting."""
         _do_ssl_ctx_reload(self._lib, self._addr, cert_path, key_path)
 
     def set_cert(
         self, host: String, cert_path: String, key_path: String
     ) raises:
-        """Serve this pair to clients whose SNI is ``host`` (``""`` for
-        the default, ``*.example.com`` for one-label wildcards),
-        replacing any pair for it. Safe while other threads handshake;
-        a pair that fails to load raises and changes nothing."""
+        """Serve this pair to clients whose SNI is ``host`` (``""`` for the default, ``*.example.com`` for one-label wildcards),
+        """
         _do_ssl_ctx_set_cert(self._lib, self._addr, host, cert_path, key_path)
 
     def key_matches(self) raises -> Bool:
@@ -381,42 +314,27 @@ struct ServerCtx(Movable):
         return Int(f(self._addr)) == 1
 
     def set_alpn(self, protos: List[UInt8]) raises:
-        """Set the wire-format ALPN protocols list.
-
-        ``protos`` is the OpenSSL wire format:
-        ``len_byte || proto_bytes || len_byte || proto_bytes || ...``
-        For example, advertising ``["h2", "http/1.1"]`` is:
-        ``[2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1']``.
-        """
+        """Set the wire-format ALPN protocols list."""
         _do_ssl_ctx_set_alpn(self._lib, self._addr, protos)
 
     def set_verify_client_cert(self, ca_path: String) raises:
-        """Enable mTLS — clients must present a cert signed by a
-        CA in ``ca_path``."""
+        """Enable mTLS — clients must present a cert signed by a CA in ``ca_path``.
+        """
         _do_ssl_ctx_set_verify_client_cert(self._lib, self._addr, ca_path)
 
     def enable_session_tickets(self, lifetime_s: Int) raises:
-        """Turn on RFC 5077 / RFC 8446 §4.6.1 session ticket
-        emission with the given lifetime in seconds. Sets the
-        OpenSSL session-id-context (required whenever tickets are
-        on) to a stable per-process value; clears
-        ``SSL_OP_NO_TICKET`` if it was set; restores OpenSSL's
-        default TLS 1.3 ticket count (2), which the off-by-default
-        policy zeroes; and configures the server-side cache mode so
-        resuming peers find their session.
+        """Turn on RFC 5077 / RFC 8446 §4.6.1 session ticket emission with the given lifetime in seconds.
         """
         _do_ssl_ctx_enable_session_tickets(self._lib, self._addr, lifetime_s)
 
     def disable_session_tickets(self) raises:
-        """Turn session resumption off: no RFC 5077 tickets, no TLS 1.3
-        NewSessionTicket messages and no server-side session cache, so no
-        session is issued and none can be resumed."""
+        """Turn session resumption off: no RFC 5077 tickets, no TLS 1.3 NewSessionTicket messages and no server-side session cache, so no
+        """
         _do_ssl_ctx_disable_session_tickets(self._lib, self._addr)
 
     def set_min_protocol(self, version: Int) raises:
-        """Refuse protocol versions below ``version``
-        (``TLS_PROTOCOL_TLS12`` or ``TLS_PROTOCOL_TLS13``); anything else
-        raises."""
+        """Refuse protocol versions below ``version`` (``TLS_PROTOCOL_TLS12`` or ``TLS_PROTOCOL_TLS13``); anything else
+        """
         _do_ssl_ctx_set_min_proto(self._lib, self._addr, version)
 
     def addr(self) -> Int:
@@ -425,33 +343,20 @@ struct ServerCtx(Movable):
 
 
 def server_ssl_new_accept(ctx: ServerCtx, fd: Int) raises -> Int:
-    """Wrap ``SSL_new + SSL_set_fd + SSL_set_accept_state`` into
-    a single FFI call. Returns the ``SSL*`` as an ``Int`` (or 0
-    on failure). The reactor caller is responsible for calling
-    ``flare_ssl_free`` to release."""
+    """Wrap ``SSL_new + SSL_set_fd + SSL_set_accept_state`` into a single FFI call.
+    """
     return _do_ssl_new_accept(ctx._lib, ctx._addr, fd)
 
 
 def server_ssl_do_handshake(ctx: ServerCtx, ssl_addr: Int) raises -> Int:
-    """Drive ``SSL_accept`` one step and return the next-step code.
-
-    - 0 → handshake complete.
-    - 1 → WANT_READ; reactor should re-arm readable interest.
-    - 2 → WANT_WRITE; reactor should re-arm writable interest.
-    - -1 → fatal; close the connection.
-    """
+    """Drive ``SSL_accept`` one step and return the next-step code."""
     return _do_ssl_do_handshake(ctx._lib, ssl_addr)
 
 
 def server_ssl_read_ex(
     ctx: ServerCtx, ssl_addr: Int, mut buf: List[UInt8], max_bytes: Int
 ) raises -> Int:
-    """Non-blocking ``SSL_read`` of up to ``max_bytes`` into ``buf``.
-
-    Appends the plaintext bytes to ``buf`` and returns the number read
-    (>0) or a ``SSL_IO_*`` sentinel (WANT_READ / WANT_WRITE / CLOSED /
-    FATAL). ``max_bytes`` bounds one read (the caller's chunk size).
-    """
+    """Non-blocking ``SSL_read`` of up to ``max_bytes`` into ``buf``."""
     if max_bytes <= 0:
         return 0
     var old_len = len(buf)
@@ -468,11 +373,7 @@ def server_ssl_read_ex(
 def server_ssl_write_ex(
     ctx: ServerCtx, ssl_addr: Int, bytes: Span[UInt8, _], off: Int = 0
 ) raises -> Int:
-    """Non-blocking ``SSL_write`` of ``bytes[off:]``.
-
-    Returns the number of bytes consumed (>0) or a ``SSL_IO_*``
-    sentinel. Partial writes are the caller's responsibility to resume
-    (advance ``off`` by the return value)."""
+    """Non-blocking ``SSL_write`` of ``bytes[off:]``."""
     var n = len(bytes) - off
     if n <= 0:
         return 0
@@ -483,14 +384,14 @@ def server_ssl_write_ex(
 def server_ssl_get_alpn_selected(
     ctx: ServerCtx, ssl_addr: Int
 ) raises -> String:
-    """Return the negotiated ALPN protocol, or empty string if
-    none was negotiated."""
+    """Return the negotiated ALPN protocol, or empty string if none was negotiated.
+    """
     return _do_ssl_get_alpn_selected(ctx._lib, ssl_addr)
 
 
 def server_ssl_get_sni_host(ctx: ServerCtx, ssl_addr: Int) raises -> String:
-    """Return the SNI hostname the client sent, or empty string
-    if no SNI extension was present."""
+    """Return the SNI hostname the client sent, or empty string if no SNI extension was present.
+    """
     return _do_ssl_get_sni_host(ctx._lib, ssl_addr)
 
 

@@ -1,23 +1,9 @@
-"""RESP reply decoder and command encoders. Sans-I/O.
-
-``decode_reply`` decodes one scalar reply at an offset of a buffer the
-caller owns: ``+`` simple string, ``-`` error, ``:`` integer, ``$n`` bulk
-string and ``$-1`` nil, plus the RESP3 scalars ``_`` (null) and ``!n``
-(blob error) when ``resp3`` is set. Aggregates and every other type byte
-are refused. It keeps no state: the caller runs it again from the same
-offset once more bytes have arrived. Only the header line is scanned,
-never the payload.
-
-The encoders append one command, as a RESP array of bulk strings, to a
-caller-owned buffer. Arguments are length-prefixed, so no key or value can
-start a second command.
-"""
+"""RESP reply decoder and command encoders. Sans-I/O."""
 
 from .error import RedisError, RedisErrorKind, _limit, _protocol
 
 comptime MAX_LINE = 1024
-"""Longest accepted line (simple string, error, or a header), in content
-bytes, without its type byte and CRLF."""
+"""Longest accepted line (simple string, error, or a header), in content bytes, without its type byte and CRLF."""
 
 comptime R_NEED_MORE = 0
 """Not a whole reply yet: read more and decode again."""
@@ -33,10 +19,7 @@ comptime _INT_MAX = 9223372036854775807
 
 
 struct RespReply(Copyable, ImplicitlyCopyable):
-    """One decoded reply. ``pos <= payload_start <= payload_end <= pos +
-    consumed <= len(buf)``. The payload is the line's content for simple,
-    error and integer replies, the bulk bytes for bulk strings and blob
-    errors, and empty for nil."""
+    """One decoded reply."""
 
     var kind: Int
     var consumed: Int
@@ -64,8 +47,8 @@ struct RespReply(Copyable, ImplicitlyCopyable):
 def _parse_int(
     buf: Span[UInt8, _], start: Int, end: Int
 ) raises RedisError -> Int:
-    """An optional ``-`` then 1 to 19 digits: no leading zero, no ``-0``,
-    magnitude at most 2^63 - 1."""
+    """An optional ``-`` then 1 to 19 digits: no leading zero, no ``-0``, magnitude at most 2^63 - 1.
+    """
     var i = start
     var neg = i < end and buf[i] == UInt8(ord("-"))
     if neg:
@@ -91,24 +74,7 @@ def _parse_int(
 def decode_reply(
     buf: Span[UInt8, _], pos: Int, max_payload: Int, resp3: Bool
 ) raises RedisError -> RespReply:
-    """Decode the reply that starts at ``buf[pos]``.
-
-    Args:
-        buf: The bytes read so far.
-        pos: Where the reply starts; ``pos >= len(buf)`` needs more.
-        max_payload: Cap on a bulk string or blob error payload.
-        resp3: Also accept ``_`` and ``!n``.
-
-    Returns:
-        The reply, or one of kind ``R_NEED_MORE`` when ``buf`` ends
-        before the reply does.
-
-    Raises:
-        RedisError: ``PROTOCOL`` for anything that is not a legal scalar
-            reply; ``LIMIT`` for a payload over ``max_payload`` (decided
-            from the header alone) or a line over ``MAX_LINE`` (decided
-            as soon as the bytes are there, with or without the CRLF).
-    """
+    """Decode the reply that starts at ``buf[pos]``."""
     var n = len(buf)
     if pos < 0:
         raise RedisError(RedisErrorKind.INTERNAL, "negative reply offset")
@@ -216,8 +182,8 @@ def encode_set(
     ex_s: Int,
     mut out: List[UInt8],
 ):
-    """Append ``SET key value PX px_ms`` when ``px_ms > 0``, else ``SET
-    key value EX ex_s``. The caller has checked the TTL range."""
+    """Append ``SET key value PX px_ms`` when ``px_ms > 0``, else ``SET key value EX ex_s``.
+    """
     _put(out, "*5\r\n$3\r\nSET\r\n")
     _put_bulk(out, key)
     _put_bulk(out, value)
@@ -241,8 +207,8 @@ def encode_set(
 def encode_auth(
     user: Span[UInt8, _], password: Span[UInt8, _], mut out: List[UInt8]
 ):
-    """Append ``AUTH password`` for the default user (empty ``user``),
-    else ``AUTH user password``."""
+    """Append ``AUTH password`` for the default user (empty ``user``), else ``AUTH user password``.
+    """
     if len(user) == 0:
         _put(out, "*2\r\n$4\r\nAUTH\r\n")
     else:

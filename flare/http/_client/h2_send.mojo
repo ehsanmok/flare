@@ -1,13 +1,4 @@
-"""HTTP/2 + h2c request drivers extracted from ``flare.http.client``.
-
-The send-side helpers that used to trail the ``HttpClient`` struct in
-``client.mojo``: request-header construction, the ALPN-h2 and
-h2c-prior-knowledge send paths over TLS / TCP, and the h2c-via-Upgrade
-driver. These are called from :meth:`HttpClient._do_request`;
-``flare.http.client`` imports them back so the struct keeps compiling
-unchanged. Response parsing for the upgrade path is reused from
-:mod:`flare.http._client.parse`.
-"""
+"""HTTP/2 + h2c request drivers extracted from ``flare.http.client``."""
 
 from ..response import Response
 from ..headers import HeaderMap
@@ -29,8 +20,7 @@ from .parse import _parse_http_response
 
 
 comptime _H2_READ_BUF_SIZE: Int = 16384
-"""Per-syscall recv buffer size for the h2 read pump. Matches the
-RFC 9113 §6.5.2 default ``max_frame_size``."""
+"""Per-syscall recv buffer size for the h2 read pump."""
 
 
 def _build_h2_request_headers(
@@ -38,14 +28,7 @@ def _build_h2_request_headers(
     user_agent: String,
     auth_header: String,
 ) raises -> List[HpackHeader]:
-    """Translate :class:`HeaderMap` to a list of :class:`HpackHeader`
-    suitable for :meth:`Http2ClientConnection.send_request`.
-
-    Lower-cases header names per RFC 9113 §8.1.2 and strips the
-    connection-level headers RFC 9113 §8.2.2 forbids on h2.
-    Appends ``user-agent`` and ``authorization`` from the
-    HttpClient instance fields if they are not already present
-    on the request's HeaderMap.
+    """Translate :class:`HeaderMap` to a list of :class:`HpackHeader` suitable for :meth:`Http2ClientConnection.send_request`.
     """
     var extra = List[HpackHeader]()
     for i in range(extra_headers.len()):
@@ -80,8 +63,8 @@ def _build_h2_request_headers(
 
 
 def _h2_authority(u: Url) -> String:
-    """Build the ``:authority`` pseudo-header value (host[:port] for
-    non-default ports)."""
+    """Build the ``:authority`` pseudo-header value (host[:port] for non-default ports).
+    """
     var authority = u.host
     if (u.scheme == "http" and u.port != 80) or (
         u.scheme == "https" and u.port != 443
@@ -91,10 +74,8 @@ def _h2_authority(u: Url) -> String:
 
 
 struct H2Link(Movable, PoolableConn):
-    """One HTTP/2 client connection: the protocol state plus the
-    transport it runs on (TLS for ``h2``, TCP for h2c). Kept open across
-    requests so the client's pool reuses it instead of paying a TCP and
-    TLS handshake per request."""
+    """One HTTP/2 client connection: the protocol state plus the transport it runs on (TLS for ``h2``, TCP for h2c).
+    """
 
     var conn: Http2ClientConnection
     var tcp: Optional[TcpStream]
@@ -128,8 +109,8 @@ struct H2Link(Movable, PoolableConn):
             self.write_all(Span[UInt8, _](out))
 
     def usable(self) -> Bool:
-        """Whether a new request may use this connection: no GOAWAY
-        received and stream ids left (RFC 9113 sec 5.1.1)."""
+        """Whether a new request may use this connection: no GOAWAY received and stream ids left (RFC 9113 sec 5.1.1).
+        """
         return not self.conn.goaway_received() and self.conn._next_sid < (
             1 << 30
         )
@@ -159,9 +140,8 @@ def h2_roundtrip(
     user_agent: String,
     auth_header: String,
 ) raises -> Response:
-    """Run one request on ``link`` and return the response; the
-    connection stays open for the next one. Raises on GOAWAY before the
-    response, on the peer closing mid-response, and on RST_STREAM."""
+    """Run one request on ``link`` and return the response; the connection stays open for the next one.
+    """
     var extra = _build_h2_request_headers(
         extra_headers, user_agent, auth_header
     )
@@ -212,33 +192,7 @@ def _send_h2c_via_upgrade(
     user_agent: String,
     auth_header: String,
 ) raises -> Response:
-    """Negotiate HTTP/2 cleartext via the RFC 7540 §3.2 ``Upgrade``
-    dance and run the request.
-
-    Wire flow:
-
-    1. Client sends an HTTP/1.1 request decorated with
-       ``Connection: Upgrade, HTTP2-Settings``,
-       ``Upgrade: h2c``, and
-       ``HTTP2-Settings: <base64url(SETTINGS-payload)>``.
-    2. The server either:
-       a. Accepts: replies ``101 Switching Protocols``
-          + ``Connection: Upgrade`` + ``Upgrade: h2c``
-          and treats the original request as stream id 1; or
-       b. Declines: replies as a plain HTTP/1.1 response.
-    3. On 101, the client sends the h2 connection preface
-       (``PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n`` + a SETTINGS
-       frame) and reads the response on stream id 1 over the same
-       TCP fd; the original request body has already been delivered
-       on the h1 wire so stream 1 is HALF_CLOSED_LOCAL from the
-       client's perspective.
-    4. On non-101 the helper parses the h1 response and returns it
-       as-is so the caller sees a normal :class:`Response`.
-
-    Used by :meth:`HttpClient._do_request` when the user constructed
-    :class:`HttpClient` with ``h2c_upgrade=True`` and targeted an
-    ``http://`` URL. Orthogonal to ``prefer_h2c`` (prior-knowledge
-    path).
+    """Negotiate HTTP/2 cleartext via the RFC 7540 §3.2 ``Upgrade`` dance and run the request.
     """
     var h2_cfg = Http2ClientConfig()
     var settings_payload = build_h2c_settings_payload(h2_cfg)
@@ -382,13 +336,7 @@ def _send_h2c_via_upgrade(
 
 
 def _parse_status_line(raw: List[UInt8]) raises -> Int:
-    """Extract the status code from the leading status-line of a
-    raw HTTP/1.1 response buffer.
-
-    Returns just the numeric status (e.g. ``101`` or ``200``); the
-    caller decides whether to switch protocols or fall through to a
-    full h1 response parse. Used only by the h2c-via-Upgrade
-    helper -- the regular response parser is :func:`_parse_http_response`.
+    """Extract the status code from the leading status-line of a raw HTTP/1.1 response buffer.
     """
     var line_end = 0
     while line_end + 1 < len(raw):

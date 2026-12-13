@@ -1,20 +1,4 @@
-"""Internal libc socket bindings — not part of the public API.
-
-All raw system calls used by ``flare.net``, ``flare.tcp``, ``flare.udp``
-and ``flare.dns`` live here. Higher-level modules import from this file
-rather than calling ``external_call`` directly.
-
-Platform quirks handled here:
-- macOS ``sockaddr_in`` has an extra ``sin_len`` byte (BSD-style).
-- ``errno`` is accessed via ``__error()`` on macOS, ``__errno_location()``
-  on Linux; use the stdlib ``get_errno()`` from ``ffi`` instead.
-- Socket-option constants differ between Linux and macOS.
-
-Safety contract:
-    Every function that returns a negative value on failure calls
-    ``get_errno()`` **immediately** after the failing call, before any
-    other libc function that could clobber errno.
-"""
+"""Internal libc socket bindings — not part of the public API."""
 
 from std.ffi import (
     external_call,
@@ -175,17 +159,12 @@ comptime ADDRINFO_AI_NEXT_OFF: Int = 40
 comptime ADDRINFO_SIZE: Int = 48
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Byte-order helpers
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _htons(x: UInt16) -> UInt16:
     """Convert a ``UInt16`` from host byte order to network (big-endian) order.
-
-    All target platforms (macOS ARM64, Linux x86_64/aarch64) are
-    little-endian, so this is always a byte swap.
     """
     return ((x & 0xFF) << 8) | (x >> 8)
 
@@ -208,9 +187,7 @@ def _htonl(x: UInt32) -> UInt32:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # sockaddr helpers
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
@@ -219,19 +196,7 @@ def _fill_sockaddr_in(
     port: UInt16,
     ip_bytes: Pointer[UInt8, _],
 ) where type_of(buf).mut:
-    """Populate a 16-byte IPv4 ``sockaddr_in`` buffer in-place.
-
-    Args:
-        buf: Caller-allocated 16-byte uninitialized buffer.
-        port: Port in host byte order; stored as big-endian.
-        ip_bytes: 4-byte IPv4 address in network byte order (from
-                  ``inet_pton``).
-
-    Safety:
-        ``buf`` must point to at least 16 bytes of uninitialized (or
-        trivially-destructible initialized) memory. ``ip_bytes`` must
-        point to at least 4 valid bytes.
-    """
+    """Populate a 16-byte IPv4 ``sockaddr_in`` buffer in-place."""
 
     comptime if CompilationTarget.is_macos():
         # BSD-style: first byte is struct length, second is family
@@ -260,24 +225,7 @@ def _fill_sockaddr_in6(
     port: UInt16,
     ip_bytes: Pointer[UInt8, _],
 ) where type_of(buf).mut:
-    """Populate a 28-byte IPv6 ``sockaddr_in6`` buffer in-place.
-
-    Layout (28 bytes):
-        - [0-1] sin6_family (AF_INET6) — BSD: [len, family]; Linux: [family_lo, family_hi]
-        - [2-3] sin6_port (big-endian)
-        - [4-7] sin6_flowinfo (zeroed)
-        - [8-23] sin6_addr (16-byte IPv6 address, from ``inet_pton``)
-        - [24-27] sin6_scope_id (zeroed)
-
-    Args:
-        buf: Caller-allocated 28-byte buffer.
-        port: Port in host byte order; stored as big-endian.
-        ip_bytes: 16-byte IPv6 address in network byte order.
-
-    Safety:
-        ``buf`` must point to at least 28 bytes. ``ip_bytes`` must
-        point to at least 16 valid bytes.
-    """
+    """Populate a 28-byte IPv6 ``sockaddr_in6`` buffer in-place."""
     var af6 = Int(AF_INET6)
 
     comptime if CompilationTarget.is_macos():
@@ -308,15 +256,7 @@ def _fill_sockaddr_in6(
 
 @always_inline
 def _read_port_from_sockaddr(buf: Pointer[UInt8, _]) -> UInt16:
-    """Extract and byte-swap the port from a ``sockaddr_in`` buffer.
-
-    Args:
-        buf: Pointer to a 16-byte ``sockaddr_in`` buffer returned by
-             ``getsockname`` or ``getpeername``.
-
-    Returns:
-        The port in host byte order.
-    """
+    """Extract and byte-swap the port from a ``sockaddr_in`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_port_from_sockaddr: null sockaddr buffer"
     )
@@ -330,20 +270,7 @@ def _read_port_from_sockaddr(buf: Pointer[UInt8, _]) -> UInt16:
 
 @always_inline
 def _read_ip_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
-    """Extract the IPv4 address string from a ``sockaddr_in`` buffer.
-
-    Args:
-        buf: Pointer to a 16-byte ``sockaddr_in``.
-
-    Returns:
-        The dotted-decimal IPv4 string (e.g. ``"192.168.1.1"``).
-
-    Raises:
-        Error: If ``inet_ntop`` fails.
-
-    Safety:
-        ``buf`` must be a valid ``sockaddr_in`` returned by the kernel.
-    """
+    """Extract the IPv4 address string from a ``sockaddr_in`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_ip_from_sockaddr: null sockaddr buffer"
     )
@@ -371,17 +298,7 @@ def _read_ip_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
 
 @always_inline
 def _read_ipv6_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
-    """Extract the IPv6 address string from a ``sockaddr_in6`` buffer.
-
-    Args:
-        buf: Pointer to a 28-byte ``sockaddr_in6``.
-
-    Returns:
-        The IPv6 address string (e.g. ``"::1"``).
-
-    Raises:
-        Error: If ``inet_ntop`` fails.
-    """
+    """Extract the IPv6 address string from a ``sockaddr_in6`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_ipv6_from_sockaddr: null sockaddr buffer"
     )
@@ -409,14 +326,7 @@ def _read_ipv6_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
 
 @always_inline
 def _get_family_from_sockaddr(buf: Pointer[UInt8, _]) -> c_int:
-    """Read the address family from a sockaddr buffer.
-
-    Handles both Linux (sa_family at offset 0, 2 bytes LE) and macOS/BSD
-    (sa_family at offset 1, 1 byte).
-
-    Returns:
-        ``AF_INET`` or ``AF_INET6``.
-    """
+    """Read the address family from a sockaddr buffer."""
     comptime if CompilationTarget.is_macos():
         return c_int(Int(buf[unsafe_offset=1]))
     else:
@@ -425,21 +335,12 @@ def _get_family_from_sockaddr(buf: Pointer[UInt8, _]) -> c_int:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # errno → typed error helpers
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _strerror(code: c_int) -> String:
-    """Call ``strerror(code)`` and return the result as a ``String``.
-
-    Args:
-        code: The errno value to describe.
-
-    Returns:
-        The human-readable error string.
-    """
+    """Call ``strerror(code)`` and return the result as a ``String``."""
     var ptr = external_call["strerror", Pointer[UInt8, MutUntrackedOrigin]](
         code
     )
@@ -456,36 +357,17 @@ def _strerror(code: c_int) -> String:
 
 @always_inline
 def _os_error(op: String) -> String:
-    """Return a formatted error string from the current ``errno``.
-
-    Args:
-        op: Name of the failing operation (e.g. ``"connect"``).
-
-    Returns:
-        String like ``"connect: Connection refused (errno 111)"``.
-    """
+    """Return a formatted error string from the current ``errno``."""
     var e = get_errno()
     return op + ": " + _strerror(e.value) + " (errno " + String(e.value) + ")"
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Core socket system calls
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 @always_inline
 def _socket(family: c_int, kind: c_int, protocol: c_int) -> c_int:
-    """Wrapper around ``socket(2)``. The socket is close-on-exec.
-
-    Every flare socket used to be inherited by any child the process
-    exec'd: listeners kept a port bound past a restart, and client
-    connections stayed open in a subprocess. On Linux the flag is
-    set atomically with ``SOCK_CLOEXEC``, so a fork+exec on another
-    thread cannot slip in between; macOS sets it right after.
-
-    Returns:
-        File descriptor on success, ``INVALID_FD`` on failure (errno set).
-    """
+    """Wrapper around ``socket(2)``. The socket is close-on-exec."""
     comptime if CompilationTarget.is_linux():
         return external_call["socket", c_int](
             family, kind | _SOCK_CLOEXEC_LINUX, protocol
@@ -526,8 +408,8 @@ def _accept(
     addr: Pointer[UInt8, _],
     addrlen: Pointer[c_uint, _],
 ) -> c_int:
-    """Wrapper around ``accept(2)``; the accepted fd is close-on-exec
-    (``accept4`` with ``SOCK_CLOEXEC`` on Linux)."""
+    """Wrapper around ``accept(2)``; the accepted fd is close-on-exec (``accept4`` with ``SOCK_CLOEXEC`` on Linux).
+    """
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) != 0,
         "_accept: null addr / addrlen out-parameter",
@@ -603,20 +485,7 @@ def _send(
 
 @always_inline
 def _writev(fd: c_int, iov: Pointer[UInt8, _], iovcnt: c_int) -> c_ssize_t:
-    """Wrapper around ``writev(2)``.
-
-    ``iov`` is a pointer to a contiguous array of ``iovcnt``
-    ``struct iovec`` cells. Each cell is laid out as
-    ``{ void *iov_base; size_t iov_len; }`` — 16 bytes on every
-    64-bit Linux / macOS target. The caller is responsible for
-    constructing that buffer (typically via
-    ``flare.runtime.iovec.IoVecBuf`` which packs the pairs into
-    ``stack_allocation`` or ``alloc`` memory).
-
-    Returns the number of bytes written across all vectors, or a
-    negative value on failure (with ``errno`` set per the usual
-    libc convention).
-    """
+    """Wrapper around ``writev(2)``."""
     debug_assert[assert_mode="safe"](
         Int(iovcnt) >= 0 and (Int(iovcnt) == 0 or Int(iov) != 0),
         "_writev: null iovec array with non-zero iovcnt",
@@ -687,22 +556,7 @@ def _recvmmsg(
     flags: c_int,
     timeout: Int,
 ) -> c_int:
-    """Wrapper around Linux ``recvmmsg(2)``.
-
-    ``msgvec`` points at a contiguous ``struct mmsghdr[vlen]`` array
-    (64 bytes per cell on x86_64 / aarch64 Linux). The caller owns
-    and lays out that buffer (see ``flare.udp.batch.BatchReceiver``).
-    Returns the number of messages received, or a negative value with
-    ``errno`` set. ``ENOSYS`` means the running kernel lacks the
-    syscall and the caller must fall back to per-datagram ``recvfrom``.
-    Linux-only: not present on macOS.
-
-    ``timeout`` is the address of a ``struct timespec`` or ``0`` for a
-    NULL timeout. Pass ``0`` together with ``MSG_DONTWAIT`` to drain
-    every immediately-available datagram in one call without blocking;
-    a non-NULL ``{0,0}`` timespec would instead make the kernel return
-    after the first datagram (per-message timeout check).
-    """
+    """Wrapper around Linux ``recvmmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(vlen) == 0 or Int(msgvec) != 0,
         "_recvmmsg: null msgvec with non-zero vlen",
@@ -727,13 +581,7 @@ def _sendmmsg(
     vlen: c_uint,
     flags: c_int,
 ) -> c_int:
-    """Wrapper around Linux ``sendmmsg(2)``.
-
-    Sends up to ``vlen`` datagrams in one syscall; returns the number
-    of messages sent (each cell's ``msg_len`` is updated with the byte
-    count). ``ENOSYS`` => fall back to per-datagram ``sendto``.
-    Linux-only.
-    """
+    """Wrapper around Linux ``sendmmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(vlen) == 0 or Int(msgvec) != 0,
         "_sendmmsg: null msgvec with non-zero vlen",
@@ -756,13 +604,7 @@ def _sendmsg(
     msg: Pointer[UInt8, _],
     flags: c_int,
 ) -> c_ssize_t:
-    """Wrapper around ``sendmsg(2)``.
-
-    Used for UDP GSO (generic segmentation offload): a single
-    ``struct msghdr`` carrying one big buffer plus a ``UDP_SEGMENT``
-    control message tells the kernel to slice the buffer into wire
-    datagrams of the cmsg's segment size. Returns bytes accepted.
-    """
+    """Wrapper around ``sendmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(msg) != 0, "_sendmsg: null msghdr pointer"
     )
@@ -813,16 +655,7 @@ def _getsockopt(
 
 @always_inline
 def _poll(fds: Pointer[UInt8, _], nfds: c_uint, timeout_ms: c_int) -> c_int:
-    """Wrapper around ``poll(2)``.
-
-    Args:
-        fds: Pointer to an array of ``pollfd`` structs (8 bytes each).
-        nfds: Number of entries in ``fds``.
-        timeout_ms: Milliseconds to wait; -1 = infinite, 0 = immediate.
-
-    Returns:
-        Number of fds with events, 0 on timeout, -1 on error.
-    """
+    """Wrapper around ``poll(2)``."""
     return external_call["poll", c_int](
         fds.unsafe_bitcast[NoneType](), nfds, timeout_ms
     )
@@ -834,22 +667,7 @@ def _getaddrinfo(
     hints: Pointer[UInt8, _],
     res_slot: Pointer[UInt8, _],
 ) raises -> c_int:
-    """Wrapper around ``getaddrinfo(3)``.
-
-    Resolves *host* with no service constraint (port is not set). The caller
-    must pass a zero-initialised 48-byte hints buffer and an 8-byte slot to
-    receive the ``addrinfo*`` result pointer.
-
-    Args:
-        host: Hostname or numeric IP string to resolve.
-        hints: Pointer to a 48-byte zero-initialised ``addrinfo`` buffer;
-                  caller sets ``ai_socktype`` before calling.
-        res_slot: Pointer to an 8-byte zero-initialised slot; on success this
-                  receives the linked-list head pointer.
-
-    Returns:
-        0 on success, non-zero ``EAI_*`` error code on failure.
-    """
+    """Wrapper around ``getaddrinfo(3)``."""
     if c_str_verdict(host.as_bytes(), EMPTY_REJECT) != CSTR_PASS:
         raise Error("getaddrinfo host: empty or contains a NUL byte")
     var host_copy = host
@@ -863,12 +681,7 @@ def _getaddrinfo(
 
 @always_inline
 def _freeaddrinfo(head: Int):
-    """Wrapper around ``freeaddrinfo(3)``.
-
-    Args:
-        head: Integer address of the ``addrinfo`` linked-list head returned by
-              ``getaddrinfo``. Passing 0 is a no-op.
-    """
+    """Wrapper around ``freeaddrinfo(3)``."""
     if head == 0:
         return
     _ = external_call["freeaddrinfo", NoneType](
@@ -878,14 +691,7 @@ def _freeaddrinfo(head: Int):
 
 @always_inline
 def _gai_strerror(code: c_int) -> String:
-    """Return the human-readable ``getaddrinfo`` error string.
-
-    Args:
-        code: Non-zero ``EAI_*`` return value from ``getaddrinfo``.
-
-    Returns:
-        The error description string.
-    """
+    """Return the human-readable ``getaddrinfo`` error string."""
     var ptr = external_call["gai_strerror", Pointer[UInt8, MutUntrackedOrigin]](
         code
     )
@@ -902,16 +708,7 @@ def _gai_strerror(code: c_int) -> String:
 
 @always_inline
 def _inet_pton(family: c_int, src: String, dst: Pointer[UInt8, _]) -> c_int:
-    """Convert a text IP address to its binary form.
-
-    Args:
-        family: ``AF_INET`` or ``AF_INET6``.
-        src: Human-readable IP address string.
-        dst: Output buffer (4 bytes for AF_INET, 16 for AF_INET6).
-
-    Returns:
-        1 on success, 0 if the input is not valid, -1 on error.
-    """
+    """Convert a text IP address to its binary form."""
     # An empty address, or one C would read cut short at a NUL, is invalid.
     if c_str_verdict(src.as_bytes(), EMPTY_REJECT) != CSTR_PASS:
         return 0
@@ -922,11 +719,9 @@ def _inet_pton(family: c_int, src: String, dst: Pointer[UInt8, _]) -> c_int:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Event-loop syscalls: epoll (Linux) + kqueue (macOS) + eventfd/pipe wakeup
 # These live in ``_libc_event.mojo`` (split out for file size); re-exported
 # here so existing ``from flare.net._libc import ...`` call sites resolve.
-# ──────────────────────────────────────────────────────────────────────────────
 from ._libc_event import (
     EPOLLIN,
     EPOLLPRI,
@@ -985,11 +780,9 @@ from ._libc_event import (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 # Raw read/write (for non-socket fds: pipe, eventfd)
 # These live in ``_libc_fileio.mojo`` (split out for file size); re-exported
 # here so existing ``from flare.net._libc import ...`` call sites resolve.
-# ──────────────────────────────────────────────────────────────────────────────
 from ._libc_fileio import (
     _find_flare_lib_for_io,
     FlareRawIO,

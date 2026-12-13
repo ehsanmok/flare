@@ -1,59 +1,4 @@
-"""QUIC transport-parameter codec (RFC 9000 §18 + §19.1.1).
-
-QUIC peers exchange transport parameters during the TLS handshake
-(carried in the TLS extension ``quic_transport_parameters``,
-codepoint 0x39). Each parameter is encoded as
-``varint(id) || varint(length) || bytes[length]``; the codec is
-fully self-describing so unknown parameters are silently ignored
-(RFC 9000 §7.4.2 -- forward compatibility).
-
-Public surface:
-
-* :class:`TransportParameters` -- typed carrier for the v1
-  parameter set with sensible defaults from §18.2.
-* :func:`encode_transport_parameters` -- serialise a populated
-  :class:`TransportParameters` into a byte list. Unset parameters
-  whose default is the wire absence are not emitted; explicitly
-  set parameters always are.
-* :func:`decode_transport_parameters` -- parse a byte buffer into
-  a :class:`TransportParameters`; unknown ids are dropped on the
-  floor per RFC.
-
-Parameter ids covered (RFC 9000 §18.2 + RFC 9221 §3 for datagram):
-
-  - 0x00 original_destination_connection_id (server only)
-  - 0x01 max_idle_timeout (ms; 0 means no timeout)
-  - 0x02 stateless_reset_token (server only; 16 bytes)
-  - 0x03 max_udp_payload_size (default 65527)
-  - 0x04 initial_max_data
-  - 0x05 initial_max_stream_data_bidi_local
-  - 0x06 initial_max_stream_data_bidi_remote
-  - 0x07 initial_max_stream_data_uni
-  - 0x08 initial_max_streams_bidi
-  - 0x09 initial_max_streams_uni
-  - 0x0a ack_delay_exponent (default 3)
-  - 0x0b max_ack_delay (default 25 ms)
-  - 0x0c disable_active_migration (flag, zero-length value)
-  - 0x0d preferred_address (layout validated, value not kept)
-  - 0x0e active_connection_id_limit (default 2; minimum 2)
-  - 0x0f initial_source_connection_id
-  - 0x10 retry_source_connection_id (server only)
-  - 0x20 max_datagram_frame_size (RFC 9221 §3; enables DATAGRAM)
-
-The 0x0d preferred_address parameter carries a peer's preferred
-IP/port for migration, which flare does not use: decode checks its
-fixed layout (RFC 9000 §18.2: 4 + 2 + 16 + 2 bytes, a CID length of
-1..20, the CID, a 16-byte reset token) and raises on a violation, but
-does not store the value.
-
-Sans-I/O contract: zero I/O imports; registered in
-``tests/tools/check_sans_io.sh`` so the contract is lint-enforced.
-
-References:
-- RFC 9000 §18 "Transport Parameter Encoding".
-- RFC 9000 §7.4.2 "New Transport Parameters" (forward-compat).
-- aioquic ``packet.PullQuicTransportParameters`` (Python ref).
-"""
+"""QUIC transport-parameter codec (RFC 9000 §18 + §19.1.1)."""
 
 from std.collections import List, Optional
 from std.collections.span import Span
@@ -90,11 +35,9 @@ comptime TP_ID_ACTIVE_CONNECTION_ID_LIMIT: Int = 0x0E
 comptime TP_ID_INITIAL_SCID: Int = 0x0F
 comptime TP_ID_RETRY_SCID: Int = 0x10
 comptime TP_ID_MAX_DATAGRAM_FRAME_SIZE: Int = 0x20
-"""RFC 9221 §3: max DATAGRAM frame size the endpoint will accept.
-Absent or 0 means the peer MUST NOT send DATAGRAM frames."""
+"""RFC 9221 §3: max DATAGRAM frame size the endpoint will accept."""
 comptime TP_ID_MIN_ACK_DELAY: Int = 0xFF04DE1B
-"""The draft-ietf-quic-ack-frequency minimum: the smallest ACK delay (microseconds)
-the endpoint can honour; present means it accepts ACK_FREQUENCY."""
+"""The draft-ietf-quic-ack-frequency minimum: the smallest ACK delay (microseconds)"""
 
 # Default values from RFC 9000 §18.2 (used when a parameter is
 # absent on the wire). Encoders should NOT emit a parameter whose
@@ -111,18 +54,7 @@ comptime DEFAULT_ACTIVE_CONNECTION_ID_LIMIT: UInt64 = UInt64(2)
 
 @fieldwise_init
 struct TransportParameters(Copyable):
-    """Decoded QUIC transport parameters (RFC 9000 §18).
-
-    Optional fields default to ``None`` to distinguish "absent on
-    the wire" from "explicit zero". The caller treats ``None`` as
-    the RFC default per parameter (encoded inline above each
-    field's docstring); the codec only emits a parameter when its
-    Optional is populated.
-
-    Connection-id fields and the stateless reset token are stored
-    as ``List[UInt8]`` so the caller can move them out into the
-    connection-state-machine layer without a copy.
-    """
+    """Decoded QUIC transport parameters (RFC 9000 §18)."""
 
     var original_destination_connection_id: List[UInt8]
     var max_idle_timeout: Optional[UInt64]
@@ -141,18 +73,13 @@ struct TransportParameters(Copyable):
     var initial_source_connection_id: List[UInt8]
     var retry_source_connection_id: List[UInt8]
     var max_datagram_frame_size: Optional[UInt64]
-    """RFC 9221 §3 max_datagram_frame_size (id 0x20). When populated
-    and non-zero, the peer may send DATAGRAM frames up to this size;
-    absent / 0 disables datagrams for this connection."""
+    """RFC 9221 §3 max_datagram_frame_size (id 0x20)."""
     var min_ack_delay: Optional[UInt64]
 
 
 def empty_transport_parameters() -> TransportParameters:
-    """Return a :class:`TransportParameters` with every field
-    cleared (every Optional is ``None`` and every byte buffer is
-    empty). Build up the carrier by populating the fields the
-    caller wants on the wire, then pass to
-    :func:`encode_transport_parameters`."""
+    """Return a :class:`TransportParameters` with every field cleared (every Optional is ``None`` and every byte buffer is
+    """
     return TransportParameters(
         original_destination_connection_id=List[UInt8](),
         max_idle_timeout=None,
@@ -180,23 +107,7 @@ def empty_transport_parameters() -> TransportParameters:
 
 @fieldwise_init
 struct PeerSendLimits(Copyable):
-    """The subset of a peer's transport parameters that constrains what
-    *we* may send, with RFC 9000 §18.2 defaults already applied.
-
-    A client decodes the server's ``quic_transport_parameters`` after the
-    handshake (:meth:`flare.tls.rustls_quic.RustlsQuicSession.
-    peer_transport_params`) and derives this view via
-    :func:`derive_peer_send_limits`. The QUIC driver then clamps its
-    egress datagram size to :attr:`max_udp_payload_size` and refuses
-    stream / connection sends that would exceed
-    :attr:`max_stream_data_bidi_remote` / :attr:`max_data`.
-
-    Flow-control directions are from the *sender's* perspective: for a
-    bidi stream the client opens, the server's receive limit is its
-    ``initial_max_stream_data_bidi_remote`` (``remote`` = peer-initiated
-    from the server's point of view). The flow-control limits default to
-    ``0`` when absent (RFC 9000 §18.2 -- no data may be sent until a
-    MAX_DATA / MAX_STREAM_DATA frame raises them)."""
+    """The subset of a peer's transport parameters that constrains what"""
 
     var max_data: UInt64
     var max_stream_data_bidi_remote: UInt64
@@ -215,15 +126,8 @@ def _opt_or(value: Optional[UInt64], default: UInt64) -> UInt64:
 
 
 def derive_peer_send_limits(params: TransportParameters) -> PeerSendLimits:
-    """Project a decoded :class:`TransportParameters` onto the
-    send-constraining :class:`PeerSendLimits` view, applying the
-    RFC 9000 §18.2 defaults for any absent parameter.
-
-    The flow-control parameters default to ``0`` (absence means "no
-    initial allowance"); ``max_udp_payload_size`` defaults to 65527;
-    ``max_datagram_frame_size`` defaults to ``0`` (peer forbids
-    DATAGRAM frames). Pure / sans-I/O so it is unit-testable against
-    :func:`encode_transport_parameters` round-trips."""
+    """Project a decoded :class:`TransportParameters` onto the send-constraining :class:`PeerSendLimits` view, applying the
+    """
     return PeerSendLimits(
         max_data=_opt_or(params.initial_max_data, UInt64(0)),
         max_stream_data_bidi_remote=_opt_or(
@@ -247,8 +151,8 @@ def derive_peer_send_limits(params: TransportParameters) -> PeerSendLimits:
 
 
 def _emit_varint_param(mut out: List[UInt8], id: Int, value: UInt64) raises:
-    """Emit one varint-valued parameter
-    (``varint(id) || varint(len) || varint(value)``)."""
+    """Emit one varint-valued parameter (``varint(id) || varint(len) || varint(value)``).
+    """
     var value_bytes = encode_varint(value)
     var id_bytes = encode_varint(UInt64(id))
     var len_bytes = encode_varint(UInt64(len(value_bytes)))
@@ -261,8 +165,8 @@ def _emit_varint_param(mut out: List[UInt8], id: Int, value: UInt64) raises:
 
 
 def _emit_bytes_param(mut out: List[UInt8], id: Int, value: List[UInt8]) raises:
-    """Emit one byte-string parameter
-    (``varint(id) || varint(len) || bytes``)."""
+    """Emit one byte-string parameter (``varint(id) || varint(len) || bytes``).
+    """
     var id_bytes = encode_varint(UInt64(id))
     var len_bytes = encode_varint(UInt64(len(value)))
     for i in range(len(id_bytes)):
@@ -274,8 +178,7 @@ def _emit_bytes_param(mut out: List[UInt8], id: Int, value: List[UInt8]) raises:
 
 
 def _emit_flag_param(mut out: List[UInt8], id: Int) raises:
-    """Emit one zero-length flag parameter
-    (``varint(id) || varint(0)``)."""
+    """Emit one zero-length flag parameter (``varint(id) || varint(0)``)."""
     var id_bytes = encode_varint(UInt64(id))
     for i in range(len(id_bytes)):
         out.append(id_bytes[i])
@@ -288,15 +191,7 @@ def _emit_flag_param(mut out: List[UInt8], id: Int) raises:
 def encode_transport_parameters(
     params: TransportParameters,
 ) raises -> List[UInt8]:
-    """Serialise ``params`` to bytes.
-
-    Only fields that have been populated (Optional is ``Some`` or
-    a byte list is non-empty) are emitted; absent parameters are
-    silently dropped so the receiver picks up the RFC default. The
-    one exception is :data:`disable_active_migration`, which is
-    emitted as a zero-length parameter whenever ``params.disable_
-    active_migration`` is ``True``.
-    """
+    """Serialise ``params`` to bytes."""
     var out = List[UInt8]()
     if len(params.original_destination_connection_id) > 0:
         _emit_bytes_param(
@@ -413,8 +308,8 @@ def encode_transport_parameters(
 
 
 def _read_param_varint(data: Span[UInt8, _]) raises -> UInt64:
-    """Decode a varint-shaped parameter value; rejects trailing
-    bytes inside the parameter slice."""
+    """Decode a varint-shaped parameter value; rejects trailing bytes inside the parameter slice.
+    """
     var v = decode_varint(data)
     if v.consumed != len(data):
         raise Error("quic transport_params: varint param has trailing bytes")
@@ -424,13 +319,7 @@ def _read_param_varint(data: Span[UInt8, _]) raises -> UInt64:
 def decode_transport_parameters(
     buf: Span[UInt8, _]
 ) raises -> TransportParameters:
-    """Parse a transport-parameters extension payload.
-
-    Loops ``varint(id) || varint(length) || bytes[length]`` until
-    the buffer is drained. Unknown ids are silently dropped per
-    RFC 9000 §7.4.2. Duplicate parameter ids are rejected (the RFC
-    requires each parameter to appear at most once).
-    """
+    """Parse a transport-parameters extension payload."""
     var out = empty_transport_parameters()
     var seen = List[Int]()
     var pos = 0
@@ -573,14 +462,7 @@ def decode_transport_parameters(
 
 
 def transport_parameter_present(buf: Span[UInt8, _], id: Int) -> Bool:
-    """Whether parameter ``id`` occurs in the TLV list ``buf``.
-
-    :func:`decode_transport_parameters` stores a CID parameter as a list
-    that is empty both when the parameter is absent and when it is present
-    with length 0, so a check that must tell the two apart (RFC 9000 §7.3,
-    §18.2) scans the raw bytes instead. A malformed list reports ``False``:
-    the caller has already run (or will run) the decoder, which raises on it.
-    """
+    """Whether parameter ``id`` occurs in the TLV list ``buf``."""
     var pos = 0
     var n = len(buf)
     var found = False
@@ -606,16 +488,7 @@ def transport_parameter_present(buf: Span[UInt8, _], id: Int) -> Bool:
 def check_client_transport_params(
     buf: Span[UInt8, _], client_scid: List[UInt8]
 ) raises:
-    """Validate the transport parameters a server received from a client.
-
-    Raises ``TRANSPORT_PARAMETER_ERROR`` (RFC 9000 §18.2, §7.3, §7.4) when
-    the blob does not decode (truncation, duplicates, invalid values), when
-    it carries a server-only parameter (``original_destination_connection_id``,
-    ``stateless_reset_token``, ``preferred_address`` or
-    ``retry_source_connection_id``), or when ``initial_source_connection_id``
-    is absent or differs from ``client_scid``, the Source Connection ID of
-    the client's Initial packet (which may legitimately be zero-length).
-    """
+    """Validate the transport parameters a server received from a client."""
     var tp: TransportParameters
     try:
         tp = decode_transport_parameters(buf)
@@ -659,22 +532,7 @@ def check_server_transport_params(
     retried: Bool,
     retry_scid: List[UInt8],
 ) raises:
-    """Validate the transport parameters a client received from a server.
-
-    Raises ``TRANSPORT_PARAMETER_ERROR`` (RFC 9000 §7.3, §18.2) when the
-    blob does not decode, when ``original_destination_connection_id`` is
-    absent or is not the DCID of the client's first Initial, when
-    ``initial_source_connection_id`` is absent or is not the Source
-    Connection ID the server used (a zero-length one must still be
-    present), when ``retry_source_connection_id`` is present without a
-    Retry (or absent after one, or different from the Retry's Source
-    Connection ID), or when the server used a zero-length connection ID
-    and sent a ``preferred_address``.
-
-    Presence is read from the raw bytes (:func:`transport_parameter_present`)
-    because the decoded record stores an absent CID parameter and a
-    zero-length one alike as an empty list.
-    """
+    """Validate the transport parameters a client received from a server."""
     var tp: TransportParameters
     try:
         tp = decode_transport_parameters(buf)

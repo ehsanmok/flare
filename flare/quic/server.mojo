@@ -1,37 +1,4 @@
-"""``flare.quic.server`` -- QUIC server reactor.
-
-Wraps the sans-I/O QUIC connection state machine
-(:class:`flare.quic.state.Connection`) in a UDP listener +
-per-connection dispatcher. The per-datagram dispatch loop
-threads bytes through :class:`OpenSslQuicCrypto` packet
-protection, the transport-frame parser, and
-:meth:`Connection.handle_frame` to produce
-:class:`ConnectionEvents` for the H3 driver above; idle
-timers sit on the shared TimerWheel.
-
-## What ships here
-
-- :class:`QuicServerConfig` -- bind configuration: host, port,
-  rustls config carrier, idle timeout, max packet size.
-- :class:`QuicListener` -- factory that owns a bound UDP
-  socket plus the per-connection dispatch table. The :meth:`bind`
-  factory opens the socket, :meth:`tick` drains one datagram
-  (unit-testable), :meth:`run` is the blocking event loop, and
-  :meth:`shutdown` requests a clean exit.
-- :class:`QuicConnection` -- per-connection driver that
-  composes the existing :class:`flare.quic.state.Connection`
-  state machine with the rustls QUIC session.
-- :class:`ConnectionIdTable` -- per-listener routing table from
-  Connection ID to connection slot, used by the dispatch loop
-  to route inbound datagrams via the Destination Connection ID
-  in the packet header (RFC 9000 §5.1).
-
-References:
-- RFC 9000 §5 "Connections" -- Connection ID routing.
-- RFC 9000 §10 "Connection Termination" -- idle / draining.
-- RFC 9000 §17 "Packet Formats" -- long / short header parse
-  for the dispatch path.
-"""
+"""``flare.quic.server`` -- QUIC server reactor."""
 
 # TODO(2026-08-31, track-quic-listener): this module is dominated by the
 # single ``QuicListener`` struct (bind / tick / run / shutdown + the
@@ -243,19 +210,13 @@ def _ip_bytes(peer: SocketAddr) -> List[UInt8]:
 comptime _AEAD_TAG_BYTES: Int = 16
 """The AEAD tag every QUIC packet carries (RFC 9001 sec 5.3)."""
 comptime _MAX_CLOSING_MS: UInt64 = 10_000
-"""Upper bound on the closing period (RFC 9000 sec 10.2: three PTOs).
-Bounds how long a closed slot is retained when the PTO has backed off."""
+"""Upper bound on the closing period (RFC 9000 sec 10.2: three PTOs)."""
 comptime _MIN_INITIAL_DATAGRAM: Int = 1200
-"""RFC 9000 sec 14.1: a server discards an Initial carried in a datagram
-smaller than this. The floor is what keeps the 3x anti-amplification
-budget worth something."""
+"""RFC 9000 sec 14.1: a server discards an Initial carried in a datagram smaller than this."""
 comptime _HANDSHAKE_CHUNK: Int = 1100
-"""Most CRYPTO bytes per Initial / Handshake packet, so every packet
-fits a 1200-byte datagram with its header and AEAD tag."""
+"""Most CRYPTO bytes per Initial / Handshake packet, so every packet fits a 1200-byte datagram with its header and AEAD tag."""
 comptime _LONG_PACKET_OVERHEAD: Int = 80
-"""Upper bound on a long-header packet's bytes beyond its CRYPTO data:
-header with two 20-byte CIDs, length and packet-number fields, frame
-header, AEAD tag."""
+"""Upper bound on a long-header packet's bytes beyond its CRYPTO data: header with two 20-byte CIDs, length and packet-number fields, frame"""
 
 # Flow-control grant windows kept ahead of consumption so the peer
 # never blocks mid-run (RFC 9000 sec 19.9 / 19.11). 64 MiB of
@@ -266,22 +227,15 @@ comptime _MAX_STREAMS_BIDI_WINDOW: UInt64 = 4096
 comptime _MAX_STREAM_WINDOW: UInt64 = 16 * 1024 * 1024
 """Cap on the auto-tuned per-stream receive window."""
 comptime _STREAM_PULL_HIGH_WATER: Int = 64 * 1024
-"""A streaming response's source is not pulled while this many bytes
-are still queued unsent on its stream: flow control or the congestion
-window is holding them, and pulling more would only grow the queue."""
+"""A streaming response's source is not pulled while this many bytes are still queued unsent on its stream: flow control or the congestion"""
 comptime _MAX_ISSUED_CIDS: UInt64 = 4
-"""Connection IDs the server keeps issued at once, whatever larger
-``active_connection_id_limit`` the peer allows: enough for migration
-and rotation without a routing entry per CID the peer would buffer."""
+"""Connection IDs the server keeps issued at once, whatever larger ``active_connection_id_limit`` the peer allows: enough for migration"""
 comptime _H3_REQUEST_CANCELLED: UInt64 = 0x10C
 """RFC 9114 sec 8.1: the RESET_STREAM code for an abandoned response."""
 comptime _GSO_MIN_DATAGRAMS: Int = 8
-"""Stream bytes a drain must have queued, in datagrams, before it batches
-its egress for GSO (see :attr:`QuicListener._gso_active`)."""
+"""Stream bytes a drain must have queued, in datagrams, before it batches its egress for GSO (see :attr:`QuicListener._gso_active`)."""
 comptime _GSO_MAX_SEGMENTS: Int = 16
-"""Most datagrams handed to the kernel in one GSO ``sendmsg``: enough to
-cut the per-datagram syscall cost, small enough to keep each burst short
-(quinn-udp sends at most 10 by default; the kernel limit is 64)."""
+"""Most datagrams handed to the kernel in one GSO ``sendmsg``: enough to cut the per-datagram syscall cost, small enough to keep each burst short"""
 comptime _H3_NO_ERROR: UInt64 = 0x100
 """RFC 9114 sec 8.1: the code for a graceful close."""
 
@@ -312,235 +266,89 @@ comptime _DEFAULT_QUIC_SNDBUF: Int = 0
 
 
 struct QuicListener(Movable):
-    """UDP listener + per-connection dispatcher.
-
-    Long-lived. One instance per QUIC server bind. Construct via
-    :meth:`bind`; the constructor opens the UDP socket and binds
-    it. The reactor drives the listener via :meth:`run` (blocks
-    until :meth:`shutdown`) or :meth:`tick` (single iteration --
-    used by tests + by callers that want to multiplex the event
-    loop with other work).
-    """
+    """UDP listener + per-connection dispatcher."""
 
     var config: QuicServerConfig
     var cid_table: ConnectionIdTable
     var connections: List[QuicConnection]
-    """Connection slab. Per-connection state lives here; the
-    :class:`ConnectionIdTable` maps each Connection ID to the
-    slot index. Slots are append-only; the closed-slot sweeper
-    runs at the end of every :meth:`advance_timers` call so
-    idle-timed-out connections get reaped against the same
-    monotonic clock the wheel uses."""
+    """Connection slab."""
     var _next_serial: UInt64
     var _streamed_bodies: List[Http3Tunnel]
     """Request streams whose bodies are streamed to their handlers."""
     var _dirty: List[Int]
-    """Slots with egress queued outside packet processing, drained by
-    the next :meth:`drain_all_egress`; idle slots are not visited."""
+    """Slots with egress queued outside packet processing, drained by the next :meth:`drain_all_egress`; idle slots are not visited."""
     var _ready: List[Int]
-    """Slots that received request-stream data since the last
-    :meth:`take_ready_slots`."""
+    """Slots that received request-stream data since the last :meth:`take_ready_slots`."""
     var _slot_marks: List[UInt8]
-    """Per slot: bit 0 set while in ``_dirty``, bit 1 while in
-    ``_ready``."""
+    """Per slot: bit 0 set while in ``_dirty``, bit 1 while in ``_ready``."""
     var tls_acceptor: RustlsQuicAcceptor
-    """Long-lived rustls QUIC acceptor built once at
-    :meth:`bind` from :attr:`QuicServerConfig.rustls_config`.
-    Owns the rustls ``ServerConfig`` (cert + key + ALPN list)
-    that every per-connection session derives keys from. When
-    the caller passes the default (empty PEM)
-    :class:`RustlsQuicConfig`, the FFI returns a NULL handle and
-    the dispatch path routes all CRYPTO frames through the
-    silent-drop branch -- existing tests that bind a listener
-    purely to exercise the UDP / routing / timer surfaces
-    continue to work without supplying real PEM material."""
+    """Long-lived rustls QUIC acceptor built once at :meth:`bind` from :attr:`QuicServerConfig.rustls_config`."""
     var free_slots: List[Int]
-    """Reclaimed slots ready for the next accepted connection; see
-    :meth:`_reclaim_slot`."""
+    """Reclaimed slots ready for the next accepted connection; see :meth:`_reclaim_slot`."""
     var slot_free: List[Bool]
     """Per-slot: on :attr:`free_slots`, so never reclaimed twice."""
     var tls_sessions: List[_SessionSlot]
-    """Parallel slab to :attr:`connections`: one rustls QUIC
-    session carrier per :class:`QuicConnection` slot. Each
-    :class:`_SessionSlot` holds the raw rustls
-    ``Box<Session>*`` (or 0 for the NULL-PEM sentinel) plus the
-    current outbound encryption level. The slab owns the
-    handles; :meth:`__deinit__` walks every non-zero handle through
-    :func:`flare.tls._rustls_quic_ffi._do_session_free` exactly
-    once at listener teardown. The shared FFI library handle for
-    every per-slot call is borrowed from
-    :attr:`tls_acceptor._lib` so the .so stays mapped across
-    every feed-crypto / take-crypto roundtrip."""
+    """Parallel slab to :attr:`connections`: one rustls QUIC session carrier per :class:`QuicConnection` slot."""
     var tls_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the INITIAL level.
-    Each successful :meth:`feed_crypto` is followed by
-    :meth:`take_crypto` and the resulting bytes append here;
-    :meth:`_drain_and_send` wraps them in a CRYPTO frame inside an
-    Initial-level packet, AEAD-protects with
-    :func:`protect_initial_packet`, and emits via :meth:`send_to`.
-    Cleared after every successful drain."""
+    """Per-slot outbound CRYPTO byte queue at the INITIAL level."""
     var tls_handshake_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the HANDSHAKE
-    level. Populated by :meth:`_dispatch_crypto_frames` after
-    rustls emits ``KeyChange::Handshake``. Drained by the egress
-    builder which wraps each batch in a CRYPTO frame inside a
-    Handshake-level packet, AEAD-protects via
-    :class:`RustlsQuicSession.packet_encrypt` at level 2, and
-    emits via :meth:`send_to`."""
+    """Per-slot outbound CRYPTO byte queue at the HANDSHAKE level."""
     var crypto_reasm: List[_CryptoReasm]
-    """Per-slot inbound CRYPTO reassembly state (one per
-    encryption level). Parallel slab to :attr:`connections`;
-    reorders + coalesces inbound CRYPTO fragments so rustls's
-    in-order ``read_hs`` sees a contiguous handshake stream."""
+    """Per-slot inbound CRYPTO reassembly state (one per encryption level)."""
     var tls_1rtt_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the 1-RTT
-    (APPLICATION) level. Populated by
-    :meth:`_dispatch_crypto_frames` after rustls emits
-    ``KeyChange::OneRtt``. Drained by the egress builder which
-    encodes each batch into a 1-RTT short-header packet,
-    AEAD-protects via :class:`RustlsQuicSession.packet_encrypt`
-    at level 3, and emits via :meth:`send_to`."""
+    """Per-slot outbound CRYPTO byte queue at the 1-RTT (APPLICATION) level. Populated by"""
     var peer_addrs: List[SocketAddr]
-    """Per-slot peer UDP address. Parallel slab to
-    :attr:`connections` -- captured in :meth:`_accept_initial`
-    from the inbound datagram's sender. The egress path reads
-    this to call :meth:`send_to(slot, ...)` without re-parsing
-    the inbound datagram."""
+    """Per-slot peer UDP address."""
     var migration_probe: List[MigrationProbe]
-    """Per-slot connection-migration path-validation state (RFC 9000
-    sec 8 / sec 9): the candidate address under validation plus the
-    anti-amplification byte counters. Default (no migration) is an
-    idle probe that costs nothing."""
+    """Per-slot connection-migration path-validation state (RFC 9000 sec 8 / sec 9): the candidate address under validation plus the"""
     var loss: List[LossRecovery]
-    """Per-slot RFC 9002 loss-recovery state. Parallel slab to
-    :attr:`connections`, grown in :meth:`_accept_initial` alongside the
-    others. ``LossRecovery`` is Movable but not Copyable, so this slab
-    is read through ``self.loss[slot].method()`` or a ``ref`` binding --
-    never the ``.copy()`` idiom the Copyable slabs use."""
+    """Per-slot RFC 9002 loss-recovery state."""
     var loss_init: List[LossRecovery]
-    """Per-slot loss recovery for the CRYPTO packets sent in the
-    Initial space (RFC 9002 sec 6, separate packet-number space). A
-    lost server flight used to be recovered only by the idle timeout;
-    these and :attr:`loss_hs` re-send it on loss or PTO."""
+    """Per-slot loss recovery for the CRYPTO packets sent in the Initial space (RFC 9002 sec 6, separate packet-number space)."""
     var loss_hs: List[LossRecovery]
     """The same for the Handshake space."""
     var rx_1rtt_ranges: List[List[UInt64]]
-    """Per-slot received 1-RTT packet numbers, stored as disjoint
-    ranges (flat [low, high] pairs, descending by high). The ACK
-    frame is built from these so we acknowledge only packets we
-    actually received: the peer skips packet numbers to detect
-    optimistic-ACK attacks (RFC 9000 sec 21.4), so acking a
-    contiguous span would acknowledge a never-sent number and the
-    peer would close with PROTOCOL_VIOLATION (sec 13.1)."""
+    """Per-slot received 1-RTT packet numbers, stored as disjoint ranges (flat [low, high] pairs, descending by high)."""
     var rx_1rtt_ack_pending: List[Bool]
-    """Per-slot flag: an ack-eliciting 1-RTT packet arrived and
-    has not yet been acknowledged. Cleared once the egress path
-    emits the ACK frame."""
+    """Per-slot flag: an ack-eliciting 1-RTT packet arrived and has not yet been acknowledged."""
     var handshake_done_sent: List[Bool]
-    """Per-slot flag: the server has emitted HANDSHAKE_DONE
-    (RFC 9000 sec 19.20) once the 1-RTT keys installed. Confirms
-    the handshake so the peer stops retransmitting its Finished
-    and discards Handshake keys."""
+    """Per-slot flag: the server has emitted HANDSHAKE_DONE (RFC 9000 sec 19.20) once the 1-RTT keys installed."""
     var next_local_cid_seq: List[UInt64]
-    """Per-slot next NEW_CONNECTION_ID sequence number to issue
-    (RFC 9000 sec 19.15). The handshake CID is sequence 0; the
-    server issues sequence 1 with the first 1-RTT flight so a
-    migrating client has a spare Destination CID to switch to
-    (sec 9.5 requires a fresh CID per path)."""
+    """Per-slot next NEW_CONNECTION_ID sequence number to issue (RFC 9000 sec 19.15)."""
     var pending_migration_tx: List[List[UInt8]]
-    """Per-slot buffer of already-encoded 1-RTT migration frames
-    (PATH_RESPONSE echoes for inbound PATH_CHALLENGEs) awaiting
-    egress. Stashed in :meth:`_process_one_packet` from the
-    surfaced :class:`ConnectionEvents` and flushed by the 1-RTT
-    coalesced drain."""
+    """Per-slot buffer of already-encoded 1-RTT migration frames (PATH_RESPONSE echoes for inbound PATH_CHALLENGEs) awaiting"""
     var rx_stream_bytes: List[UInt64]
-    """Per-slot cumulative count of inbound stream payload bytes.
-    Feeds the connection-level MAX_DATA the egress path advertises
-    so the peer's flow-control window never closes (RFC 9000 sec
-    19.9)."""
+    """Per-slot cumulative count of inbound stream payload bytes."""
     var rx_bidi_stream_count: List[UInt64]
-    """Per-slot count of client-initiated bidi streams observed
-    (largest ``(stream_id >> 2) + 1``). Feeds the MAX_STREAMS_BIDI
-    grant (RFC 9000 sec 19.11) so HTTP/3, which opens one bidi
-    stream per request, can keep opening streams past the initial
-    transport-parameter limit."""
+    """Per-slot count of client-initiated bidi streams observed (largest ``(stream_id >> 2) + 1``)."""
     var http3_connections: List[Http3Connection]
-    """Per-slot HTTP/3 connection driver. Parallel slab to
-    :attr:`connections` -- one :class:`flare.http3.Http3Connection`
-    instance per QUIC connection. Allocated in
-    :meth:`_accept_initial` so every accepted connection has its
-    H3 driver ready; STREAM frames from the post-handshake 1-RTT
-    payload route through :meth:`_route_http3_stream_chunks` into
-    the matching slot.
-
-    The slab carries the H3 driver unconditionally rather than
-    waiting for the ``h3`` ALPN to be negotiated. The QUIC
-    layer cannot inspect ALPN without finishing the rustls
-    handshake and we want the slab indices to stay in lockstep
-    with :attr:`connections`. The H3 driver itself drops
-    non-H3 traffic (the STREAM frames simply never reach
-    :meth:`Http3Connection.feed_stream_chunk` until 1-RTT keys
-    install, at which point the peer already negotiated H3 via
-    ALPN by definition)."""
+    """Per-slot HTTP/3 connection driver."""
     var _drain_deadline_ms: UInt64
-    """Monotonic ms by which a graceful drain closes every connection;
-    0 when not draining (see :meth:`begin_drain`)."""
+    """Monotonic ms by which a graceful drain closes every connection; 0 when not draining (see :meth:`begin_drain`)."""
     var _open_sources: Int
-    """Streaming responses whose chunk source is still open, across
-    every slot; lets :meth:`pump_http3_streams` return at once when 0."""
+    """Streaming responses whose chunk source is still open, across every slot; lets :meth:`pump_http3_streams` return at once when 0."""
     var early_strike: EarlyDataStrikeSet
-    """Listener-level cross-connection 0-RTT replay defense (RFC 9001
-    sec 9.2). Keyed on each accepted connection's original DCID with a
-    time window from :attr:`QuicServerConfig.early_data_strike_window_ms`.
-    Consulted once per connection on its first 0-RTT packet so a
-    captured first flight replayed as a fresh accept is refused. Idle
-    (never populated) unless 0-RTT is enabled."""
+    """Listener-level cross-connection 0-RTT replay defense (RFC 9001 sec 9.2)."""
     var timer_wheel: TimerWheel
-    """Per-listener :class:`flare.runtime.timer_wheel.TimerWheel`
-    driving idle timeouts. Each scheduled timer's token is
-    :func:`flare.quic.timers.encode_timer_token(kind, slot)`;
-    :meth:`advance_timers` dispatches each fired token to the
-    matching :class:`QuicConnection` callback."""
+    """Per-listener :class:`flare.runtime.timer_wheel.TimerWheel` driving idle timeouts."""
     var _reset_key: List[UInt8]
-    """Listener-wide static key (32 bytes from urandom) for deriving
-    stateless-reset tokens (RFC 9000 sec 10.3.1). The token for a CID is
-    ``HMAC-SHA256(_reset_key, cid)[:16]``: deterministic so a peer that
-    stored the token (issued via NEW_CONNECTION_ID) recognizes the reset,
-    yet unguessable without the key. The same key signs every issued
-    token and every emitted stateless reset, so they always match."""
+    """Listener-wide static key (32 bytes from urandom) for deriving stateless-reset tokens (RFC 9000 sec 10.3.1)."""
     var _retry_key: List[UInt8]
-    """Listener-wide static key (32 bytes from urandom) for HMAC Retry
-    tokens (RFC 9000 sec 8.1 address validation). Only used when
-    :attr:`QuicServerConfig.require_address_validation` is set; signs
-    every minted token and validates every replayed one."""
+    """Listener-wide static key (32 bytes from urandom) for HMAC Retry tokens (RFC 9000 sec 8.1 address validation)."""
     var _socket: UdpSocket
     var _local_addr: SocketAddr
     var _pmtu_probing: Bool
-    """Whether this listener's socket carries a don't-fragment control
-    for every family it serves. Cleared when the platform refuses one, or when
-    ``FLARE_QUIC_NO_DF=1`` forces that state; every slot's
-    :class:`PmtuDiscovery` then stops at the base datagram size."""
+    """Whether this listener's socket carries a don't-fragment control for every family it serves."""
     var _stopping: Bool
-    """Set by :meth:`shutdown`. Read by :meth:`run` at the top of
-    every loop iteration so the event loop exits cleanly after
-    the next ``recv_from`` returns or times out."""
+    """Set by :meth:`shutdown`."""
     var _rx_batch: BatchReceiver
-    """Reusable ``recvmmsg`` vector that drains a burst of inbound
-    datagrams in one syscall (RFC-agnostic kernel optimization).
-    Sized to :data:`_RX_BATCH` x ``max_udp_payload_size``."""
+    """Reusable ``recvmmsg`` vector that drains a burst of inbound datagrams in one syscall (RFC-agnostic kernel optimization)."""
     var _gso_ok: Bool
-    """Latched: UDP GSO (``UDP_SEGMENT``) egress is usable. Flipped off
-    for good the first time the kernel or NIC refuses a segmented send,
-    after which every datagram goes out alone (the quinn-udp fallback).
-    ``FLARE_QUIC_NO_GSO=1`` disables it."""
+    """Latched: UDP GSO (``UDP_SEGMENT``) egress is usable."""
     var _gso_active: Bool
-    """GSO batching is on for the drain in progress: set only when the
-    drain has at least :data:`_GSO_MIN_DATAGRAMS` datagrams of stream
-    data to send. Holding a few small responses back until the end of the
-    drain delays the client more than the saved syscalls are worth."""
+    """GSO batching is on for the drain in progress: set only when the drain has at least :data:`_GSO_MIN_DATAGRAMS` datagrams of stream"""
     var _gso_buf: List[UInt8]
-    """Datagrams queued for one segmented send: equal-size segments,
-    the last one possibly shorter."""
+    """Datagrams queued for one segmented send: equal-size segments, the last one possibly shorter."""
     var _gso_seg: Int
     var _gso_count: Int
     var _gso_peer: SocketAddr
@@ -549,18 +357,13 @@ struct QuicListener(Movable):
     var _fwd_peers: List[SocketAddr]
     """Scratch for the datagrams taken from this worker's inbox."""
     var _rcv_timeout_ms: Int
-    """``SO_RCVTIMEO`` currently set on the socket (-1 before the first
-    :meth:`tick`)."""
+    """``SO_RCVTIMEO`` currently set on the socket (-1 before the first :meth:`tick`)."""
     var _rx_batch_ok: Bool
-    """Latched capability flag: ``True`` while the batched
-    ``recvmmsg`` drain is usable. Flipped to ``False`` permanently on
-    the first ``ENOSYS`` (kernel without the syscall) so the reactor
-    falls back to the per-datagram ``try_recv_from`` loop."""
+    """Latched capability flag: ``True`` while the batched ``recvmmsg`` drain is usable."""
     var _rx_ecn: Int
     """ECN codepoint of the datagram being dispatched (0 when unknown)."""
     var _tx_ecn: Int
-    """ECN codepoint for the next :meth:`send_to`; set by the 1-RTT
-    builder for a connection that marks, consumed by the send."""
+    """ECN codepoint for the next :meth:`send_to`; set by the 1-RTT builder for a connection that marks, consumed by the send."""
     var _gso_ecn: Int
 
     def __init__(
@@ -570,8 +373,8 @@ struct QuicListener(Movable):
         addr: SocketAddr,
         var tls_acceptor: RustlsQuicAcceptor,
     ) raises:
-        """Wrap an already-bound :class:`UdpSocket`. Internal --
-        callers use :meth:`bind`."""
+        """Wrap an already-bound :class:`UdpSocket`. Internal -- callers use :meth:`bind`.
+        """
         self.config = config.copy()
         self.cid_table = ConnectionIdTable()
         self.connections = List[QuicConnection]()
@@ -652,18 +455,7 @@ struct QuicListener(Movable):
         )
 
     def __deinit__(deinit self):
-        """Drop the listener: release every rustls session in
-        the slab exactly once.
-
-        Each :class:`_SessionSlot` is a non-owning carrier; the
-        slab itself is the unique owner of the underlying
-        ``Box<Session>*`` allocations rustls produced via
-        :func:`_do_accept`. The free routes through
-        :meth:`RustlsQuicAcceptor.free_session` so Mojo's
-        ``deinit`` rule (no sub-field access during ``deinit``)
-        is respected -- the acceptor borrows ``self`` (and its
-        ``_lib``) by reference rather than via a sub-field of
-        the listener.
+        """Drop the listener: release every rustls session in the slab exactly once.
         """
         for i in range(len(self.tls_sessions)):
             var h = self.tls_sessions[i].handle
@@ -679,19 +471,7 @@ struct QuicListener(Movable):
 
     @staticmethod
     def bind(config: QuicServerConfig) raises -> QuicListener:
-        """Open the UDP socket and bind it to ``config.host`` /
-        ``config.port``. Returns a ready-to-run listener.
-
-        If ``config.port == 0`` the kernel picks an ephemeral
-        port; read it back via :meth:`local_addr`.
-
-        Constructs the per-listener rustls QUIC acceptor from
-        ``config.rustls_config`` at bind time so each accepted
-        connection's TLS session is materialized against the
-        same long-lived ``ServerConfig``. An empty / malformed
-        PEM does not raise here; the acceptor
-        surfaces a NULL handle and CRYPTO bytes route through
-        the silent-drop branch.
+        """Open the UDP socket and bind it to ``config.host`` / ``config.port``.
         """
         if config.http3.h3_datagram and config.max_datagram_frame_size == 0:
             raise Error(
@@ -732,14 +512,12 @@ struct QuicListener(Movable):
         return QuicListener(cfg, sock^, actual, acceptor^)
 
     def local_addr(self) -> SocketAddr:
-        """Return the address the UDP socket is actually bound to.
-        After :meth:`bind` with ``config.port == 0`` this reports
-        the kernel-chosen ephemeral port."""
+        """Return the address the UDP socket is actually bound to."""
         return self._local_addr
 
     def bound(self) -> Bool:
-        """Whether the UDP socket is bound. True for every
-        listener returned by :meth:`bind`."""
+        """Whether the UDP socket is bound. True for every listener returned by :meth:`bind`.
+        """
         return True
 
     def connection_count(self) -> Int:
@@ -749,24 +527,7 @@ struct QuicListener(Movable):
     def dispatch_datagram(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises -> Int:
-        """Route a single UDP datagram to the right connection slot.
-
-        Parses the first byte to pick long vs short header,
-        extracts the Destination Connection ID, looks it up in
-        :attr:`cid_table`, and either:
-
-        * Routes the datagram to the existing slot via
-          :meth:`_handle_inbound`. Decryption failures are caught
-          and converted to silent drops so a single bad sender
-          can't poison the listener.
-        * Allocates a new slot for an Initial packet with an
-          unknown DCID (the QUIC accept path -- RFC 9000 §7),
-          then drives the same inbound path on the new connection
-          so the first Initial advances the state machine.
-        * Returns ``-1`` to drop short-header packets with
-          unknown DCIDs (those datagrams are silently
-          discarded).
-        """
+        """Route a single UDP datagram to the right connection slot."""
         if len(datagram) < 1:
             return -1
         var first = Int(datagram[0])
@@ -827,24 +588,7 @@ struct QuicListener(Movable):
     def _handle_inbound(
         mut self, slot: Int, datagram: Span[UInt8, _]
     ) raises -> Bool:
-        """Decrypt + dispatch one inbound datagram by encryption
-        level.
-
-        Initial packets decrypt off the DCID-derived secret in
-        the sans-I/O connection. Handshake + 1-RTT packets carry
-        keys rustls keeps sealed, so they decrypt through the
-        slot's rustls session here (the listener owns the FFI
-        handle) and the plaintext drives the state machine via
-        :meth:`QuicConnection.dispatch_plaintext`.
-
-        Decrypt and frame-parse failures drop silently per
-        RFC 9001 sec 5.2; the slot stays alive for retransmits.
-        On success, inbound CRYPTO bytes feed rustls via
-        :meth:`_dispatch_crypto_frames` and the idle timer re-arms.
-
-        Returns whether a 1-RTT packet in the datagram decrypted, which
-        is what lets the caller trust the datagram's source address.
-        """
+        """Decrypt + dispatch one inbound datagram by encryption level."""
         # The real clock. This was 0, so last_activity_us never moved
         # and the 0-RTT strike set, keyed on now_us // 1000, never let
         # an entry age out: once it filled, 0-RTT was refused for the
@@ -941,11 +685,7 @@ struct QuicListener(Movable):
         inbound_lvl: Int,
         now_us: UInt64,
     ) raises -> Bool:
-        """Decrypt + dispatch a single (already de-coalesced) QUIC
-        packet at ``inbound_lvl``. Initial decrypts in the sans-I/O
-        connection; Handshake + 1-RTT decrypt through the slot's
-        rustls session. Failures drop silently per RFC 9001 sec 5.2.
-        Returns whether the packet decrypted and was dispatched.
+        """Decrypt + dispatch a single (already de-coalesced) QUIC packet at ``inbound_lvl``.
         """
         # Read the local CID length up front so the rustls decrypt
         # helper (which takes ``mut self``) doesn't have to alias a
@@ -1116,8 +856,8 @@ struct QuicListener(Movable):
         return True
 
     def _count_ecn(mut self, slot: Int):
-        """Count the codepoint of the application-space packet just
-        processed (RFC 9000 sec 13.4.1): ECT(0) = 2, ECT(1) = 1, CE = 3."""
+        """Count the codepoint of the application-space packet just processed (RFC 9000 sec 13.4.1): ECT(0) = 2, ECT(1) = 1, CE = 3.
+        """
         if self._rx_ecn == 0:
             return
         ref e = self.connections[slot].ecn_rx
@@ -1126,17 +866,8 @@ struct QuicListener(Movable):
     def _begin_path_validation(
         mut self, slot: Int, peer: SocketAddr, datagram_len: Int
     ) raises:
-        """Start (or refresh) server-initiated validation of a new
-        peer address (RFC 9000 sec 8.2). Stashes a PATH_CHALLENGE for
-        the candidate and arms the connection to match the client's
-        PATH_RESPONSE. When the candidate is already being probed this
-        only grows its received-byte budget (no re-issue per packet).
-
-        The actual probe egress -- and its 3x anti-amplification
-        accounting -- happens at drain time in
-        :meth:`_drain_migration_probe`, which charges the protected
-        datagram (not just the frame) against the candidate's budget
-        and holds it back when the budget is exhausted."""
+        """Start (or refresh) server-initiated validation of a new peer address (RFC 9000 sec 8.2).
+        """
         if slot < 0 or slot >= len(self.migration_probe):
             return
         if not self.migration_probe[slot].should_start(peer):
@@ -1154,11 +885,8 @@ struct QuicListener(Movable):
     def _stash_migration_egress(
         mut self, slot: Int, events: ConnectionEvents
     ) raises:
-        """Encode the migration frames surfaced this packet
-        (PATH_RESPONSE echoes for inbound PATH_CHALLENGEs, RFC 9000
-        sec 8.2 / 19.18) into the slot's pending-migration buffer.
-        The 1-RTT coalesced drain flushes them on the next egress
-        pass, back to the (possibly migrated) peer address."""
+        """Encode the migration frames surfaced this packet (PATH_RESPONSE echoes for inbound PATH_CHALLENGEs, RFC 9000
+        """
         if slot < 0 or slot >= len(self.pending_migration_tx):
             return
         if len(events.path_responses) == 0:
@@ -1173,17 +901,7 @@ struct QuicListener(Movable):
     def _issue_new_connection_id(
         mut self, slot: Int, mut plaintext: List[UInt8]
     ) raises:
-        """Encode a NEW_CONNECTION_ID frame (RFC 9000 sec 19.15)
-        into ``plaintext`` granting the peer a fresh server Source
-        CID, and register it in :attr:`cid_table` so a migrating
-        client that switches its Destination CID to this value still
-        routes to ``slot`` (sec 9.5 requires a new CID per path).
-
-        The CID length matches the listener's pinned
-        ``local_cid_length`` so the short-header parser
-        (:meth:`_dispatch_short`) reads it correctly. The CID + the
-        16-byte stateless-reset token are drawn from urandom so
-        neither is guessable (sec 5.1.1 / 10.3).
+        """Encode a NEW_CONNECTION_ID frame (RFC 9000 sec 19.15) into ``plaintext`` granting the peer a fresh server Source
         """
         if slot < 0 or slot >= len(self.next_local_cid_seq):
             return
@@ -1212,9 +930,8 @@ struct QuicListener(Movable):
         self.next_local_cid_seq[slot] = seq + UInt64(1)
 
     def _retire_local_cids(mut self, slot: Int, events: ConnectionEvents):
-        """Unroute the CIDs the peer retired and queue replacements
-        (RFC 9000 sec 5.1.2). Retiring a sequence number never issued is
-        a PROTOCOL_VIOLATION (sec 19.16)."""
+        """Unroute the CIDs the peer retired and queue replacements (RFC 9000 sec 5.1.2).
+        """
         for i in range(len(events.retired_local_cids)):
             var seq = events.retired_local_cids[i]
             if seq >= self.next_local_cid_seq[slot]:
@@ -1231,10 +948,7 @@ struct QuicListener(Movable):
                 self.connections[slot].cid_replenish += 1
 
     def _new_local_cid(self) raises -> ConnectionId:
-        """A fresh random CID of the pinned length. On a multi-worker
-        listener it is redrawn until its owner (see
-        :func:`flare.quic._worker_route.cid_owner`) is this worker, which
-        takes ``num_workers`` draws on average."""
+        """A fresh random CID of the pinned length."""
         while True:
             var b = _random_bytes(self.config.local_cid_length)
             if (
@@ -1246,11 +960,8 @@ struct QuicListener(Movable):
     def _forward_foreign(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises -> Bool:
-        """Hand a short-header packet for an unknown CID to the worker
-        that owns the CID, if that is another worker of this listener (a
-        migrated or rebound client whose new 4-tuple hashed elsewhere).
-        Returns whether it was forwarded; a datagram the inbox cannot take
-        is dropped and counts as forwarded, never answered with a reset."""
+        """Hand a short-header packet for an unknown CID to the worker that owns the CID, if that is another worker of this listener (a
+        """
         if self.config.num_workers <= 1 or self.config.inbox_table == 0:
             return False
         var n = self.config.local_cid_length
@@ -1285,11 +996,8 @@ struct QuicListener(Movable):
                 dirty.append(slot)
 
     def _stateless_reset_token(self, cid: ConnectionId) raises -> List[UInt8]:
-        """Derive the 16-byte stateless-reset token for ``cid``
-        (RFC 9000 sec 10.3.1): the first 16 bytes of
-        ``HMAC-SHA256(_reset_key, cid_bytes)``. Deterministic in the CID,
-        so the token issued via NEW_CONNECTION_ID and the token on a
-        later stateless reset for the same CID are identical."""
+        """Derive the 16-byte stateless-reset token for ``cid`` (RFC 9000 sec 10.3.1): the first 16 bytes of
+        """
         var mac = hmac_sha256(self._reset_key, cid.bytes.copy())
         var token = List[UInt8](capacity=16)
         for i in range(16):
@@ -1299,21 +1007,7 @@ struct QuicListener(Movable):
     def _build_stateless_reset(
         self, dcid: ConnectionId, triggering_len: Int
     ) raises -> List[UInt8]:
-        """Build a stateless-reset datagram for an unknown short-header
-        ``dcid`` (RFC 9000 sec 10.3).
-
-        Layout: a short-header-shaped packet of unpredictable bytes
-        ending in the 16-byte stateless-reset token derived from
-        ``dcid``. The first byte has the high bit clear + the fixed bit
-        set (``0x40``) so it reads as a valid short header; the leading
-        bytes are random so the datagram is indistinguishable from a
-        regular 1-RTT packet on the wire.
-
-        Returns an empty list (caller drops) when the triggering packet
-        is too small to safely reset: the reset MUST be shorter than the
-        packet that triggered it (to avoid an infinite reset loop, sec
-        10.3) yet at least 21 bytes (5 random + 16 token). When the
-        triggering packet can't accommodate both bounds we stay silent.
+        """Build a stateless-reset datagram for an unknown short-header ``dcid`` (RFC 9000 sec 10.3).
         """
         comptime MIN_RESET_LEN = 21
         if triggering_len <= MIN_RESET_LEN:
@@ -1338,20 +1032,7 @@ struct QuicListener(Movable):
         level: Int,
         dcid_length: Int,
     ) raises -> Tuple[List[UInt8], UInt64]:
-        """Strip header protection + AEAD-decrypt a Handshake or
-        1-RTT datagram through the slot's rustls session, which
-        owns the real per-level keys.
-
-        Returns ``(plaintext, packet_number)``. Raises on any
-        bounds, FFI, or AEAD failure so the caller drops the
-        packet (RFC 9001 sec 5.2).
-
-        Header protection: rustls's ``decrypt_in_place`` unmasks
-        the first byte, derives the packet-number length from it,
-        then XORs only that many bytes of the supplied slice. A
-        4-byte scratch copy of the pn region is therefore safe --
-        only ``pn_length`` bytes are touched, the rest discarded,
-        and the datagram bytes are never mutated.
+        """Strip header protection + AEAD-decrypt a Handshake or 1-RTT datagram through the slot's rustls session, which
         """
         if slot < 0 or slot >= len(self.tls_sessions):
             raise Error("_decrypt_post_initial: slot out of range")
@@ -1478,31 +1159,7 @@ struct QuicListener(Movable):
     def _dispatch_crypto_frames(
         mut self, slot: Int, events: ConnectionEvents, inbound_lvl: Int
     ) raises:
-        """Forward inbound CRYPTO frame bytes to the slot's
-        rustls QUIC session, drain outbound CRYPTO bytes at
-        EVERY encryption level into the per-slot egress queue,
-        and -- after each drain -- check whether rustls's
-        `KeyChange` pump has just installed Handshake or 1-RTT
-        keys on the slot's session.  When the keys at a level
-        flip from None to Some(_) we stamp a sentinel onto the
-        connection's per-level secret carrier so the
-        post-Initial decrypt path flips from "drop silently" to
-        "dispatch via rustls".
-
-        The Mojo side does NOT carry raw traffic secrets --
-        rustls's `quic::Secrets` is `pub(crate)`-sealed. The
-        carriers :attr:`QuicConnection.rx_handshake_secret` /
-        `.tx_handshake_secret` / `.rx_1rtt_secret` /
-        `.tx_1rtt_secret` are reused as boolean readiness
-        markers: empty list == not installed; non-empty list
-        (length 1, contents `0xff`) == installed and the rustls
-        session has the keys.
-
-        Both the feed-crypto and take-crypto FFI calls route
-        through :attr:`tls_acceptor._lib` so the .so stays
-        mapped across the call (Mojo's ASAP destructor cannot
-        unmap the library between symbol resolution and the
-        thunk).
+        """Forward inbound CRYPTO frame bytes to the slot's rustls QUIC session, drain outbound CRYPTO bytes at
         """
         if slot < 0 or slot >= len(self.tls_sessions):
             return
@@ -1662,12 +1319,8 @@ struct QuicListener(Movable):
                 )
 
     def _client_params_ok(mut self, slot: Int, handle: Int) -> Bool:
-        """Validate the client's ``quic_transport_parameters`` once the
-        1-RTT keys exist (RFC 9000 sec 7.3, 7.4, 18.2): they must decode,
-        carry no server-only parameter, and name the Source Connection ID
-        of the client's Initial as ``initial_source_connection_id``.
-        Closes the slot with TRANSPORT_PARAMETER_ERROR and returns
-        ``False`` otherwise."""
+        """Validate the client's ``quic_transport_parameters`` once the 1-RTT keys exist (RFC 9000 sec 7.3, 7.4, 18.2): they must decode,
+        """
         var raw = List[UInt8]()
         try:
             raw = _do_peer_transport_params(self.tls_acceptor._lib, handle)
@@ -1730,21 +1383,7 @@ struct QuicListener(Movable):
     def _route_http3_stream_chunks(
         mut self, slot: Int, events: ConnectionEvents
     ) raises:
-        """Route every STREAM frame surfaced on ``events`` to the
-        slot's :class:`flare.http3.Http3Connection`.
-
-        RFC 9114 §6 puts H3 traffic on QUIC bidirectional + uni
-        streams; the stream id parity bits classify which kind a
-        frame belongs to (RFC 9000 §2.1: even = client-initiated
-        bidi / uni based on the low two bits). The H3 driver
-        accepts both flavors through different entry points;
-        this method picks the right one and also signals FIN
-        when the QUIC layer observed end-of-stream.
-
-        No-op if the slot is out of range or no STREAM frames
-        were surfaced this tick. Empty payload chunks with FIN
-        still drive :meth:`flare.http3.Http3Connection.signal_end_of_stream`
-        so the H3 driver can advance request state.
+        """Route every STREAM frame surfaced on ``events`` to the slot's :class:`flare.http3.Http3Connection`.
         """
         if slot < 0 or slot >= len(self.http3_connections):
             return
@@ -1855,15 +1494,8 @@ struct QuicListener(Movable):
             self._grant_stream_credit(slot, sid, delivered)
 
     def _grant_stream_credit(mut self, slot: Int, sid: Int, end: UInt64):
-        """Keep a client stream's receive limit a window ahead of the
-        bytes delivered in order, ``end`` (RFC 9000 sec 4.2): once less
-        than half the window is left, raise the limit to ``end +
-        window`` and queue a MAX_STREAM_DATA. Without it an upload larger than the initial
-        window stalled. Memory stays bounded by MAX_DATA, which is
-        granted only as requests are answered. The window doubles, up to
-        :data:`_MAX_STREAM_WINDOW`, when grants come faster than twice
-        the smoothed RTT, so a fast path is not held to one window per
-        round trip."""
+        """Keep a client stream's receive limit a window ahead of the bytes delivered in order, ``end`` (RFC 9000 sec 4.2): once less
+        """
         ref qc = self.connections[slot]
         var usid = UInt64(sid)
         if usid not in qc.conn.streams:
@@ -1893,11 +1525,8 @@ struct QuicListener(Movable):
             pass
 
     def take_http3_completed_streams(self, slot: Int) raises -> List[Int]:
-        """Return the stream ids ready for handler dispatch on
-        ``slot``. Delegates to
-        :meth:`flare.http3.Http3Connection.take_completed_streams`.
-        Empty list if the slot is out of range or has no H3
-        driver attached."""
+        """Return the stream ids ready for handler dispatch on ``slot``. Delegates to
+        """
         if slot < 0 or slot >= len(self.http3_connections):
             return List[Int]()
         return self.http3_connections[slot].take_completed_streams()
@@ -1905,15 +1534,8 @@ struct QuicListener(Movable):
     def take_http3_request(
         mut self, slot: Int, stream_id: Int
     ) raises -> Request:
-        """Materialize the :class:`flare.http.Request` for
-        ``(slot, stream_id)``. The dispatch caller invokes a
-        Handler with this Request, then feeds the Response back
-        through :meth:`emit_http3_response`.
-
-        Raises if the slot is out of range or the H3 driver
-        does not track the stream (see
-        :meth:`flare.http3.Http3Connection.take_request` for the
-        underlying gating)."""
+        """Materialize the :class:`flare.http.Request` for ``(slot, stream_id)``.
+        """
         if slot < 0 or slot >= len(self.http3_connections):
             raise Error(
                 "take_http3_request: slot " + String(slot) + " out of range"
@@ -1933,9 +1555,7 @@ struct QuicListener(Movable):
         var head: List[UInt8],
         var rest: List[UInt8],
     ) raises:
-        """Queue ``head`` then ``rest`` on ``stream_id``'s response
-        egress. A new record takes both lists as its two segments, moved
-        in, not copied; an existing one gets them appended in order."""
+        """Queue ``head`` then ``rest`` on ``stream_id``'s response egress."""
         ref txs = self.connections[slot].h3_tx
         if stream_id not in txs:
             var st = _StreamTx()
@@ -1950,8 +1570,8 @@ struct QuicListener(Movable):
     def _emit_http3_split(
         mut self, slot: Int, stream_id: Int, var response: Response
     ) raises:
-        """Encode ``response`` through the stream's HTTP/3 driver and
-        queue it, its body moved rather than copied."""
+        """Encode ``response`` through the stream's HTTP/3 driver and queue it, its body moved rather than copied.
+        """
         ref h3 = self.http3_connections[slot]
         var rest = h3.emit_response_split(stream_id, response^)
         var head = h3.take_response_frames(stream_id)
@@ -1960,16 +1580,7 @@ struct QuicListener(Movable):
     def emit_http3_response(
         mut self, slot: Int, stream_id: Int, var response: Response
     ) raises:
-        """Encode ``response`` and queue it on the stream's egress for
-        the 1-RTT drain (:meth:`_drain_1rtt_coalesced`), which frames it
-        as far as flow control and the congestion window allow once the
-        slot's 1-RTT keys are installed.
-
-        A streaming response (one carrying a ``body_stream`` chunk
-        source) is handled incrementally: its HEADERS (and any inline
-        ``body`` prefix) are queued now, the source is boxed on the
-        stream's record, and :meth:`pump_http3_streams` pulls its body
-        one chunk per tick. The FIN waits until the source is exhausted.
+        """Encode ``response`` and queue it on the stream's egress for the 1-RTT drain (:meth:`_drain_1rtt_coalesced`), which frames it
         """
         if slot < 0 or slot >= len(self.http3_connections):
             raise Error(
@@ -2012,9 +1623,8 @@ struct QuicListener(Movable):
             self.connections[slot].stop_tx.append(stream_id)
 
     def slot_serial(self, slot: Int) -> UInt64:
-        """The serial of the connection now in ``slot`` (0 when out of
-        range). A slot is reused by later connections; the serial tells
-        them apart."""
+        """The serial of the connection now in ``slot`` (0 when out of range).
+        """
         if slot < 0 or slot >= len(self.connections):
             return 0
         return self.connections[slot].serial
@@ -2022,11 +1632,8 @@ struct QuicListener(Movable):
     def http3_request_live(
         self, slot: Int, serial: UInt64, stream_id: Int
     ) -> Bool:
-        """Whether a request stream taken from connection ``serial`` in
-        ``slot`` can still be answered: that connection is up (not
-        closing, and not draining after the peer's CONNECTION_CLOSE), and
-        the peer has neither reset the stream nor asked us to stop
-        sending."""
+        """Whether a request stream taken from connection ``serial`` in ``slot`` can still be answered: that connection is up (not
+        """
         if (
             slot < 0
             or slot >= len(self.connections)
@@ -2042,10 +1649,8 @@ struct QuicListener(Movable):
     def abandon_http3_request(
         mut self, slot: Int, serial: UInt64, stream_id: Int
     ):
-        """Give up an unanswered request stream the peer cancelled, so it
-        no longer counts as in flight. A STOP_SENDING is answered with
-        RESET_STREAM (RFC 9000 sec 3.5) by the egress drain, which then
-        reclaims the stream; otherwise it is reclaimed here."""
+        """Give up an unanswered request stream the peer cancelled, so it no longer counts as in flight.
+        """
         if (
             slot < 0
             or slot >= len(self.connections)
@@ -2066,17 +1671,14 @@ struct QuicListener(Movable):
             pass
 
     def udp_fd(self) -> Int:
-        """The listener's UDP socket, borrowed, for readiness
-        registration."""
+        """The listener's UDP socket, borrowed, for readiness registration."""
         return self._socket.fd()
 
     def take_http3_response_egress(
         mut self, slot: Int, stream_id: Int
     ) raises -> List[UInt8]:
-        """Take the response bytes queued on ``stream_id`` and not yet
-        framed, bypassing the 1-RTT drain. Returns an empty list when
-        nothing is queued. A finished buffered response's record is
-        dropped; a streaming one keeps its source."""
+        """Take the response bytes queued on ``stream_id`` and not yet framed, bypassing the 1-RTT drain.
+        """
         if slot < 0 or slot >= len(self.connections):
             return List[UInt8]()
         ref txs = self.connections[slot].h3_tx
@@ -2095,16 +1697,15 @@ struct QuicListener(Movable):
     def open_http3_tunnel(
         mut self, slot: Int, stream_id: Int
     ) raises -> Http3Tunnel:
-        """Accept the extended CONNECT request on ``stream_id`` (taken
-        with :meth:`take_http3_request`): queue a 200 HEADERS and keep the
-        stream open both ways."""
+        """Accept the extended CONNECT request on ``stream_id`` (taken with :meth:`take_http3_request`): queue a 200 HEADERS and keep the
+        """
         self._mark(slot, 1)
         self._emit_http3_split(slot, stream_id, Response(status=200))
         return Http3Tunnel(slot, stream_id, self.connections[slot].serial)
 
     def is_http3_tunnel_request(self, slot: Int, stream_id: Int) -> Bool:
-        """Whether the request on ``stream_id`` is an extended CONNECT
-        (RFC 9220), ready before the client ends the stream."""
+        """Whether the request on ``stream_id`` is an extended CONNECT (RFC 9220), ready before the client ends the stream.
+        """
         if slot < 0 or slot >= len(self.http3_connections):
             return False
         return self.http3_connections[slot].is_tunnel(stream_id)
@@ -2119,8 +1720,8 @@ struct QuicListener(Movable):
         )
 
     def http3_tunnel_open(self, t: Http3Tunnel) -> Bool:
-        """Whether ``t`` still carries bytes both ways: neither side has
-        ended or reset it and its connection is up."""
+        """Whether ``t`` still carries bytes both ways: neither side has ended or reset it and its connection is up.
+        """
         if not self._tunnel_live(t):
             return False
         var s = self.connections[t.slot].conn.streams.get(UInt64(t.stream_id))
@@ -2143,9 +1744,8 @@ struct QuicListener(Movable):
     def send_http3_tunnel(
         mut self, t: Http3Tunnel, data: Span[UInt8, _]
     ) raises -> Bool:
-        """Queue ``data`` as one DATA frame on ``t``; False once our side
-        has ended or been reset (the peer having ended its side does not
-        stop ours). The drain sends it as flow control allows."""
+        """Queue ``data`` as one DATA frame on ``t``; False once our side has ended or been reset (the peer having ended its side does not
+        """
         if not self._tunnel_live(t):
             return False
         var s = self.connections[t.slot].conn.streams.get(UInt64(t.stream_id))
@@ -2163,9 +1763,7 @@ struct QuicListener(Movable):
         return True
 
     def take_http3_tunnel(mut self, t: Http3Tunnel) -> List[UInt8]:
-        """The bytes the peer sent on ``t`` since the last call. They
-        count as consumed, so connection credit keeps up with a
-        long-lived tunnel (RFC 9000 sec 4.2)."""
+        """The bytes the peer sent on ``t`` since the last call."""
         if not self._tunnel_live(t):
             return List[UInt8]()
         ref h3 = self.http3_connections[t.slot]
@@ -2179,8 +1777,8 @@ struct QuicListener(Movable):
         return data^
 
     def close_http3_tunnel(mut self, t: Http3Tunnel):
-        """End our side of ``t``: FIN after the queued bytes, then the
-        stream is reclaimed."""
+        """End our side of ``t``: FIN after the queued bytes, then the stream is reclaimed.
+        """
         if self._tunnel_live(t):
             self._mark(t.slot, 1)
             try:
@@ -2189,9 +1787,8 @@ struct QuicListener(Movable):
                 pass
 
     def _credit_bodies(mut self):
-        """Grant stream and connection credit for streamed request bodies
-        as their handlers read them (RFC 9000 sec 4.2), so an unread
-        body holds at most one stream window."""
+        """Grant stream and connection credit for streamed request bodies as their handlers read them (RFC 9000 sec 4.2), so an unread
+        """
         if len(self._streamed_bodies) == 0:
             return
         var keep = List[Http3Tunnel]()
@@ -2221,20 +1818,7 @@ struct QuicListener(Movable):
         self._streamed_bodies = keep^
 
     def pump_http3_streams(mut self, cancel: Cancel) raises -> Int:
-        """Advance every active HTTP/3 streaming response by one chunk.
-
-        For each stream whose source is still open, pulls a single chunk
-        (mirroring the H1/H2 one-chunk-per-edge yield) and queues it as a
-        DATA frame on the stream's egress. On end-of-stream the source is
-        freed, the trailers are queued, and the record is marked ``done``
-        so the drain sends the FIN after the last byte. Returns the
-        number of streams advanced (produced a chunk or reached EOS).
-
-        Backpressure: a stream with :data:`_STREAM_PULL_HIGH_WATER` bytes
-        still unsent is skipped. The drain only frames what the peer's
-        MAX_STREAM_DATA / MAX_DATA and the congestion window allow, so a
-        fast source cannot outrun a slow reader.
-        """
+        """Advance every active HTTP/3 streaming response by one chunk."""
         self._credit_bodies()
         if self._open_sources == 0:
             return 0
@@ -2277,8 +1861,8 @@ struct QuicListener(Movable):
     def _dispatch_long(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises -> Int:
-        """Long-header path: parse the full header, route by DCID,
-        and accept an Initial packet against an unknown DCID."""
+        """Long-header path: parse the full header, route by DCID, and accept an Initial packet against an unknown DCID.
+        """
         if len(datagram) >= 7 and not _is_quic_v1(datagram):
             self._maybe_negotiate_version(datagram, peer)
             return -1
@@ -2314,12 +1898,8 @@ struct QuicListener(Movable):
     def _maybe_negotiate_version(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ):
-        """Answer a long-header packet of a version we do not speak with
-        Version Negotiation (RFC 9000 sec 6.1), listing QUIC v1 and a
-        reserved grease version (sec 6.3). Only the version-independent
-        fields are read (RFC 8999 sec 5.1). A Version Negotiation packet
-        (version 0) is never answered, and neither is a datagram under
-        1200 bytes, so the reply cannot amplify (sec 5.2.2, 14.1)."""
+        """Answer a long-header packet of a version we do not speak with Version Negotiation (RFC 9000 sec 6.1), listing QUIC v1 and a
+        """
         if len(datagram) < _MIN_INITIAL_DATAGRAM:
             return
         if (
@@ -2355,8 +1935,8 @@ struct QuicListener(Movable):
     def _new_token_ok(
         self, lh: LongHeader, datagram: Span[UInt8, _], peer: SocketAddr
     ) -> Bool:
-        """Whether the Initial carries a NEW_TOKEN token this listener
-        issued to the client's IP address (RFC 9000 sec 8.1.3)."""
+        """Whether the Initial carries a NEW_TOKEN token this listener issued to the client's IP address (RFC 9000 sec 8.1.3).
+        """
         try:
             var extras = parse_initial_extras(datagram, lh.payload_offset)
             return validate_new_token(
@@ -2372,20 +1952,7 @@ struct QuicListener(Movable):
     def _retry_gate(
         mut self, lh: LongHeader, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises -> Optional[ConnectionId]:
-        """RFC 9000 sec 8.1 address-validation gate for an unknown-DCID
-        Initial. Returns the client's original DCID, recovered from a
-        valid token, when the client may be accepted; ``None`` when the
-        caller must NOT accept (a Retry was sent, or the token was
-        missing / invalid). The ODCID used to be thrown away here, so
-        the transport parameters named the wrong one.
-
-        Token-less Initial -> mint an HMAC token bound to the peer address
-        + original DCID and answer with a Retry (the client re-sends its
-        Initial carrying the token + the server's new DCID). Tokened
-        Initial -> validate; a good token accepts, a bad / expired one is
-        dropped. The Retry datagram is tiny relative to the >=1200-byte
-        Initial that triggered it, so it is inherently within the RFC 9000
-        sec 8.1 3x anti-amplification limit.
+        """RFC 9000 sec 8.1 address-validation gate for an unknown-DCID Initial.
         """
         var addr_bytes = List[UInt8](String(peer).as_bytes())
         var now = _monotonic_ms()
@@ -2423,8 +1990,8 @@ struct QuicListener(Movable):
     def _dispatch_short(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises -> Int:
-        """Short-header path: parse with the listener's pinned
-        DCID length, route by DCID."""
+        """Short-header path: parse with the listener's pinned DCID length, route by DCID.
+        """
         var sh_dcid_len = self.config.local_cid_length
         if sh_dcid_len <= 0 or sh_dcid_len > MAX_CID_LENGTH:
             return -1
@@ -2434,14 +2001,8 @@ struct QuicListener(Movable):
     def _maybe_send_stateless_reset(
         mut self, datagram: Span[UInt8, _], peer: SocketAddr
     ) raises:
-        """Emit a stateless reset for an unknown-DCID short-header
-        datagram (RFC 9000 sec 10.3), best-effort.
-
-        Parses the DCID with the listener's pinned length, derives the
-        reset token from it, and sends a loop-safe reset to ``peer``.
-        Any parse / build / send failure is swallowed (the reset is an
-        optimization over a silent drop, never a correctness
-        requirement)."""
+        """Emit a stateless reset for an unknown-DCID short-header datagram (RFC 9000 sec 10.3), best-effort.
+        """
         var sh_dcid_len = self.config.local_cid_length
         if sh_dcid_len <= 0 or sh_dcid_len > MAX_CID_LENGTH:
             return
@@ -2464,19 +2025,7 @@ struct QuicListener(Movable):
         peer: SocketAddr,
         retry_odcid: Optional[ConnectionId] = Optional[ConnectionId](),
     ) raises -> Int:
-        """Allocate a new connection slot for an Initial packet
-        with an unknown DCID.
-
-        The server registers the client-chosen DCID in
-        :attr:`cid_table` so subsequent Initials addressed to
-        the same DCID route here. RFC 9000 §7.2 says the server
-        SHOULD choose its own SCID and switch to it on the
-        server-side response.
-
-        Also materializes the per-slot rustls QUIC session, the
-        empty CRYPTO egress queue, the peer UDP address (so the
-        egress drain can :meth:`send_to` without re-parsing), and
-        arms the per-connection idle timeout.
+        """Allocate a new connection slot for an Initial packet with an unknown DCID.
         """
         # Our own CID, of the length the short-header parser assumes
         # (RFC 9000 sec 7.2). The client's DCID stays registered too,
@@ -2578,20 +2127,7 @@ struct QuicListener(Movable):
         original_dcid: ConnectionId,
         retry_scid: List[UInt8] = List[UInt8](),
     ) -> _SessionSlot:
-        """Materialize a per-slot rustls QUIC session.
-
-        Empty-PEM configurations (the default
-        :class:`RustlsQuicConfig` shape that the existing test
-        suite + fuzz harness rely on) leave the acceptor's
-        opaque handle at 0; this method short-circuits to the
-        NULL-handle sentinel slot. Production paths with a real
-        PEM cert encode the server's QUIC transport parameters
-        (RFC 9000 sec 18) and hand them to :func:`_do_accept` so
-        rustls emits the mandatory ``quic_transport_parameters``
-        TLS extension; any FFI rejection falls through to the
-        NULL sentinel so the slab stays in lockstep with
-        :attr:`connections`.
-        """
+        """Materialize a per-slot rustls QUIC session."""
         if self.tls_acceptor._opaque_handle == 0:
             return _SessionSlot(handle=0)
         var tp_blob: List[UInt8]
@@ -2612,29 +2148,7 @@ struct QuicListener(Movable):
             return _SessionSlot(handle=0)
 
     def tick(mut self, timeout_ms: Int = 100, wait: Bool = True) raises -> Bool:
-        """Drain a burst of inbound datagrams and pump egress.
-
-        With ``wait=False`` nothing blocks (``timeout_ms`` is unused):
-        the caller already waited for the socket in its own reactor, as
-        the HTTP/3 loop does while deferred responses are parked.
-
-        Reactor I/O loop step:
-
-        1. One ``recvmmsg`` blocks (``SO_RCVTIMEO``) until a datagram
-           arrives or the wait times out cleanly, and takes the rest of
-           the burst, up to :data:`_RX_BATCH` datagrams, with each
-           one's ECN codepoint. Without ``recvmmsg``, a blocking
-           ``recv_from`` wakes the tick and ``try_recv_from`` drains
-           the rest. Either way the per-tick H3 pump / timer / egress
-           bookkeeping in the serve loop is amortized over the whole
-           burst instead of paid per datagram.
-        3. Each datagram routes through :meth:`dispatch_datagram`
-           by DCID; the matched slot's :meth:`_drain_and_send`
-           flushes its ACK / response.
-
-        Returns ``True`` if at least one datagram was dispatched,
-        ``False`` if the initial ``recv_from`` timed out.
-        """
+        """Drain a burst of inbound datagrams and pump egress."""
         if wait and timeout_ms != self._rcv_timeout_ms:
             # One setsockopt per change, not one per loop turn.
             self._socket.set_recv_timeout(timeout_ms)
@@ -2732,10 +2246,8 @@ struct QuicListener(Movable):
             _ = self._drain_and_send(slots[i])
 
     def poll_timeout_ms(self, max_ms: Int = 100) -> Int:
-        """How long :meth:`tick` may block: until the next timer (PTO,
-        loss time, idle, closing) is due, at most ``max_ms`` and at least
-        1 ms (``SO_RCVTIMEO`` 0 would block forever). A fixed 100 ms wait
-        delayed every timer on a quiet connection by up to that long."""
+        """How long :meth:`tick` may block: until the next timer (PTO, loss time, idle, closing) is due, at most ``max_ms`` and at least
+        """
         var now = _monotonic_ms()
         var next = self.timer_wheel.next_fire_ms()
         if next <= now:
@@ -2745,11 +2257,8 @@ struct QuicListener(Movable):
     def send_to(
         mut self, datagram: Span[UInt8, _], addr: SocketAddr
     ) raises -> Int:
-        """Emit a single fully-protected QUIC datagram on the
-        listener's UDP socket, ECN-marked when the 1-RTT packet just
-        built asked for it (``_tx_ecn``, consumed here). Returns the byte
-        count actually written (UDP either sends the whole datagram or
-        raises)."""
+        """Emit a single fully-protected QUIC datagram on the listener's UDP socket, ECN-marked when the 1-RTT packet just
+        """
         var ecn = self._tx_ecn
         self._tx_ecn = 0
         if ecn != 0:
@@ -2772,8 +2281,8 @@ struct QuicListener(Movable):
         return self._ready.copy()
 
     def take_ready_slots(mut self) -> List[Int]:
-        """The slots that received request-stream data since the last
-        call; only these can have new completed requests."""
+        """The slots that received request-stream data since the last call; only these can have new completed requests.
+        """
         var out = List[Int]()
         swap(out, self._ready)
         for i in range(len(out)):
@@ -2781,10 +2290,8 @@ struct QuicListener(Movable):
         return out^
 
     def drain_all_egress(mut self) raises -> Int:
-        """Drain the egress of every slot something was queued on since
-        the last call (a packet, a response, a tunnel or datagram send,
-        a streaming chunk, GOAWAY). Returns the number of slots that
-        emitted. Timers drain their own slot."""
+        """Drain the egress of every slot something was queued on since the last call (a packet, a response, a tunnel or datagram send,
+        """
         var slots = List[Int]()
         swap(slots, self._dirty)
         for i in range(len(slots)):
@@ -2796,45 +2303,7 @@ struct QuicListener(Movable):
         return emitted
 
     def _drain_and_send(mut self, slot: Int) raises -> Bool:
-        """Drain every pending egress queue for ``slot`` onto
-        the wire.
-
-        Returns ``True`` if at least one datagram was emitted.
-        Per-level queues drained (each is independent and any
-        subset can be non-empty at a given tick):
-
-        * ``tls_egress_queues[slot]`` -- Initial-level CRYPTO
-          (rustls ServerHello + EncryptedExtensions before the
-          KeyChange::Handshake fires).
-          Encrypted via flare's :func:`protect_initial_packet`
-          (DCID-derived OpenSSL secret per RFC 9001 §5.2).
-        * ``tls_handshake_egress_queues[slot]`` -- Handshake-
-          level CRYPTO (rustls Certificate + CertificateVerify
-          + Finished, between KeyChange::Handshake and
-          KeyChange::OneRtt).
-          Encrypted via :meth:`_build_handshake_response`
-          which routes through rustls's
-          ``Keys.local.packet.encrypt_in_place``.
-        * ``tls_1rtt_egress_queues[slot]`` -- 1-RTT CRYPTO
-          (rustls post-handshake messages like
-          NewSessionTicket).
-          Encrypted via :meth:`_build_1rtt_handshake_crypto`.
-        * ``QuicConnection.h3_tx`` -- 1-RTT STREAM frames carrying
-          H3 response bytes (the live H3 reactor's actual
-          payload). Encrypted via the coalescing 1-RTT drain
-          (:meth:`_drain_1rtt_coalesced`).
-
-        Each builder is a no-op (returns empty) when its
-        respective queue is empty OR the matching per-level
-        readiness sentinel hasn't been installed yet by the
-        :meth:`_dispatch_crypto_frames` pump.  Slots whose
-        connection is closed (`alive == False`) skip every
-        level entirely.
-
-        Errors during build/protect short-circuit to ``False``
-        without raising; the silent-drop discipline mirrors the
-        inbound side (RFC 9001 §5.2).
-        """
+        """Drain every pending egress queue for ``slot`` onto the wire."""
         if slot < 0 or slot >= len(self.connections):
             return False
         if slot >= len(self.peer_addrs):
@@ -2943,20 +2412,7 @@ struct QuicListener(Movable):
         return emitted
 
     def _drain_migration_probe(mut self, slot: Int) raises -> Bool:
-        """Strict-hold egress for path-validation frames.
-
-        PATH_CHALLENGE / PATH_RESPONSE frames stashed for ``slot`` are
-        sent in their own 1-RTT datagram. While a candidate path is
-        under validation they go ONLY to that candidate -- never the
-        validated path -- and the protected datagram is charged against
-        the candidate's 3x anti-amplification budget (RFC 9000 sec 8.1
-        / sec 21.5.4); when the budget is exhausted the frames stay
-        stashed and flush on a later drain once more bytes arrive on
-        the path. With no migration in flight (the steady state) this
-        is a pure no-op: nothing is stashed and ``probing`` is False.
-
-        Returns ``True`` iff a datagram was emitted.
-        """
+        """Strict-hold egress for path-validation frames."""
         if slot < 0 or slot >= len(self.pending_migration_tx):
             return False
         if len(self.pending_migration_tx[slot]) == 0:
@@ -3004,10 +2460,8 @@ struct QuicListener(Movable):
         return True
 
     def _close_after_state_error(mut self, slot: Int):
-        """A frame the state machine rejected (PROTOCOL_VIOLATION,
-        STREAM_STATE_ERROR, ...) has already put the connection into
-        CLOSING; signal it like every other connection error: a
-        CONNECTION_CLOSE and the closing period (RFC 9000 sec 10.2, 11.1)."""
+        """A frame the state machine rejected (PROTOCOL_VIOLATION, STREAM_STATE_ERROR, ...) has already put the connection into
+        """
         if (
             slot >= 0
             and slot < len(self.connections)
@@ -3027,13 +2481,8 @@ struct QuicListener(Movable):
         reason: String,
         application: Bool = False,
     ):
-        """Close ``slot`` with error ``code``: the connection error is
-        signalled with a 1-RTT CONNECTION_CLOSE (RFC 9000 sec 11.1) and
-        the slot enters the closing state (sec 10.2) -- see
-        :meth:`_enter_closing`. ``application`` selects the
-        application-level frame (0x1d) that HTTP/3 and QPACK codes travel
-        in (RFC 9114 sec 8); their values overlap the transport CRYPTO
-        range, so they were sent as transport errors."""
+        """Close ``slot`` with error ``code``: the connection error is signalled with a 1-RTT CONNECTION_CLOSE (RFC 9000 sec 11.1) and
+        """
         connection_close(self.connections[slot].conn, code, reason)
         self.connections[slot].alive = False
         self._enter_closing(slot, code, application)
@@ -3041,14 +2490,7 @@ struct QuicListener(Movable):
     def _enter_closing(
         mut self, slot: Int, code: UInt64, application: Bool = False
     ):
-        """Send CONNECTION_CLOSE(``code``) and keep ``slot`` routable for
-        three PTOs (capped at :data:`_MAX_CLOSING_MS`), answering each
-        packet it receives meanwhile (RFC 9000 sec 10.2, 10.2.1).
-
-        The idle timer is replaced by one that ends the closing period,
-        and the PTO timer is dropped. When no 1-RTT keys exist yet there
-        is no packet to carry the frame: the slot then closes silently
-        and the next timer of the slot reclaims it, as before.
+        """Send CONNECTION_CLOSE(``code``) and keep ``slot`` routable for three PTOs (capped at :data:`_MAX_CLOSING_MS`), answering each
         """
         if slot < 0 or slot >= len(self.peer_addrs):
             return
@@ -3093,9 +2535,8 @@ struct QuicListener(Movable):
             pass
 
     def _answer_closing(mut self, slot: Int):
-        """A packet arrived for a closing slot: answer with CONNECTION_CLOSE
-        (RFC 9000 sec 10.2.1), for the 1st, 2nd, 4th, 8th, ... packet so a
-        flood cannot make the server a reflector."""
+        """A packet arrived for a closing slot: answer with CONNECTION_CLOSE (RFC 9000 sec 10.2.1), for the 1st, 2nd, 4th, 8th, ...
+        """
         if slot >= len(self.peer_addrs):
             return
         self.connections[slot].closing_rx += 1
@@ -3114,8 +2555,8 @@ struct QuicListener(Movable):
             pass
 
     def _note_stream_consumed(mut self, slot: Int, sid: Int):
-        """A request stream was answered: its bytes and its stream slot
-        count toward the next grant."""
+        """A request stream was answered: its bytes and its stream slot count toward the next grant.
+        """
         ref qc = self.connections[slot]
         if sid in qc.fc_stream_end:
             try:
@@ -3128,16 +2569,15 @@ struct QuicListener(Movable):
             qc.fc_closed_bidi += 1
 
     def _amplification_allows(self, slot: Int, crypto_bytes: Int) -> Bool:
-        """Whether a long-header packet carrying ``crypto_bytes`` fits
-        the slot's 3x anti-amplification budget (RFC 9000 sec 8.1)."""
+        """Whether a long-header packet carrying ``crypto_bytes`` fits the slot's 3x anti-amplification budget (RFC 9000 sec 8.1).
+        """
         ref c = self.connections[slot]
         if c.addr_validated:
             return True
         return c.amp_tx + crypto_bytes + _LONG_PACKET_OVERHEAD <= 3 * c.amp_rx
 
     def _has_1rtt_keys(self, slot: Int) -> Bool:
-        """True if the slot has installed 1-RTT traffic secrets
-        (handshake complete). Gates the ACK / HANDSHAKE_DONE egress.
+        """True if the slot has installed 1-RTT traffic secrets (handshake complete).
         """
         if slot < 0 or slot >= len(self.connections):
             return False
@@ -3146,20 +2586,7 @@ struct QuicListener(Movable):
     def _drain_1rtt_coalesced(
         mut self, slot: Int, peer: SocketAddr
     ) raises -> Bool:
-        """Coalesced 1-RTT egress: pack the pending ACK frame and
-        every ready H3 response STREAM frame for ``slot`` into as
-        few short-header datagrams as the path MTU allows, one
-        AEAD encrypt + one ``sendto`` per datagram.
-
-        This replaces the prior one-datagram-per-response (plus a
-        separate ACK datagram) scheme. Under stream concurrency the
-        old scheme issued ~2 syscalls + 2 rustls crossings per
-        request; coalescing collapses a whole batch of responses
-        into a handful of full-size datagrams, which is the dominant
-        win for matching the Rust h3 baselines (RFC 9000 sec 12.2
-        permits any number of frames per packet).
-
-        Returns True iff at least one datagram was sent.
+        """Coalesced 1-RTT egress: pack the pending ACK frame and every ready H3 response STREAM frame for ``slot`` into as
         """
         if not self._has_1rtt_keys(slot):
             return False
@@ -3468,10 +2895,8 @@ struct QuicListener(Movable):
         return emitted
 
     def _probe_pmtu(mut self, slot: Int, peer: SocketAddr) raises -> Bool:
-        """Send the next path-MTU probe, if one is due (RFC 9000 sec
-        14.3): a PING padded to the size under test, outside loss
-        recovery so its loss is not read as congestion (RFC 9002 sec
-        14.4)."""
+        """Send the next path-MTU probe, if one is due (RFC 9000 sec 14.3): a PING padded to the size under test, outside loss
+        """
         ref pm = self.connections[slot].pmtu
         var now = _monotonic_ms()
         pm.check_lost(now, self.loss[slot].pto_interval_ms())
@@ -3498,10 +2923,8 @@ struct QuicListener(Movable):
         return True
 
     def send_datagram(mut self, slot: Int, payload: Span[UInt8, _]) -> Bool:
-        """Queue ``payload`` as an unreliable DATAGRAM (RFC 9221) for the
-        next drain. False, and nothing queued, when the client takes no
-        DATAGRAMs, the frame would exceed its ``max_datagram_frame_size``
-        or one packet, or the queue is full."""
+        """Queue ``payload`` as an unreliable DATAGRAM (RFC 9221) for the next drain.
+        """
         if slot < 0 or slot >= len(self.connections):
             return False
         ref c = self.connections[slot]
@@ -3519,11 +2942,8 @@ struct QuicListener(Movable):
         return True
 
     def _queue_datagrams(mut self, slot: Int, events: ConnectionEvents) -> Bool:
-        """Queue the DATAGRAM payloads received in one packet, up to the
-        queue cap. With HTTP Datagrams on (RFC 9297 sec 2.1), each must
-        start with a Quarter Stream ID below 2^60 or the connection is
-        closed with H3_DATAGRAM_ERROR (returns False); one for a stream
-        that is not an open tunnel is dropped."""
+        """Queue the DATAGRAM payloads received in one packet, up to the queue cap.
+        """
         for i in range(len(events.datagrams)):
             ref d = events.datagrams[i]
             if self.config.http3.h3_datagram:
@@ -3556,10 +2976,7 @@ struct QuicListener(Movable):
     def send_http3_datagram(
         mut self, t: Http3Tunnel, payload: Span[UInt8, _]
     ) raises -> Bool:
-        """Send ``payload`` as an HTTP Datagram (RFC 9297) on tunnel
-        ``t``. False, and nothing sent, unless both ends sent
-        SETTINGS_H3_DATAGRAM, the tunnel is open, and
-        :meth:`send_datagram` takes it."""
+        """Send ``payload`` as an HTTP Datagram (RFC 9297) on tunnel ``t``."""
         if (
             not self.config.http3.h3_datagram
             or not self.http3_tunnel_open(t)
@@ -3571,8 +2988,8 @@ struct QuicListener(Movable):
         return self.send_datagram(t.slot, Span[UInt8, _](dg))
 
     def take_http3_datagrams(mut self, t: Http3Tunnel) -> List[List[UInt8]]:
-        """The HTTP Datagram payloads received on tunnel ``t`` since the
-        last call, Quarter Stream ID removed."""
+        """The HTTP Datagram payloads received on tunnel ``t`` since the last call, Quarter Stream ID removed.
+        """
         var out = List[List[UInt8]]()
         if not self._tunnel_live(t):
             return out^
@@ -3593,8 +3010,8 @@ struct QuicListener(Movable):
         return out^
 
     def take_datagrams(mut self, slot: Int) -> List[List[UInt8]]:
-        """The DATAGRAM payloads received on ``slot`` since the last call,
-        in arrival order."""
+        """The DATAGRAM payloads received on ``slot`` since the last call, in arrival order.
+        """
         var out = List[List[UInt8]]()
         if slot >= 0 and slot < len(self.connections):
             swap(out, self.connections[slot].dg_rx)
@@ -3604,10 +3021,8 @@ struct QuicListener(Movable):
     def _drain_datagrams(
         mut self, slot: Int, peer: SocketAddr, budget: Int
     ) raises -> Bool:
-        """Send the queued DATAGRAMs, packed into packets of their own:
-        they count against the congestion window and the pacer, but are
-        not kept for retransmission (RFC 9221 sec 5.2). What the window
-        does not admit stays queued."""
+        """Send the queued DATAGRAMs, packed into packets of their own: they count against the congestion window and the pacer, but are
+        """
         var dgs = List[List[UInt8]]()
         swap(dgs, self.connections[slot].dg_tx)
         self.connections[slot].dg_tx_bytes = 0
@@ -3640,8 +3055,8 @@ struct QuicListener(Movable):
     def _send_untracked(
         mut self, slot: Int, mut frames: List[UInt8], peer: SocketAddr
     ) raises -> Bool:
-        """Send ``frames`` as an ack-eliciting 1-RTT packet whose frames
-        loss recovery does not keep, and leave ``frames`` empty."""
+        """Send ``frames`` as an ack-eliciting 1-RTT packet whose frames loss recovery does not keep, and leave ``frames`` empty.
+        """
         if len(frames) == 0:
             return False
         var taken = List[UInt8]()
@@ -3649,17 +3064,16 @@ struct QuicListener(Movable):
         return self._emit_1rtt(slot, taken^, peer, keep_frames=False)
 
     def _reclaim_http3_stream(mut self, slot: Int, sid: Int) raises:
-        """Drop the H3 driver's and the QUIC connection's state for a
-        finished or abandoned response stream (its egress record is
-        already gone), so the completed-stream scan stays linear."""
+        """Drop the H3 driver's and the QUIC connection's state for a finished or abandoned response stream (its egress record is
+        """
         self.http3_connections[slot].close_request_stream(sid)
         self._note_stream_consumed(slot, sid)
         if UInt64(sid) in self.connections[slot].conn.streams:
             _ = self.connections[slot].conn.streams.pop(UInt64(sid))
 
     def _arm_send_timer(mut self, slot: Int, after_ms: Int) raises:
-        """Wake the slot's egress in ``after_ms`` (the pacer is holding
-        data back), unless a wake-up is already armed."""
+        """Wake the slot's egress in ``after_ms`` (the pacer is holding data back), unless a wake-up is already armed.
+        """
         if self.connections[slot].send_timer_id != UInt64(0):
             return
         self.connections[slot].send_timer_id = self.timer_wheel.schedule(
@@ -3674,8 +3088,7 @@ struct QuicListener(Movable):
         peer: SocketAddr,
         budget: Int,
     ) raises -> Bool:
-        """Send ``plaintext`` as one ack-eliciting 1-RTT datagram and
-        leave it empty for the next. Returns whether a datagram went out.
+        """Send ``plaintext`` as one ack-eliciting 1-RTT datagram and leave it empty for the next.
         """
         if len(plaintext) == 0:
             return False
@@ -3695,16 +3108,7 @@ struct QuicListener(Movable):
         peer: SocketAddr,
         keep_frames: Bool = True,
     ) raises -> Bool:
-        """Build ``frames`` as one ack-eliciting 1-RTT datagram directly
-        in the send batch, then send it now, or keep it queued for one GSO
-        send with the datagrams around it (same peer and ECN mark, equal
-        size, a shorter one only last). :meth:`_flush_gso` sends what is
-        queued. Returns whether a datagram was built.
-
-        The batch buffer holds only complete sealed datagrams for
-        ``_gso_peer`` between calls: a failed build is truncated away.
-        Every send happens after the new datagram is recorded in loss
-        recovery, so a send that raises loses nothing that is not resent.
+        """Build ``frames`` as one ack-eliciting 1-RTT datagram directly in the send batch, then send it now, or keep it queued for one GSO
         """
         var buf = List[UInt8]()
         swap(buf, self._gso_buf)
@@ -3749,11 +3153,8 @@ struct QuicListener(Movable):
         return True
 
     def _flush_gso(mut self) raises:
-        """Send the queued datagrams: one ``sendmsg`` with a
-        ``UDP_SEGMENT`` size when there are several. If the kernel or NIC
-        refuses (EINVAL / EIO / ENOPROTOOPT), GSO is turned off for good
-        and the batch goes out datagram by datagram. The batch is emptied
-        even when a send raises (loss recovery resends what was lost)."""
+        """Send the queued datagrams: one ``sendmsg`` with a ``UDP_SEGMENT`` size when there are several.
+        """
         if self._gso_count == 0:
             return
         var peer = self._gso_peer
@@ -3787,8 +3188,8 @@ struct QuicListener(Movable):
             self._gso_count = 0
 
     def _take_lh_ack(mut self, slot: Int, space: Int) raises -> List[UInt8]:
-        """The ACK frame owed for long-header ``space`` (0 Initial,
-        1 Handshake), or nothing; clears the debt."""
+        """The ACK frame owed for long-header ``space`` (0 Initial, 1 Handshake), or nothing; clears the debt.
+        """
         var out = List[UInt8]()
         ref c = self.connections[slot]
         if c.lh_ack_pending[space] and len(c.rx_lh_ranges[space]) >= 2:
@@ -3804,20 +3205,7 @@ struct QuicListener(Movable):
         frames: List[UInt8] = List[UInt8](),
         pad_to: Int = 0,
     ) raises -> List[UInt8]:
-        """Materialize a server-side Initial packet that carries
-        the slot's pending egress CRYPTO bytes.
-
-        Splits cleanly from :meth:`_drain_and_send` so unit tests
-        can exercise the wire-format builder without binding a
-        UDP socket. Returns the protected datagram bytes ready
-        for :meth:`send_to`.
-
-        ``pn_length`` defaults to 2 which is the comfortable
-        ServerHello / EncryptedExtensions size for any
-        reasonable cert chain (covers 0..65535 packet numbers
-        per RFC 9001 §5.3). The caller may raise this to 3 / 4
-        once long-running connections cross the 2-byte pn
-        window.
+        """Materialize a server-side Initial packet that carries the slot's pending egress CRYPTO bytes.
         """
         if (
             slot < len(self.connections)
@@ -3917,37 +3305,7 @@ struct QuicListener(Movable):
         max_bytes: Int = 0,
         frames: List[UInt8] = List[UInt8](),
     ) raises -> List[UInt8]:
-        """Wrap the slot's pending Handshake-level CRYPTO bytes
-        into a long-header Handshake packet, AEAD-protected via
-        the slot's rustls session's
-        ``Keys.local.packet.encrypt_in_place`` + header-
-        protected via ``Keys.local.header.encrypt_in_place``
-        (RFC 9001 §5.3 + §5.4).
-
-        Splits cleanly from :meth:`_drain_and_send` so unit
-        tests can exercise the wire-format builder without
-        binding a UDP socket.  Returns the protected datagram
-        bytes ready for :meth:`send_to`; empty list if the
-        slot is out of range, the per-slot Handshake queue is
-        empty, or rustls hasn't installed level-2 keys yet
-        (the post-handshake-bridge sentinel gate).
-
-        The flow mirrors :meth:`_build_initial_response` but:
-
-        * The header omits the Initial-level token field
-          (RFC 9000 §17.2.4 -- Handshake long headers carry
-          only the payload-length varint after the SCID).
-        * The AEAD + HP routes through
-          :func:`_do_packet_encrypt` and
-          :func:`_do_header_encrypt` at
-          :data:`QuicEncryptionLevel.HANDSHAKE` instead of
-          flare's :func:`protect_initial_packet` (the DCID-
-          derived OpenSSL Initial path doesn't apply at
-          Handshake -- the keys come from rustls's
-          ``KeyChange::Handshake`` at the matching session
-          slot).
-        * The per-connection ``tx_handshake_pn`` +
-          ``tx_handshake_offset`` counters advance on success.
+        """Wrap the slot's pending Handshake-level CRYPTO bytes into a long-header Handshake packet, AEAD-protected via
         """
         if slot < 0 or slot >= len(self.connections):
             return List[UInt8]()
@@ -4097,15 +3455,7 @@ struct QuicListener(Movable):
         ack_eliciting: Bool = False,
         keep_frames: Bool = True,
     ) raises -> List[UInt8]:
-        """Wrap an arbitrary 1-RTT plaintext payload (CRYPTO bytes from
-        rustls's post-handshake KeyChange::OneRtt path, OR STREAM-frame H3
-        response bytes) into a short-header 1-RTT packet, AEAD- and
-        header-protected at :data:`QuicEncryptionLevel.APPLICATION`.
-
-        The function consumes ``plaintext``. Returns the protected
-        datagram bytes ready for :meth:`send_to`; empty list if the slot
-        is out of range or draining, rustls hasn't installed 1-RTT keys
-        yet, or the session handle is NULL. See :meth:`_seal_1rtt_into`.
+        """Wrap an arbitrary 1-RTT plaintext payload (CRYPTO bytes from rustls's post-handshake KeyChange::OneRtt path, OR STREAM-frame H3
         """
         var out = List[UInt8](
             capacity=1 + MAX_CID_LENGTH + 4 + len(plaintext) + _AEAD_TAG_BYTES
@@ -4124,15 +3474,7 @@ struct QuicListener(Movable):
         ack_eliciting: Bool = False,
         keep_frames: Bool = True,
     ) raises -> Int:
-        """Append ``frames`` to ``out`` as one protected short-header
-        1-RTT packet. The header is written in place, the payload is
-        sealed in place and header protection is applied there, so the
-        packet is built directly in the caller's send buffer.
-
-        Returns the bytes appended, or 0 (nothing appended) if the slot
-        is out of range or draining, rustls hasn't installed 1-RTT keys
-        yet, or the session handle is NULL. On a raise ``out`` keeps its
-        previous length, so no unsealed byte is left in it.
+        """Append ``frames`` to ``out`` as one protected short-header 1-RTT packet.
         """
         if slot < 0 or slot >= len(self.connections):
             return 0
@@ -4260,15 +3602,7 @@ struct QuicListener(Movable):
     def _build_1rtt_handshake_crypto(
         mut self, slot: Int, pn_length: Int = 2
     ) raises -> List[UInt8]:
-        """Wrap the slot's pending 1-RTT-level CRYPTO bytes
-        (rustls post-handshake messages: NewSessionTicket etc.)
-        into a 1-RTT packet via :meth:`_build_1rtt_response`.
-
-        Distinct from H3 STREAM-frame egress, which the
-        coalescing drain (:meth:`_drain_1rtt_coalesced`) encodes
-        via :func:`_encode_h3_stream_frame`; both end up calling
-        :meth:`_build_1rtt_response` with the appropriate
-        plaintext.
+        """Wrap the slot's pending 1-RTT-level CRYPTO bytes (rustls post-handshake messages: NewSessionTicket etc.)
         """
         if slot >= len(self.tls_1rtt_egress_queues):
             return List[UInt8]()
@@ -4292,25 +3626,7 @@ struct QuicListener(Movable):
         )
 
     def run(mut self) raises:
-        """Run the listener's event loop. Blocks until
-        :meth:`shutdown` flips the stop flag.
-
-        The loop drives the full I/O cycle
-        ``recv -> dispatch -> drain -> protect -> sendto ->
-        advance_timers``:
-
-        1. ``tick(100)`` blocks up to 100 ms in ``recv_from``;
-           on a datagram it runs the dispatch + handle + drain
-           chain.
-        2. On a 100 ms timeout it still calls
-           :meth:`drain_all_egress` so any session that started
-           handshaking can flush its first response.
-        3. :meth:`advance_timers` then runs the wheel against
-           the current monotonic clock so the idle-timeout
-           callbacks fire on time.
-
-        The 100 ms recv timeout caps the worst-case timer slop
-        and the shutdown-flag polling interval.
+        """Run the listener's event loop. Blocks until :meth:`shutdown` flips the stop flag.
         """
         while not self._stopping:
             _ = self.tick(timeout_ms=100)
@@ -4318,11 +3634,8 @@ struct QuicListener(Movable):
             _ = self.advance_timers(now_ms)
 
     def begin_drain(mut self, timeout_ms: Int) raises:
-        """Start a graceful shutdown (RFC 9114 sec 5.2): every live
-        connection is sent GOAWAY naming the next request stream it may
-        not open, new connections are refused, and :meth:`drain_step`
-        closes each connection once its requests are answered or
-        ``timeout_ms`` has passed."""
+        """Start a graceful shutdown (RFC 9114 sec 5.2): every live connection is sent GOAWAY naming the next request stream it may
+        """
         var wait = UInt64(timeout_ms) if timeout_ms > 0 else UInt64(0)
         self._drain_deadline_ms = _monotonic_ms() + wait + 1
         for slot in range(len(self.connections)):
@@ -4338,10 +3651,8 @@ struct QuicListener(Movable):
             self._mark(slot, 1)
 
     def drain_step(mut self) raises -> Bool:
-        """Advance a drain started by :meth:`begin_drain`: close (H3_NO_ERROR,
-        RFC 9114 sec 5.2) each connection with no request left in flight,
-        and every connection once the deadline passes. Returns whether no
-        live connection remains; False when no drain is running."""
+        """Advance a drain started by :meth:`begin_drain`: close (H3_NO_ERROR, RFC 9114 sec 5.2) each connection with no request left in flight,
+        """
         if self._drain_deadline_ms == 0:
             return False
         var expired = _monotonic_ms() >= self._drain_deadline_ms
@@ -4361,26 +3672,13 @@ struct QuicListener(Movable):
         return live == 0
 
     def shutdown(mut self):
-        """Request the event loop to exit. Idempotent; safe to
-        call from a signal handler (sets a single Bool flag)."""
+        """Request the event loop to exit."""
         self._stopping = True
 
     # -- Timer scheduling -----------------------------------------------
 
     def schedule_idle_timeout(mut self, slot: Int) raises -> UInt64:
-        """Arm the idle timer for ``slot`` from the current wheel tick.
-
-        The delay is the effective idle timeout of RFC 9000 sec 10.1:
-        the minimum of ``config.max_idle_timeout_ms`` and the client's
-        ``max_idle_timeout`` (when non-zero), at least three PTOs. When
-        both are 0 the timeout is disabled: nothing is armed and the
-        returned id is 0. Cancels the slot's previous idle timer if any
-        so every ``handle_packet`` only ever has one idle timer in
-        flight per connection.
-
-        Returns the new timer id (stored back into the slot's
-        :attr:`QuicConnection.idle_timer_id`).
-        """
+        """Arm the idle timer for ``slot`` from the current wheel tick."""
         if slot < 0 or slot >= len(self.connections):
             raise Error(
                 "schedule_idle_timeout: slot " + String(slot) + " out of range"
@@ -4408,26 +3706,7 @@ struct QuicListener(Movable):
         return id
 
     def advance_timers(mut self, now_ms: UInt64) raises -> Int:
-        """Advance the wheel to ``now_ms`` and dispatch every fired
-        timer token to the matching action (per
-        :mod:`flare.quic.timers`). Returns the number of tokens
-        dispatched.
-
-        Handles all three registered kinds:
-
-        * ``TIMER_KIND_IDLE`` -- RFC 9000 sec 10.1 idle timeout:
-          flips the connection to closed via ``on_idle_expired``.
-        * ``TIMER_KIND_ACK_DELAY`` -- RFC 9000 sec 13.2.1 deferred
-          ACK: flushes any owed 1-RTT ACK through the coalesced
-          egress path so a quiescent peer still learns what arrived
-          even when no further inbound packet drives a drain.
-        * ``TIMER_KIND_PTO`` -- RFC 9002 sec 6.2 probe timeout:
-          dispatched to :meth:`_on_pto_expired`.
-
-        Also sweeps the CID table for any connections whose
-        ``alive`` flag flipped False during dispatch (idle
-        timeout, draining); their CIDs are retired so a stray
-        retransmit doesn't route to a dead slot.
+        """Advance the wheel to ``now_ms`` and dispatch every fired timer token to the matching action (per
         """
         var fired = List[UInt64]()
         self.timer_wheel.advance(now_ms, fired)
@@ -4460,24 +3739,7 @@ struct QuicListener(Movable):
         return len(fired)
 
     def _on_pto_expired(mut self, slot: Int) raises:
-        """RFC 9002 sec 6.2 probe-timeout action for ``slot``.
-
-        Re-sends the frames of the oldest unacked packet under a fresh
-        packet number, then re-arms. When nothing is tracked -- a PTO
-        armed before any ack-eliciting packet went out -- it falls back
-        to re-flushing whatever 1-RTT egress is still pending, which is
-        what this handler did before loss recovery was wired.
-
-        Gives up once ``pto_count`` passes
-        :attr:`QuicServerConfig.max_pto_count`: ``LossRecovery`` bounds
-        the backoff at 64x the base interval, but nothing bounds how
-        long the server keeps probing a peer that has gone dark.
-
-        Send pacing (RFC 9002 sec 7.7) remains out of scope. The
-        congestion window gates burst size without an inter-packet
-        timer, which is also the budget QUIC GSO would need before
-        ``send_segmented`` could be wired into egress.
-        """
+        """RFC 9002 sec 6.2 probe-timeout action for ``slot``."""
         if slot < 0 or slot >= len(self.peer_addrs):
             return
         if slot >= len(self.loss):
@@ -4546,15 +3808,7 @@ struct QuicListener(Movable):
         self._rearm_pto_timer(slot)
 
     def _consume_acks(mut self, slot: Int, events: ConnectionEvents) raises:
-        """Feed inbound ACK ranges to this slot's loss recovery.
-
-        ``flare.quic.state.handle_frame_buf`` already decodes ACK frames
-        into ``events.acked_ranges`` for both peers; the server simply
-        never read the field, so a dropped response sat unretransmitted
-        until the idle timeout killed the connection. Mirrors the
-        client's per-poll order: ack, then detect-and-resend, then
-        re-arm.
-        """
+        """Feed inbound ACK ranges to this slot's loss recovery."""
         if slot < 0 or slot >= len(self.loss):
             return
         if len(events.acked_ranges) == 0:
@@ -4592,10 +3846,8 @@ struct QuicListener(Movable):
     def _consume_lh_acks(
         mut self, slot: Int, events: ConnectionEvents, level: Int
     ) raises:
-        """Feed an Initial or Handshake ACK to that space's loss
-        recovery and re-send the CRYPTO of any packet now lost (RFC 9002
-        sec 6.1). An ACK naming a packet never sent in the space is a
-        PROTOCOL_VIOLATION (RFC 9000 sec 13.1)."""
+        """Feed an Initial or Handshake ACK to that space's loss recovery and re-send the CRYPTO of any packet now lost (RFC 9002
+        """
         if len(events.acked_ranges) == 0 or slot >= len(self.loss_hs):
             return
         var is_init = level == QuicEncryptionLevel.INITIAL
@@ -4625,9 +3877,8 @@ struct QuicListener(Movable):
         self._rearm_pto_timer(slot)
 
     def _resend_lh(mut self, slot: Int, level: Int, frames: List[UInt8]) raises:
-        """Re-send long-header CRYPTO ``frames`` in a fresh packet at
-        ``level``, within the anti-amplification budget (RFC 9000 sec
-        8.1). An Initial is padded to 1200 bytes (sec 14.1)."""
+        """Re-send long-header CRYPTO ``frames`` in a fresh packet at ``level``, within the anti-amplification budget (RFC 9000 sec
+        """
         if len(frames) == 0 or slot >= len(self.peer_addrs):
             return
         var is_init = level == QuicEncryptionLevel.INITIAL
@@ -4649,11 +3900,7 @@ struct QuicListener(Movable):
         self.connections[slot].amp_tx += len(dg)
 
     def _retransmit_lost(mut self, slot: Int) raises:
-        """Re-send the frames of every packet now declared lost.
-
-        RFC 9002: frames are retransmitted, packets are not -- each
-        rides a fresh packet number via :meth:`_build_1rtt_response`.
-        """
+        """Re-send the frames of every packet now declared lost."""
         if slot < 0 or slot >= len(self.loss):
             return
         if slot >= len(self.peer_addrs):
@@ -4666,8 +3913,8 @@ struct QuicListener(Movable):
     def _resend(
         mut self, slot: Int, frames: List[UInt8], peer: SocketAddr
     ) raises:
-        """Re-send a lost packet's frames under fresh packet numbers,
-        split to the current path size."""
+        """Re-send a lost packet's frames under fresh packet numbers, split to the current path size.
+        """
         if len(frames) == 0:
             return
         var parts = split_frames(
@@ -4690,15 +3937,7 @@ struct QuicListener(Movable):
             self.connections[slot].pto_timer_id = UInt64(0)
 
     def _rearm_pto_timer(mut self, slot: Int) raises:
-        """Re-schedule this slot's PTO from the current deadline.
-
-        Mirrors :meth:`schedule_idle_timeout`: cancel the old entry,
-        then schedule a fresh one. Called once per dispatch tick rather
-        than once per sent packet, matching the cadence at which the
-        client calls ``_check_pto`` -- a cancel plus reschedule for
-        every packet in a burst is pure overhead when the deadline only
-        moves with the oldest in-flight packet.
-        """
+        """Re-schedule this slot's PTO from the current deadline."""
         if slot < 0 or slot >= len(self.connections):
             return
         if slot >= len(self.loss):
@@ -4725,12 +3964,8 @@ struct QuicListener(Movable):
         )
 
     def _reclaim_slot(mut self, slot: Int) raises:
-        """Retire a dead slot's CIDs, cancel its timers, free its
-        rustls session and streaming sources, and put the slot on
-        :attr:`free_slots` for the next accepted connection. A slot
-        used to stay allocated for the life of the listener, so every
-        per-slot table grew with every connection ever accepted, and
-        each tick scanned all of them."""
+        """Retire a dead slot's CIDs, cancel its timers, free its rustls session and streaming sources, and put the slot on
+        """
         if slot < 0 or slot >= len(self.connections):
             return
         if slot < len(self.slot_free) and self.slot_free[slot]:
@@ -4759,9 +3994,7 @@ struct QuicListener(Movable):
         self.free_slots.append(slot)
 
     def _retire_slot_cids(mut self, slot: Int) raises:
-        """Drop every CID -> slot mapping that points at this
-        slot. Called when the slot's connection has closed so
-        late retransmits don't route to a dead slot."""
+        """Drop every CID -> slot mapping that points at this slot."""
         if slot < 0 or slot >= len(self.connections):
             return
         for entry in self.connections[slot].issued_cids.items():
@@ -4770,10 +4003,7 @@ struct QuicListener(Movable):
         self.cid_table.retire(CidKey(self.connections[slot].initial_dcid))
 
     def close(mut self):
-        """Close the underlying UDP socket. Idempotent. The
-        :class:`UdpSocket` destructor also closes the fd, so
-        explicit calls are only required when callers want to
-        free the port before the listener goes out of scope."""
+        """Close the underlying UDP socket."""
         self._socket.close()
 
 
@@ -4784,8 +4014,8 @@ def _copy(s: Span[UInt8, _]) -> List[UInt8]:
 
 
 def _queue_prefix(q: List[UInt8], max_bytes: Int) -> List[UInt8]:
-    """The first ``max_bytes`` of ``q`` (all of it when ``max_bytes`` is
-    0 or larger than ``q``)."""
+    """The first ``max_bytes`` of ``q`` (all of it when ``max_bytes`` is 0 or larger than ``q``).
+    """
     var n = len(q) if max_bytes <= 0 or max_bytes > len(q) else max_bytes
     return _copy(Span[UInt8, _](q)[:n])
 
@@ -4798,8 +4028,8 @@ def _queue_rest(q: List[UInt8], sent: Int) -> List[UInt8]:
 
 
 def _is_quic_v1(datagram: Span[UInt8, _]) -> Bool:
-    """Whether a long-header datagram carries QUIC version 1 (the
-    version field is bytes 1..4, RFC 8999 sec 5.1)."""
+    """Whether a long-header datagram carries QUIC version 1 (the version field is bytes 1..4, RFC 8999 sec 5.1).
+    """
     return (
         datagram[1] == 0
         and datagram[2] == 0

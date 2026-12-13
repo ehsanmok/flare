@@ -1,16 +1,4 @@
-"""io_uring server reactor loops (static-response + buffer-ring handler).
-
-The ``UringReactor``-backed server event loops: the multishot-poll
-static-response twin of the epoll path (``run_uring_reactor_loop_static``)
-and the production buffer-ring handler dispatch
-(``run_uring_bufring_reactor_loop`` / ``_shared``) with its kernel-managed
-``IORING_REGISTER_PBUF_RING`` substrate, generation-stamped conn-id
-encoding, setup-flag probe and submit-send drivers. Split out of
-``_server_reactor_impl.mojo`` to keep each module within the file-size
-budget; ``_server_reactor_impl`` re-exports every public name so existing
-call sites keep resolving unchanged. Pure code motion. Linux-only paths
-guard themselves with a ``comptime if not is_linux(): raise``.
-"""
+"""io_uring server reactor loops (static-response + buffer-ring handler)."""
 
 from std.collections import Dict
 from std.ffi import c_int
@@ -48,8 +36,7 @@ from ._server_uring_setup import _probe_bufring_setup_flags
 from ._server_reactor_epoll import _conn_free_addr, _conn_ptr_from_int
 
 comptime URING_STOP_POLL_MS: Int = 100
-"""Longest an io_uring worker blocks before it re-reads the stop flag (the
-rings have no wakeup channel; same cap as the epoll/kqueue loops)."""
+"""Longest an io_uring worker blocks before it re-reads the stop flag (the rings have no wakeup channel; same cap as the epoll/kqueue loops)."""
 
 
 # ── io_uring server-loop dispatch ───────────────────────────────────────────
@@ -60,7 +47,6 @@ rings have no wakeup channel; same cap as the epoll/kqueue loops)."""
 # the epoll/kqueue ``run_reactor_loop_static`` above.
 #
 # How it differs from the epoll path
-# -----------------------------------
 #
 # * Backend: ``UringReactor`` (multishot accept on the listener,
 #   multishot poll per connection fd) instead of ``Reactor``
@@ -90,21 +76,7 @@ rings have no wakeup channel; same cap as the epoll/kqueue loops)."""
 
 
 def _alloc_conn_from_accepted_fd(fd: Int) raises -> Int:
-    """Wrap an already-accepted client fd in a ConnHandle and
-    return its address.
-
-    Mirrors ``_conn_alloc_addr`` but takes a raw integer fd
-    (the kernel returns the accepted fd directly in the
-    ``IORING_OP_ACCEPT`` CQE's ``res`` field; we don't get to
-    call ``accept(2)`` ourselves on the io_uring multishot
-    accept path).
-
-    Sets ``TCP_NODELAY`` + non-blocking on the fd to match the
-    contract of :func:`flare.tcp.listener.accept_fd`. The peer
-    address is left empty (loopback placeholder) -- the
-    multishot-accept path discards it for performance, and the
-    static-response path (the only consumer of this helper today)
-    doesn't use ``Request.peer``.
+    """Wrap an already-accepted client fd in a ConnHandle and return its address.
     """
     from std.ffi import c_int
     from flare.net.socket import RawSocket
@@ -121,18 +93,7 @@ def _cleanup_conn_uring(
     fd: Int,
     mut conns: Dict[Int, Int],
 ):
-    """``_cleanup_conn`` analog for the io_uring backend.
-
-    Closing the fd implicitly cancels every multishot poll the
-    kernel holds against it, so we don't bother issuing
-    ``cancel_poll`` here -- the kernel auto-posts a final
-    no-more-events CQE shortly after close, which the dispatch
-    loop drops as a "conn_id not in dict" miss.
-
-    The ConnHandle's destructor (run via ``Pool[ConnHandle].free``)
-    closes the underlying ``TcpStream`` socket, which is the
-    actual ``close(fd)`` syscall.
-    """
+    """``_cleanup_conn`` analog for the io_uring backend."""
     if fd in conns:
         try:
             var addr = conns.pop(fd)
@@ -147,37 +108,7 @@ def run_uring_reactor_loop_static(
     resp: StaticResponse,
     ref stopping: Bool,
 ) raises:
-    """``io_uring``-backed reactor loop for the static-response path.
-
-    Functional twin of :func:`run_reactor_loop_static` but uses
-    :class:`flare.runtime.uring_reactor.UringReactor` for both the
-    accept path (multishot accept; one SQE arms it, the kernel
-    posts an accept CQE per incoming connection) and the per-conn
-    readiness path (multishot poll for ``POLLIN | POLLRDHUP`` on
-    accepted fds; ``POLLOUT`` after ``on_readable_static``
-    transitions the connection to write-mode).
-
-    Per-connection ``ConnHandle.on_readable_static`` /
-    ``on_writable`` are unchanged -- the uring path replaces
-    *readiness notification*, not the per-conn syscall pattern.
-    A separate dispatch loop (``run_uring_bufring_reactor_loop``,
-    opt-in via ``FLARE_BUFRING_HANDLER=1``) swaps the in-handle
-    ``recv`` for ``IORING_OP_RECV`` + ``IORING_RECV_MULTISHOT``
-    against a registered ``IORING_REGISTER_PBUF_RING`` to drop
-    the recv syscall entirely.
-
-    Linux-only. Caller is expected to gate this on
-    :func:`flare.runtime.uring_reactor.use_uring_backend`.
-
-    Args:
-        listener: Bound and listening ``TcpListener`` (caller
-            owns it; we borrow for accept / fd access).
-        config: Server configuration.
-        resp: Pre-encoded static response from
-            ``precompute_response(...)``.
-        stopping: Checked on every loop iteration; when True the
-            loop exits and in-flight connections are closed.
-    """
+    """``io_uring``-backed reactor loop for the static-response path."""
     comptime if not CompilationTarget.is_linux():
         raise Error(
             "run_uring_reactor_loop_static: io_uring path is Linux-only"
@@ -348,7 +279,6 @@ def run_uring_reactor_loop_static(
 # ``IORING_OP_PROVIDE_BUFFERS`` on older).
 #
 # How it works
-# ------------
 #
 # This is the same pattern every Rust io_uring HTTP server (tokio-uring,
 # monoio, glommio) uses:
@@ -430,8 +360,8 @@ comptime _URING_BR_FD_MASK: UInt64 = (
 
 @always_inline
 def _br_pack_conn_id(fd: Int, gen: UInt64) -> UInt64:
-    """Pack ``(gen, fd)`` into the 56-bit conn_id slot used by
-    the buffer-ring dispatch."""
+    """Pack ``(gen, fd)`` into the 56-bit conn_id slot used by the buffer-ring dispatch.
+    """
     return (gen << UInt64(_URING_BR_FD_BITS)) | (UInt64(fd) & _URING_BR_FD_MASK)
 
 
@@ -442,13 +372,7 @@ def _br_unpack_fd(conn_id: UInt64) -> Int:
 
 
 def _alloc_recv_buffer_pool() raises -> Int:
-    """Allocate the worker-local recv buffer pool: ``_URING_BR_NBUFS``
-    contiguous buffers of ``_URING_BR_BUF_SIZE`` bytes.
-
-    Caller owns the lifetime; the kernel retains pointers via the
-    PROVIDE_BUFFERS SQE but the userspace allocation must outlive
-    the reactor (released on graceful shutdown via
-    ``_free_recv_buffer_pool``).
+    """Allocate the worker-local recv buffer pool: ``_URING_BR_NBUFS`` contiguous buffers of ``_URING_BR_BUF_SIZE`` bytes.
     """
     var size = _URING_BR_NBUFS * _URING_BR_BUF_SIZE
     var raw = alloc(Layout[UInt8](count=size)).unsafe_leak()
@@ -470,9 +394,8 @@ def _free_recv_buffer_pool(addr: Int):
 
 
 def _br_return_buf(ring_addr: Int, pool_addr: Int, bid: Int):
-    """Give provided buffer ``bid`` back to the ring (shared-memory tail
-    bump, PBUF_RING). Call exactly once for every receive completion that
-    carries ``IORING_CQE_F_BUFFER``, including ones the loop drops."""
+    """Give provided buffer ``bid`` back to the ring (shared-memory tail bump, PBUF_RING).
+    """
     var cur_tail = _pbuf_ring_get_tail(ring_addr)
     _pbuf_ring_add(
         ring_addr,
@@ -491,25 +414,7 @@ def _cleanup_conn_uring_br(
     mut conns: Dict[UInt64, Int],
     mut ureactor: UringReactor,
 ):
-    """``_cleanup_conn`` for the buffer-ring path.
-
-    Cleanup ordering matters because there's a kernel-level race
-    between conn-close and reaccept-on-the-same-fd: if we close
-    the fd while the kernel still has an armed multishot recv on
-    it, the kernel's implicit cancel of that recv races against
-    a potential new accept on the reused fd. Empirically this
-    SIGSEGV's our process under sustained conn-churn (sequential
-    8 short-lived conns reproduces; sleep(50ms) between conns
-    masks it; ASAN's slowdown also masks it).
-
-    The fix: explicitly cancel the multishot recv BEFORE freeing
-    the ConnHandle, so the kernel processes the cancel cleanly
-    while the fd is still open and the io_uring ring resources
-    for that recv are still valid. The cancel CQE arrives a few
-    iterations later and is silently dropped (no op tag handler
-    for URING_OP_CANCEL); the recv's terminal CQE is dropped via
-    the ``conn_id not in conns`` gen-stamp miss.
-    """
+    """``_cleanup_conn`` for the buffer-ring path."""
     if conn_id in conns:
         # Issue the cancel BEFORE freeing the ConnHandle (which
         # closes the fd). cancel_conn uses URING_OP_ASYNC_CANCEL
@@ -539,21 +444,7 @@ def _drive_handler_with_submit_send[
     ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
     mut ureactor: UringReactor,
 ) raises -> Bool:
-    """Drive one request via parse → handler → submit_send.
-
-    After ``on_readable_from_buf`` parses the request and queues
-    the response in ``write_buf``, this helper submits an
-    ``IORING_OP_SEND`` SQE pointing at the write_buf bytes
-    (instead of the synchronous ``_send`` syscall used in
-    ``_drive_handler_after_buf_recv``). The conn is marked
-    ``send_in_flight=True``; subsequent recv CQEs for this conn
-    just buffer bytes into read_buf without parsing (the next
-    request can't be processed until the kernel releases the
-    write_buf via the matching send CQE).
-
-    Returns True iff the conn should be cleaned up (handler
-    raised, response framing failed, etc.).
-    """
+    """Drive one request via parse → handler → submit_send."""
     var step_done: Bool
     try:
         var last_step = ch_ptr[].on_readable_from_buf(bytes, handler, config)
@@ -619,13 +510,7 @@ def _on_send_cqe_complete[
     ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
     mut ureactor: UringReactor,
 ) raises -> Bool:
-    """Handle a ``URING_OP_SEND`` CQE that sent ``res`` bytes (or failed
-    with ``-errno``): send the rest of the response if the kernel took
-    only part of it; once all of it is out, clear the send-in-flight
-    state and start a new request cycle if bytes are buffered.
-
-    Returns True iff the conn should be cleaned up: the send failed, or
-    ``should_close`` was set on the response just sent.
+    """Handle a ``URING_OP_SEND`` CQE that sent ``res`` bytes (or failed with ``-errno``): send the rest of the response if the kernel took
     """
     if res <= 0:
         return True
@@ -681,10 +566,7 @@ def _drive_handler_after_buf_recv[
     ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
     mut ureactor: UringReactor,
 ) raises -> Bool:
-    """Sync-send variant of ``_drive_handler_with_submit_send``: the
-    response is written with ``send(2)`` straight away, and whatever the
-    socket does not take is handed to a ``submit_send`` whose completion
-    (``_on_send_cqe_complete``) finishes it.
+    """Sync-send variant of ``_drive_handler_with_submit_send``: the response is written with ``send(2)`` straight away, and whatever the
     """
     var step_done: Bool
     try:
@@ -740,20 +622,7 @@ def run_uring_bufring_reactor_loop[
     ref handler: H,
     ref stopping: Bool,
 ) raises:
-    """Single-worker io_uring buffer-ring reactor loop.
-
-    Production handler-path io_uring loop. See the module-level
-    "io_uring buffer-ring dispatch" comment block above for the
-    design rationale and the *Why this finally works* note.
-    Linux-only.
-
-    Functionally equivalent to :func:`run_uring_bufring_reactor_loop_shared`
-    once the listener fd is extracted -- io_uring's multishot accept
-    is already kernel-side fan-out, so there's no
-    ``EPOLLEXCLUSIVE``-style register-mode distinction the way the
-    epoll/kqueue path needs. This entry sets the listener
-    non-blocking, hands off the fd, and delegates to the shared body.
-    """
+    """Single-worker io_uring buffer-ring reactor loop."""
     listener._socket.set_nonblocking(True)
     run_uring_bufring_reactor_loop_shared[H](
         Int(listener._socket.fd), config, handler, stopping
@@ -769,15 +638,7 @@ def run_uring_bufring_reactor_loop_shared[
     ref stopping: Bool,
     stats_addr: Int = 0,
 ) raises:
-    """Multi-worker io_uring buffer-ring reactor loop.
-
-    Sharing-listener twin of :func:`run_uring_bufring_reactor_loop`.
-    Each pthread worker owns its own UringReactor + per-worker
-    buffer pool (no cross-worker sharing -- the buffer ring is
-    per-ring, and rings are per-worker). Multishot accept on the
-    shared listener fd from each worker; kernel hands each new
-    connection to exactly one worker. Linux-only.
-    """
+    """Multi-worker io_uring buffer-ring reactor loop."""
     comptime if not CompilationTarget.is_linux():
         raise Error(
             "run_uring_bufring_reactor_loop_shared: io_uring path is Linux-only"

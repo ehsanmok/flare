@@ -1,103 +1,4 @@
-"""Blocking-escape hatch: ``block_in_pool``.
-
-The reactor's hot path is single-threaded per worker; any
-blocking syscall (synchronous DB query, libc ``getaddrinfo``,
-file I/O on a slow disk, CPU-heavy compute) freezes the worker
-for the duration. The fix is to offload the blocking work to
-another thread:
-
-    var rows = block_in_pool[List[Row]](
-        lambda: db.query("SELECT ..."),
-        cancel,
-    )
-
-The handler stays in straight-line code; ``cancel`` short-
-circuits if the request is cancelled mid-blocking-call.
-
-Implementation: one AsyncRT task per call.
-
-Each ``block_in_pool[T]`` call runs ``work()`` as a task on the
-AsyncRT pool (``ThreadHandle.spawn``), surfaces the result back
-through a heap-allocated task struct, and joins the task. A
-reactor worker is itself a pool task, so its join donates: while
-it waits it runs queued pool tasks, its own ``work()`` included
-if no other worker has taken it. In a forked child, which has no
-pool, the task is a fresh OS thread instead.
-
-Notes on the design:
-
-1. The pool is shared with the stdlib, so there is no flare-side
-   pool to size or keep alive, and a task costs an enqueue rather
-   than a ``pthread_create`` (~30-50 µs on Linux x86_64).
-2. A ``work()`` that blocks holds its pool worker for as long as
-   it blocks. A reactor that donates while joining can also pick
-   up someone else's queued ``work()`` before it returns to its
-   own connections.
-3. The MAX_POOL_SIZE cap (32) is enforced process-wide via a
-   kernel-backed POSIX named semaphore shared by ``block_in_pool``
-   and ``resolve_async``: a call that would exceed the cap raises
-   "pool saturated" instead of spawning the over-limit thread, so a
-   fan-out burst cannot thread-bomb the process. The mechanism is
-   fail-closed (if the semaphore cannot be opened, e.g. under fd
-   exhaustion, the call is refused with the same error rather than
-   running uncapped) and per-process (keyed by pid, since Mojo has no
-   module-level mutable globals).
-
-What the split actually buys:
-
-- Blocking syscalls inside ``work()`` run on another pool worker
-  when one is free, so the kernel can schedule other reactor
-  workers onto the freed CPU while the syscall is waiting.
-- Multi-worker parallelism: N concurrent connections on N
-  reactor workers each calling ``block_in_pool`` get up to N
-  parallel ``work()`` executions, instead of being serialised
-  inside each reactor worker.
-
-What it does NOT buy (and why):
-
-- The submitter (handler) thread is still blocked while
-  ``work()`` runs. The synchronous public signature
-  ``def block_in_pool[T](work, cancel) raises -> T`` requires
-  this — to release the reactor's connection-loop while
-  ``work()`` is in flight we'd need either Mojo async or a
-  new "park this connection" reactor state. Both are
-  release-line follow-ups.
-
-Cancel contract (unchanged from the in-thread fallback):
-
-- **Pre-flight:** if ``cancel`` is already flipped at entry,
-  raise immediately without spawning anything.
-- **In-flight:** the user's ``work()`` is responsible for
-  polling ``cancel`` if it wants to short-circuit mid-call
-  (the work runs on another thread that can read the cancel
-  cell directly). The library cannot preempt — Mojo doesn't
-  expose preemption and thread cancellation is unsafe under
-  the borrow checker.
-- **Post-flight:** the submitter joins the task until
-  ``work()`` returns; on join it checks the cancel cell
-  one more time. If the cell flipped while ``work()`` ran,
-  raise with a "cancelled mid-flight (<reason>)" message
-  instead of returning a now-stale result.
-
-Why join rather than poll-on-done-flag:
-
-A previous iteration of this implementation polled a heap
-``done_flag`` byte with a 1 ms ``libc_usleep`` between checks
-to surface mid-flight cancel without waiting for ``work()``
-to complete. ``libc_usleep`` hits the documented 1000-1500x
-multiplier when the calling thread
-participates in multi-threaded contexts (and a ``block_in_pool``
-caller is, by construction, multi-threaded). That made the 1 ms
-poll behave like a 1 second poll and dragged the per-call
-latency from ~50 µs to ~1.1 s. Joining sidesteps the libc-time
-path entirely, so per-call latency is the spawn + work + join
-cost.
-
-The trade-off is that mid-flight cancel no longer raises
-*before* ``work()`` returns; it raises *after*. Handlers that
-care about fast-cancel during long work can poll ``cancel``
-inside ``work()``.
-"""
+"""Blocking-escape hatch: ``block_in_pool``."""
 
 from std.ffi import external_call
 from std.memory import Layout, Pointer, alloc, unsafe_memcpy
@@ -154,17 +55,7 @@ def _pool_sem_name() -> String:
 
 @always_inline
 def _pool_reset():
-    """Unlink the per-process pool semaphore so the next acquire recreates
-    it at ``MAX_POOL_SIZE``.
-
-    Test-only. The cap semaphore persists for the process lifetime, so a
-    prior test in the same binary that left a slot held (e.g. a
-    ``block_in_pool`` worker whose ``sem_post`` lands late on some
-    platforms) would leave the count below the max. Unlinking drops the
-    name; the next ``sem_open(O_CREAT)`` makes a fresh object at
-    ``MAX_POOL_SIZE`` (already-open handles held by a straggler thread are
-    unaffected and are reclaimed when closed). No effect on production
-    paths, which never call this.
+    """Unlink the per-process pool semaphore so the next acquire recreates it at ``MAX_POOL_SIZE``.
     """
     var name = _pool_sem_name()
     _ = external_call["sem_unlink", Int32](name.unsafe_ptr())
@@ -172,19 +63,7 @@ def _pool_reset():
 
 @always_inline
 def _pool_sem_open(name: String) -> Pointer[UInt8, MutUntrackedOrigin]:
-    """Open (creating at ``MAX_POOL_SIZE`` on first use) the pool semaphore.
-
-    ``sem_open`` is variadic: ``mode`` and ``value`` are read from the
-    variadic area. On Apple arm64 that area is the stack, while
-    ``external_call`` passes every argument in registers (x2, x3), so
-    the callee read garbage and failed with ``EINVAL`` every time --
-    which, being fail-open, silently disabled the cap (RT-06). There six
-    dummy register arguments (x2..x7) push ``mode`` and ``value`` into
-    the first two 8-byte stack slots, as the callee expects; they are
-    passed as 64-bit values so each fills a whole slot (the same ABI
-    issue ``tcp/stream.mojo`` works around for ``fcntl``). Linux passes
-    variadic arguments in registers like any other, so no padding there.
-    """
+    """Open (creating at ``MAX_POOL_SIZE`` on first use) the pool semaphore."""
     comptime if CompilationTarget.is_macos():
         return external_call["sem_open", Pointer[UInt8, MutUntrackedOrigin]](
             name.unsafe_ptr(),
@@ -206,32 +85,14 @@ def _pool_sem_open(name: String) -> Pointer[UInt8, MutUntrackedOrigin]:
 
 @always_inline
 def _sem_open_failed(sem: Pointer[UInt8, MutUntrackedOrigin]) -> Bool:
-    """True when ``sem_open`` returned ``SEM_FAILED``.
-
-    ``SEM_FAILED`` is ``(sem_t *)-1`` on Darwin but ``(sem_t *)0`` on
-    glibc / musl. Testing only -1 let a failed open on Linux (for
-    example EMFILE once the fd table is full) through, and NULL then
-    reached ``sem_trywait`` / ``sem_post``: SIGSEGV (RT-08). Both values
-    are rejected; neither is ever a valid ``sem_t *``.
-    """
+    """True when ``sem_open`` returned ``SEM_FAILED``."""
     var addr = Int(sem)
     return addr == -1 or addr == 0
 
 
 @always_inline
 def _pool_try_acquire() -> Bool:
-    """Try to claim one pool slot. Returns True on success, False when
-    the process is already at ``MAX_POOL_SIZE`` concurrent pool threads.
-
-    Fail-closed: if the semaphore cannot be opened (for example EMFILE
-    under fd exhaustion, the overload the cap exists for), no slot is
-    claimed and the result is False. A True result therefore always means
-    the semaphore was decremented, so every paired ``_pool_release``
-    returns a slot that was really taken and the count stays within
-    ``[0, MAX_POOL_SIZE]``. Returning True without decrementing (the old
-    fail-open behaviour) made the matching release raise the cap by one
-    for the rest of the process (RT-07).
-    """
+    """Try to claim one pool slot."""
     var name = _pool_sem_name()
     var sem = _pool_sem_open(name)
     if _sem_open_failed(sem):
@@ -243,11 +104,7 @@ def _pool_try_acquire() -> Bool:
 
 @always_inline
 def _pool_release():
-    """Return one pool slot claimed by ``_pool_try_acquire``.
-
-    If the semaphore cannot be opened the slot is not returned; that can
-    only tighten the cap (never raise it), see RT-07.
-    """
+    """Return one pool slot claimed by ``_pool_try_acquire``."""
     var name = _pool_sem_name()
     var sem = _pool_sem_open(name)
     if _sem_open_failed(sem):
@@ -265,38 +122,22 @@ comptime _ERR_BUF_CAP: Int = 256
 
 @fieldwise_init
 struct _Task[T: Deinitable & Movable](Movable):
-    """Heap-allocated task delivered to the worker.
-
-    Address fields are stored as ``Int`` rather than typed
-    pointers because ``Pointer[T, MutUntrackedOrigin]``
-    survives the cross-function-call boundary unreliably on
-    Linux x86_64 (the same anomaly that gates the
-    ``test_pre_flipped_cancel_skips_work_*`` sub-tests in
-    ``tests/test_block_in_pool.mojo``). The
-    ``Int``-address-stash pattern is what flare's multicore
-    ``Scheduler`` already uses for its ``stopping`` byte.
-    """
+    """Heap-allocated task delivered to the worker."""
 
     var work: def() raises thin -> Self.T
     """User-supplied work function. Runs on the worker."""
 
     var result_addr: Int
-    """Address of the heap slot the worker writes the success
-    result into via ``unsafe_write``."""
+    """Address of the heap slot the worker writes the success result into via ``unsafe_write``."""
 
     var err_buf_addr: Int
-    """Address of a ``UInt8`` buffer of size ``_ERR_BUF_CAP``
-    the worker writes the error message into on raise. The
-    last byte is reserved for a NUL terminator; messages
-    longer than ``_ERR_BUF_CAP - 1`` are truncated."""
+    """Address of a ``UInt8`` buffer of size ``_ERR_BUF_CAP`` the worker writes the error message into on raise."""
 
     var err_len_addr: Int
-    """Address of an ``Int`` slot the worker writes the actual
-    error message length into."""
+    """Address of an ``Int`` slot the worker writes the actual error message length into."""
 
     var success_addr: Int
-    """Address of a ``UInt8`` flag the worker sets to 1 on
-    success and 0 on raise."""
+    """Address of a ``UInt8`` flag the worker sets to 1 on success and 0 on raise."""
 
 
 # ── Per-T worker thunk ──────────────────────────────────────────────────────
@@ -307,20 +148,7 @@ def _block_thunk[
 ](arg: Pointer[UInt8, MutUntrackedOrigin]) -> Pointer[
     UInt8, MutUntrackedOrigin
 ]:
-    """Task start routine. Per-T monomorphisation.
-
-    1. Reconstruct ``_Task[T]`` from the opaque arg pointer.
-    2. Call ``task.work()``; capture result OR error.
-    3. Write result/error/success to the heap buffers.
-    4. Set ``done_flag = 1`` (release fence implicit in the
-       1 ms libc sleep on the submitter side; on x86_64 byte
-       writes are also globally observable).
-    5. Read ``abandoned``; if 1, free buffers + task struct
-       (submitter walked away). If 0, exit without freeing
-       (submitter is going to read + free).
-    6. Always free the ``_Task`` allocation we own; the buffers
-       it points at are freed-or-not based on step 5.
-    """
+    """Task start routine. Per-T monomorphisation."""
     var raw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(arg))
     var task_ptr = raw.unsafe_bitcast[_Task[T]]()
     var task = task_ptr.unsafe_take_pointee()
@@ -368,9 +196,8 @@ def _block_thunk[
 
 
 def _raise_cancel(prefix: String, reason: Int) raises:
-    """Raise with the prefix + per-reason suffix that test_block_in_pool
-    pins in its assert_raises blocks. ``reason`` is one of the
-    ``CancelReason.*`` comptime ``Int`` constants."""
+    """Raise with the prefix + per-reason suffix that test_block_in_pool pins in its assert_raises blocks.
+    """
     if reason == CancelReason.PEER_CLOSED:
         raise Error(prefix + " (peer closed)")
     elif reason == CancelReason.TIMEOUT:
@@ -387,40 +214,7 @@ def _raise_cancel(prefix: String, reason: Int) raises:
 def block_in_pool[
     T: Deinitable & Movable
 ](work: def() raises thin -> T, cancel: Cancel) raises -> T:
-    """Run ``work()`` as an AsyncRT task; wait for its result on the
-    calling thread.
-
-    The task holds a pool worker for as long as ``work()`` blocks
-    (see ``flare.runtime._asyncrt``). In a forked child it runs on a
-    fresh OS thread.
-
-    Pre-flight: if ``cancel`` is already flipped at entry, raise
-    without spawning anything.
-
-    On success, returns the ``T`` produced by ``work()``. If
-    ``work()`` raises, the error is propagated (truncated to
-    ``_ERR_BUF_CAP - 1`` bytes if longer).
-
-    Mid-flight: if ``cancel.cancelled()`` flips before the
-    worker thread completes, raise with a "cancelled mid-flight
-    (<reason>)" message. The worker thread runs to completion
-    in the background; the submitter does not wait for it.
-
-    Post-flight: if the cell flipped while ``work()`` ran (but
-    the submitter still saw ``done_flag`` first), raise with a
-    "cancelled mid-flight (<reason>)" message instead of
-    returning the now-stale result.
-
-    Args:
-        work: Zero-arg callable returning ``T``.
-        cancel: Per-request cancel token.
-
-    Returns:
-        The ``T`` produced by ``work()``.
-
-    Raises:
-        Error: Pre-flight cancel, mid-flight cancel, post-flight
-               cancel, or ``work()`` raised.
+    """Run ``work()`` as an AsyncRT task; wait for its result on the calling thread.
     """
     # ── Pre-flight cancel check ─────────────────────────────────────────────
     if cancel.cancelled():

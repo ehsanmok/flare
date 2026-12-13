@@ -1,133 +1,4 @@
-"""Comptime perfect-hash dispatch for ~70 standard HTTP header
-names.
-
-Replaces the case-insensitive linear scan in
-``HeaderMap.{get,set,has}`` with a length-first + case-insensitive
-byte-compare lookup against a fixed table of RFC 7230 + RFC 7231
-+ RFC 7232 + RFC 7233 + RFC 7234 + RFC 7235 + RFC 9110 + RFC 6265
-header names.
-
-Background
-----------
-
-``HeaderMap.get(name)`` walks the underlying ``List[String]``
-linearly, ASCII-lowercase comparing each entry. With ~10 headers
-in a typical request, that's ~10 case-folded compares per lookup.
-Most headers users actually look up are **standard** (Host,
-Content-Type, Content-Length, Connection, User-Agent, Accept,
-Cookie, Authorization, etc.). For those, a length-first dispatch
-into a pre-canonicalised lowercase table is a single ``len(slice)
-== K`` branch + a small per-length switch + one byte compare —
-faster than the loop and, more importantly, **stable in latency**
-regardless of how many other headers the request carries.
-
-The deliverable here is the **dispatch primitive**: given a byte
-slice, return an integer index 0..N-1 if it matches a known
-standard header (case-insensitively), else -1. Wiring into the
-``HeaderMap`` hot path is a follow-up; this module provides
-the table + tests + the public ``StandardHeader.*`` index
-constants for downstream code that wants to talk in indices
-rather than strings (e.g. the upcoming SIMD HPACK decoder needs
-a static-table-resolution side channel).
-
-Approach
---------
-
-A "perfect hash" against a small fixed string set is most
-practically implemented as **length-bucketed dispatch +
-case-insensitive memcmp**. Mojo doesn't have a CHD / BDZ PHF
-generator; for ~70 inputs the length-first approach is O(1) per
-lookup with a tiny constant factor (single length compare → at
-most 8-10 byte compares for the longest length-bucket), and it
-generates instructions the branch predictor handles trivially.
-
-Length 4 holds {Host, Date, From, ETag, Vary}. Length 5 holds
-{Range, Allow}. Length 6 holds {Accept, Cookie, Server, Pragma,
-Origin}. Length 7 holds {Referer, Trailer, Upgrade, Expires,
-Warning, Refresh}. Etc. Most lengths have 1-5 candidates; the
-pathological lengths (8 with {If-Match, If-Range, Location,
-Set-Cookie/2-bytes-shy, etc.}) cap at ~6 candidates.
-
-ASCII case folding
-------------------
-
-HTTP/1.1 header field names are case-insensitive (RFC 7230
-§3.2). The lookup folds each input byte to lowercase via the
-classic ``b | 0x20`` trick gated to ASCII letters [A-Z]. The
-table itself stores the canonical lowercase form; one fold +
-one byte compare per character.
-
-What this module provides
--------------------------
-
-* ``StandardHeader`` — namespace struct holding the canonical
-  index constants (``StandardHeader.HOST``,
-  ``StandardHeader.CONTENT_TYPE``, etc.). Indices are stable
-  for the lifetime of a flare release; downstream code
-  (HeaderMap fast-path slot, SIMD HPACK decoder static table)
-  can take dependencies on them.
-* ``standard_header_count() -> Int`` — number of standard
-  headers in the table (currently 70).
-* ``standard_header_name(index) -> StaticString`` — inverse of
-  the lookup; returns the canonical lowercase name for a
-  valid index or empty ``StaticString`` for out-of-range.
-* ``lookup_standard_header_bytes(slice) -> Int`` — the lookup
-  primitive. Returns the index 0..N-1 on a hit (case-
-  insensitive byte-compare against the table) or -1 on a miss.
-* ``lookup_standard_header_string(name) -> Int`` — convenience
-  ``String``-typed wrapper.
-* ``is_standard_header(slice) -> Bool`` — boolean shorthand
-  for callers that don't need the index.
-
-The 70-name table covers (grouped by RFC):
-
-* **Connection control (RFC 7230)**: Host, Connection,
-  Keep-Alive, Transfer-Encoding, Trailer, Upgrade,
-  Content-Length, Content-Type, Date, Via.
-* **Conditionals (RFC 7232)**: ETag, If-Match, If-None-Match,
-  If-Modified-Since, If-Unmodified-Since, Last-Modified.
-* **Range (RFC 7233)**: Accept-Ranges, Range, If-Range,
-  Content-Range.
-* **Caching (RFC 7234)**: Cache-Control, Age, Expires, Pragma,
-  Warning.
-* **Authentication (RFC 7235)**: Authorization,
-  WWW-Authenticate, Proxy-Authenticate,
-  Proxy-Authorization.
-* **Negotiation (RFC 9110)**: Accept, Accept-Encoding,
-  Accept-Language, Accept-Charset, Allow, Content-Encoding,
-  Content-Language, Content-Location, Content-Disposition,
-  Vary, From, Referer, User-Agent, Server, Location,
-  Retry-After.
-* **Cookies (RFC 6265)**: Cookie, Set-Cookie.
-* **CORS (W3C / Fetch)**: Origin, Access-Control-Allow-Origin,
-  Access-Control-Allow-Methods, Access-Control-Allow-Headers,
-  Access-Control-Allow-Credentials, Access-Control-Expose-
-  Headers, Access-Control-Max-Age, Access-Control-Request-
-  Method, Access-Control-Request-Headers.
-* **Forwarding / Proxy (RFC 7239 + de facto)**: Forwarded,
-  X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host,
-  X-Real-IP.
-* **WebSocket / Upgrade**: Sec-WebSocket-Key, Sec-WebSocket-
-  Version, Sec-WebSocket-Accept, Sec-WebSocket-Protocol,
-  Sec-WebSocket-Extensions.
-* **Misc widely-used**: Expect, Refresh, X-Request-ID,
-  X-Content-Type-Options, X-Frame-Options, X-XSS-Protection,
-  Strict-Transport-Security, Content-Security-Policy,
-  Public-Key-Pins.
-
-
-v0.10 wiring result -- MEASURED, NOT ADOPTED. Wiring this into
-``HeaderMap`` (a parallel ``List[Int]`` of per-entry ids so a lookup
-becomes an integer compare) was a consistent regression: interleaved
-30 s A/B on the full-parse baseline gave -3.2 %, -2.8 %, -6.8 % across
-three paired runs. The extra list allocation per ``HeaderMap`` costs
-more than the faster compare saves, because the server builds a map
-per request but performs only about one lookup on it.
-
-It would pay on a map that is looked up many times -- a middleware
-stack reading a dozen headers, say. Re-measure before wiring; do not
-assume.
-"""
+"""Comptime perfect-hash dispatch for ~70 standard HTTP header names."""
 
 # ── Standard header name table ──────────────────────────────────────────────
 # Indices below are STABLE — appending only at the end. Reordering
@@ -136,12 +7,7 @@ assume.
 
 
 struct StandardHeader:
-    """Stable comptime indices for the 70 standard HTTP header names.
-
-    Indices are guaranteed not to renumber across flare patch
-    releases; downstream code may pin specific constants (e.g. a
-    SIMD HPACK decoder using these as static-table indices).
-    """
+    """Stable comptime indices for the 70 standard HTTP header names."""
 
     # RFC 7230 — connection control
     comptime HOST: Int = 0
@@ -241,20 +107,12 @@ comptime _STANDARD_HEADER_COUNT: Int = 70
 
 @always_inline
 def standard_header_count() -> Int:
-    """Return the number of standard headers in the lookup table.
-
-    Currently 70; will grow with future RFCs but never renumber.
-    """
+    """Return the number of standard headers in the lookup table."""
     return _STANDARD_HEADER_COUNT
 
 
 def standard_header_name(index: Int) -> StaticString:
-    """Return the canonical lowercase name for a standard header
-    index, or an empty ``StaticString`` for out-of-range.
-
-    Inverse of :func:`lookup_standard_header_bytes` modulo case
-    folding — the input is normalised to lowercase, the output
-    is always the canonical lowercase form.
+    """Return the canonical lowercase name for a standard header index, or an empty ``StaticString`` for out-of-range.
     """
     if index == StandardHeader.HOST:
         return "host"
@@ -412,11 +270,7 @@ def _ascii_lower(b: UInt8) -> UInt8:
 
 @always_inline
 def _ieq_static(slice: Span[UInt8, _], s: StaticString) -> Bool:
-    """Return ``True`` iff ``slice`` is byte-equal to ``s`` after
-    case-folding ``slice`` to lowercase.
-
-    ``s`` is assumed to already be in canonical lowercase form
-    (the table stores it that way).
+    """Return ``True`` iff ``slice`` is byte-equal to ``s`` after case-folding ``slice`` to lowercase.
     """
     var n = s.byte_length()
     if len(slice) != n:
@@ -430,21 +284,7 @@ def _ieq_static(slice: Span[UInt8, _], s: StaticString) -> Bool:
 
 
 def lookup_standard_header_bytes(slice: Span[UInt8, _]) -> Int:
-    """Return the standard-header index (0..N-1) if ``slice``
-    case-insensitively matches a known RFC 7230 / 7231 / 7232 /
-    7233 / 7234 / 7235 / 9110 / 6265 / CORS / WebSocket header
-    name; -1 otherwise.
-
-    Length-first dispatch keeps the common case ("Host", "Date",
-    "Cookie", "Accept", "Content-Length", etc.) on a single
-    ``len()`` compare + ≤ 6 byte compares.
-
-    Args:
-        slice: Byte slice — typically a header-name field from
-               an HTTP request line.
-
-    Returns:
-        Index into the StandardHeader table on a hit; -1 on a miss.
+    """Return the standard-header index (0..N-1) if ``slice`` case-insensitively matches a known RFC 7230 / 7231 / 7232 /
     """
     var n = len(slice)
     if n == 3:
@@ -645,14 +485,12 @@ def lookup_standard_header_bytes(slice: Span[UInt8, _]) -> Int:
 
 
 def lookup_standard_header_string(name: String) -> Int:
-    """``String``-typed convenience wrapper around
-    :func:`lookup_standard_header_bytes`.
+    """``String``-typed convenience wrapper around :func:`lookup_standard_header_bytes`.
     """
     return lookup_standard_header_bytes(name.as_bytes())
 
 
 def is_standard_header(slice: Span[UInt8, _]) -> Bool:
-    """Boolean shorthand: ``True`` iff the slice case-insensitively
-    matches a standard header name.
+    """Boolean shorthand: ``True`` iff the slice case-insensitively matches a standard header name.
     """
     return lookup_standard_header_bytes(slice) >= 0

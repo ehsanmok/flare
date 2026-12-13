@@ -1,17 +1,4 @@
-"""Server-side WebSocket-over-HTTP/2 carrier (RFC 8441).
-
-The inverse of :class:`flare.ws.client_h2.WsOverH2Stream`: it bridges the
-WebSocket framing layer onto one server-side HTTP/2 stream driven by
-:class:`flare.http2.server.Http2Connection`. After the server accepts an
-Extended CONNECT tunnel (``Http2Connection.accept_ws_over_h2``), this
-carrier sends server->client frames UNMASKED (RFC 6455 5.3) as DATA via
-``queue_stream_data`` and reads client->server frames (masked) out of the
-stream's inbound DATA buffer via ``drain_stream_data``.
-
-Symmetric with the client carrier's sans-I/O contract: it does not drive
-the connection; the caller feeds/drains the underlying
-:class:`Http2Connection` (reactor or paired-driver test).
-"""
+"""Server-side WebSocket-over-HTTP/2 carrier (RFC 8441)."""
 
 from .frame import WsCloseCode, WsFrame, WsOpcode
 from .protocol import WS_EVENT_MESSAGE, WsProtocol
@@ -20,14 +7,7 @@ from ..runtime.pool import Pool
 
 
 struct WsOverH2ServerStream(Copyable):
-    """Stream-keyed server adapter turning one h2 stream into a WS tunnel.
-
-    The RFC 6455 rules live in :class:`flare.ws.protocol.WsProtocol`; this
-    carrier moves its bytes. Outbound frames are unmasked (RFC 6455 5.3)
-    and go out through :meth:`Http2Connection.queue_stream_data` as far
-    as the stream's send window allows; the rest waits in the protocol's
-    bounded outbox.
-    """
+    """Stream-keyed server adapter turning one h2 stream into a WS tunnel."""
 
     var stream_id: Int
     var proto: WsProtocol
@@ -39,8 +19,8 @@ struct WsOverH2ServerStream(Copyable):
         self.closed = False
 
     def flush(mut self, mut conn: Http2Connection) raises -> Int:
-        """Push queued outbound bytes as far as the window allows; return
-        how many are still waiting."""
+        """Push queued outbound bytes as far as the window allows; return how many are still waiting.
+        """
         if len(self.proto.outbox) == 0:
             return 0
         var n = conn.queue_stream_data(
@@ -52,9 +32,7 @@ struct WsOverH2ServerStream(Copyable):
     def send_frame(
         mut self, mut conn: Http2Connection, frame: WsFrame
     ) raises -> None:
-        """Queue ``frame`` UNMASKED as DATA on this stream. A CLOSE ends
-        the tunnel (later sends raise), and so does a send that would
-        take the outbox past its bound (closed with 1008)."""
+        """Queue ``frame`` UNMASKED as DATA on this stream."""
         if self.closed:
             raise Error("WsOverH2ServerStream: send on closed stream")
         try:
@@ -70,11 +48,8 @@ struct WsOverH2ServerStream(Copyable):
     def try_pull_frame(
         mut self, mut conn: Http2Connection
     ) raises -> Optional[WsFrame]:
-        """Drain inbound DATA and return the next complete message as one
-        TEXT or BINARY frame, a CLOSE frame once the session has ended
-        (by the peer, or by a protocol violation answered with its CLOSE
-        code), or ``None`` until more data arrives. PING, PONG and the
-        CLOSE reply are handled here."""
+        """Drain inbound DATA and return the next complete message as one TEXT or BINARY frame, a CLOSE frame once the session has ended
+        """
         # Readable edges (a WINDOW_UPDATE among them) come through here,
         # so this is where queued outbound bytes get their next chance.
         _ = self.flush(conn)
@@ -115,12 +90,7 @@ struct WsOverH2ServerStream(Copyable):
 
 
 trait WsH2Handler(Copyable, Deinitable):
-    """Edge-driven handler for WebSocket-over-HTTP/2 tunnels (RFC 8441).
-
-    One handler instance is shared across every tunnel on the worker (like
-    the HTTP :trait:`flare.http.Handler`); per-tunnel state belongs on the
-    ``carrier`` or in handler-owned maps keyed by ``carrier.stream_id``.
-    """
+    """Edge-driven handler for WebSocket-over-HTTP/2 tunnels (RFC 8441)."""
 
     def on_open(
         mut self,
@@ -203,15 +173,7 @@ def _ws_h2_clone_thunk[W: WsH2Handler](addr: Int) raises -> Int:
 
 
 struct WsH2Hooks(Copyable):
-    """Opaque, non-owning boxed WS-over-h2 handler + its thunks.
-
-    Carries the heap address of the boxed ``W`` and its monomorphised
-    thunks so the non-generic reactor handle can invoke ``W``'s methods
-    without knowing its type. The address is owned by the ``serve`` call
-    that created it (:func:`make_ws_h2_hooks`); copies threaded to
-    connection handles are non-owning -- only the owner runs
-    ``destroy_thunk``.
-    """
+    """Opaque, non-owning boxed WS-over-h2 handler + its thunks."""
 
     var addr: Int
     var open_thunk: _WsOpenThunk
@@ -237,20 +199,15 @@ struct WsH2Hooks(Copyable):
         self.clone_thunk = clone_thunk
 
     def clone(self) raises -> Self:
-        """Hooks over a fresh boxed copy of the handler (one per worker);
-        the caller destroys it."""
+        """Hooks over a fresh boxed copy of the handler (one per worker); the caller destroys it.
+        """
         var out = self.copy()
         out.addr = self.clone_thunk(self.addr)
         return out^
 
 
 def make_ws_h2_hooks[W: WsH2Handler](var handler: W) raises -> WsH2Hooks:
-    """Box ``handler`` on the heap and return its :class:`WsH2Hooks`.
-
-    The caller owns the returned hooks' allocation and MUST run
-    ``hooks.destroy_thunk(hooks.addr)`` exactly once after the serving
-    loop exits.
-    """
+    """Box ``handler`` on the heap and return its :class:`WsH2Hooks`."""
     var addr = Pool[W].alloc_move(handler^)
     return WsH2Hooks(
         addr=addr,

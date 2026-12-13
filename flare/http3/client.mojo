@@ -1,45 +1,4 @@
-"""HTTP/3 client connection driver -- QUIC + H3 composition.
-
-Stitches the QUIC client driver
-(:class:`flare.quic.client.QuicClientConnection`) to the sans-I/O H3
-client codecs (:mod:`flare.http3.request_writer` +
-:mod:`flare.http3.response_reader`) into a request/response engine.
-
-Per RFC 9114 a client:
-
-1. opens its unidirectional control stream and sends ``SETTINGS``
-   first, plus the (empty, static-only) QPACK encoder/decoder
-   uni-streams (:meth:`open_streams`),
-2. opens a client-initiated bidirectional stream per request and
-   writes ``HEADERS [+ DATA]`` with FIN (:meth:`send_request`),
-3. reads the response ``HEADERS [+ DATA]`` off that same bidi
-   stream until the QUIC FIN (:meth:`read_response` /
-   :meth:`fetch`).
-
-Three driving styles are exposed so the engine is usable from a
-single-threaded loopback test (server + client pumped in lockstep
-on one thread), from a real network client (the server is remote,
-so a blocking poll loop is fine), and as a multiplexer that keeps
-many requests in flight over the one connection:
-
-* granular -- :meth:`open_streams`, :meth:`send_request`, and
-  :meth:`read_response` (one poll burst into a caller-owned reader,
-  returns whether the response is complete) so a test can
-  interleave server ticks,
-* blocking -- :meth:`fetch`, which polls until the response
-  completes or a poll budget is exhausted,
-* multiplexed -- :meth:`request` (register an owned reader),
-  :meth:`poll_responses` (one burst fanned out across every
-  in-flight stream), and :meth:`take_if_complete` so any number of
-  concurrent requests can share the single QUIC connection.
-
-Inbound STREAM frames are reassembled in offset order by
-:class:`_StreamReasm` before reaching the response reader: a
-reordered, duplicated, or overlapping STREAM frame (multi-packet
-responses, retransmits) is buffered and only the contiguous prefix
-is delivered, so the reader always sees the response bytes in order
-and FIN fires only once every byte up to the final offset arrived.
-"""
+"""HTTP/3 client connection driver -- QUIC + H3 composition."""
 
 from std.collections import Dict, List, Optional
 from std.collections.span import Span
@@ -68,14 +27,8 @@ from .response_reader import Http3BodyChunk, Http3Response, Http3ResponseReader
 
 
 def is_idempotent_method(method: String) -> Bool:
-    """Whether ``method`` is idempotent per RFC 9110 sec 9.2.2 -- safe
-    to send more than once with the same effect.
-
-    The 0-RTT replay hazard (RFC 9001 sec 9.2) is exactly that an
-    on-path attacker can re-send the captured early-data flight, so
-    only idempotent requests are ever eligible to ride 0-RTT
-    (:meth:`Http3ClientConnection.fetch_0rtt`). POST / PATCH / CONNECT
-    are excluded -- a replay could double a side effect."""
+    """Whether ``method`` is idempotent per RFC 9110 sec 9.2.2 -- safe to send more than once with the same effect.
+    """
     var m = method.upper()
     return (
         m == "GET"
@@ -88,13 +41,8 @@ def is_idempotent_method(method: String) -> Bool:
 
 
 struct Http3ZeroRttOutcome(Copyable):
-    """Result of :meth:`Http3ClientConnection.fetch_0rtt`: the response
-    plus how the request was actually carried.
-
-    ``used_0rtt`` is True only when the request was 0-RTT-eligible
-    *and* the server accepted early data; ``replayed`` is True when
-    0-RTT was attempted but the server rejected it and the request
-    completed at 1-RTT instead (transparent to the caller)."""
+    """Result of :meth:`Http3ClientConnection.fetch_0rtt`: the response plus how the request was actually carried.
+    """
 
     var response: Http3Response
     var used_0rtt: Bool
@@ -109,25 +57,7 @@ struct Http3ZeroRttOutcome(Copyable):
 
 
 struct _StreamReasm(Copyable):
-    """Per-stream offset-ordered byte reassembler.
-
-    QUIC STREAM frames carry a per-stream byte ``offset`` and may
-    arrive out of order, be duplicated, or overlap (retransmits).
-    :class:`Http3ResponseReader` assumes in-order bytes, so this buffer
-    sits in front of it: it delivers the contiguous prefix starting
-    at :attr:`next_offset`, stashes any gap-ahead chunk in
-    :attr:`pending` keyed by its start offset, and drains stashed
-    chunks as the gaps fill. FIN is recorded as the absolute end
-    offset (:attr:`fin_offset`) and only signalled to the reader
-    once every byte up to it has been delivered.
-
-    ``_drain_pending`` rescans ``pending`` each step
-    (O(n^2) in the number of buffered gap chunks). A single response
-    rarely buffers more than a couple of out-of-order frames, so the
-    quadratic scan is a non-issue; the upgrade path is an
-    offset-sorted structure if a pathological reorder depth ever
-    shows up.
-    """
+    """Per-stream offset-ordered byte reassembler."""
 
     var next_offset: UInt64
     var pending: Dict[UInt64, List[UInt8]]
@@ -147,9 +77,8 @@ struct _StreamReasm(Copyable):
         data: Span[UInt8, _],
         fin: Bool,
     ) raises:
-        """Ingest one STREAM chunk: deliver / stash / dedupe by
-        offset, then drain any now-contiguous stashed chunks and
-        signal FIN if the stream is fully delivered."""
+        """Ingest one STREAM chunk: deliver / stash / dedupe by offset, then drain any now-contiguous stashed chunks and
+        """
         if fin:
             var final_size = offset + UInt64(len(data))
             if (
@@ -176,8 +105,8 @@ struct _StreamReasm(Copyable):
         self._maybe_fin(reader)
 
     def _drain_pending(mut self, mut reader: Http3ResponseReader) raises:
-        """Deliver every stashed chunk that has become contiguous
-        with (or is wholly behind) :attr:`next_offset`."""
+        """Deliver every stashed chunk that has become contiguous with (or is wholly behind) :attr:`next_offset`.
+        """
         var made_progress = True
         while made_progress:
             made_progress = False
@@ -206,10 +135,8 @@ struct _StreamReasm(Copyable):
 
 
 struct _PendingRequest(Copyable):
-    """An in-flight multiplexed request: its offset-ordered
-    reassembler plus the response reader that owns the decoded
-    state. One per concurrent request stream, keyed by stream id in
-    :attr:`Http3ClientConnection._pending`."""
+    """An in-flight multiplexed request: its offset-ordered reassembler plus the response reader that owns the decoded
+    """
 
     var reasm: _StreamReasm
     var reader: Http3ResponseReader
@@ -222,43 +149,27 @@ struct _PendingRequest(Copyable):
 
 
 struct Http3ClientConnection(Movable, PoolableConn):
-    """An HTTP/3 client over an established QUIC connection.
-
-    Wraps a :class:`QuicClientConnection` (whose handshake must
-    already be complete -- 1-RTT keys installed) and drives H3
-    request/response exchanges on it. Multiplexes any number of
-    concurrent requests over the single QUIC connection: each
-    :meth:`request` opens its own bidi stream and registers a
-    :class:`_PendingRequest`; :meth:`poll_responses` demuxes one
-    QUIC burst across every in-flight stream.
-    """
+    """An HTTP/3 client over an established QUIC connection."""
 
     var quic: QuicClientConnection
     var streams_opened: Bool
     var max_field_section_size: UInt64
     var _pending: Dict[UInt64, _PendingRequest]
-    """In-flight requests with reader ownership, keyed by stream id
-    (the multiplexed :meth:`request`/:meth:`poll_responses` API)."""
+    """In-flight requests with reader ownership, keyed by stream id (the multiplexed :meth:`request`/:meth:`poll_responses` API)."""
     var _ext_reasms: Dict[UInt64, _StreamReasm]
-    """Per-stream reassemblers for the external-reader
-    :meth:`read_response` API, keyed by stream id."""
+    """Per-stream reassemblers for the external-reader :meth:`read_response` API, keyed by stream id."""
     var _cancelled: Dict[UInt64, Bool]
-    """Stream ids already told to stop, so STOP_SENDING is sent once and
-    not once per poll."""
+    """Stream ids already told to stop, so STOP_SENDING is sent once and not once per poll."""
     var _ctrl: List[UInt8]
-    """The server's control stream (RFC 9114 sec 6.2.1), in order, not
-    yet parsed into frames."""
+    """The server's control stream (RFC 9114 sec 6.2.1), in order, not yet parsed into frames."""
     var _ctrl_off: UInt64
-    """Stream offset of the first byte past :attr:`_ctrl`'s parsed
-    prefix plus its unparsed bytes."""
+    """Stream offset of the first byte past :attr:`_ctrl`'s parsed prefix plus its unparsed bytes."""
     var _ctrl_pending: Dict[UInt64, List[UInt8]]
     """Control-stream chunks that arrived ahead of :attr:`_ctrl_off`."""
     var _ctrl_typed: Bool
     """Whether the control stream's type byte has been consumed."""
     var goaway_id: UInt64
-    """The server's GOAWAY stream id (RFC 9114 sec 5.2): requests on
-    streams at or above it will not be processed. ``UInt64.MAX`` until
-    a GOAWAY arrives."""
+    """The server's GOAWAY stream id (RFC 9114 sec 5.2): requests on streams at or above it will not be processed."""
     var peer_settings: Bool
     """The server's SETTINGS frame has arrived."""
     var peer_connect_protocol: Bool
@@ -290,22 +201,15 @@ struct Http3ClientConnection(Movable, PoolableConn):
         fin: Bool,
         early: Bool,
     ) raises:
-        """Route one STREAM send to the 1-RTT path or, when ``early``,
-        the 0-RTT (EarlyData) path on the underlying QUIC connection.
-        The single switch that makes :meth:`open_streams` /
-        :meth:`send_request` emit either flight without duplicating the
-        H3 encoding."""
+        """Route one STREAM send to the 1-RTT path or, when ``early``, the 0-RTT (EarlyData) path on the underlying QUIC connection.
+        """
         if early:
             self.quic.send_stream_early(stream_id, data, fin)
         else:
             self.quic.send_stream(stream_id, data, fin)
 
     def open_streams(mut self, early: Bool = False) raises:
-        """Open the client control + QPACK uni-streams (RFC 9114
-        §6.2). The control stream carries the mandatory first
-        ``SETTINGS`` frame; the QPACK streams are empty in flare's
-        static-table-only mode. Idempotent. When ``early`` the streams
-        are emitted at 0-RTT (EarlyData) instead of 1-RTT."""
+        """Open the client control + QPACK uni-streams (RFC 9114 §6.2)."""
         if self.streams_opened:
             return
         var ctrl = self.quic.open_uni_stream()
@@ -334,11 +238,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         body: List[UInt8],
         early: Bool = False,
     ) raises -> UInt64:
-        """Open a fresh bidi stream, write the request
-        ``HEADERS [+ DATA]`` with FIN, and return the stream id the
-        response will arrive on. Opens the control/QPACK streams
-        first if not already open. When ``early`` the control/QPACK
-        streams and the request ride 0-RTT (EarlyData) packets."""
+        """Open a fresh bidi stream, write the request ``HEADERS [+ DATA]`` with FIN, and return the stream id the
+        """
         self.open_streams(early)
         if self.goaway_id != UInt64.MAX:
             raise Error("h3 client: server sent GOAWAY; open a new connection")
@@ -356,13 +257,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         mut reader: Http3ResponseReader,
         timeout_ms: Int = 100,
     ) raises -> Bool:
-        """Poll one QUIC burst, route this stream's STREAM chunks
-        into the caller-owned ``reader`` through its offset-ordered
-        reassembler, and return whether the response is complete.
-        Chunks for other streams (server control / QPACK uni-streams
-        / other requests) are ignored. This is the external-reader
-        single-stream API; :meth:`poll_responses` is the multiplexed
-        owned-reader counterpart."""
+        """Poll one QUIC burst, route this stream's STREAM chunks into the caller-owned ``reader`` through its offset-ordered
+        """
         var events = self.quic.poll(timeout_ms)
         self._scan_control(events)
         self._feed_ext(stream_id, events, reader)
@@ -400,13 +296,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         body: List[UInt8],
         early: Bool = False,
     ) raises -> UInt64:
-        """Multiplexed request: open a bidi stream, write
-        ``HEADERS [+ DATA]`` with FIN, register an owned reader, and
-        return the stream id. Any number of requests can be in flight
-        at once over the one QUIC connection; drive them with
-        :meth:`poll_responses` and collect with
-        :meth:`take_if_complete`. When ``early`` the request is emitted
-        at 0-RTT (EarlyData)."""
+        """Multiplexed request: open a bidi stream, write ``HEADERS [+ DATA]`` with FIN, register an owned reader, and
+        """
         if not early:
             var sid = self.send_request_open(
                 method, scheme, authority, path, headers
@@ -432,8 +323,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         timeout_ms: Int = 30000,
         protocol: String = "",
     ) raises -> UInt64:
-        """Send request headers without FIN and register its response
-        reader; a non-empty ``protocol`` makes it an extended CONNECT."""
+        """Send request headers without FIN and register its response reader; a non-empty ``protocol`` makes it an extended CONNECT.
+        """
         self.open_streams()
         if self.goaway_id != UInt64.MAX:
             raise Error("h3 client: server sent GOAWAY; open a new connection")
@@ -491,11 +382,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
             start = _monotonic_ms()
 
     def poll_responses(mut self, timeout_ms: Int = 100) raises -> Bool:
-        """Poll one QUIC burst and fan its STREAM chunks out across
-        every in-flight request registered by :meth:`request`.
-        Returns whether at least one pending response is now
-        complete or failed. Stream errors are retained for that request's
-        accessors; they do not interrupt delivery to other requests."""
+        """Poll one QUIC burst and fan its STREAM chunks out across every in-flight request registered by :meth:`request`.
+        """
         var events = self.quic.poll(timeout_ms)
         self._scan_control(events)
         var sids = List[UInt64]()
@@ -570,9 +458,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
     def take_if_complete(
         mut self, stream_id: UInt64
     ) raises -> Optional[Http3Response]:
-        """If the request on ``stream_id`` has a fully assembled
-        response, remove it from the in-flight set and return it;
-        otherwise return ``None`` (the request stays registered)."""
+        """If the request on ``stream_id`` has a fully assembled response, remove it from the in-flight set and return it;
+        """
         if stream_id not in self._pending:
             return None
         var pr = self._pending.pop(stream_id)
@@ -582,10 +469,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         return Optional(pr.reader.take_response())
 
     def head_ready(mut self, stream_id: UInt64) raises -> Bool:
-        """Whether the response head (status + headers) for a
-        multiplexed request has been parsed yet, so a streaming
-        caller can read :meth:`stream_status` / :meth:`stream_headers`
-        before draining the body."""
+        """Whether the response head (status + headers) for a multiplexed request has been parsed yet, so a streaming
+        """
         if stream_id not in self._pending:
             return False
         self._check_stream_error(stream_id)
@@ -595,8 +480,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         return ready
 
     def stream_status(mut self, stream_id: UInt64) raises -> Int:
-        """The ``:status`` of a multiplexed request (0 until the head
-        is parsed -- check :meth:`head_ready`)."""
+        """The ``:status`` of a multiplexed request (0 until the head is parsed -- check :meth:`head_ready`).
+        """
         if stream_id not in self._pending:
             return 0
         self._check_stream_error(stream_id)
@@ -606,8 +491,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         return s
 
     def stream_headers(mut self, stream_id: UInt64) raises -> List[QpackHeader]:
-        """A copy of the application response headers of a multiplexed
-        request (valid once :meth:`head_ready`)."""
+        """A copy of the application response headers of a multiplexed request (valid once :meth:`head_ready`).
+        """
         if stream_id not in self._pending:
             return List[QpackHeader]()
         self._check_stream_error(stream_id)
@@ -619,14 +504,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
     def poll_body(
         mut self, stream_id: UInt64, timeout_ms: Int = 100
     ) raises -> Http3BodyChunk:
-        """Streaming body read: poll one QUIC burst (fanning chunks
-        out across every in-flight request so none stall), then move
-        out the body bytes that became available on ``stream_id``
-        without ever buffering the whole body. Returns the new bytes
-        plus whether the stream has finished (FIN). After ``done`` is
-        True the trailers / final response are still retrievable with
-        :meth:`take_if_complete`. An unknown / already-taken stream id
-        returns an empty, ``done=True`` chunk."""
+        """Streaming body read: poll one QUIC burst (fanning chunks out across every in-flight request so none stall), then move
+        """
         if stream_id not in self._pending:
             return Http3BodyChunk(List[UInt8](), True)
         self._check_stream_error(stream_id)
@@ -653,11 +532,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
         timeout_ms: Int = 100,
         max_polls: Int = 100,
     ) raises -> Http3Response:
-        """Blocking single-request round-trip for the real-network
-        client: send the request, then poll until the response is
-        complete or the poll budget is exhausted. Raises on a
-        budget timeout (the caller falls back to h2/h1). A thin
-        wrapper over :meth:`request`/:meth:`poll_responses`."""
+        """Blocking single-request round-trip for the real-network client: send the request, then poll until the response is
+        """
         var sid = self.request(method, scheme, authority, path, headers, body)
         for _ in range(max_polls):
             _ = self.poll_responses(timeout_ms)
@@ -677,35 +553,7 @@ struct Http3ClientConnection(Movable, PoolableConn):
         timeout_ms: Int = 100,
         max_polls: Int = 100,
     ) raises -> Http3ZeroRttOutcome:
-        """Idempotent-only 0-RTT request with transparent 1-RTT
-        fallback.
-
-        Gates strictly: a request is 0-RTT-eligible only when its
-        method is idempotent (:func:`is_idempotent_method` -- a replay
-        is safe) AND the connection resumed a session with rustls
-        early keys installed
-        (:meth:`flare.quic.client.QuicClientConnection.early_data_ready`).
-        A non-idempotent method, or a fresh (unresumed) connection,
-        is carried normally at 1-RTT.
-
-        The request is emitted in the first 0-RTT flight (the
-        control/QPACK streams + the request ride EarlyData packets via
-        :meth:`QuicClientConnection.send_stream_early`). After the
-        handshake, if the server *rejected* early data
-        (:meth:`QuicClientConnection.early_data_accepted` is False),
-        :meth:`QuicClientConnection.finish_early_data` transparently
-        replays the identical flight at 1-RTT on the same stream, the
-        request still completes, and the result reports
-        ``replayed=True`` -- the caller never observes a
-        rejected-0-RTT failure. ``used_0rtt`` is True only when the
-        server accepted the early data.
-
-        0-RTT packets are not wired into loss recovery, so a
-        lost-but-accepted 0-RTT packet is not retransmitted (fine on
-        the lossless loopback this client targets; the upgrade path is
-        the shared-pn loss-recovery registration in
-        :class:`QuicClientConnection`).
-        """
+        """Idempotent-only 0-RTT request with transparent 1-RTT fallback."""
         var eligible = is_idempotent_method(method) and (
             self.quic.early_data_ready()
         )
@@ -748,13 +596,13 @@ struct Http3ClientConnection(Movable, PoolableConn):
         return self.quic.is_established()
 
     def is_usable(self) -> Bool:
-        """Established and not told to go away: a pool may reuse it for
-        a new request."""
+        """Established and not told to go away: a pool may reuse it for a new request.
+        """
         return self.quic.is_established() and self.goaway_id == UInt64.MAX
 
     def _scan_control(mut self, events: ConnectionEvents) raises:
-        """Follow the server's control stream (stream 3) for its
-        SETTINGS and GOAWAY. Chunks are taken in offset order."""
+        """Follow the server's control stream (stream 3) for its SETTINGS and GOAWAY.
+        """
         for i in range(len(events.stream_chunks)):
             ref ch = events.stream_chunks[i]
             if ch.stream_id != UInt64(3):
@@ -804,10 +652,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
             self._ctrl = rest^
 
     def close(mut self):
-        """Close the connection: a CONNECTION_CLOSE to the server when
-        one can be sent (RFC 9000 sec 10.2), then the socket. Without the
-        frame the server holds the connection, and any request still in
-        flight on it, until its idle timeout."""
+        """Close the connection: a CONNECTION_CLOSE to the server when one can be sent (RFC 9000 sec 10.2), then the socket.
+        """
         self.retire()
         self.quic.close()
 
@@ -820,8 +666,8 @@ struct Http3ClientConnection(Movable, PoolableConn):
 
 
 def _frame_header(view: Span[UInt8, _]) raises -> Tuple[UInt64, Int, Int]:
-    """An HTTP/3 frame's (type, header length, payload length); raises
-    while the header is incomplete."""
+    """An HTTP/3 frame's (type, header length, payload length); raises while the header is incomplete.
+    """
     var t = decode_varint(view)
     var n = decode_varint(view[t.consumed :])
     return (t.value, t.consumed + n.consumed, Int(n.value))

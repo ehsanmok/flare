@@ -1,18 +1,4 @@
-"""Incremental body reader over one HTTP/2 stream.
-
-Wraps an :class:`Http2ClientConnection` plus the stream id of a request
-whose head has already arrived, and turns the pair into something that
-yields body bytes a chunk at a time.
-
-The flow-control loop is the part worth reading carefully.
-``enable_response_streaming`` tells the connection to hold this stream's
-receive credit rather than returning it on arrival, which is what keeps
-a large body bounded. ``drain_body`` then hands back the buffered bytes
-*and queues a WINDOW_UPDATE into the connection's outbox*. If that frame
-is never written the peer stops sending at the initial window and the
-read blocks forever. So every pull here is drain, write, and only then
-read more -- the same order :class:`flare.grpc.GrpcServerStream` uses.
-"""
+"""Incremental body reader over one HTTP/2 stream."""
 
 from std.collections import Optional
 
@@ -27,13 +13,7 @@ comptime _H2_READ_BUF: Int = 16384
 
 
 struct Http2Download(Movable):
-    """Reads one HTTP/2 response body incrementally.
-
-    Owns the transport and the connection: an h2 streaming download does
-    not share its connection, because the deferred-credit mode it turns
-    on applies per stream but the read loop here would starve any
-    sibling stream on the same connection anyway.
-    """
+    """Reads one HTTP/2 response body incrementally."""
 
     var _t: _H2Transport
     """The TCP or TLS transport underneath."""
@@ -51,9 +31,7 @@ struct Http2Download(Movable):
     """Set once the stream has ended."""
 
     var _pending: List[UInt8]
-    """Bytes read past a caller's ``max_bytes``, handed back first on the
-    next pull. ``drain_body`` returns whatever the connection buffered,
-    which can exceed one caller's ceiling."""
+    """Bytes read past a caller's ``max_bytes``, handed back first on the next pull."""
 
     def __init__(
         out self,
@@ -61,13 +39,7 @@ struct Http2Download(Movable):
         var conn: Http2ClientConnection,
         sid: Int,
     ):
-        """Take ownership of a connection whose response head has landed.
-
-        Args:
-            transport: The live transport (ownership transferred).
-            conn: The h2 connection driver (ownership transferred).
-            sid: Stream id of the in-flight request.
-        """
+        """Take ownership of a connection whose response head has landed."""
         self._t = transport^
         self._conn = conn^
         self._sid = sid
@@ -76,28 +48,13 @@ struct Http2Download(Movable):
         self._pending = List[UInt8]()
 
     def _flush(mut self) raises:
-        """Write whatever the connection has queued.
-
-        Called after every ``drain_body`` because that is what puts the
-        WINDOW_UPDATE on the wire. Skipping it stalls the transfer at the
-        initial window.
-        """
+        """Write whatever the connection has queued."""
         var out = self._conn.drain()
         if len(out) > 0:
             self._t.write_all(Span[UInt8, _](out))
 
     def read_chunk(mut self, max_bytes: Int = 65536) raises -> List[UInt8]:
-        """Pull up to ``max_bytes`` of body.
-
-        Args:
-            max_bytes: Ceiling for this pull.
-
-        Returns:
-            Body bytes, or an empty list at end of stream.
-
-        Raises:
-            NetworkError: On an I/O error or a stream reset.
-        """
+        """Pull up to ``max_bytes`` of body."""
         if len(self._pending) > 0:
             return self._take_pending(max_bytes)
         if self._eos:
@@ -162,11 +119,7 @@ struct Http2Download(Movable):
             self.trailers.append(tr[i].name, tr[i].value)
 
     def _refill(mut self) raises -> Bool:
-        """Read one buffer from the socket into the connection.
-
-        Returns:
-            False when the peer closed without ending the stream.
-        """
+        """Read one buffer from the socket into the connection."""
         var buf = List[UInt8](capacity=_H2_READ_BUF)
         buf.resize(_H2_READ_BUF, 0)
         var n = self._t.read(Pointer(to=buf[0]), _H2_READ_BUF)
@@ -177,11 +130,7 @@ struct Http2Download(Movable):
         return True
 
     def cancel(mut self) raises:
-        """Reset the stream so the peer stops sending.
-
-        Called by :meth:`HttpStreamResponse.close` when a caller walks
-        away mid-body.
-        """
+        """Reset the stream so the peer stops sending."""
         if self._eos:
             return
         self._conn.cancel_stream(self._sid)

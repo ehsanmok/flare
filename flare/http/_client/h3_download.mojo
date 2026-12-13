@@ -1,16 +1,4 @@
-"""Incremental body reader over one HTTP/3 stream.
-
-Wraps an :class:`Http3ClientConnection` and a stream id whose response
-head has already arrived, and yields the body a chunk at a time.
-
-Two differences from the HTTP/2 reader are worth knowing. QUIC credit is
-returned by the connection's own ``poll_responses`` rather than by an
-explicit drain, so there is no WINDOW_UPDATE ordering hazard here. And
-every wait is bounded: ``poll_body`` takes a timeout, and a peer that
-goes quiet mid-body would otherwise park the caller indefinitely, so the
-read loop carries a deadline and gives up with a ``NetworkError``
-instead.
-"""
+"""Incremental body reader over one HTTP/3 stream."""
 
 from std.collections import Optional
 
@@ -23,9 +11,7 @@ comptime _H3_POLL_MS: Int = 100
 """Per-poll timeout handed to ``poll_body``."""
 
 comptime _H3_DEFAULT_IDLE_MS: Int = 30_000
-"""Default ceiling on a single stalled read, when the client carries no
-read timeout of its own. Thirty seconds of *no progress*, not thirty
-seconds per body: the deadline resets whenever bytes arrive."""
+"""Default ceiling on a single stalled read, when the client carries no read timeout of its own."""
 
 
 struct Http3Download(Movable):
@@ -38,9 +24,7 @@ struct Http3Download(Movable):
     """Stream id of the request being read."""
 
     var trailers: HeaderMap
-    """Trailing headers. HTTP/3 trailers are not surfaced by the reader
-    yet, so this stays empty; the field exists so the three backends
-    present the same shape."""
+    """Trailing headers."""
 
     var _eos: Bool
     """Set once the stream has ended."""
@@ -54,15 +38,7 @@ struct Http3Download(Movable):
         sid: UInt64,
         idle_ms: Int = _H3_DEFAULT_IDLE_MS,
     ):
-        """Take ownership of a connection whose response head has landed.
-
-        Args:
-            conn: The h3 connection driver (ownership transferred).
-            sid: Stream id of the in-flight request.
-            idle_ms: Give up after this long with no progress. ``0``
-                waits indefinitely, which is almost never what you want
-                against a peer you do not control.
-        """
+        """Take ownership of a connection whose response head has landed."""
         self._conn = conn^
         self._sid = sid
         self.trailers = HeaderMap()
@@ -70,20 +46,7 @@ struct Http3Download(Movable):
         self._idle_ms = idle_ms
 
     def read_chunk(mut self, max_bytes: Int = 65536) raises -> List[UInt8]:
-        """Pull up to ``max_bytes`` of body.
-
-        Args:
-            max_bytes: Ceiling for this pull. HTTP/3 frames arrive whole,
-                so a single DATA frame larger than this is returned in
-                full rather than split.
-
-        Returns:
-            Body bytes, or an empty list at end of stream.
-
-        Raises:
-            NetworkError: On a stream error, or when no byte arrives
-                within the idle ceiling.
-        """
+        """Pull up to ``max_bytes`` of body."""
         if self._eos:
             return List[UInt8]()
         var waited = 0
@@ -105,11 +68,7 @@ struct Http3Download(Movable):
                 )
 
     def cancel(mut self) raises:
-        """Reset the stream so the peer stops sending.
-
-        Sends STOP_SENDING and RESET_STREAM once, and marks the stream
-        reset locally so nothing further is written on it.
-        """
+        """Reset the stream so the peer stops sending."""
         if self._eos:
             return
         self._conn.quic.cancel_stream(self._sid)

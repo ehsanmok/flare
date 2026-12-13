@@ -1,9 +1,4 @@
-"""``RedisPool`` and ``RedisCall``: the I/O driver of ``flare.redis``.
-
-``RedisPool`` is a shared handle to one pool with one sub-pool per worker
-thread (capped by ``RedisConfig.max_connections``). Every lease, return,
-close, wait, expiry and handoff goes through :mod:`flare.pg._pool_ledger`.
-"""
+"""``RedisPool`` and ``RedisCall``: the I/O driver of ``flare.redis``."""
 
 from std.collections import Optional
 from std.ffi import c_int

@@ -1,12 +1,4 @@
-"""PostgreSQL v3 wire codec (sans-I/O).
-
-Encoders append frontend messages to a caller-owned ``mut out:
-List[UInt8]`` and never clear it. ``split_message`` is the one
-bounds-checked frame splitter for backend messages; the per-message
-decoders below it read only inside the body they are given, and every
-one fails closed (``PgError`` with kind PROTOCOL or LIMIT) on a length,
-count or terminator that does not fit exactly.
-"""
+"""PostgreSQL v3 wire codec (sans-I/O)."""
 
 from .error import PgError, PgErrorKind, _limit, _protocol
 
@@ -82,13 +74,7 @@ def find_nul(b: Span[UInt8, _], start: Int, end: Int) -> Int:
 
 
 struct PgParams(Movable):
-    """Positional parameters ``$1..$n`` in Bind's text format.
-
-    Values are encoded straight into one buffer as (Int32 length, bytes),
-    with length -1 for NULL. They are always sent as length-prefixed
-    values and never spliced into SQL. ``begin`` refuses more than
-    65_535 values (Bind's Int16 count).
-    """
+    """Positional parameters ``$1..$n`` in Bind's text format."""
 
     var buf: List[UInt8]
     var count: Int
@@ -127,8 +113,7 @@ def encode_ssl_request(mut out: List[UInt8]):
 def encode_startup(
     user: Span[UInt8, _], database: Span[UInt8, _], mut out: List[UInt8]
 ):
-    """StartupMessage, protocol 3.0. The caller has checked that neither
-    value contains NUL (``PgConfig.check``)."""
+    """StartupMessage, protocol 3.0."""
     var at = len(out)
     _put32(out, 0)
     _put32(out, PROTOCOL_3_0)
@@ -226,8 +211,8 @@ def encode_terminate(mut out: List[UInt8]):
 
 @fieldwise_init
 struct PgFrame(Copyable, ImplicitlyCopyable):
-    """One backend message in a buffer: ``tag``, and the body as
-    ``[body_start, body_end)``. ``complete`` False: need more bytes."""
+    """One backend message in a buffer: ``tag``, and the body as ``[body_start, body_end)``.
+    """
 
     var tag: UInt8
     var body_start: Int
@@ -238,12 +223,7 @@ struct PgFrame(Copyable, ImplicitlyCopyable):
 def split_message(
     buf: Span[UInt8, _], pos: Int, max_len: Int
 ) raises PgError -> PgFrame:
-    """Frame the backend message starting at ``buf[pos]``.
-
-    Reads the 1-byte tag and the Int32 length L (which counts itself).
-    L < 4 or a set sign bit is PROTOCOL; L > ``max_len`` is LIMIT, decided
-    from the header alone. Never reads past ``len(buf)``.
-    """
+    """Frame the backend message starting at ``buf[pos]``."""
     if pos < 0 or pos + 5 > len(buf):
         return PgFrame(0, 0, 0, False)
     var l = get_i32(buf, pos + 1)
@@ -263,12 +243,7 @@ def split_message(
 def decode_row_description(
     body: Span[UInt8, _], mut names: List[Int]
 ) raises PgError -> Int:
-    """Validate a RowDescription body; returns its column count.
-
-    Appends ``(offset, length)`` of each column name, relative to
-    ``body``. Count <= 1664, every name NUL-terminated inside the body
-    and valid UTF-8, every field text format (0), exact fit.
-    """
+    """Validate a RowDescription body; returns its column count."""
     if len(body) < 2:
         raise _protocol("RowDescription without a count")
     var n = get_i16(body, 0)
@@ -301,12 +276,7 @@ def decode_row_description(
 def decode_data_row(
     body: Span[UInt8, _], ncols: Int, mut cells: List[Int]
 ) raises PgError:
-    """Validate a DataRow body against ``ncols`` columns.
-
-    Appends ``(offset, length)`` per cell relative to ``body``, with
-    length -1 for NULL. The count must equal ``ncols``, each length is -1
-    or within the remaining body, and the cells fill the body exactly.
-    """
+    """Validate a DataRow body against ``ncols`` columns."""
     if len(body) < 2:
         raise _protocol("DataRow without a count")
     var n = get_i16(body, 0)
@@ -333,9 +303,7 @@ def decode_data_row(
 
 @fieldwise_init
 struct PgErrorFields(Copyable):
-    """Validated ErrorResponse / NoticeResponse fields: ``fatal`` for
-    severity FATAL or PANIC, the ``C`` code, and the ``M`` message as
-    ``[msg_start, msg_end)`` of the body. The ``D`` field is never kept.
+    """Validated ErrorResponse / NoticeResponse fields: ``fatal`` for severity FATAL or PANIC, the ``C`` code, and the ``M`` message as
     """
 
     var fatal: Bool
@@ -364,13 +332,7 @@ def _eq(b: Span[UInt8, _], s: StaticString) -> Bool:
 
 
 def decode_error_fields(body: Span[UInt8, _]) raises PgError -> PgErrorFields:
-    """Validate an ErrorResponse or NoticeResponse body.
-
-    Each field is a type byte and a NUL-terminated string inside the
-    body; a single 0 ends the list as the last byte. A severity and a
-    valid 5-character ``[0-9A-Z]`` code are required. The non-localized
-    severity ``V`` wins over ``S`` when both are present.
-    """
+    """Validate an ErrorResponse or NoticeResponse body."""
     var i = 0
     var sev_s = -1
     var sev_e = -1
@@ -424,12 +386,7 @@ def _digits(b: Span[UInt8, _]) raises PgError -> Int:
 
 
 def decode_command_complete(body: Span[UInt8, _]) raises PgError -> Int:
-    """Rows affected from a CommandComplete tag; -1 when it has no count.
-
-    Grammar: ``WORD`` (upper-case words separated by single spaces, no
-    count), ``INSERT 0 n``, or ``WORD n``, NUL-terminated as the last
-    byte. Anything else is PROTOCOL.
-    """
+    """Rows affected from a CommandComplete tag; -1 when it has no count."""
     if len(body) < 2 or body[len(body) - 1] != 0:
         raise _protocol("bad command tag")
     var t = body[: len(body) - 1]

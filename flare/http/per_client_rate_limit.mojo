@@ -1,57 +1,4 @@
-"""``PerClientRateLimit[Inner]``: one token bucket per client, shared by
-every worker of a server.
-
-Each request is mapped to a key (by default the peer IP, see
-``peer_ip_key``) and spends one token from that key's bucket, refilled
-at ``rate_per_sec`` up to ``burst``. With no token left the middleware
-answers ``429 Too Many Requests`` with ``Retry-After`` and an empty body,
-and the inner handler does not run.
-
-## Sharing model
-
-The middleware is a handle, like ``SharedCache``: every copy, including
-the per-worker ``H.copy()`` that ``HttpServer.serve(h, num_workers=N)``
-makes, points at one bucket table, so the limit holds across all
-workers of the process. The table is freed when the last copy is
-dropped, from whichever thread drops it (atomic reference count). It
-holds only integers and copied key bytes; no Mojo-managed object
-crosses threads (``docs/concurrency.md``).
-
-## Locking
-
-One ``pthread_mutex_t`` guards the table. It is held for one hash-chain
-walk, one clock read and a few integer updates; never across the key
-function, the inner handler, building the response, an allocation or
-I/O. A route that does not go through the middleware touches none of it.
-
-## Bounds
-
-All memory is allocated by the constructor: about ``max_keys * 200``
-bytes, whatever the traffic. Keys longer than ``MAX_RATE_KEY_BYTES``
-are answered ``400`` (never truncated, which would merge clients).
-When the table is full, a new key may replace the least recently used
-bucket only if that bucket has fully refilled, which is unobservable
-(a full bucket behaves exactly like a fresh one). Otherwise the
-request is refused with ``503`` and ``Retry-After: 1``, nothing is
-stored, and no client ever gets more than ``burst + rate * t``.
-Size ``max_keys`` above the number of distinct clients seen within
-``burst / rate`` seconds.
-
-## Keys
-
-- The default key is the peer IP without the port, so all connections
-  from one address share a bucket. Behind a proxy or NAT every client
-  shares the proxy's bucket; an IPv6 client usually controls a whole
-  /64. Pass a custom ``key`` (for example a prefix of the address, or
-  a header your proxy sets) for those cases.
-- An empty key is a valid key: all such requests share one bucket.
-- HTTP/3 requests and the opt-in io_uring buffer-ring loop do not carry
-  the real peer address yet (``req.peer`` is ``127.0.0.1:0``), so with
-  the default key all their clients share one bucket.
-- The key hash is seeded from the OS CSPRNG but is not a keyed PRF; an
-  attacker who chooses keys can lengthen one chain, bounded by
-  ``max_keys``.
-"""
+"""``PerClientRateLimit[Inner]``: one token bucket per client, shared by every worker of a server."""
 
 from std.atomic import Atomic
 from std.memory import Layout, Pointer, alloc, unsafe_memcpy
@@ -283,15 +230,7 @@ struct _BucketTable(Copyable):
         h[unsafe_offset=_T_ENTRIES] -= 1
 
     def take(self, rate: Int, burst: Int, key: Span[UInt8, _]) -> Int:
-        """Spend one token from ``key``'s bucket.
-
-        ``key`` is at most ``MAX_RATE_KEY_BYTES`` long.
-
-        Returns:
-            0 when admitted, the ``Retry-After`` seconds (>= 1) when the
-            bucket is empty, or -1 when the table is full and nothing
-            can be evicted.
-        """
+        """Spend one token from ``key``'s bucket."""
         var hash = _hash(_cells(self._t)[unsafe_offset=_T_SEED], key)
         var mu = self._mutex()
         # shortcut: one mutex for the whole table; shard it if a server
@@ -305,9 +244,8 @@ struct _BucketTable(Copyable):
     def step_at(
         self, rate: Int, burst: Int, key: Span[UInt8, _], hash: Int, now: Int
     ) -> Int:
-        """The body of ``take`` at clock ``now``; the caller holds the lock
-        (or, in the difftest driver, is the only thread). ``now`` must not
-        go backwards between calls."""
+        """The body of ``take`` at clock ``now``; the caller holds the lock (or, in the difftest driver, is the only thread).
+        """
         var h = _cells(self._t)
         var cap = burst * 1000
         var e = self._find(hash, key)
@@ -369,8 +307,8 @@ struct _BucketTable(Copyable):
 
 
 def peer_ip_key(req: Request) raises -> String:
-    """The default ``PerClientRateLimit`` key: the peer IP as text, without
-    the port (``"203.0.113.7"`` for a peer ``203.0.113.7:5555``)."""
+    """The default ``PerClientRateLimit`` key: the peer IP as text, without the port (``"203.0.113.7"`` for a peer ``203.0.113.7:5555``).
+    """
     # shortcut: HTTP/3 and the io_uring buffer-ring loop leave req.peer at
     # 127.0.0.1:0, so their clients share one bucket; fix when those paths
     # populate the real peer address.
@@ -378,21 +316,7 @@ def peer_ip_key(req: Request) raises -> String:
 
 
 struct PerClientRateLimit[Inner: Handler & Copyable](Copyable, Handler):
-    """Per-client token-bucket rate limit shared by all workers.
-
-    See the module docstring for the sharing, locking, bounds and key
-    rules.
-
-    Example:
-        ```mojo
-        from flare.http import PerClientRateLimit, Router, HttpServer
-
-        var limited = PerClientRateLimit(
-            router^, rate_per_sec=10, burst=20, max_keys=10_000
-        )
-        # srv.serve(limited^, num_workers=8)
-        ```
-    """
+    """Per-client token-bucket rate limit shared by all workers."""
 
     var inner: Self.Inner
     var rate_per_sec: Int
@@ -409,21 +333,7 @@ struct PerClientRateLimit[Inner: Handler & Copyable](Copyable, Handler):
         max_keys: Int = 10_000,
         key: def(Request) raises thin -> String = peer_ip_key,
     ) raises:
-        """Create the limiter and its bucket table.
-
-        Args:
-            inner: Handler run for admitted requests.
-            rate_per_sec: Tokens added to each bucket per second.
-            burst: Bucket depth; ``<= 0`` means ``rate_per_sec``.
-            max_keys: Most buckets held at once.
-            key: Maps a request to its client key.
-
-        Raises:
-            Error: If ``rate_per_sec <= 0``, ``rate_per_sec > 2^62``,
-                ``burst * 1e9 > 2^62``, ``max_keys`` is outside
-                ``1..=MAX_RATE_KEYS``, or the lock or the hash seed
-                cannot be created.
-        """
+        """Create the limiter and its bucket table."""
         var b = burst if burst > 0 else rate_per_sec
         if rate_per_sec <= 0 or rate_per_sec > _MAX_RATE:
             raise Error("PerClientRateLimit: rate_per_sec out of range")

@@ -1,10 +1,4 @@
-"""Type-erased owner of a deferred request's ``Pending``.
-
-Kept apart from :mod:`flare.http.deferred` so ``Response`` can carry a
-box without importing the module that itself needs ``Response``. All
-this file knows about a box is its first word: the thunk that releases
-and frees it. ``deferred.mojo`` defines the rest of the layout.
-"""
+"""Type-erased owner of a deferred request's ``Pending``."""
 
 from std.memory import Pointer
 
@@ -16,13 +10,12 @@ struct _PendingHead:
     """The leading field of every box (``deferred._Boxed[P]``)."""
 
     var release_fn: def(Int, Int) thin -> None
-    """(box address, reason): ``release`` the ``Pending``, destroy it and
-    free the box."""
+    """(box address, reason): ``release`` the ``Pending``, destroy it and free the box."""
 
 
 def pending_drop(addr: Int, reason: Int):
-    """Call ``release(reason)`` and free the box. The caller forgets
-    ``addr``: this is the one release."""
+    """Call ``release(reason)`` and free the box. The caller forgets ``addr``: this is the one release.
+    """
     if addr == 0:
         return
     Pointer[_PendingHead, MutUntrackedOrigin](
@@ -31,11 +24,7 @@ def pending_drop(addr: Int, reason: Int):
 
 
 struct PendingBox(Movable):
-    """One word: the box address, 0 when empty. Move-only. Dropping a
-    non-empty box releases its ``Pending`` with ``REJECTED``, so every
-    path that discards a placeholder response releases it exactly once.
-    The park table takes the address out (:meth:`take`) on admission and
-    owns the release from then on."""
+    """One word: the box address, 0 when empty."""
 
     var addr: Int
 

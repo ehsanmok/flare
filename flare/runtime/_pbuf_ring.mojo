@@ -1,15 +1,4 @@
-"""Provided-buffer-ring memory helpers for :mod:`flare.runtime.uring_reactor`.
-
-Page-aligned anonymous mmap allocation (``_mmap_anon_rw`` / ``_munmap``)
-for the kernel-shared ``IORING_REGISTER_PBUF_RING`` ring, plus the
-byte-level ``struct io_uring_buf`` accessors (``_pbuf_ring_add`` /
-``_pbuf_ring_get_tail`` / ``_pbuf_ring_set_tail``) that publish buffers
-to the kernel with the correct acquire/release ordering. Split out of
-``uring_reactor.mojo`` to keep that module within the file-size budget;
-``uring_reactor`` re-exports every name so existing
-``from flare.runtime.uring_reactor import _pbuf_ring_add`` (server
-reactor, tests) call sites keep resolving unchanged.
-"""
+"""Provided-buffer-ring memory helpers for :mod:`flare.runtime.uring_reactor`."""
 
 from std.atomic import Atomic, Ordering
 from std.memory import Pointer
@@ -21,19 +10,7 @@ from flare.runtime.io_uring_driver import libc_mmap, libc_munmap
 
 @always_inline
 def _mmap_anon_rw(size: Int) -> Int:
-    """Allocate ``size`` bytes of page-aligned anonymous memory
-    (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS).
-
-    Returns the address as ``Int``, or 0 on failure.
-
-    Used for ``IORING_REGISTER_PBUF_RING`` ring memory which the
-    kernel requires to be page-aligned (libc malloc doesn't
-    guarantee this for small allocations).
-
-    Routes through :func:`flare.runtime.io_uring_driver.libc_mmap`
-    so the FFI signature stays consistent across the codebase
-    (Mojo's external_call cache rejects two different signatures
-    for the same symbol).
+    """Allocate ``size`` bytes of page-aligned anonymous memory (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS).
     """
     # PROT_READ=1, PROT_WRITE=2; MAP_PRIVATE=2, MAP_ANONYMOUS=0x20.
     var p = libc_mmap(length=size, prot=3, flags=0x22, fd=-1, offset=0)
@@ -77,12 +54,7 @@ def _pbuf_ring_add(
     buf_offset: Int,
     cur_tail: UInt16,
 ) -> None:
-    """Write one ``struct io_uring_buf`` entry into the ring at
-    index ``(cur_tail + buf_offset) & (ring_entries - 1)``.
-
-    Does NOT advance the tail; caller calls ``_pbuf_ring_advance``
-    after adding all batched entries with the right release
-    ordering. This matches liburing's ``io_uring_buf_ring_add``.
+    """Write one ``struct io_uring_buf`` entry into the ring at index ``(cur_tail + buf_offset) & (ring_entries - 1)``.
     """
     var mask = ring_entries - 1
     var idx = (Int(cur_tail) + buf_offset) & mask
@@ -108,10 +80,8 @@ def _pbuf_ring_add(
 
 @always_inline
 def _pbuf_ring_get_tail(ring_addr: Int) -> UInt16:
-    """Load the ring's tail field (kernel-shared u16 at offset 14
-    of slot[0]) with relaxed ordering. App-side load only -- the
-    kernel reads tail on every recv-buffer-select with acquire
-    ordering, which is the publishing barrier."""
+    """Load the ring's tail field (kernel-shared u16 at offset 14 of slot[0]) with relaxed ordering.
+    """
     var tail_ptr = Pointer[UInt8, MutUntrackedOrigin](
         unsafe_from_address=ring_addr + 14
     )
@@ -122,9 +92,7 @@ def _pbuf_ring_get_tail(ring_addr: Int) -> UInt16:
 
 @always_inline
 def _pbuf_ring_set_tail(ring_addr: Int, new_tail: UInt16) -> None:
-    """Release-store the ring's tail field. Pairs with the
-    kernel's acquire-load on every recv-buffer-select.
-    """
+    """Release-store the ring's tail field."""
     var tail_ptr = Pointer[UInt8, MutUntrackedOrigin](
         unsafe_from_address=ring_addr + 14
     )

@@ -1,53 +1,4 @@
-"""``flare.grpc.server`` -- gRPC server adapter on the HTTP/2 reactor.
-
-A gRPC unary call maps onto a single HTTP/2 stream:
-
-* Request HEADERS: ``:method=POST``, ``:scheme=http(s)``,
-  ``:path=/<service>/<method>``, ``content-type=application/grpc``
-  (or one of the ``+proto`` / ``+json`` flavours),
-  ``te: trailers``, plus optional ``grpc-encoding`` /
-  ``grpc-accept-encoding`` / ``grpc-timeout`` / application
-  metadata.
-* Request DATA: zero or more length-prefix-message (LPM) frames
-  containing the serialized request bodies.
-* Response HEADERS: ``:status=200``, ``content-type=application/
-  grpc``, optional ``grpc-encoding``.
-* Response DATA: zero or more LPM frames carrying the serialized
-  reply bodies.
-* Response trailing HEADERS: ``grpc-status`` (REQUIRED), optional
-  ``grpc-message``, optional trailing metadata.
-
-This module exposes the adapter that performs the validation +
-LPM stitching + status-code mapping, so a unary handler reads
-the decoded request bytes and writes either ``Ok(response_bytes)``
-or a typed :class:`GrpcStatus` error and the adapter takes care
-of the rest.
-
-Public surface:
-
-* :class:`GrpcCallContext` -- per-call view: full path, deadline
-  (parsed from ``grpc-timeout``), initial metadata, accept-
-  encoding hint.
-* :class:`GrpcUnary` -- the user handler trait. ``serve_unary(ctx,
-  request_bytes) -> (response_bytes, status, trailing_metadata)``.
-* :class:`GrpcServerAdapter` -- bridges one HTTP/2 stream to one
-  :class:`GrpcUnary` call. Steps:
-  1. validate request HEADERS;
-  2. accumulate request DATA bytes until END_STREAM;
-  3. decode LPM frames -> request bytes;
-  4. invoke the unary handler;
-  5. encode response bytes as LPM frame;
-  6. emit response HEADERS + DATA + trailing HEADERS.
-
-The adapter is sans-I/O at the codec boundary: byte streams in,
-HTTP/2 wire bytes (HEADERS frame field section + DATA payload +
-trailing HEADERS field section) out. Networking + flow control
-is the Http2Connection's job.
-
-References:
-- gRPC PROTOCOL-HTTP2 spec.
-- RFC 9113 (HTTP/2) §4 (frames) + §6.10 (TRAILERS marker).
-"""
+"""``flare.grpc.server`` -- gRPC server adapter on the HTTP/2 reactor."""
 
 from std.collections import List, Optional
 from std.collections.span import Span
@@ -89,18 +40,11 @@ from .status import (
 
 
 comptime CONTENT_TYPE_GRPC: String = "application/grpc"
-"""Canonical gRPC content-type. The adapter also accepts the
-flavored variants ``application/grpc+proto`` / ``+json`` /
-``+thrift`` -- any string starting with this prefix and an
-optional ``+<flavor>`` segment."""
+"""Canonical gRPC content-type."""
 
 
 def _is_grpc_content_type(value: String) -> Bool:
-    """Return ``True`` when ``value`` is ``application/grpc`` or
-    ``application/grpc+<flavor>`` (RFC 8259-style suffix syntax).
-    The check is case-sensitive on the prefix; HTTP normalises
-    field values upstream of this adapter so case-folding here
-    would be redundant work.
+    """Return ``True`` when ``value`` is ``application/grpc`` or ``application/grpc+<flavor>`` (RFC 8259-style suffix syntax).
     """
     var prefix = CONTENT_TYPE_GRPC.as_bytes()
     var bytes = value.as_bytes()
@@ -118,14 +62,7 @@ def _is_grpc_content_type(value: String) -> Bool:
 
 
 def _parse_grpc_timeout(value: String) raises -> UInt64:
-    """Parse a ``grpc-timeout`` header value (TimeoutValue
-    TimeoutUnit) into microseconds.
-
-    The unit suffix is one of ``H``, ``M``, ``S``, ``m``
-    (milliseconds), ``u`` (microseconds), ``n`` (nanoseconds);
-    the value is an ASCII positive integer up to 8 digits per
-    the spec. Out-of-range or malformed values raise so the
-    adapter can surface ``INVALID_ARGUMENT`` upstream.
+    """Parse a ``grpc-timeout`` header value (TimeoutValue TimeoutUnit) into microseconds.
     """
     var bytes = value.as_bytes()
     var n = len(bytes)
@@ -158,23 +95,7 @@ def _parse_grpc_timeout(value: String) raises -> UInt64:
 
 @fieldwise_init
 struct GrpcRequestHeaders(Copyable):
-    """Typed carrier for the H2 request-HEADERS field set the gRPC
-    adapter consumes.
-
-    The ``method`` / ``path`` / ``content_type`` / ``te`` fields are
-    REQUIRED on every well-formed gRPC call; the optional fields
-    (``timeout`` -- ``grpc-timeout``, ``accept_encoding`` --
-    ``grpc-accept-encoding``) carry the empty :class:`Optional` when
-    the client omits them. ``initial_metadata`` is the
-    application-visible subset (pseudo-headers, ``host``, ``content-type``,
-    ``te``, ``content-length`` and ``grpc-`` reserved keys stripped).
-
-    The H2 driver builds this carrier from the parsed
-    ``H2RequestHeaders`` field set and hands it to
-    :func:`parse_request_headers` or :func:`run_unary_call`. The
-    typed shape collapses the prior seven-positional-string
-    signature into a single argument and lets the driver build
-    each field with the right ``Optional[String]`` semantics.
+    """Typed carrier for the H2 request-HEADERS field set the gRPC adapter consumes.
     """
 
     var method: String
@@ -192,15 +113,7 @@ struct GrpcRequestHeaders(Copyable):
 
 @fieldwise_init
 struct GrpcCallContext(Copyable):
-    """View of the per-call HTTP/2 request state visible to the
-    application handler.
-
-    The path field is the gRPC method name (``/svc/method``); the
-    deadline is the absolute microsecond timestamp at which the
-    server should abandon the call (``0`` means "no deadline
-    specified"). Initial metadata is the application-visible
-    subset of the request HEADERS (``content-length`` and ``grpc-``
-    reserved keys are stripped before the handler sees them).
+    """View of the per-call HTTP/2 request state visible to the application handler.
     """
 
     var path: String
@@ -214,20 +127,7 @@ struct GrpcCallContext(Copyable):
 
 @fieldwise_init
 struct GrpcUnaryReply(Copyable):
-    """Typed return value for a unary gRPC handler.
-
-    Replaces the prior ``Tuple[List[UInt8], GrpcStatus, GrpcMetadata]``
-    so a handler's call site reads as ``return GrpcUnaryReply.ok(body)``
-    or ``return GrpcUnaryReply.err(GrpcStatus.err(...))`` instead of a
-    positional 3-tuple. The :func:`run_unary_call` driver always emits
-    an empty response body for non-OK replies; ``body`` is ignored in
-    that case (the spec carries the status on the trailers, not the
-    payload).
-
-    The two factory methods (:func:`ok` and :func:`err`) handle the
-    metadata-default ergonomics so a handler that does not attach
-    trailing metadata can omit the argument.
-    """
+    """Typed return value for a unary gRPC handler."""
 
     var body: List[UInt8]
     var status: GrpcStatus
@@ -238,9 +138,7 @@ struct GrpcUnaryReply(Copyable):
         var body: List[UInt8],
         var trailing_metadata: GrpcMetadata = GrpcMetadata(),
     ) -> Self:
-        """Build an OK reply carrying ``body`` and the (optional)
-        trailing metadata. ``GrpcStatus.ok()`` is filled in for the
-        caller.
+        """Build an OK reply carrying ``body`` and the (optional) trailing metadata.
         """
         return Self(
             body=body^,
@@ -253,9 +151,7 @@ struct GrpcUnaryReply(Copyable):
         var status: GrpcStatus,
         var trailing_metadata: GrpcMetadata = GrpcMetadata(),
     ) -> Self:
-        """Build a non-OK reply carrying ``status`` plus optional
-        trailing metadata. The body is always empty; the trailers
-        carry the status code + message.
+        """Build a non-OK reply carrying ``status`` plus optional trailing metadata.
         """
         return Self(
             body=List[UInt8](),
@@ -268,15 +164,7 @@ struct GrpcUnaryReply(Copyable):
 
 
 trait GrpcUnary(Movable):
-    """Single-method gRPC handler.
-
-    The handler receives the decoded request bytes (already
-    LPM-stitched + decompressed) and returns a typed
-    :class:`GrpcUnaryReply` carrying the response body + status +
-    trailing metadata. Returning a non-OK reply causes the adapter
-    to emit an empty response body + the trailers; the response
-    bytes are ignored in that case.
-    """
+    """Single-method gRPC handler."""
 
     def serve_unary(
         mut self,
@@ -291,15 +179,7 @@ trait GrpcUnary(Movable):
 
 @fieldwise_init
 struct GrpcCallOutcome(Copyable):
-    """Output of one full unary call -- the bytes the H2 driver
-    queues onto the response stream.
-
-    * ``response_data`` is the encoded LPM frame for the response
-      body (empty on non-OK status; the trailers carry the status).
-    * ``status`` is the gRPC status code the trailer must carry.
-    * ``trailing_metadata`` is the trailing HEADERS field set
-      excluding ``grpc-status`` / ``grpc-message`` (those are
-      framework-managed; see :func:`emit_trailing_headers`).
+    """Output of one full unary call -- the bytes the H2 driver queues onto the response stream.
     """
 
     var response_data: List[UInt8]
@@ -311,27 +191,7 @@ struct GrpcCallOutcome(Copyable):
 def parse_request_headers(
     headers: GrpcRequestHeaders,
 ) raises -> GrpcCallContext:
-    """Validate the H2 request HEADERS for a gRPC call and build
-    the :class:`GrpcCallContext`.
-
-    Validation surface (all RFC + gRPC PROTOCOL-HTTP2 MUSTs):
-
-    * ``:method`` MUST be ``POST``.
-    * ``:path`` MUST start with ``/`` and contain at least one
-      additional ``/`` segment (``/<service>/<method>``).
-    * ``content-type`` MUST be ``application/grpc[+flavor]``.
-    * ``te`` MUST hold the ``trailers`` token in its comma-
-      separated list (RFC 9110 §10.1.4). Tokens compare
-      case-insensitively, and a longer token that merely contains
-      the letters -- ``notrailers``, ``trailers-x`` -- does not
-      count. Without the token the client wouldn't read the
-      trailing HEADERS, so the call has no way to learn the
-      status; the spec promotes the missing ``te: trailers`` to a
-      connection-level fail-closed.
-
-    The optional ``grpc-timeout`` is parsed into a microsecond
-    deadline; missing / unparseable timeouts surface as ``0``
-    (no deadline) so partial deployments don't fail closed.
+    """Validate the H2 request HEADERS for a gRPC call and build the :class:`GrpcCallContext`.
     """
     var deadline_us = _validate_request_headers(headers)
     var accept_encoding = String("")
@@ -346,8 +206,7 @@ def parse_request_headers(
 
 
 def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
-    """Return ``True`` when ``s`` starts with ``lowercase_prefix``
-    ignoring ASCII case. ``lowercase_prefix`` must already be lower case.
+    """Return ``True`` when ``s`` starts with ``lowercase_prefix`` ignoring ASCII case.
     """
     var b = s.as_bytes()
     var p = lowercase_prefix.as_bytes()
@@ -363,12 +222,7 @@ def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
 
 
 def _te_has_trailers_token(value: String) -> Bool:
-    """Return ``True`` when ``value``'s comma-separated list holds the
-    token ``trailers`` (RFC 9110 §10.1.4): tokens compare
-    case-insensitively and each list item may carry SP / HTAB around
-    it. A longer token that merely contains the letters of the word --
-    ``notrailers``, ``trailers-x`` -- is a different token and does
-    not count.
+    """Return ``True`` when ``value``'s comma-separated list holds the token ``trailers`` (RFC 9110 §10.1.4): tokens compare
     """
     var b = value.as_bytes()
     var tok = String("trailers").as_bytes()
@@ -399,8 +253,8 @@ def _te_has_trailers_token(value: String) -> Bool:
 
 
 def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
-    """Run the :func:`parse_request_headers` checks and return the
-    deadline in microseconds (``0`` when absent or unparseable)."""
+    """Run the :func:`parse_request_headers` checks and return the deadline in microseconds (``0`` when absent or unparseable).
+    """
     if headers.method != "POST":
         raise Error("grpc adapter: :method must be POST")
     var path_bytes = headers.path.as_bytes()
@@ -434,18 +288,12 @@ def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
 
 
 comptime GRPC_COMPRESS_MIN_BYTES: Int = 64
-"""Response payloads at or above this size are eligible for
-message-level compression when the client advertises a codec via
-``grpc-accept-encoding``. Below it the gzip/deflate header overhead
-outweighs the saving, so the frame ships uncompressed (flag 0).
-This is a fixed cutoff, not an adaptive ratio probe."""
+"""Response payloads at or above this size are eligible for message-level compression when the client advertises a codec via"""
 
 
 def _negotiate_response_encoding(accept_encoding: String) -> String:
-    """Pick the response message codec from a client
-    ``grpc-accept-encoding`` list. Prefers ``gzip``, then
-    ``deflate``; returns the empty string (identity) when the
-    client offered neither (or sent nothing)."""
+    """Pick the response message codec from a client ``grpc-accept-encoding`` list.
+    """
     if accept_encoding.byte_length() == 0:
         return String("")
     var lowered = ascii_lower(accept_encoding)
@@ -457,10 +305,7 @@ def _negotiate_response_encoding(accept_encoding: String) -> String:
 
 
 comptime _HANDLER_RAISED: String = "handler raised"
-"""``grpc-message`` for a handler that raised. The raise text used to go
-to the client verbatim: file paths, SQL, whatever the exception held.
-A handler that wants the client to see a reason returns it in a
-``GrpcStatus`` instead."""
+"""``grpc-message`` for a handler that raised."""
 
 
 def _decompress_payload(
@@ -468,10 +313,8 @@ def _decompress_payload(
     encoding: String,
     max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decompress a compressed LPM payload per the request's
-    ``grpc-encoding``. Supports ``gzip`` and ``deflate``; any other
-    (or empty) encoding on a compressed frame is a protocol error.
-    Raises before the output passes ``max_out`` bytes."""
+    """Decompress a compressed LPM payload per the request's ``grpc-encoding``.
+    """
     if max_out <= 0:
         raise Error("grpc adapter: decompressed request exceeds the limit")
     var enc = ascii_lower(encoding)
@@ -492,29 +335,7 @@ def stitch_request_data(
     encoding: String = String(""),
     max_decompressed_bytes: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Stitch one or more LPM frames out of the accumulated
-    request DATA bytes into a single contiguous payload.
-
-    Returns the concatenated payloads (in order). gRPC unary
-    calls SHOULD only emit a single LPM frame, but the spec
-    permits a server to receive multiple back-to-back frames
-    inside one call (a streaming client packing requests through
-    a unary stub is the example shape); the adapter handles both.
-
-    Compressed frames (flag bit 0 set) are decompressed using the
-    call's ``grpc-encoding`` (``gzip`` / ``deflate``). A compressed
-    frame with no / unsupported ``grpc-encoding`` raises.
-
-    ``max_decompressed_bytes`` bounds the whole call, not each frame:
-    it was a per-frame cap, so a body of many small compressed frames,
-    each inflating to just under 16 MiB, stitched into one payload of
-    any size.
-
-    Raises on:
-    * truncated LPM frame (need-more-data at the end of the
-      request body),
-    * compressed flag set with no negotiated / supported encoding,
-    * decompressed output past ``max_decompressed_bytes``.
+    """Stitch one or more LPM frames out of the accumulated request DATA bytes into a single contiguous payload.
     """
     var out = List[UInt8]()
     var pos = 0
@@ -546,21 +367,7 @@ def encode_unary_response(
     mut out: List[UInt8],
     encoding: String = String(""),
 ) raises:
-    """Append a single LPM frame wrapping ``response_bytes`` to
-    ``out``.
-
-    When ``encoding`` is ``gzip`` / ``deflate`` and the payload is at
-    least :data:`GRPC_COMPRESS_MIN_BYTES`, the payload is compressed
-    and the frame's flag byte is set (bit 0). Otherwise an
-    uncompressed frame (flag 0) is emitted. The caller is responsible
-    for advertising the chosen codec on the response ``grpc-encoding``
-    header (see :func:`_response_from_outcome`).
-
-    The caller owns the buffer and may reuse the same
-    ``List[UInt8]`` across responses so the underlying
-    allocation amortises across the stream. The encoder appends
-    only; it never reads from or truncates the existing contents.
-    """
+    """Append a single LPM frame wrapping ``response_bytes`` to ``out``."""
     var enc = ascii_lower(encoding)
     if len(response_bytes) >= GRPC_COMPRESS_MIN_BYTES and (
         enc == "gzip" or enc == "deflate"
@@ -589,23 +396,7 @@ def encode_unary_response(
 def emit_trailing_headers_status(
     status: GrpcStatus,
 ) -> List[Tuple[String, String]]:
-    """Return the framework-controlled trailer entries for a
-    completed gRPC call.
-
-    Always emits ``grpc-status`` (the wire-level integer outcome).
-    Emits ``grpc-message`` when ``status.message`` is non-empty
-    (clients use it for diagnostics only). Emits
-    ``grpc-status-details-bin`` when ``status.details`` carries a
-    payload, RFC 4648 §4 base64-encoded per gRPC PROTOCOL-HTTP2.
-
-    The caller (the H2 trailer encoder) appends the application
-    trailing metadata after these framework-owned entries; this
-    helper does not look at :class:`GrpcMetadata`.
-
-    Returning ``List[Tuple[String, String]]`` keeps the trailer
-    emitter sans-I/O: the H2 driver decides how to serialise the
-    pairs onto a HEADERS frame (HPACK literal-without-indexing,
-    QPACK, h3 SETTINGS-aware, etc.).
+    """Return the framework-controlled trailer entries for a completed gRPC call.
     """
     var fields = HeaderMap()
     try:
@@ -626,20 +417,7 @@ def _outcome_from_reply(
     var reply: GrpcUnaryReply,
     accept_encoding: String = String(""),
 ) -> GrpcCallOutcome:
-    """Pack a :class:`GrpcUnaryReply` into the wire-shape
-    :class:`GrpcCallOutcome` the H2 driver actually emits.
-
-    A non-OK reply produces an empty response-body buffer per the
-    spec (the trailer carries the status, not the body). The
-    LPM-encoder only runs on the OK branch; if it itself raises
-    (out-of-memory) the outcome falls back to an empty body +
-    INTERNAL status so the driver still has something well-formed
-    to put on the wire.
-
-    When the client advertised ``grpc-accept-encoding: gzip`` and the
-    OK body is large enough to be worth it, the response frame is
-    gzip-compressed and ``outcome.encoding`` is set to ``gzip`` so the
-    driver emits the matching ``grpc-encoding`` header.
+    """Pack a :class:`GrpcUnaryReply` into the wire-shape :class:`GrpcCallOutcome` the H2 driver actually emits.
     """
     var response_data = List[UInt8]()
     var status = GrpcStatus.ok()
@@ -676,28 +454,7 @@ def run_unary_call[
     headers: GrpcRequestHeaders,
     request_data: Span[UInt8, _],
 ) -> GrpcCallOutcome:
-    """End-to-end driver: validate headers, stitch LPM, invoke
-    the user handler, encode the response.
-
-    The HTTP/2 driver calls this once per stream; success
-    produces a :class:`GrpcCallOutcome` whose bytes go on the
-    DATA frame and whose status / trailing metadata go on the
-    trailing HEADERS frame.
-
-    The driver itself never raises -- every failure mode
-    (HEADERS validation, truncated/compressed LPM, handler
-    raising) is folded into a typed :class:`GrpcCallOutcome`
-    with the right ``grpc-status``:
-
-    * HEADERS validation failure ->
-      ``GRPC_STATUS_INVALID_ARGUMENT`` (the gRPC spec maps client
-      malformed input to this code).
-    * LPM stitch failure (truncated frame, compressed without a
-      negotiated encoding) -> ``GRPC_STATUS_INVALID_ARGUMENT``.
-    * Handler ``raises`` -> ``GRPC_STATUS_INTERNAL`` with the fixed
-      message ``"handler raised"``. The raise text stays on the
-      server: the failure is a server-side bug, not client input,
-      and the text can carry anything the exception held.
+    """End-to-end driver: validate headers, stitch LPM, invoke the user handler, encode the response.
     """
     return _run_unary_call(handler, headers.copy(), request_data)
 
@@ -709,8 +466,7 @@ def _run_unary_call[
     var headers: GrpcRequestHeaders,
     request_data: Span[UInt8, _],
 ) -> GrpcCallOutcome:
-    """:func:`run_unary_call` on owned headers: the path, metadata and
-    accept-encoding move into the call context instead of being copied.
+    """:func:`run_unary_call` on owned headers: the path, metadata and accept-encoding move into the call context instead of being copied.
     """
     var accept = String("")
     if Bool(headers.accept_encoding):
@@ -765,17 +521,7 @@ def _run_unary_call[
 
 
 def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
-    """Lift an HTTP/2 :class:`Request` into the typed
-    :class:`GrpcRequestHeaders` the sans-I/O adapter consumes.
-
-    ``:method`` / ``:path`` arrive on ``req.method`` / ``req.url`` (the
-    H2 reactor already mapped the pseudo-headers); the gRPC framing
-    fields come off the regular header map, compared case-insensitively
-    with the first value winning (an empty first value counts as absent
-    for the optional fields). Application metadata is every other
-    header except pseudo-headers, ``host``, ``content-length`` and the
-    reserved ``grpc-*`` keys; its keys are lowercased and ``-bin``
-    values base64-decoded.
+    """Lift an HTTP/2 :class:`Request` into the typed :class:`GrpcRequestHeaders` the sans-I/O adapter consumes.
     """
     var content_type = String("")
     var te = String("")
@@ -847,15 +593,7 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
 
 
 def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
-    """Pack a :class:`GrpcCallOutcome` into an HTTP/2 :class:`Response`.
-
-    The reply rides as ``:status=200`` + ``content-type:
-    application/grpc`` with the LPM frame in the body; ``grpc-status`` /
-    ``grpc-message`` (+ any text trailing metadata) land in
-    ``Response.trailers`` so the H2 reactor frames them as a trailing
-    HEADERS block (END_STREAM). A real gRPC client reads the status off
-    those trailers.
-    """
+    """Pack a :class:`GrpcCallOutcome` into an HTTP/2 :class:`Response`."""
     var body = List[UInt8]()
     swap(body, outcome.response_data)
     var resp = Response(200, "", body^)
@@ -869,9 +607,8 @@ def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
 def _write_trailers(
     status: GrpcStatus, metadata: GrpcMetadata, mut trailers: HeaderMap
 ) raises:
-    """Set the :func:`emit_trailing_headers_status` entries, then the
-    text entries of ``metadata`` in order, on ``trailers``. Binary
-    trailing metadata is not forwarded."""
+    """Set the :func:`emit_trailing_headers_status` entries, then the text entries of ``metadata`` in order, on ``trailers``.
+    """
     trailers.set("grpc-status", String(status.code))
     if status.message.byte_length() > 0:
         trailers.set("grpc-message", grpc_message_encode(status.message))

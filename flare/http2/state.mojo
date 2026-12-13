@@ -1,31 +1,4 @@
-"""HTTP/2 state machines (RFC 9113 §5).
-
-This module pairs the byte-level :mod:`frame` codec and the
-:mod:`hpack` codec with the per-stream / per-connection state
-machines that make a sequence of frames a *valid* HTTP/2 session.
-
-What lives here:
-
-- :class:`StreamState` — the 6 RFC 9113 §5.1 stream states.
-- :class:`Stream` — per-stream record (id, state, flow-control
-  windows, accumulated header / data buffers).
-- :class:`Connection` — connection-level state: open streams,
-  next-stream-id watermark, peer + local SETTINGS, the receive
-  window, and the GOAWAY / RST_STREAM machinery.
-- :class:`Http2Error` — typed connection / stream errors with their
-  RFC 9113 §7 error codes.
-
-The state machine is enforced by :meth:`Connection.handle_frame`
-which is the one entry point higher layers (the server reactor)
-call for every parsed frame. Returns a list of *outgoing* frames
-the caller must enqueue (e.g. SETTINGS ACK, RST_STREAM, GOAWAY).
-
-Connection-level concerns *not* implemented :
-
-- Priority dependency tree (deprecated by RFC 9113 §5.3.2 — frames
-  are accepted and ignored).
-- Server push (we never originate PUSH_PROMISE).
-"""
+"""HTTP/2 state machines (RFC 9113 §5)."""
 
 # TODO(2026-12-31, track-http2-state): this module is dominated by the
 # single ``Connection`` struct -- frame validation, stream state,
@@ -59,17 +32,14 @@ from .stream_slab import SlabEntry, StreamSlab
 
 
 comptime _MAX_BUFFERED_REQUEST_BYTES: Int = 64 * 1024 * 1024
-"""Request body bytes one server connection buffers before it stops
-returning connection-level flow-control credit."""
+"""Request body bytes one server connection buffers before it stops returning connection-level flow-control credit."""
 
 comptime _RESET_BY_US_REMEMBERED: Int = 1024
-"""How many of our own RST_STREAMs are remembered for ignoring the
-peer's in-flight frames. Bounded so a reset flood cannot grow it."""
+"""How many of our own RST_STREAMs are remembered for ignoring the peer's in-flight frames."""
 
 
 comptime _F_NAME: UInt8 = 1
-"""An octet a field name may hold after its first byte (RFC 9113 sec
-8.2.1): 0x21-0x7E except ``A``-``Z`` and ``:``."""
+"""An octet a field name may hold after its first byte (RFC 9113 sec 8.2.1): 0x21-0x7E except ``A``-``Z`` and ``:``."""
 comptime _F_VALUE: UInt8 = 2
 """An octet a field value may hold: anything but NUL, LF and CR."""
 
@@ -93,14 +63,14 @@ comptime _FIELD_CLASS = _make_field_class_table()
 
 @always_inline
 def _field_class(c: UInt8) -> UInt8:
-    """The ``_FIELD_CLASS`` bits of ``c``: one load from the read-only
-    global."""
+    """The ``_FIELD_CLASS`` bits of ``c``: one load from the read-only global.
+    """
     return global_constant[_FIELD_CLASS]()[Int(c)]
 
 
 def _is_valid_field_value(v: String) -> Bool:
-    """RFC 9113 sec 8.2.1: no NUL / CR / LF, no leading or trailing SP
-    or HTAB."""
+    """RFC 9113 sec 8.2.1: no NUL / CR / LF, no leading or trailing SP or HTAB.
+    """
     var n = v.byte_length()
     if n == 0:
         return True
@@ -116,10 +86,8 @@ def _is_valid_field_value(v: String) -> Bool:
 
 
 def h2_setting_error(id: Int, v: Int) -> Int:
-    """The RFC 9113 sec 6.5.2 error code for SETTINGS pair ``(id, v)``,
-    or 0 when it is valid. Every place a peer's settings are applied --
-    a SETTINGS frame and the h2c ``HTTP2-Settings`` header -- goes
-    through this one check."""
+    """The RFC 9113 sec 6.5.2 error code for SETTINGS pair ``(id, v)``, or 0 when it is valid.
+    """
     if id == 0x2 and v != 0 and v != 1:  # SETTINGS_ENABLE_PUSH
         return Http2ErrorCode.PROTOCOL_ERROR().value
     if id == 0x4 and v > 0x7FFFFFFF:  # SETTINGS_INITIAL_WINDOW_SIZE
@@ -187,21 +155,13 @@ struct Http2ErrorCode(Copyable, Defaultable):
 
 # ── DoS mitigation caps (RFC 9113 security considerations) ───────────────
 comptime _CONTINUATION_FRAME_CAP: Int = 64
-"""Max CONTINUATION frames per header block before the stream is
-RST'd (CVE-2024-27316 CONTINUATION flood)."""
+"""Max CONTINUATION frames per header block before the stream is RST'd (CVE-2024-27316 CONTINUATION flood)."""
 comptime _DEFAULT_HARD_HEADER_CAP: Int = 1 << 20
-"""Fallback header-list byte ceiling when ``max_header_list_size``
-is unset (0), so an unbounded HEADERS+CONTINUATION accumulation
-still cannot grow without limit."""
+"""Fallback header-list byte ceiling when ``max_header_list_size`` is unset (0), so an unbounded HEADERS+CONTINUATION accumulation"""
 comptime _MAX_WINDOW: Int = 2147483647
 """RFC 9113 sec 6.9.1: a flow-control window may not exceed 2^31-1."""
 comptime _RST_FLOOD_THRESHOLD: Int = 500
-"""Connection-lifetime inbound RST_STREAM count that trips a
-GOAWAY(ENHANCE_YOUR_CALM) (CVE-2023-44487 rapid reset).
-ponytail: lifetime cap, not a time-windowed token bucket --
-``handle_frame`` is sans-clock. A legitimate peer that cancels
->500 streams on one connection gets GOAWAY and reconnects; the
-upgrade path is a clock-fed bucket if that ever bites."""
+"""Connection-lifetime inbound RST_STREAM count that trips a GOAWAY(ENHANCE_YOUR_CALM) (CVE-2023-44487 rapid reset)."""
 
 
 struct Http2Error(Copyable, Defaultable):
@@ -280,33 +240,16 @@ struct Stream(Copyable, Defaultable, SlabEntry):
     var headers_complete: Bool
     var data_complete: Bool
     var header_list_bytes: Int
-    """Running RFC 9113 6.5.2 header-list size (sum of
-    ``name + value + 32`` over every field decoded so far for this
-    stream, across HEADERS + CONTINUATION). Enforced against the
-    connection cap to reject oversized header blocks."""
+    """Running RFC 9113 6.5.2 header-list size (sum of ``name + value + 32`` over every field decoded so far for this"""
     var continuation_count: Int
-    """CONTINUATION frames seen for this stream's header block;
-    capped to stop a CONTINUATION flood."""
+    """CONTINUATION frames seen for this stream's header block; capped to stop a CONTINUATION flood."""
     var content_length: Int
-    """Declared ``content-length``, or ``-1`` when absent. RFC 9113
-    sec 8.1.2.6 makes a mismatch against the DATA actually received a
-    malformed request."""
+    """Declared ``content-length``, or ``-1`` when absent."""
     var response_started: Bool
-    """Set once a response has been scheduled for this stream.
-
-    ``take_completed_streams`` uses it to decide whether a stream still
-    needs dispatching. The stream state alone is not enough: a response
-    whose body does not fit the peer's send window is parked and the
-    stream stays open, so a state-only guard re-dispatches the handler
-    on every WINDOW_UPDATE and re-sends the whole response head."""
+    """Set once a response has been scheduled for this stream."""
 
     var extended_connect_protocol: String
-    """RFC 8441 ``:protocol`` pseudo-header value when the stream
-    was opened with ``:method = CONNECT``. Empty string otherwise.
-    The unified WebSocket-over-HTTP/2 dispatcher uses this to
-    route ``"websocket"`` Extended CONNECT streams to the WS
-    handler instead of treating them as a regular CONNECT proxy
-    request."""
+    """RFC 8441 ``:protocol`` pseudo-header value when the stream was opened with ``:method = CONNECT``."""
 
     def __init__(out self):
         self.id = 0
@@ -337,8 +280,8 @@ struct Stream(Copyable, Defaultable, SlabEntry):
         )
 
     def slab_ready(self) -> Bool:
-        """A request fully buffered and not yet dispatched; see
-        ``Http2Connection.take_completed_streams``."""
+        """A request fully buffered and not yet dispatched; see ``Http2Connection.take_completed_streams``.
+        """
         return (
             self.headers_complete
             and self.data_complete
@@ -354,142 +297,63 @@ struct Connection(Copyable, Defaultable):
     """Per-connection HTTP/2 state."""
 
     var streams: StreamSlab[Stream]
-    """Per-connection stream table. See :mod:`flare.http2.stream_slab`
-    for the design rationale -- dense small-int keys hit a
-    flat-array fast path; large IDs spill into a Dict overflow.
-    Drop-in API parity with the prior ``Dict[StreamId, Stream]``."""
+    """Per-connection stream table."""
     var hpack_decoder: HpackDecoder
     var hpack_encoder: HpackEncoder
     var max_frame_size: Int
     var max_concurrent_streams: Int
     var max_request_body_size: Int
-    """Maximum buffered request bytes per stream; defaults to 10 MiB.
-
-    Server requests are buffered until END_STREAM, so receive credit alone
-    cannot bound them. This limit does not apply to client response bodies.
-    """
+    """Maximum buffered request bytes per stream; defaults to 10 MiB."""
     var initial_window_size: Int
-    """Our SETTINGS_INITIAL_WINDOW_SIZE: the receive window each new
-    stream starts with, and what we advertise."""
+    """Our SETTINGS_INITIAL_WINDOW_SIZE: the receive window each new stream starts with, and what we advertise."""
     var peer_initial_window_size: Int
-    """The peer's SETTINGS_INITIAL_WINDOW_SIZE: the *send* window each
-    new stream starts with. One field used to serve both, so the peer's
-    value overwrote ours (and vice versa), and the two ends disagreed
-    about every stream's window."""
+    """The peer's SETTINGS_INITIAL_WINDOW_SIZE: the *send* window each new stream starts with."""
     var max_header_list_size: Int
-    """SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 §6.5.2). ``0`` means
-    unset / advertise no cap (the RFC default). ``Http2Config``
-    sets this to 8192 by default; emitted only when ``> 0``."""
+    """SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 §6.5.2)."""
 
     var send_window: Int
     var recv_window: Int
-    """Connection-level receive window: what the peer may still send.
-    DATA debits it; every WINDOW_UPDATE(0) we emit credits it, so credit
-    withheld above ``_MAX_BUFFERED_REQUEST_BYTES`` is a hard bound, not a
-    request: DATA past it is GOAWAY(FLOW_CONTROL_ERROR) (RFC 9113 §6.9.1)."""
+    """Connection-level receive window: what the peer may still send."""
     var goaway_received: Bool
     var preface_seen: Bool
     var settings_acked: Bool
     var is_client: Bool
-    """When ``True``, this :class:`Connection` is driven from the
-    client side (``flare.http2.client.Http2ClientConnection``).
-    Affects the :meth:`handle_frame` HEADERS-receive transition:
-    a stream we sent HEADERS+END_STREAM on (HALF_CLOSED_LOCAL)
-    that receives HEADERS+END_STREAM transitions to CLOSED, not
-    HALF_CLOSED_REMOTE. Defaults to ``False`` (server semantics)
-    so existing server callers are unchanged."""
+    """When ``True``, this :class:`Connection` is driven from the client side (``flare.http2.client.Http2ClientConnection``)."""
     var enable_connect_protocol: Bool
-    """When ``True``, the server advertises
-    ``SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`` (RFC 8441) in its
-    initial SETTINGS frame. Required for clients to issue an
-    ``Extended CONNECT`` request (the WebSocket-over-HTTP/2
-    bootstrap). Default ``False`` so existing servers don't
-    accidentally opt into bootstrapping protocols they can't
-    speak; flipped to ``True`` by the unified
-    :class:`flare.http.HttpServer` once the unified
-    :class:`flare.ws.WsServer` is wired in (Phase 6)."""
+    """When ``True``, the server advertises ``SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`` (RFC 8441) in its"""
     var peer_header_table_size: Int
-    """The peer's SETTINGS_HEADER_TABLE_SIZE: the dynamic table limit
-    for *our encoder*. Our encoder never indexes, so this is recorded
-    only. Applying it to our decoder -- as this code once did -- made a
-    peer's 0 evict entries its own encoder still referenced, and its
-    2^32-1 lift our decoder's memory bound."""
+    """The peer's SETTINGS_HEADER_TABLE_SIZE: the dynamic table limit for *our encoder*."""
 
     var peer_enable_connect_protocol: Bool
-    """When ``True``, the *peer* advertised
-    ``SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`` in its initial
-    SETTINGS. The HTTP/2 client checks this before issuing an
-    Extended CONNECT (RFC 8441 §3 SHOULD); if the server didn't
-    advertise the setting, the client falls back to the
-    HTTP/1.1 Upgrade dance for WebSocket."""
+    """When ``True``, the *peer* advertised ``SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`` in its initial"""
     var rst_stream_count: Int
-    """Connection-lifetime count of inbound RST_STREAM frames.
-    Trips a GOAWAY(ENHANCE_YOUR_CALM) past ``_RST_FLOOD_THRESHOLD``
-    (rapid-reset mitigation)."""
+    """Connection-lifetime count of inbound RST_STREAM frames."""
     var goaway_sent: Bool
-    """Set once the driver has queued a GOAWAY so it is emitted at
-    most once."""
+    """Set once the driver has queued a GOAWAY so it is emitted at most once."""
     var last_peer_stream_id: Int
-    """Highest peer-initiated stream id seen. Feeds the GOAWAY
-    last-stream-id field and the RFC 9113 sec 5.1.1 monotonicity check
-    (a peer must not open a stream numbered below one it already
-    opened)."""
+    """Highest peer-initiated stream id seen."""
     var max_local_stream_id: Int
-    """Client role: highest stream id this endpoint has opened (0 if none).
-    ``last_peer_stream_id`` only tracks peer-initiated ids, so without this
-    a client cannot tell a stream it opened and finished with from one that
-    was never opened (``_idle_id``)."""
+    """Client role: highest stream id this endpoint has opened (0 if none)."""
     var local_max_frame_size: Int
-    """The SETTINGS_MAX_FRAME_SIZE *we* advertise, and therefore the
-    largest inbound frame we accept (RFC 9113 sec 4.2).
-
-    Distinct from ``max_frame_size``, which the peer's SETTINGS
-    overwrites to describe what *it* accepts and which egress sizes
-    against. Sharing one field would let a peer raise our own inbound
-    ceiling by advertising a large value."""
+    """The SETTINGS_MAX_FRAME_SIZE *we* advertise, and therefore the largest inbound frame we accept (RFC 9113 sec 4.2)."""
     var continuing_stream: Int
-    """Stream whose header block is still open, ``0`` when none.
-
-    RFC 9113 sec 6.10 makes a header block an atomic unit: between a
-    HEADERS without END_HEADERS and the CONTINUATION that carries it,
-    no other frame -- on any stream -- may appear."""
+    """Stream whose header block is still open, ``0`` when none."""
     var header_block: List[UInt8]
-    """Accumulated header-block fragments for ``continuing_stream``.
-
-    Decoding must wait for END_HEADERS: HPACK is a stream cipher over
-    the whole block, so a field can straddle the HEADERS/CONTINUATION
-    boundary and per-fragment decoding corrupts it."""
+    """Accumulated header-block fragments for ``continuing_stream``."""
     var header_block_end_stream: Bool
     """END_STREAM seen on the HEADERS that opened ``header_block``."""
     var buffered_request_bytes: Int
-    """Request body bytes buffered on streams whose request has not been
-    taken yet (server side)."""
+    """Request body bytes buffered on streams whose request has not been taken yet (server side)."""
     var withheld_conn_credit: Int
-    """Connection-level WINDOW_UPDATE credit not yet returned (server
-    side): deferred to the end of the read that carried the DATA, or held
-    back while ``buffered_request_bytes`` is over the cap."""
+    """Connection-level WINDOW_UPDATE credit not yet returned (server side): deferred to the end of the read that carried the DATA, or held"""
     var reset_by_us: List[Int]
-    """Streams we sent RST_STREAM on, most recent last, bounded. DATA the
-    peer had in flight for them is dropped quietly; it used to be a
-    connection-level STREAM_CLOSED that tore down every other stream."""
+    """Streams we sent RST_STREAM on, most recent last, bounded."""
     var header_block_refuse: Int
-    """Non-zero: the open block belongs to a stream being refused, with
-    this RST_STREAM error code. The block is still decoded when it
-    completes -- RFC 9113 sec 4.3: every header block updates the
-    connection-wide HPACK context, refused or not."""
+    """Non-zero: the open block belongs to a stream being refused, with this RST_STREAM error code."""
     var header_block_continuations: Int
-    """CONTINUATION frames seen on the open block (flood guard). Kept on
-    the connection: at most one block is open (sec 6.10), and a refused
-    stream has no entry in ``streams`` to count on."""
+    """CONTINUATION frames seen on the open block (flood guard)."""
     var reset_streams: List[Int]
-    """Stream ids that received an inbound RST_STREAM since the
-    last :meth:`take_reset_streams` call (RFC 9113 §6.4). Drained
-    by :class:`flare.http._h2_conn_handle.Http2ConnHandle` before each
-    handler-dispatch round so per-stream :class:`CancelCell`
-    plumbing can flip the right cell. The driver also tracks the
-    transition via :class:`StreamState.CLOSED`; the explicit list
-    exists so the reactor can react in O(1) per RST_STREAM rather
-    than scanning every open stream."""
+    """Stream ids that received an inbound RST_STREAM since the last :meth:`take_reset_streams` call (RFC 9113 §6.4)."""
 
     def __init__(out self):
         self.streams = StreamSlab[Stream]()
@@ -526,18 +390,7 @@ struct Connection(Copyable, Defaultable):
         self.reset_streams = List[Int]()
 
     def _make_settings(self, ack: Bool) -> Frame:
-        """Server-side initial SETTINGS frame (or empty ACK).
-
-        Emits one (id, value) pair for every server SETTING that
-        differs from its RFC 9113 / RFC 7541 protocol default. The
-        legacy default ``Connection()`` shape (``max_concurrent_streams
-        = 100``, all others at RFC defaults) emits a single
-        ``SETTINGS_MAX_CONCURRENT_STREAMS = 100`` pair so the wire
-        bytes stay byte-for-byte identical to the original driver
-        (``test_preface_only_emits_settings`` still passes
-        unchanged). ``Http2Connection.with_config(Http2Config(...))``
-        with non-default fields adds the corresponding pairs.
-        """
+        """Server-side initial SETTINGS frame (or empty ACK)."""
         var f = Frame()
         f.header.type = FrameType.SETTINGS()
         f.header.stream_id = 0
@@ -584,8 +437,8 @@ struct Connection(Copyable, Defaultable):
         return f^
 
     def _append_setting(self, mut buf: List[UInt8], id: Int, value: Int):
-        """Append one 6-byte SETTINGS pair (RFC 9113 §6.5.1):
-        big-endian 2-byte id then big-endian 4-byte value."""
+        """Append one 6-byte SETTINGS pair (RFC 9113 §6.5.1): big-endian 2-byte id then big-endian 4-byte value.
+        """
         buf.append(UInt8((id >> 8) & 0xFF))
         buf.append(UInt8(id & 0xFF))
         buf.append(UInt8((value >> 24) & 0xFF))
@@ -621,15 +474,7 @@ struct Connection(Copyable, Defaultable):
             self.max_local_stream_id = sid
 
     def _idle_id(self, sid: Int) -> Bool:
-        """Whether a stream id that is absent from the table names an *idle*
-        stream (RFC 9113 sec 5.1), as opposed to one already closed and
-        dropped from the table.
-
-        Server role: ids above the highest the peer opened, and every even
-        id. Client role:
-        ``last_peer_stream_id`` stays 0, so use the highest id this client
-        opened; an even id is server-initiated and, with push disabled, is
-        never opened (H2-03).
+        """Whether a stream id that is absent from the table names an *idle* stream (RFC 9113 sec 5.1), as opposed to one already closed and
         """
         if self.is_client:
             return sid > self.max_local_stream_id or (sid % 2) == 0
@@ -651,25 +496,21 @@ struct Connection(Copyable, Defaultable):
         self.streams[s.id] = s^
 
     def _header_list_cap(self) -> Int:
-        """Effective header-list byte ceiling: the negotiated
-        ``max_header_list_size`` when set, else the hard fallback."""
+        """Effective header-list byte ceiling: the negotiated ``max_header_list_size`` when set, else the hard fallback.
+        """
         if self.max_header_list_size > 0:
             return self.max_header_list_size
         return _DEFAULT_HARD_HEADER_CAP
 
     def _header_block_ceiling(self) -> Int:
-        """Hard ceiling on a header block, both as raw bytes accumulated
-        across CONTINUATION frames and as decoded list size. Lists
-        between the negotiated cap and this ceiling are decoded in full
-        and refused with RST_STREAM, which keeps HPACK in step; past it
-        the connection is closed."""
+        """Hard ceiling on a header block, both as raw bytes accumulated across CONTINUATION frames and as decoded list size.
+        """
         var c = self._header_list_cap() * 4
         return c if c > 262144 else 262144
 
     def _rst_stream_frame(mut self, sid: Int, error_code: Int) -> Frame:
-        """Build a RST_STREAM frame (RFC 9113 6.4), and remember that we
-        reset ``sid``: frames the peer sent before our RST arrived must
-        be ignored, not treated as errors (sec 5.1, "closed")."""
+        """Build a RST_STREAM frame (RFC 9113 6.4), and remember that we reset ``sid``: frames the peer sent before our RST arrived must
+        """
         self.reset_by_us.append(sid)
         if len(self.reset_by_us) > _RESET_BY_US_REMEMBERED:
             _ = self.reset_by_us.pop(0)
@@ -687,10 +528,7 @@ struct Connection(Copyable, Defaultable):
         return f^
 
     def _recount_buffered_request_bytes(mut self) -> Int:
-        """Exact buffered total, from the streams still open. The running
-        counter only goes down when a request is taken; resets and
-        pruning drop bodies too, so it is recomputed whenever it claims
-        the cap is reached. O(streams), and only near the cap."""
+        """Exact buffered total, from the streams still open."""
         var n = 0
         for entry in self.streams.items():
             if entry[1].state.value != StreamState.CLOSED().value:
@@ -699,9 +537,8 @@ struct Connection(Copyable, Defaultable):
         return n
 
     def release_request_credit(mut self, released: Int) -> List[Frame]:
-        """Account ``released`` body bytes as handed to a handler, and
-        return the withheld connection credit once buffering is back
-        under the cap."""
+        """Account ``released`` body bytes as handed to a handler, and return the withheld connection credit once buffering is back
+        """
         var out = List[Frame]()
         self.buffered_request_bytes -= released
         if self.buffered_request_bytes < 0:
@@ -715,12 +552,7 @@ struct Connection(Copyable, Defaultable):
         return out^
 
     def _conn_window_update(mut self, credit: Int) -> Frame:
-        """WINDOW_UPDATE(0, credit), adding ``credit`` back to
-        ``recv_window``.
-
-        Every connection-level credit this endpoint grants goes through
-        here, so ``recv_window`` always equals the window the peer is
-        entitled to (RFC 9113 sec 6.9.1). H2-01.
+        """WINDOW_UPDATE(0, credit), adding ``credit`` back to ``recv_window``.
         """
         self.recv_window += credit
         return Self._window_update_frame(0, credit)
@@ -767,13 +599,8 @@ struct Connection(Copyable, Defaultable):
         return f^
 
     def _conn_error(mut self, code: Int) -> List[Frame]:
-        """Queue a GOAWAY carrying ``code`` and return it as the frame
-        list for a connection error.
-
-        RFC 9113 sec 5.4.1: a connection error is reported with GOAWAY
-        before closing. Raising instead drops the connection with no
-        frame at all, which leaves a conforming peer unable to tell a
-        protocol rejection from a crash or a dead network."""
+        """Queue a GOAWAY carrying ``code`` and return it as the frame list for a connection error.
+        """
         var out = List[Frame]()
         if not self.goaway_sent:
             self.goaway_sent = True
@@ -783,11 +610,8 @@ struct Connection(Copyable, Defaultable):
     def _strip_pad_and_priority(
         self, f: Frame, has_priority_field: Bool
     ) raises -> List[UInt8]:
-        """Return the frame's real payload with the RFC 9113 sec 6.1 /
-        sec 6.2 padding and priority prefixes removed.
-
-        Raises when the declared pad length does not leave room for
-        itself, which sec 6.1 makes a connection error."""
+        """Return the frame's real payload with the RFC 9113 sec 6.1 / sec 6.2 padding and priority prefixes removed.
+        """
         ref p = f.payload
         var start = 0
         var end = len(p)
@@ -807,8 +631,8 @@ struct Connection(Copyable, Defaultable):
 
     @staticmethod
     def _is_connection_specific(name: String) -> Bool:
-        """RFC 9113 sec 8.2.2: fields that carry HTTP/1.1 connection
-        semantics and are malformed in HTTP/2."""
+        """RFC 9113 sec 8.2.2: fields that carry HTTP/1.1 connection semantics and are malformed in HTTP/2.
+        """
         return (
             name == "connection"
             or name == "keep-alive"
@@ -839,15 +663,7 @@ struct Connection(Copyable, Defaultable):
 
     @staticmethod
     def _declared_content_length(hdrs: List[HpackHeader]) -> Int:
-        """The request's ``content-length``: ``-1`` when absent, ``-2``
-        when malformed, otherwise the number every field denotes.
-
-        RFC 9110 sec 8.6: ``Content-Length = 1*DIGIT``; a recipient MUST
-        prevent integer-conversion overflow, and a message whose
-        content-length fields differ is malformed. The value used to be
-        folded into a wrapping 64-bit ``Int`` (2^64 + 5 read as 5) from the
-        first field only, so flare's view of the body length could differ
-        from an intermediary's (H2-05).
+        """The request's ``content-length``: ``-1`` when absent, ``-2`` when malformed, otherwise the number every field denotes.
         """
         var declared = -1
         for i in range(len(hdrs)):
@@ -870,18 +686,13 @@ struct Connection(Copyable, Defaultable):
         return declared
 
     def _active_stream_count(self) -> Int:
-        """Streams that count against SETTINGS_MAX_CONCURRENT_STREAMS
-        (RFC 9113 sec 5.1.2: open plus either half-closed state).
-        ``Stream.slab_active`` is the predicate; the slab keeps the
-        count exact on every write."""
+        """Streams that count against SETTINGS_MAX_CONCURRENT_STREAMS (RFC 9113 sec 5.1.2: open plus either half-closed state).
+        """
         return self.streams.active_count()
 
     def _commit_header_block(mut self, sid: StreamId) raises -> List[Frame]:
-        """Decode the accumulated header block for ``sid``, validate it,
-        and apply the resulting stream-state transition.
-
-        Decoding happens here rather than per frame because HPACK is
-        stateful across the whole block."""
+        """Decode the accumulated header block for ``sid``, validate it, and apply the resulting stream-state transition.
+        """
         var out = List[Frame]()
         var block = self.header_block^
         self.header_block = List[UInt8]()
@@ -1787,18 +1598,6 @@ struct Connection(Copyable, Defaultable):
         trailers: Span[HpackHeader, _],
     ) -> List[Frame]:
         """Produce ``HEADERS [+ DATA] + trailing-HEADERS`` frames for ``sid``.
-
-        Unlike :meth:`make_response`, END_STREAM rides on the trailing
-        HEADERS block (RFC 9113 6.10), not on the initial HEADERS or the
-        DATA frame. This is the gRPC-over-HTTP/2 response shape: the
-        ``grpc-status`` (and optional ``grpc-message``) live in trailers
-        that close the stream. The trailing block carries only regular
-        fields -- pseudo-headers are forbidden after the leading block,
-        so the caller must pass non-colon names only.
-
-        If ``trailers`` is empty this degrades to plain
-        :meth:`make_response` semantics so callers can route every
-        response through one path.
         """
         if len(trailers) == 0:
             return self.make_response(sid, status, headers, body)
@@ -1846,13 +1645,7 @@ struct Connection(Copyable, Defaultable):
         status: Int,
         headers: Span[HpackHeader, _],
     ) -> Frame:
-        """Leading HEADERS for an incremental streaming response.
-
-        Carries ``:status`` + real headers with END_HEADERS but never
-        END_STREAM -- DATA frames (and possibly trailing HEADERS) follow
-        on later writable edges. Companion to :meth:`make_response` for
-        the h2 server-streaming path (K1).
-        """
+        """Leading HEADERS for an incremental streaming response."""
         var hh = List[HpackHeader]()
         hh.append(HpackHeader(":status", String(status)))
         for i in range(len(headers)):
@@ -1870,11 +1663,7 @@ struct Connection(Copyable, Defaultable):
         sid: StreamId,
         trailers: Span[HpackHeader, _],
     ) -> Frame:
-        """Trailing HEADERS closing a streaming response (RFC 9113 6.10).
-
-        END_HEADERS | END_STREAM ride on this block; only regular field
-        names are legal after the leading block.
-        """
+        """Trailing HEADERS closing a streaming response (RFC 9113 6.10)."""
         var tl = List[HpackHeader]()
         for i in range(len(trailers)):
             tl.append(trailers[i].copy())
@@ -1896,16 +1685,8 @@ def validate_request_fields(
     mut method_at: Int,
     mut path_at: Int,
 ) -> Bool:
-    """Return ``True`` when ``hdrs`` is a well-formed request header
-    list: HTTP/2 (RFC 9113 sec 8.1.2 and sec 8.3), and HTTP/3, whose
-    rules are the same (RFC 9114 sec 4.2 and sec 4.3.1).
-
-    A ``False`` return is a malformed request: the caller answers
-    with RST_STREAM(PROTOCOL_ERROR) rather than serving it. On
-    ``True``, ``method_at`` and ``path_at`` index the last ``:method``
-    and ``:path`` fields of ``hdrs`` (``-1`` when absent), so the caller
-    need not scan for them again. Names and values are borrowed, never
-    copied."""
+    """Return ``True`` when ``hdrs`` is a well-formed request header list: HTTP/2 (RFC 9113 sec 8.1.2 and sec 8.3), and HTTP/3, whose
+    """
     var seen_regular = False
     var n_method = 0
     var n_scheme = 0

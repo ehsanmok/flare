@@ -1,25 +1,4 @@
-"""Interior-mutable client cookie jar handle.
-
-Mirrors :class:`flare.http._client.alt_svc.AltSvcStore`: a pointer-backed
-``Copyable`` handle over a heap :class:`flare.http.cookie.CookieJar` so the
-read-``self`` :meth:`flare.http.client.HttpClient.send` path can capture
-``Set-Cookie`` response headers and replay them as a ``Cookie`` request
-header without forcing ``mut self`` onto ``get`` / ``post`` / ``send``.
-
-The owner (an :class:`HttpClient`) allocates via :meth:`new` (opted in
-through ``with_cookies``) and frees via :meth:`free` in ``__deinit__``. The
-empty handle (:meth:`disabled`, ``_addr == 0``) is the never-allocated /
-moved-from state: every method is a no-op on it, so a client that did not
-opt into cookies pays nothing and behaves exactly as before.
-
-Cookies are scoped as RFC 6265 sec 5 describes: each is stored with the
-domain it may be sent to (host-only unless a ``Domain`` attribute names
-the setting host or a parent of it), a path, and its ``Secure`` flag, and
-:meth:`CookieStore.request_header` returns only the cookies that match
-the request URL. The jar used to be origin-agnostic and replayed every
-cookie on every request, which a redirect to another origin turned into
-a session leak -- and let that origin plant cookies for this one.
-"""
+"""Interior-mutable client cookie jar handle."""
 
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
@@ -54,8 +33,8 @@ def _domain_match(host: String, domain: String) -> Bool:
 
 
 def _default_path(path: String) -> String:
-    """RFC 6265 sec 5.1.4 default-path: the request path up to, not
-    including, its last ``/``; ``/`` when that is empty."""
+    """RFC 6265 sec 5.1.4 default-path: the request path up to, not including, its last ``/``; ``/`` when that is empty.
+    """
     if path.byte_length() == 0 or not path.startswith("/"):
         return "/"
     var last = path.rfind("/")
@@ -104,8 +83,8 @@ struct CookieStore(Copyable):
         return self._addr != 0
 
     def _state(imm self) -> Pointer[_CookieState, MutUntrackedOrigin]:
-        """Re-materialise a typed pointer from :attr:`_addr` (mirrors the
-        :class:`flare.http._client.alt_svc.AltSvcStore._state` pattern)."""
+        """Re-materialise a typed pointer from :attr:`_addr` (mirrors the :class:`flare.http._client.alt_svc.AltSvcStore._state` pattern).
+        """
         return Pointer[UInt8, MutUntrackedOrigin](
             unsafe_from_address=self._addr
         ).unsafe_bitcast[_CookieState]()
@@ -113,14 +92,8 @@ struct CookieStore(Copyable):
     def record_set_cookie(
         imm self, header_value: String, request_url: String
     ) raises:
-        """Parse + store one ``Set-Cookie`` header value received in
-        response to ``request_url``.
-
-        Refused: a ``Domain`` that does not domain-match the request
-        host (a site setting cookies for another), and a ``Secure``
-        cookie over cleartext. ``Max-Age=0`` (RFC 6265 sec 5.2.2 delete
-        directive) evicts the matching cookie instead of storing it.
-        No-op on the empty handle or an unparseable header."""
+        """Parse + store one ``Set-Cookie`` header value received in response to ``request_url``.
+        """
         if not self.enabled():
             return
         var c = parse_set_cookie_header(header_value)
@@ -157,9 +130,8 @@ struct CookieStore(Copyable):
         )
 
     def request_header(imm self, request_url: String) raises -> String:
-        """The ``Cookie`` request header value for ``request_url``: every
-        stored cookie whose domain, path and ``Secure`` flag match it,
-        or ``""`` if none do / the handle is empty."""
+        """The ``Cookie`` request header value for ``request_url``: every stored cookie whose domain, path and ``Secure`` flag match it,
+        """
         if not self.enabled():
             return String("")
         var u = Url.parse(request_url)

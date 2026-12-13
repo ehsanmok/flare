@@ -1,35 +1,4 @@
-"""HTTP content-encoding helpers: gzip and deflate via zlib FFI.
-
-Calls zlib through ``libflare_zlib.so``, a thin C wrapper built automatically
-on ``pixi install`` / environment activation via ``flare/http/ffi/build.sh``.
-
-**Why a C wrapper instead of calling zlib directly?**
-
-The C wrapper exposes a single-call ``(const void*, int, void*, int, int) -> int``
-API so Mojo never needs to re-read z_stream fields after a foreign call — Mojo's
-JIT can serve stale stack-slot values for memory modified by external calls,
-returning incorrect byte counts.
-
-**Why helper functions with borrowed ``lib``?**
-
-Mojo's ASAP (As Soon As Possible) destruction policy destroys an ``OwnedDLHandle``
-immediately after its last *Mojo-visible* use, which is the ``get_function`` call
-that retrieves the function pointer. ASAP then calls ``dlclose`` and unmaps the
-library *before* the pointer is actually invoked, crashing the JIT on both macOS
-ARM64 and Linux.
-
-The fix: each public entry point opens ``lib``, then delegates to a private helper
-that accepts ``lib`` as a ``read`` (borrowed) parameter. A borrow cannot be
-ASAP-destroyed — it stays alive for the helper's entire execution, including every
-C call inside it.
-
-Public API surface:
-
-- ``decompress_gzip(data)`` → ``List[UInt8]``
-- ``decompress_deflate(data)`` → ``List[UInt8]``
-- ``compress_gzip(data, level=6)`` → ``List[UInt8]``
-- ``decode_content(data, encoding)`` → ``List[UInt8]``
-"""
+"""HTTP content-encoding helpers: gzip and deflate via zlib FFI."""
 
 from std.os import getenv
 from std.ffi import OwnedDLHandle, c_int
@@ -39,33 +8,16 @@ from ..utils.dylib import find_flare_lib, dl_sym, pinned_flare_lib
 
 
 comptime DEFAULT_MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024
-"""Default decompressed-size ceiling for a single body (16 MiB).
-A malicious server can ship a tiny compressed payload that inflates
-without bound (a "zip bomb"); the decoders bail with an Error before
-growing output past this cap. Mirrors the WS permessage-deflate cap
-(``flare/ws/permessage_deflate.mojo``)."""
+"""Default decompressed-size ceiling for a single body (16 MiB)."""
 
 
 def _find_flare_zlib_lib() -> String:
-    """Return the path to ``libflare_zlib.so``.
-
-    Thin wrapper over :func:`flare.utils.dylib.find_flare_lib`
-    pinned to the ``"zlib"`` shim name; kept under the
-    ``flare.http.encoding`` namespace because every gzip /
-    deflate call site here imports it. (The canonical resolver
-    is :mod:`flare.utils.dylib`.)
-    """
+    """Return the path to ``libflare_zlib.so``."""
     return find_flare_lib("zlib")
 
 
 def _find_flare_brotli_lib() -> String:
-    """Return the path to ``libflare_brotli.so``.
-
-    Thin wrapper over :func:`flare.utils.dylib.find_flare_lib`
-    pinned to the ``"brotli"`` shim name. Same search order as
-    :func:`_find_flare_zlib_lib`; only the bundled shim's
-    suffix differs.
-    """
+    """Return the path to ``libflare_brotli.so``."""
     return find_flare_lib("brotli")
 
 
@@ -88,13 +40,7 @@ struct Encoding:
 def _take_inflated(
     imm lib: OwnedDLHandle, n: Int64, addr: Int, max_out: Int
 ) raises -> List[UInt8]:
-    """Copy ``n`` bytes out of a buffer ``flare_inflate_all`` malloc'ed at
-    ``addr`` and free it, or raise for a negative ``n``.
-
-    Decoding happens in one pass in C and succeeds only at the end of
-    the compressed stream: a truncated body used to come back as a
-    partial one with no error, ``Z_NEED_DICT`` was read as a length of 2,
-    and every buffer doubling re-inflated the input from the start.
+    """Copy ``n`` bytes out of a buffer ``flare_inflate_all`` malloc'ed at ``addr`` and free it, or raise for a negative ``n``.
     """
     if n < 0:
         if n == -100:
@@ -127,21 +73,6 @@ def _do_decompress(
     max_out: Int,
 ) raises -> List[UInt8]:
     """Decompress using ``flare_decompress``, growing the output buffer on overflow.
-
-    ``lib`` is a borrow: it cannot be ASAP-destroyed while this function runs,
-    keeping the shared library mapped across every C call below.
-
-    Args:
-        lib: Borrowed handle to ``libflare_zlib.so``.
-        data: Compressed input bytes.
-        window_bits: zlib windowBits (47=auto gzip/zlib, 15=zlib, -15=raw).
-        max_out: Decompressed-size ceiling; raises before growing past it.
-
-    Returns:
-        Decompressed bytes.
-
-    Raises:
-        Error: If zlib reports a non-recoverable error.
     """
     var fn_inflate = dl_sym[
         def(Int, Int, Int, Int, c_int) thin abi("C") -> Int64
@@ -160,19 +91,7 @@ def _do_decompress(
 def _decompress_impl(
     data: Span[UInt8, _], window_bits: c_int, max_out: Int
 ) raises -> List[UInt8]:
-    """Entry point for gzip/zlib decompression.
-
-    Args:
-        data: Compressed input bytes.
-        window_bits: zlib windowBits passed through to ``_do_decompress``.
-        max_out: Decompressed-size ceiling; raises before growing past it.
-
-    Returns:
-        Decompressed bytes.
-
-    Raises:
-        Error: If zlib reports a non-recoverable error.
-    """
+    """Entry point for gzip/zlib decompression."""
     if len(data) == 0:
         return List[UInt8]()
     ref lib = pinned_flare_lib["zlib"]()[]
@@ -184,22 +103,7 @@ def _do_decompress_deflate(
     data: Span[UInt8, _],
     max_out: Int,
 ) raises -> List[UInt8]:
-    """Decompress using ``flare_decompress_deflate``, growing on overflow.
-
-    ``lib`` is a borrow: it cannot be ASAP-destroyed while this function runs,
-    keeping the shared library mapped across every C call below.
-
-    Args:
-        lib: Borrowed handle to ``libflare_zlib.so``.
-        data: Compressed input bytes.
-        max_out: Decompressed-size ceiling; raises before growing past it.
-
-    Returns:
-        Decompressed bytes.
-
-    Raises:
-        Error: If neither zlib-wrapped nor raw deflate succeeds.
-    """
+    """Decompress using ``flare_decompress_deflate``, growing on overflow."""
     var fn_inflate = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> Int64](
         lib, "flare_inflate_all_deflate"
     )
@@ -214,16 +118,6 @@ def _decompress_deflate_impl(
     data: Span[UInt8, _], max_out: Int
 ) raises -> List[UInt8]:
     """Entry point for deflate decompression (zlib-wrapped with raw fallback).
-
-    Args:
-        data: Compressed input bytes.
-        max_out: Decompressed-size ceiling; raises before growing past it.
-
-    Returns:
-        Decompressed bytes.
-
-    Raises:
-        Error: If neither zlib-wrapped nor raw deflate succeeds.
     """
     if len(data) == 0:
         return List[UInt8]()
@@ -236,22 +130,7 @@ def _do_compress(
     data: Span[UInt8, _],
     level: c_int,
 ) raises -> List[UInt8]:
-    """Compress using ``flare_compress_gzip``.
-
-    ``lib`` is a borrow: it cannot be ASAP-destroyed while this function runs,
-    keeping the shared library mapped across the C call below.
-
-    Args:
-        lib: Borrowed handle to ``libflare_zlib.so``.
-        data: Plaintext input bytes.
-        level: Compression level (1–9).
-
-    Returns:
-        Gzip-compressed bytes.
-
-    Raises:
-        Error: If compression fails.
-    """
+    """Compress using ``flare_compress_gzip``."""
     var fn_comp = dl_sym[
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
     ](lib, "flare_compress_gzip")
@@ -280,23 +159,7 @@ def decompress_gzip(
     data: Span[UInt8, _],
     max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decompress a gzip-encoded buffer using zlib.
-
-    Uses ``flare_decompress`` with ``windowBits = 47`` (auto-detect gzip or
-    zlib-wrapped deflate).
-
-    Args:
-        data: The compressed bytes to decompress.
-        max_out: Decompressed-size ceiling; decompression bails with an
-            Error before growing output past this (zip-bomb guard).
-
-    Returns:
-        The decompressed bytes.
-
-    Raises:
-        Error: If the input is not valid gzip data, decompression fails,
-            or the output would exceed ``max_out``.
-    """
+    """Decompress a gzip-encoded buffer using zlib."""
     return _decompress_impl(data, c_int(47), max_out)
 
 
@@ -304,38 +167,12 @@ def decompress_deflate(
     data: Span[UInt8, _],
     max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decompress a deflate-encoded buffer using zlib.
-
-    Tries zlib-wrapped deflate first; falls back to raw deflate, matching
-    browser behaviour for the ambiguous ``deflate`` encoding.
-
-    Args:
-        data: The compressed bytes to decompress.
-        max_out: Decompressed-size ceiling (zip-bomb guard).
-
-    Returns:
-        The decompressed bytes.
-
-    Raises:
-        Error: If neither zlib-wrapped nor raw deflate succeeds, or the
-            output would exceed ``max_out``.
-    """
+    """Decompress a deflate-encoded buffer using zlib."""
     return _decompress_deflate_impl(data, max_out)
 
 
 def compress_gzip(data: Span[UInt8, _], level: Int = 6) raises -> List[UInt8]:
-    """Compress bytes using gzip via zlib.
-
-    Args:
-        data: The plaintext bytes to compress.
-        level: Compression level (1 = fastest, 9 = best; 6 = default).
-
-    Returns:
-        The gzip-compressed bytes (including gzip header and trailer).
-
-    Raises:
-        Error: If compression fails or the output buffer was unexpectedly small.
-    """
+    """Compress bytes using gzip via zlib."""
     if len(data) == 0:
         return List[UInt8]()
     ref lib = pinned_flare_lib["zlib"]()[]
@@ -347,22 +184,7 @@ def decode_content(
     encoding: String,
     max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decode ``data`` according to the ``Content-Encoding`` header value.
-
-    Args:
-        data: The (possibly compressed) response body.
-        encoding: The value of the HTTP ``Content-Encoding`` header.
-        max_out: Decompressed-size ceiling for the compressed encodings
-            (zip-bomb guard); ignored for identity.
-
-    Returns:
-        Decoded bytes. If ``encoding`` is ``"identity"`` or ``""``
-        the original bytes are copied and returned.
-
-    Raises:
-        Error: If the encoding is not supported, decompression fails, or
-            the decompressed output would exceed ``max_out``.
-    """
+    """Decode ``data`` according to the ``Content-Encoding`` header value."""
     if encoding == Encoding.GZIP:
         return decompress_gzip(data, max_out)
     elif encoding == Encoding.DEFLATE:
@@ -384,25 +206,7 @@ def decode_content(
 def _do_compress_brotli(
     imm lib: OwnedDLHandle, data: Span[UInt8, _], quality: c_int
 ) raises -> List[UInt8]:
-    """Compress using ``flare_brotli_compress``, growing on overflow.
-
-    ``lib`` is a borrow: it cannot be ASAP-destroyed while this function runs,
-    keeping the shared library mapped across every C call below. Without the
-    borrow, the function-local handle is reclaimed after ``get_function`` and
-    the cached pointer dangles, which segfaults the Mojo runtime on macOS
-    arm64 (libKGENCompilerRTShared.dylib+0x40528).
-
-    Args:
-        lib: Borrowed handle to ``libflare_brotli.so``.
-        data: Plaintext input bytes.
-        quality: Brotli quality level (0-11).
-
-    Returns:
-        Brotli-compressed bytes.
-
-    Raises:
-        Error: If the FFI call fails or the output buffer cannot be grown.
-    """
+    """Compress using ``flare_brotli_compress``, growing on overflow."""
     var fn_comp = dl_sym[def(Int, Int, Int, Int, c_int) thin abi("C") -> c_int](
         lib, "flare_brotli_compress"
     )
@@ -430,21 +234,7 @@ def _do_compress_brotli(
 def compress_brotli(
     data: Span[UInt8, _], quality: Int = 5
 ) raises -> List[UInt8]:
-    """Compress bytes using brotli via ``libflare_brotli``.
-
-    Args:
-        data: Plaintext input bytes.
-        quality: Brotli quality level 0-11 (5 = sensible default,
-                 11 = max compression but slow). Out-of-range values
-                 are clamped by the C wrapper.
-
-    Returns:
-        Brotli-compressed bytes.
-
-    Raises:
-        Error: If the FFI call fails or the output buffer cannot be
-               grown enough to hold the result.
-    """
+    """Compress bytes using brotli via ``libflare_brotli``."""
     if len(data) == 0:
         return List[UInt8]()
     ref lib = pinned_flare_lib["brotli"]()[]
@@ -454,22 +244,7 @@ def compress_brotli(
 def _do_decompress_brotli(
     imm lib: OwnedDLHandle, data: Span[UInt8, _], max_out: Int
 ) raises -> List[UInt8]:
-    """Decompress using ``flare_brotli_decompress``, growing on overflow.
-
-    ``lib`` is a borrow: it cannot be ASAP-destroyed while this function runs,
-    keeping the shared library mapped across every C call below.
-
-    Args:
-        lib: Borrowed handle to ``libflare_brotli.so``.
-        data: Brotli-encoded input.
-        max_out: Decompressed-size ceiling; raises before growing past it.
-
-    Returns:
-        Decoded plaintext.
-
-    Raises:
-        Error: If the FFI call fails or the input is not valid brotli.
-    """
+    """Decompress using ``flare_brotli_decompress``, growing on overflow."""
     var fn_dec = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
         lib, "flare_brotli_decompress"
     )
@@ -507,19 +282,7 @@ def decompress_brotli(
     data: Span[UInt8, _],
     max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    """Decompress brotli-encoded bytes.
-
-    Args:
-        data: Brotli-encoded input.
-        max_out: Decompressed-size ceiling (zip-bomb guard).
-
-    Returns:
-        Decoded plaintext.
-
-    Raises:
-        Error: If the FFI call fails, the input is not valid brotli, or
-            the output would exceed ``max_out``.
-    """
+    """Decompress brotli-encoded bytes."""
     if len(data) == 0:
         return List[UInt8]()
     ref lib = pinned_flare_lib["brotli"]()[]

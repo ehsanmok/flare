@@ -1,32 +1,4 @@
-"""DNS resolution on a separate thread + happy-eyeballs ordering.
-
-``getaddrinfo(3)`` is a blocking syscall with no async variant on the
-platforms flare targets. :func:`resolve_async` runs it on a fresh pool
-thread (the pthread mechanism :func:`block_in_pool` uses) **and waits
-for that thread**: the caller is blocked for the whole lookup, exactly
-as with :func:`flare.dns.resolve`. What it adds is a separate stack and
-a :class:`Cancel` check before the lookup starts and after it returns.
-It does not free a reactor thread to serve other connections while the
-lookup runs, and a cancel that arrives mid-lookup takes effect only
-when ``getaddrinfo`` returns. Errors come back with the resolver's
-message (``DnsError(host): reason``) as a plain ``Error``, which is
-what a raised ``DnsError`` is by the time any caller sees it.
-
-:func:`order_happy_eyeballs` reorders a resolved address list into the
-RFC 8305 connection-attempt order (interleave IPv6 / IPv4, starting with
-the family of the first address) so a dialer can race families without one
-stalling the other.
-
-The worker thread is joined (the public API is synchronous --
-the submitter waits for the result anyway), so a flipped ``cancel`` is
-honored at the pre-flight and post-flight boundaries, the same contract
-as ``block_in_pool``.
-
-:class:`BackgroundResolver` is the lookup that does not block its caller:
-``start`` hands the name to a detached OS thread and returns, and the
-caller's event loop waits on ``fd()`` (readable once the lookup has
-finished), then collects the addresses with ``take``.
-"""
+"""DNS resolution on a separate thread + happy-eyeballs ordering."""
 
 from std.atomic import Atomic, Ordering
 from std.ffi import OwnedDLHandle, c_int, c_size_t
@@ -48,13 +20,7 @@ from .resolver import resolve
 
 @fieldwise_init
 struct _ResolveCtx(Movable):
-    """Cross-thread handoff cell for one :func:`resolve_async` call.
-
-    The submitter fills ``host_addr`` (a heap ``String`` cell) and zeroes
-    the rest; the worker writes ``result_addr`` (a heap ``List[IpAddr]``
-    cell) on success or ``err_addr`` (a heap ``String`` cell) on failure,
-    then sets ``ok``. ``pthread_join`` provides the happens-before edge,
-    so plain fields (no atomics) are safe to read after the join."""
+    """Cross-thread handoff cell for one :func:`resolve_async` call."""
 
     var host_addr: Int
     var result_addr: Int
@@ -63,9 +29,8 @@ struct _ResolveCtx(Movable):
 
 
 def _resolve_start(arg: _OpaquePtr) -> _OpaquePtr:
-    """pthread start routine: resolve the host named by ``arg`` (a
-    ``_ResolveCtx*``) and record the outcome in the cell. Must not raise
-    (pthread has no exception channel), so all fallible work is wrapped."""
+    """pthread start routine: resolve the host named by ``arg`` (a ``_ResolveCtx*``) and record the outcome in the cell.
+    """
     var ctx = arg.unsafe_bitcast[_ResolveCtx]()
     var host = Pool[String].get_ptr(ctx[].host_addr)[].copy()
     var res_addr = 0
@@ -87,27 +52,7 @@ def _resolve_start(arg: _OpaquePtr) -> _OpaquePtr:
 
 
 def resolve_async(host: String, cancel: Cancel) raises -> List[IpAddr]:
-    """Resolve ``host`` on a pool thread and wait for it.
-
-    Same result as :func:`flare.dns.resolve`, and it blocks the caller
-    just as long: the ``getaddrinfo`` call runs on a fresh kernel thread
-    that this function joins. A flipped ``cancel`` is honoured before
-    the thread starts and after it finishes, not during the lookup.
-
-    Args:
-        host: Hostname or numeric IP string.
-        cancel: Per-request cancel token (use ``Cancel.never()`` for an
-            uncancellable call).
-
-    Returns:
-        A non-empty ``List[IpAddr]`` (OS-preference order; pass through
-        :func:`order_happy_eyeballs` for connection-attempt order).
-
-    Raises:
-        AddressParseError: empty ``host``.
-        DnsError / Error: resolver failure (propagated from the worker),
-            or cancellation.
-    """
+    """Resolve ``host`` on a pool thread and wait for it."""
     if cancel.cancelled():
         raise Error("resolve_async: cancelled")
     if host.byte_length() == 0:
@@ -162,18 +107,7 @@ def resolve_async(host: String, cancel: Cancel) raises -> List[IpAddr]:
 
 
 def order_happy_eyeballs(addrs: List[IpAddr]) -> List[IpAddr]:
-    """Reorder ``addrs`` into RFC 8305 connection-attempt order.
-
-    Interleaves the two address families, **starting with the family of
-    ``addrs[0]``** (the resolver's most-preferred address, RFC 8305 §4:
-    "whichever address family is first in the list should be followed by an
-    address of the other address family"), preserving each family's relative
-    order: ``[v6, v4, v6, v4, ...]`` for an IPv6-first input and
-    ``[v4, v6, v4, v6, ...]`` for an IPv4-first one. A dialer can then race
-    the two families without one family's slow first address starving the
-    other, and the first attempt still goes to the address the OS ranked
-    highest. Returns a new list; the input is unchanged.
-    """
+    """Reorder ``addrs`` into RFC 8305 connection-attempt order."""
     var v6 = List[IpAddr]()
     var v4 = List[IpAddr]()
     for i in range(len(addrs)):
@@ -230,8 +164,8 @@ def _rfree_result(block: Int):
 
 
 def _rrelease(block: Int):
-    """Drop one reference; the last one closes both fds and frees the
-    block, the host copy and any result nobody took."""
+    """Drop one reference; the last one closes both fds and frees the block, the host copy and any result nobody took.
+    """
     if Atomic[Int64].fetch_add(_ratomic(block, _R_REFS), Int64(-1)) != Int64(1):
         return
     _ = _close(c_int(_rcell(block, _R_RFD)[]))
@@ -244,9 +178,8 @@ def _rrelease(block: Int):
 
 
 def _background_entry(arg: _OpaquePtr) -> _OpaquePtr:
-    """Helper thread: resolve, store the result, mark done, signal the
-    fd, drop its reference. It touches nothing but its block, and never
-    raises."""
+    """Helper thread: resolve, store the result, mark done, signal the fd, drop its reference.
+    """
     var block = Int(arg)
     var res = 0
     try:
@@ -279,29 +212,7 @@ def _background_entry(arg: _OpaquePtr) -> _OpaquePtr:
 
 
 struct BackgroundResolver(Movable):
-    """Resolves one host name off the calling thread, one lookup at a
-    time, and signals completion through a pipe.
-
-    ``start`` runs :func:`resolve` (its validation and ``getaddrinfo``)
-    on a detached OS thread and returns at once. The caller waits for
-    ``fd()`` to be readable (a reactor or ``Poll.readable``), checks
-    ``finished()``, then collects the addresses with ``take()``. All
-    methods are for the owning thread. ``fd()`` stays the same for the
-    resolver's lifetime, so an event loop that keys waiters by fd number
-    never sees it reused under it.
-
-    Dropping the resolver mid-lookup is safe: the helper thread holds a
-    reference of its own and frees everything when ``getaddrinfo``
-    returns. There is no timeout of its own: a lookup ends when the
-    system resolver gives up (``resolv.conf`` ``timeout``/``attempts``).
-
-    Example:
-        ```mojo
-        var r = BackgroundResolver("db.internal")
-        r.start()
-        # ... park on Poll.readable(r.fd()) until r.finished() ...
-        var addrs = r.take()  # raises if the lookup failed or was empty
-        ```
+    """Resolves one host name off the calling thread, one lookup at a time, and signals completion through a pipe.
     """
 
     var _block: Int
@@ -309,11 +220,7 @@ struct BackgroundResolver(Movable):
     var _busy: Bool
 
     def __init__(out self, host: String) raises:
-        """Copy ``host`` and open the signal pipe. No lookup yet.
-
-        Raises:
-            Error: The pipe or the flare library cannot be opened.
-        """
+        """Copy ``host`` and open the signal pipe. No lookup yet."""
         var fds = List[c_int](length=2, fill=c_int(-1))
         if _pipe(fds.unsafe_ptr()) != 0:
             raise Error("BackgroundResolver: pipe failed")
@@ -355,12 +262,7 @@ struct BackgroundResolver(Movable):
         return self._busy
 
     def start(mut self) raises:
-        """Start a lookup on a new OS thread.
-
-        Raises:
-            Error: A lookup is already in flight, or the thread could
-                not be spawned (nothing was started).
-        """
+        """Start a lookup on a new OS thread."""
         if self._busy:
             raise Error("BackgroundResolver: a lookup is in flight")
         _rfree_result(self._block)
@@ -383,9 +285,7 @@ struct BackgroundResolver(Movable):
             pass  # still running; only its kernel bookkeeping lingers
 
     def finished(mut self) -> Bool:
-        """Whether the lookup in flight has finished. Drains the pipe
-        first, then reads the done flag, so a wakeup is never lost and a
-        stale byte never reads as a result."""
+        """Whether the lookup in flight has finished."""
         if not self._busy:
             return False
         var buf = stack_allocation[16, UInt8]()
@@ -397,12 +297,7 @@ struct BackgroundResolver(Movable):
         ) == Int64(1)
 
     def take(mut self) raises -> List[IpAddr]:
-        """The finished lookup's addresses, in resolver order; the
-        resolver is idle again.
-
-        Raises:
-            Error: No lookup has finished, or it failed or found nothing.
-                The message names neither the host nor the reason.
+        """The finished lookup's addresses, in resolver order; the resolver is idle again.
         """
         if not self.finished():
             raise Error("BackgroundResolver: no finished lookup")

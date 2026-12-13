@@ -1,16 +1,4 @@
-"""Reactor-backed HTTP server: per-connection state machine + loops.
-
-This module is a thin re-export surface. After the v0.8 decomposition
-the per-connection state machine (``ConnHandle`` + byte-fast-path /
-keep-alive helpers) lives in ``flare.http._reactor``; the epoll/kqueue
-server loops + connection-lifecycle glue live in
-``flare.http._server_reactor_epoll``; the io_uring static + buffer-ring
-loops live in ``flare.http._server_reactor_uring``. Every public symbol
-is re-exported here so existing
-``from flare.http._server_reactor_impl import ...`` call sites across
-``flare.http``, ``flare.http2``, ``flare.runtime``, ``tests/`` and
-``fuzz/`` keep resolving unchanged.
-"""
+"""Reactor-backed HTTP server: per-connection state machine + loops."""
 
 from ._reactor import (
     STATE_READING,

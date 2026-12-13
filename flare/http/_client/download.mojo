@@ -1,25 +1,4 @@
-"""Streaming client download reader (headers-then-body-reader).
-
-The buffered client readers (:func:`_read_http_response_tcp` /
-``_framed``) materialize the whole response body into
-``Response.body`` before returning. :class:`HttpDownload` instead parses
-only the status line + headers up front and then hands the body back one
-chunk at a time via :meth:`read_chunk`, so a multi-gigabyte download is
-consumed in bounded memory.
-
-Framing is decoded incrementally on the read side:
-
-- ``Content-Length``: exactly N body bytes.
-- ``Transfer-Encoding: chunked``: RFC 9112 sec 7.1 chunks decoded on the
-  fly (size line -> data -> CRLF, terminated by the ``0`` chunk).
-- neither (``Connection: close`` / HTTP/1.0): read until EOF. Over TLS
-  the transport raises if that EOF came without close_notify, since a
-  reset would otherwise pass for the end of the body (RFC 8446 sec 6.1).
-
-Generic over any :trait:`flare.io.buf_reader.Readable` transport so the
-cleartext (``TcpStream``) path shares the reader; the owning
-:class:`HttpDownload` closes the transport on drop.
-"""
+"""Streaming client download reader (headers-then-body-reader)."""
 
 from ..headers import HeaderMap
 from ...io.buf_reader import Readable
@@ -43,13 +22,7 @@ comptime _DL_MODE_CLOSE: Int = 2
 
 
 struct HttpDownload[R: Readable](Movable):
-    """Incremental HTTP/1.1 response body reader over a ``Readable``.
-
-    Construct by moving a transport that has already had the request
-    written to it; the constructor reads + parses the response head and
-    leaves the reader positioned at the first body byte. Pull the body
-    with :meth:`read_chunk` (empty list = end of stream).
-    """
+    """Incremental HTTP/1.1 response body reader over a ``Readable``."""
 
     var _stream: Self.R
     var status: Int
@@ -72,8 +45,8 @@ struct HttpDownload[R: Readable](Movable):
         max_header_bytes: Int = 65536,
         var initial: List[UInt8] = List[UInt8](),
     ) raises:
-        """Read + parse the response head from ``stream`` (request already
-        written) and set up incremental body framing."""
+        """Read + parse the response head from ``stream`` (request already written) and set up incremental body framing.
+        """
         self._stream = stream^
         self.status = 0
         self.reason = ""
@@ -319,8 +292,8 @@ struct HttpDownload[R: Readable](Movable):
             self.trailers.append(key, value)
 
     def read_all(mut self, max_bytes: Int = 65536) raises -> List[UInt8]:
-        """Drain the whole body into one buffer (convenience for tests /
-        small streams -- defeats the memory bound)."""
+        """Drain the whole body into one buffer (convenience for tests / small streams -- defeats the memory bound).
+        """
         var out = List[UInt8]()
         while True:
             var c = self.read_chunk(max_bytes)

@@ -1,22 +1,4 @@
-"""Per-worker park table for deferred responses.
-
-Kept outside ``flare.http._reactor`` so the HTTP/3 loop can import it
-without pulling in the h1 connection handle.
-
-Holds what :mod:`flare.http._park_ledger` (the accounting kernel) does
-not: the boxed ``Pending`` of each parked request, its cancel cell, its
-deadline timer, the fd it waits on and the placeholder headers to merge
-into its final response. One table per worker, used by the unified
-h1/h2 loop and by the HTTP/3 loop.
-
-Flow: a connection handle calls :func:`park_admit` when a handler returns
-a deferred response. Nothing else happens there: the first poll, like
-every later one, runs in the loop's park phase (:func:`park_take_ready`
-then :meth:`ParkTable.step` per entry), after the turn's I/O events. So
-a wait fd is only ever registered after the events of a turn have been
-handled, and a readiness event always belongs to the registration it
-polls.
-"""
+"""Per-worker park table for deferred responses."""
 
 from std.collections import Dict, Optional
 from std.ffi import c_int
@@ -54,9 +36,7 @@ from ._pending_box import pending_drop
 from .response import Response
 
 comptime PARK_TOKEN: UInt64 = 0x200_0000_0000
-"""Reactor token bit of a parked request's wait fd (``PARK_TOKEN | fd``):
-above every fd and ``LISTENER_TOKEN``, so a loop can tell it from a
-connection."""
+"""Reactor token bit of a parked request's wait fd (``PARK_TOKEN | fd``): above every fd and ``LISTENER_TOKEN``, so a loop can tell it from a"""
 
 
 struct ParkDone(Movable):
@@ -86,8 +66,8 @@ struct ParkDone(Movable):
 
 
 def park_refusal(code: Int) -> Response:
-    """The response for a refused deferral (``-park_admit``'s result):
-    the canned 503 shed of a full table, else a sanitized 500."""
+    """The response for a refused deferral (``-park_admit``'s result): the canned 503 shed of a full table, else a sanitized 500.
+    """
     if code == 503:
         var shed = Response(status=503, reason="Service Unavailable")
         try:
@@ -99,9 +79,8 @@ def park_refusal(code: Int) -> Response:
 
 
 def park_deadline_ms(route_ms: Int, server_ms: Int) -> Int:
-    """A parked request's deadline: its own ``deadline_ms`` when that is
-    set and shorter than the server bound, else the server bound. A route
-    can only shorten ``handler_timeout_ms``, never extend it."""
+    """A parked request's deadline: its own ``deadline_ms`` when that is set and shorter than the server bound, else the server bound.
+    """
     if route_ms > 0 and route_ms < server_ms:
         return route_ms
     return server_ms
@@ -174,14 +153,12 @@ struct ParkTable(Movable):
 
     @always_inline
     def active(self) -> Bool:
-        """Whether any request is parked (the loops skip the park phase
-        otherwise)."""
+        """Whether any request is parked (the loops skip the park phase otherwise).
+        """
         return self._l()[].parked > 0
 
     def _publish(mut self):
-        """Add what changed since the last call to the shared counters.
-        Called before ``release`` so a reader that saw the release also
-        sees the counts."""
+        """Add what changed since the last call to the shared counters."""
         if self.ctl == 0:
             return
         var l = self._l()
@@ -205,8 +182,8 @@ struct ParkTable(Movable):
                 self.published[i] = now[i]
 
     def _sync_clock(mut self) raises:
-        """Advance the deadline wheel; an expired request is queued for
-        release with ``TIMEOUT``."""
+        """Advance the deadline wheel; an expired request is queued for release with ``TIMEOUT``.
+        """
         var fired = List[UInt64]()
         self.wheel.advance(UInt64(monotonic_now_ms()), fired)
         for i in range(len(fired)):
@@ -226,10 +203,8 @@ struct ParkTable(Movable):
         expose: Bool,
         rid: String,
     ) raises -> Int:
-        """Park the request whose placeholder is ``resp``: its slot, or
-        ``-503`` at a limit, or ``-500`` when it cannot be parked. On
-        refusal ``resp`` keeps its box, so dropping it releases the
-        ``Pending`` with ``REJECTED``, unpolled."""
+        """Park the request whose placeholder is ``resp``: its slot, or ``-503`` at a limit, or ``-500`` when it cannot be parked.
+        """
         if self.timeout_ms <= 0:
             # A disabled handler_timeout_ms would make a park unbounded.
             if not self.warned:
@@ -289,8 +264,8 @@ struct ParkTable(Movable):
         return slot
 
     def poll_timeout(mut self, base_ms: Int) -> Int:
-        """The loop's poll timeout while requests are parked: 0 when a
-        poll is queued, else no later than the next parked deadline."""
+        """The loop's poll timeout while requests are parked: 0 when a poll is queued, else no later than the next parked deadline.
+        """
         if len(self._l()[].ready) > 0:
             return 0
         var next = self.wheel.next_fire_ms()
@@ -301,8 +276,8 @@ struct ParkTable(Movable):
         return delta if delta < base_ms else base_ms
 
     def on_fd_event(mut self, fd: Int, readable: Bool, writable: Bool):
-        """A wait fd is ready: queue a poll of its oldest waiter that the
-        event answers (errors and hang-ups answer any)."""
+        """A wait fd is ready: queue a poll of its oldest waiter that the event answers (errors and hang-ups answer any).
+        """
         if fd not in self.waiters:
             return
         var l = self._l()
@@ -318,8 +293,8 @@ struct ParkTable(Movable):
                 return
 
     def cancel(mut self, slot: Int, conn: Int, sid: Int, reason: Int):
-        """Queue the release of one parked stream (h2 RST_STREAM, an h3
-        reset); the park phase performs it."""
+        """Queue the release of one parked stream (h2 RST_STREAM, an h3 reset); the park phase performs it.
+        """
         var l = self._l()
         if (
             slot < 0
@@ -333,8 +308,8 @@ struct ParkTable(Movable):
         _ = l[].mark_ready(slot, l[].gen[slot])
 
     def begin_phase(mut self) raises:
-        """Start of the park phase: note a requested drain (every parked
-        request's cancel token turns ``SHUTDOWN``) and expire deadlines."""
+        """Start of the park phase: note a requested drain (every parked request's cancel token turns ``SHUTDOWN``) and expire deadlines.
+        """
         if not self.draining and park_ctl_get(self.ctl, PARK_CTL_DRAIN) != 0:
             self.signal_drain()
         self._sync_clock()
@@ -347,8 +322,8 @@ struct ParkTable(Movable):
                 self.cells[slot].flip(CancelReason.SHUTDOWN)
 
     def _detach(mut self, slot: Int, mut reactor: Reactor):
-        """Stop watching the slot's wait fd before it is polled or
-        released, so the ``Pending`` may close the fd in either call."""
+        """Stop watching the slot's wait fd before it is polled or released, so the ``Pending`` may close the fd in either call.
+        """
         var fd = self.wait_fd[slot]
         if fd < 0:
             return
@@ -380,9 +355,7 @@ struct ParkTable(Movable):
     def _attach(
         mut self, slot: Int, fd: Int, writable: Bool, mut reactor: Reactor
     ) raises:
-        """Wait on ``fd``. Raises for an fd that is negative or that the
-        loop itself owns (anything already registered that is not a park
-        fd): the request then fails closed."""
+        """Wait on ``fd``."""
         if fd < 0:
             raise Error("invalid wait fd")
         var want = INTEREST_WRITE if writable else INTEREST_READ
@@ -406,8 +379,8 @@ struct ParkTable(Movable):
     def _released(
         mut self, slot: Int, reason: Int, var resp: Optional[Response]
     ) -> ParkDone:
-        """After the ledger ended ``slot``: cancel its deadline, publish,
-        release the ``Pending`` and hand back what to write."""
+        """After the ledger ended ``slot``: cancel its deadline, publish, release the ``Pending`` and hand back what to write.
+        """
         try:
             _ = self.wheel.cancel(self.timer[slot])
         except:
@@ -450,9 +423,8 @@ struct ParkTable(Movable):
     def step(
         mut self, slot: Int, gen: Int, mut reactor: Reactor
     ) -> Optional[ParkDone]:
-        """Run one queued entry: release it if a reason is queued, else
-        poll it. Returns the ended request, or ``None`` while it stays
-        parked (or the entry was stale)."""
+        """Run one queued entry: release it if a reason is queued, else poll it.
+        """
         var l = self._l()
         if not l[].begin_poll(slot, gen):
             return Optional[ParkDone]()
@@ -503,8 +475,8 @@ struct ParkTable(Movable):
         return Optional[ParkDone]()
 
     def close_conn(mut self, conn: Int, mut reactor: Reactor):
-        """The connection is gone: release everything parked on it with
-        ``PEER_CLOSED``. Nothing is written."""
+        """The connection is gone: release everything parked on it with ``PEER_CLOSED``.
+        """
         var slots = self._l()[].close_conn(conn)
         for i in range(len(slots)):
             self._detach(slots[i], reactor)
@@ -513,8 +485,8 @@ struct ParkTable(Movable):
             )
 
     def drain_deadline(mut self, mut reactor: Reactor) -> List[ParkDone]:
-        """The drain window is over: release everything still parked with
-        ``SHUTDOWN``; each gets a 503 to write, best effort."""
+        """The drain window is over: release everything still parked with ``SHUTDOWN``; each gets a 503 to write, best effort.
+        """
         var out = List[ParkDone]()
         var slots = self._l()[].drain_deadline()
         for i in range(len(slots)):
@@ -563,9 +535,8 @@ def park_admit(
     expose: Bool,
     rid: String,
 ) -> Int:
-    """Park a deferred response on the worker's table at ``parks``: the
-    slot, or ``-503`` / ``-500`` (see :func:`park_refusal`). 0 for
-    ``parks`` is a loop that cannot park: ``-500``."""
+    """Park a deferred response on the worker's table at ``parks``: the slot, or ``-503`` / ``-500`` (see :func:`park_refusal`).
+    """
     if parks == 0:
         return -500
     try:

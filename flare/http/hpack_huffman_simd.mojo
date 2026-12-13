@@ -1,46 +1,4 @@
-"""HPACK Huffman fast decoder.
-
-Drop-in replacement for
-:func:`flare.http.hpack_huffman.huffman_decode`, used by both the
-HPACK and the QPACK decoders. Despite the module name it uses no
-SIMD intrinsics; it is table-driven:
-
-* A **256-entry 8-bit root table** over the leading byte of the bit
-  accumulator resolves every code of 8 bits or fewer in one lookup.
-  Each slot covers the leading bits of at most one short code (the
-  prefix property), stored as ``(symbol << 8) | code_len`` with
-  ``code_len == 0`` meaning "no short code".
-* A code of 9..30 bits is found by comparing the next 30 bits
-  against per-length limits (:data:`_LONG_LIMITS`): the HPACK code
-  is canonical, so only one length can match, and one canonical
-  lookup decodes it.
-* The few bits left after the last input byte go through the same
-  per-length walk as the scalar codec.
-
-All tables are compile-time constants, materialized once per call.
-
-Correctness
------------
-
-Every error mode mirrors :func:`flare.http.hpack_huffman.huffman_decode`
-exactly:
-
-* ``HuffmanError(EOS_IN_INPUT)`` -- the EOS symbol (length 30,
-  ``0x3FFFFFFF``) appears in the input.
-* ``HuffmanError(PADDING_TOO_LONG)`` -- the trailing partial byte
-  carries more than 7 bits.
-* ``HuffmanError(INVALID_PADDING)`` -- the padding bits don't
-  match the high bits of EOS (all 1s).
-
-The fuzz harness in ``fuzz/fuzz_huffman_simd.mojo`` enforces
-byte-for-byte parity with the scalar codec on every randomised
-input; the unit test suite covers RFC 7541 Appendix C.4 fixtures
-plus the three error variants, and checks :func:`_long_code_lookup`
-against the per-length walk. The Lean model in
-``formal/Flare/L1_Encoding/Huffman.lean`` proves the decoder equal to
-the RFC 7541 decoding (``decodeSimdImpl_eq``) and the single lookup
-equal to the walk (``longLookupImpl_eq``).
-"""
+"""HPACK Huffman fast decoder."""
 
 from .hpack_huffman import (
     HuffmanError,
@@ -55,28 +13,12 @@ from .hpack_huffman import (
 
 
 comptime SIMD_HUFFMAN_THRESHOLD_BYTES: Int = 32
-"""Below this byte count, :func:`huffman_decode_dispatch` uses the
-scalar codec. The HPACK and QPACK decoders call
-:func:`huffman_decode_simd` directly for every length."""
+"""Below this byte count, :func:`huffman_decode_dispatch` uses the scalar codec."""
 
 
 @always_inline
 def _build_fast_table() -> List[UInt16]:
-    """Construct the 256-entry 8-bit fast lookup.
-
-    Each entry is ``(symbol << 8) | code_len`` for the unique
-    Huffman code whose top bits match the entry's index, OR
-    ``0`` if no code of length <= 8 covers that index.
-
-    Canonical-Huffman codes are prefix-free, so for every entry
-    there is at most one short code matching that prefix; the
-    explicit ``code_len == 0`` sentinel encodes "long code --
-    use the bit-walker".
-
-    The construction iterates the 256 symbols (0..255, excluding
-    EOS at index 256); for each short code of length ``L`` it
-    expands to ``2**(8 - L)`` adjacent entries.
-    """
+    """Construct the 256-entry 8-bit fast lookup."""
     var table = List[UInt16](capacity=256)
     for _ in range(256):
         table.append(UInt16(0))
@@ -93,15 +35,7 @@ def _build_fast_table() -> List[UInt16]:
 
 
 def _make_root_table() -> Array[UInt16, 256]:
-    """Comptime-foldable twin of :func:`_build_fast_table`.
-
-    Returns the same 256-entry 8-bit fast lookup as an
-    ``Array`` so it can be materialized once into the
-    :data:`_ROOT_TABLE` alias at compile time -- the decoder then
-    pays zero per-call table-build cost (the build was previously
-    ~256 iterations of canonical-table accessors on every header
-    string, which dominated QPACK decode under load).
-    """
+    """Comptime-foldable twin of :func:`_build_fast_table`."""
     var table = Array[UInt16, 256](fill=UInt16(0))
     for sym in range(256):
         var clen = _hpack_table_length(sym)
@@ -120,10 +54,8 @@ comptime _ROOT_TABLE = _make_root_table()
 
 
 def _make_long_limits() -> Array[Int32, 31]:
-    """``[L]`` is one past the last code of length <= ``L``, left-aligned
-    to 30 bits: ``(first + count) << (30 - L)`` of the longest non-empty
-    length <= ``L``. The HPACK code is canonical, so left-aligned codes
-    grow with their length and the limits are non-decreasing."""
+    """``[L]`` is one past the last code of length <= ``L``, left-aligned to 30 bits: ``(first + count) << (30 - L)`` of the longest non-empty
+    """
     var canon = _make_canon_table()
     var t = Array[Int32, 31](fill=Int32(0))
     var limit = 0
@@ -147,15 +79,7 @@ def _long_code_lookup(
     canon: Array[Int32, 93],
     syms: Array[Int16, 257],
 ) -> Int:
-    """Decode the code of 9..30 bits at the top of the ``nbits``-bit
-    accumulator ``bits``.
-
-    Returns ``(symbol << 8) | length``, or -1 when no code of 9..30 bits
-    fits in ``nbits`` (more input is needed, or the bits start with a
-    code of 8 bits or fewer). Same result as trying lengths 9..30 one at
-    a time: the only length that can match is the first ``L`` whose
-    limit exceeds the next 30 bits, and the canonical lookup's range
-    check rejects everything else.
+    """Decode the code of 9..30 bits at the top of the ``nbits``-bit accumulator ``bits``.
     """
     var w: Int
     if nbits >= 30:
@@ -176,25 +100,7 @@ def _long_code_lookup(
 def huffman_decode_simd(
     input: Span[UInt8, _], mut output: List[UInt8]
 ) raises HuffmanError:
-    """Append the Huffman-decoded form of ``input`` to ``output``.
-
-    Table-driven fast-path drop-in for
-    :func:`flare.http.hpack_huffman.huffman_decode`. Codes of
-    length <= 8 bits resolve in a single 256-entry lookup; codes
-    of length 9..30 bits in :func:`_long_code_lookup`.
-
-    Args:
-        input: The Huffman-encoded byte stream.
-        output: The byte list to append the decoded form to.
-
-    Raises:
-        HuffmanError(EOS_IN_INPUT): The input contains the EOS
-            symbol (length-30 code matching ``0x3FFFFFFF``).
-        HuffmanError(PADDING_TOO_LONG): The partial-final-byte
-            padding is longer than 7 bits.
-        HuffmanError(INVALID_PADDING): The padding bits don't
-            match the high bits of EOS (all 1s).
-    """
+    """Append the Huffman-decoded form of ``input`` to ``output``."""
     var n = len(input)
     if n == 0:
         return
@@ -287,24 +193,7 @@ def huffman_decode_dispatch(
     mut output: List[UInt8],
     use_table: Bool = False,
 ) raises HuffmanError:
-    """Pick fast-table vs scalar based on ``use_table`` and input length.
-
-    The "fast table" path is :func:`huffman_decode_simd`, a 256-entry
-    lookup-table decoder; despite the historical module name, the
-    implementation is scalar (no SIMD intrinsics). The flag selects
-    table-driven dispatch above ``SIMD_HUFFMAN_THRESHOLD_BYTES``.
-
-    Args:
-        input: The Huffman-encoded byte stream.
-        output: The byte list to append the decoded form to.
-        use_table: When ``True`` and ``len(input) >=
-            SIMD_HUFFMAN_THRESHOLD_BYTES``, dispatch to
-            :func:`huffman_decode_simd`. Otherwise dispatch to
-            the scalar codec.
-
-    Raises:
-        HuffmanError: Forwarded from the underlying decoder.
-    """
+    """Pick fast-table vs scalar based on ``use_table`` and input length."""
     if use_table and len(input) >= SIMD_HUFFMAN_THRESHOLD_BYTES:
         huffman_decode_simd(input, output)
     else:

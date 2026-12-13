@@ -1,23 +1,4 @@
-"""``Cache-Control`` header parser (RFC 9111 §5.2).
-
-The ``Cache-Control`` header carries a comma-separated list of
-directives. Each directive is either a bare token (e.g.
-``no-cache``, ``no-store``, ``public``, ``private``) or a
-token=value pair (e.g. ``max-age=3600``, ``s-maxage=300``,
-``stale-while-revalidate=60``).
-
-Tokens are case-insensitive; this parser normalises to lowercase.
-Unknown directives are surfaced through ``unknown_directives`` so
-middleware can decide whether to honour or skip them (e.g.
-``immutable`` is RFC 8246, not RFC 9111).
-
-Reference:
-- RFC 9111 §5.2 "Cache-Control".
-- RFC 9111 §4.2 "Freshness".
-- RFC 9111 §4.1 "Calculating Secondary Keys with Vary".
-- RFC 9110 §6.6.1 "Date".
-- RFC 8246 (``immutable``).
-"""
+"""``Cache-Control`` header parser (RFC 9111 §5.2)."""
 
 from std.collections import List, Optional
 
@@ -26,14 +7,7 @@ from ..headers import HeaderMap
 
 @fieldwise_init
 struct CacheControl(Copyable, Defaultable):
-    """Parsed Cache-Control directive set.
-
-    Boolean directives are True when present; numeric directives
-    are Optional[Int] (None when absent, ``Some(seconds)`` when
-    present with a value). Negative or unparseable numeric values
-    are silently dropped per RFC 9111 §5.2 ("If the value is
-    invalid, it should be treated as if it were not present").
-    """
+    """Parsed Cache-Control directive set."""
 
     var no_cache: Bool
     var no_store: Bool
@@ -144,9 +118,8 @@ def _parse_int(s: String) -> Optional[Int]:
 
 
 def _split_directives(value: String) -> List[String]:
-    """Split a Cache-Control value on commas, honouring quoted-
-    string boundaries so values like ``private="X-Foo, X-Bar"``
-    don't get bisected mid-quotes."""
+    """Split a Cache-Control value on commas, honouring quoted- string boundaries so values like ``private="X-Foo, X-Bar"``
+    """
     var out = List[String]()
     var p = value.unsafe_ptr()
     var n = value.byte_length()
@@ -175,15 +148,7 @@ def _split_directives(value: String) -> List[String]:
 
 
 def parse_cache_control(value: String) -> CacheControl:
-    """Parse a Cache-Control header value into a structured
-    directive set.
-
-    The parser is permissive per RFC 9111 §5.2: malformed numeric
-    values silently drop, unknown directives are surfaced through
-    ``unknown_directives`` rather than rejected. Callers that
-    want strict behaviour can inspect ``unknown_directives``
-    after the fact.
-    """
+    """Parse a Cache-Control header value into a structured directive set."""
     var cc = CacheControl()
     var pieces = _split_directives(value)
     for i in range(len(pieces)):
@@ -252,16 +217,7 @@ def parse_cache_control(value: String) -> CacheControl:
 
 
 def parse_vary_header(value: String) -> List[String]:
-    """Parse a ``Vary`` response header into its constituent field
-    names per RFC 9111 §4.1 (secondary-key derivation).
-
-    The header is a comma-separated list of header names; tokens
-    are case-insensitive and stripped of surrounding whitespace
-    on output. A single ``*`` value (RFC 9110 §12.5.5) signals
-    that the response varies on aspects the cache cannot see and
-    callers must treat the entry as unconditionally non-reusable;
-    we surface it explicitly in the returned list so the caller
-    can short-circuit, rather than silently dropping it.
+    """Parse a ``Vary`` response header into its constituent field names per RFC 9111 §4.1 (secondary-key derivation).
     """
     var out = List[String]()
     var n = value.byte_length()
@@ -281,13 +237,7 @@ def _epoch_age_seconds(
     entry_date_ms: Optional[Int64],
     now_ms: UInt64,
 ) -> Int:
-    """Compute ``Age`` per RFC 9111 §4.2.3 (simplified):
-    ``age = now - date_value``, or ``now - inserted_at`` if the
-    response did not carry a ``Date`` header.
-
-    Inputs are millisecond timestamps; the return value is
-    seconds (per RFC 9111 §1.3 the freshness math is integer
-    seconds). Negative ages (clock skew) clamp to zero.
+    """Compute ``Age`` per RFC 9111 §4.2.3 (simplified): ``age = now - date_value``, or ``now - inserted_at`` if the
     """
     var base_ms: Int64
     if entry_date_ms:
@@ -302,9 +252,8 @@ def _epoch_age_seconds(
 
 
 def _request_max_age(request_headers: HeaderMap) -> Optional[Int]:
-    """If the client supplied ``Cache-Control: max-age=N``, return
-    ``N`` (clamped to ≥ 0). ``max-age=0`` is a real freshness
-    override and is returned as ``Some(0)``."""
+    """If the client supplied ``Cache-Control: max-age=N``, return ``N`` (clamped to ≥ 0).
+    """
     var raw = request_headers.get(String("Cache-Control"))
     if raw.byte_length() == 0:
         return Optional[Int]()
@@ -313,9 +262,8 @@ def _request_max_age(request_headers: HeaderMap) -> Optional[Int]:
 
 
 def _request_no_cache(request_headers: HeaderMap) -> Bool:
-    """RFC 9111 §5.2.1.4: a request with ``Cache-Control:
-    no-cache`` MUST force the cache to revalidate (i.e. treat any
-    stored response as stale for the purposes of reuse)."""
+    """RFC 9111 §5.2.1.4: a request with ``Cache-Control: no-cache`` MUST force the cache to revalidate (i.e.
+    """
     var raw = request_headers.get(String("Cache-Control"))
     if raw.byte_length() == 0:
         return False
@@ -330,36 +278,7 @@ def is_fresh(
     request_headers: HeaderMap,
     now_ms: UInt64,
 ) -> Bool:
-    """Return True if a stored response is still fresh at
-    ``now_ms`` under the RFC 9111 §4.2 freshness model.
-
-    The check honours, in order:
-
-    1. Request-side ``Cache-Control: no-cache`` -> never fresh
-       (RFC 9111 §5.2.1.4).
-    2. Response-side ``no-store`` / ``no-cache`` /
-       ``must-revalidate`` -> never fresh.
-    3. Request-side ``max-age=N`` -> the entry is fresh iff
-       ``age <= min(request_max_age, response_freshness_lifetime)``
-       (RFC 9111 §5.2.1.1). ``max-age=0`` is the standard "force
-       revalidation" override.
-    4. Response-side ``s-maxage`` (if shared cache) or
-       ``max-age`` (otherwise) -> the freshness lifetime.
-    5. ``immutable`` (RFC 8246) -> always fresh while
-       freshness lifetime is non-zero.
-
-    Freshness is computed as for a private cache: ``s-maxage`` is
-    honoured only when ``max-age`` is absent. *What gets stored* is
-    decided with shared-cache rules, since one ``Cache`` store serves
-    every client of the process: ``private`` responses, and responses
-    to Authorization- or Cookie-bearing requests that do not opt in,
-    are never stored (see ``Cache._store_response``).
-
-    The function does not consult the ``Expires`` header
-    (RFC 9110 §5.3) because ``Cache-Control: max-age`` always
-    overrides it (RFC 9111 §5.3) and modern responses set the
-    former; a future commit can add ``Expires`` for the long tail
-    of legacy origins.
+    """Return True if a stored response is still fresh at ``now_ms`` under the RFC 9111 §4.2 freshness model.
     """
     if _request_no_cache(request_headers):
         return False

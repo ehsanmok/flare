@@ -1,14 +1,4 @@
-"""HTTP/1.1 client response parsing extracted from ``flare.http.client``.
-
-The response-side helpers that used to trail the ``HttpClient`` struct
-in ``client.mojo``: raw socket draining, the RFC 7230 response parser,
-status-line + header splitting, chunked / Content-Length body
-extraction, and the framed TCP / TLS readers.
-``flare.http.client`` re-exports the names its callers rely on
-(``_parse_http_response`` / ``_decode_chunked`` /
-``_extract_body_and_trailers`` plus the ``_read_http_response_*``
-readers) so existing imports keep resolving unchanged.
-"""
+"""HTTP/1.1 client response parsing extracted from ``flare.http.client``."""
 
 from ..response import Response
 from .._scan import parse_content_length
@@ -29,14 +19,7 @@ comptime _READ_BUF_SIZE: Int = 16384  # 16 KiB per read chunk
 
 
 def _read_all_tls(mut stream: TlsStream) raises -> List[UInt8]:
-    """Read all available bytes from a TLS stream until EOF.
-
-    Args:
-        stream: An open ``TlsStream``.
-
-    Returns:
-        All bytes received.
-    """
+    """Read all available bytes from a TLS stream until EOF."""
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)
     var out = List[UInt8](capacity=4096)
@@ -50,14 +33,7 @@ def _read_all_tls(mut stream: TlsStream) raises -> List[UInt8]:
 
 
 def _read_all_tcp(mut stream: TcpStream) raises -> List[UInt8]:
-    """Read all available bytes from a TCP stream until EOF.
-
-    Args:
-        stream: An open ``TcpStream``.
-
-    Returns:
-        All bytes received.
-    """
+    """Read all available bytes from a TCP stream until EOF."""
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)
     var out = List[UInt8](capacity=4096)
@@ -98,18 +74,7 @@ def _has_bare_lf(data: List[UInt8]) -> Bool:
 
 
 def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
-    """Parse a response head (status line + fields, no final CRLFCRLF).
-
-    One set of rules for every HTTP/1.1 reader in the client, buffered
-    and streaming alike. They used to disagree: the buffered parser
-    skipped colonless lines and accepted obs-fold (``" evil: v"``
-    became a header named ``evil``) and whitespace before the colon
-    (``Content-Length : 5``), all of which the streaming reader already
-    refused.
-
-    A bare LF anywhere in the head, or an empty line before its end, is
-    refused too (RFC 9112 sec 2.2): see the comment below.
-    """
+    """Parse a response head (status line + fields, no final CRLFCRLF)."""
     # RFC 9112 sec 2.2: a recipient may end a line at a bare LF, and the
     # first empty line then ends the head (sec 2.1). A cache or proxy in
     # front of the client that does so would see the bytes after an
@@ -150,15 +115,7 @@ def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
 def _response_framing(
     method: String, status: Int, headers: HeaderMap
 ) raises -> Tuple[Int, Int]:
-    """``(mode, content_length)`` for a final (non-1xx) response.
-
-    RFC 9112 sec 6.3, in the order it gives: HEAD, 1xx, 204, 304 and a
-    2xx to CONNECT have no body; then Transfer-Encoding, which must be
-    exactly ``chunked`` and may not come with Content-Length; then a
-    single Content-Length; else read to close. A repeated
-    Content-Length is refused even when the values agree, as the server
-    side refuses it by default.
-    """
+    """``(mode, content_length)`` for a final (non-1xx) response."""
     var verb = method.upper()
     if (
         verb == "HEAD"
@@ -193,19 +150,7 @@ def _response_framing(
 
 
 def _require_complete_chunked(raw: List[UInt8], body_start: Int) raises:
-    """Raise unless ``raw[body_start:]`` holds a whole chunked body.
-
-    A chunked body is complete only once its last-chunk and the empty
-    line after the trailers have arrived (RFC 9112 sec 7.1); a message
-    that ends earlier is incomplete (sec 8). :func:`_decode_chunked`
-    stops at the first line without a CRLF and returns what it has, so
-    the read-to-EOF readers must check completeness first, with the same
-    scanner the pooled framed reader uses. Without it a TLS reset without
-    close_notify chose where the body ended.
-
-    Raises:
-        NetworkError: If the body is incomplete or malformed.
-    """
+    """Raise unless ``raw[body_start:]`` holds a whole chunked body."""
     var end = scan_chunked_end(
         Span[UInt8, _](raw), body_start, MAX_BUFFERED_RESPONSE_BYTES
     )
@@ -218,25 +163,7 @@ def _require_complete_chunked(raw: List[UInt8], body_start: Int) raises:
 def _parse_http_response(
     raw: List[UInt8], method: String = "GET"
 ) raises -> Response:
-    """Parse a raw HTTP/1.1 response byte buffer.
-
-    Informational 1xx heads before the final response are skipped (a
-    ``103 Early Hints`` used to be returned as the response). 101 is
-    returned as is, for the h2c upgrade path. The body follows
-    :func:`_response_framing`: ``method`` matters, since a response to
-    HEAD has a Content-Length and no body.
-
-    Args:
-        raw: All bytes received from the server.
-        method: The request method.
-
-    Returns:
-        Parsed ``Response``.
-
-    Raises:
-        NetworkError: If the head is malformed, the framing is
-            ambiguous, or a ``Content-Length`` body is truncated.
-    """
+    """Parse a raw HTTP/1.1 response byte buffer."""
     var start = 0
     while True:
         var header_end = _find_crlf2_from(raw, start)
@@ -307,12 +234,6 @@ def _find_crlf2(data: List[UInt8]) -> Int:
 
 def _bytes_to_str(data: List[UInt8]) -> String:
     """Convert a byte list to a String, replacing non-printable and non-ASCII bytes.
-
-    HTTP/1.1 headers must be ASCII (RFC 7230 §3.2.6). NUL bytes and non-ASCII
-    bytes are replaced with ``?`` so that every input byte maps to exactly one
-    output character, keeping byte-position arithmetic in ``_split_lines`` safe.
-    NUL (0x00) is replaced because Mojo strings are NUL-terminated internally
-    and embedded NULs can cause panics in string operations.
     """
     var s = String(capacity_bytes=len(data) + 1)
     for b in data:
@@ -364,17 +285,7 @@ struct _StatusLine:
 
 
 def _parse_status_line(line: String) raises -> _StatusLine:
-    """Parse ``HTTP/1.1 200 OK`` into a ``_StatusLine``.
-
-    Args:
-        line: The first line of the HTTP response.
-
-    Returns:
-        A ``_StatusLine`` with the parsed status code and reason phrase.
-
-    Raises:
-        NetworkError: If the format is unrecognised.
-    """
+    """Parse ``HTTP/1.1 200 OK`` into a ``_StatusLine``."""
     # Must start with "HTTP/"
     if not line.startswith("HTTP/"):
         raise NetworkError("invalid HTTP status line: " + line)
@@ -446,32 +357,7 @@ def _extract_body_and_trailers(
     headers: HeaderMap,
     mut trailers: HeaderMap,
 ) raises -> List[UInt8]:
-    """Extract the response body + (when chunked) any trailer
-    fields from the raw byte buffer.
-
-    Handles:
-
-    - ``Transfer-Encoding: chunked`` (with optional trailer
-      fields after the zero-chunk; populates ``trailers``).
-    - ``Content-Length: N``.
-    - Connection-close (remainder of buffer).
-
-    Args:
-        raw: Full raw response bytes.
-        body_start: Byte offset of the first body byte.
-        headers: Parsed response headers.
-        trailers: Output ``HeaderMap`` populated with any trailer
-            fields parsed from the chunked body.
-
-    Returns:
-        Decoded body bytes.
-
-    Raises:
-        NetworkError: If chunked encoding is malformed, or if both
-            ``Transfer-Encoding: chunked`` and ``Content-Length``
-            are present (RFC 7230 §3.3.3 request-smuggling guard),
-            or if a trailer field is forbidden per RFC 7230
-            §4.1.2.
+    """Extract the response body + (when chunked) any trailer fields from the raw byte buffer.
     """
     var te = _lower_str(headers.get("Transfer-Encoding"))
     var cl_str = headers.get("Content-Length")
@@ -506,32 +392,14 @@ def _extract_body_and_trailers(
 def _extract_body(
     raw: List[UInt8], body_start: Int, headers: HeaderMap
 ) raises -> List[UInt8]:
-    """Backwards-compatible wrapper over
-    :func:`_extract_body_and_trailers` for callers that don't care
-    about trailer fields. The trailer ``HeaderMap`` is built and
-    discarded; the smuggling + trailer-validity checks still run.
+    """Backwards-compatible wrapper over :func:`_extract_body_and_trailers` for callers that don't care
     """
     var trailers = HeaderMap()
     return _extract_body_and_trailers(raw, body_start, headers, trailers)
 
 
 def _is_forbidden_trailer(name: String) -> Bool:
-    """Return ``True`` if ``name`` is forbidden as a trailer field
-    per RFC 7230 §4.1.2.
-
-    The RFC bans framing headers (``Transfer-Encoding``,
-    ``Content-Length``), routing headers (``Host``), the
-    ``Trailer`` header itself (no nesting), authentication
-    (``Authorization``, ``Set-Cookie``, ``Cookie``), and
-    response-control / message-modifier headers
-    (``Cache-Control``, ``Expires``, ``Date``, ``Location``,
-    ``Retry-After``, ``Vary``, ``Warning``, ``Age``, ``Expect``,
-    ``Pragma``, ``Range``, ``TE``).
-
-    flare ships the practical security subset: framing, routing,
-    auth, and the ``Trailer`` self-reference. The remaining
-    response-control entries are caller-controlled and won't
-    enable smuggling -- they're left to the caller's policy.
+    """Return ``True`` if ``name`` is forbidden as a trailer field per RFC 7230 §4.1.2.
     """
     var lower = _lower_str(name)
     if lower == "transfer-encoding":
@@ -554,22 +422,7 @@ def _is_forbidden_trailer(name: String) -> Bool:
 def _decode_chunked(
     raw: List[UInt8], start: Int, mut trailers: HeaderMap
 ) raises -> List[UInt8]:
-    """Decode a ``Transfer-Encoding: chunked`` body and any
-    trailer fields that follow the zero-length chunk.
-
-    Args:
-        raw: Complete raw byte buffer.
-        start: Byte offset of the first chunk-size line.
-        trailers: Output ``HeaderMap`` populated with any trailer
-            fields parsed after the zero-length chunk per RFC
-            7230 §4.1.2.
-
-    Returns:
-        Reassembled body bytes.
-
-    Raises:
-        NetworkError: If a chunk-size line is unparseable, or a
-            trailer field is forbidden per RFC 7230 §4.1.2.
+    """Decode a ``Transfer-Encoding: chunked`` body and any trailer fields that follow the zero-length chunk.
     """
     var out = List[UInt8](capacity=4096)
     var pos = start
@@ -645,12 +498,7 @@ def _find_crlf(data: List[UInt8], start: Int) -> Int:
 
 
 def _parse_int(s: String) -> Int:
-    """Parse a decimal integer string; returns 0 on failure.
-
-    Rejects strings longer than 18 digits to prevent ``Int`` overflow on
-    64-bit systems (max safe decimal: 999_999_999_999_999_999 < 2^63-1).
-    A valid ``Content-Length`` will never be 19+ digits in practice.
-    """
+    """Parse a decimal integer string; returns 0 on failure."""
     var trimmed = s.strip()
     if trimmed.byte_length() > 18:
         return 0  # overflow guard
@@ -664,17 +512,7 @@ def _parse_int(s: String) -> Int:
 
 
 def _parse_hex(s: String) raises -> Int:
-    """Parse a hexadecimal integer string.
-
-    Args:
-        s: Hex string (e.g. ``"1a3f"``).
-
-    Returns:
-        Integer value.
-
-    Raises:
-        NetworkError: If the string is empty or contains non-hex characters.
-    """
+    """Parse a hexadecimal integer string."""
     if s.byte_length() == 0:
         raise NetworkError("empty chunk-size in chunked encoding")
     # Cap at 15 hex digits (max 2^60-1): a 16th digit can push the signed Int
@@ -702,18 +540,7 @@ def _parse_hex(s: String) raises -> Int:
 def _read_http_response_tls(
     mut stream: TlsStream, method: String = "GET"
 ) raises -> Response:
-    """Read and parse a full HTTP response from a TLS stream.
-
-    Args:
-        stream: Open ``TlsStream``.
-        method: The request method, which decides how the body is framed.
-
-    Returns:
-        Parsed ``Response``.
-
-    Raises:
-        NetworkError: On I/O or parse error.
-    """
+    """Read and parse a full HTTP response from a TLS stream."""
     var raw = _read_all_tls(stream)
     var resp = _parse_http_response(raw, method)
     _refuse_truncated_tls(stream, method, resp)
@@ -723,16 +550,7 @@ def _read_http_response_tls(
 def _refuse_truncated_tls(
     stream: TlsStream, method: String, resp: Response
 ) raises:
-    """Raise when a close-delimited body ended without close_notify.
-
-    Such a body is framed by the end of the stream alone, and TLS makes
-    that end trustworthy only through close_notify. Without it an
-    attacker who resets the TCP connection cuts the body short and the
-    client returns it as complete. A length body fails on a short read
-    and a chunked body fails the completeness scan
-    (:func:`_require_complete_chunked`), so only the close-delimited
-    case is checked here.
-    """
+    """Raise when a close-delimited body ended without close_notify."""
     if not stream.eof_was_unclean():
         return
     var framing = _response_framing(method, resp.status, resp.headers)
@@ -746,32 +564,16 @@ def _refuse_truncated_tls(
 def _read_http_response_tcp(
     mut stream: TcpStream, method: String = "GET"
 ) raises -> Response:
-    """Read and parse a full HTTP response from a TCP stream.
-
-    Args:
-        stream: Open ``TcpStream``.
-        method: The request's method. Framing depends on it: a HEAD
-            response has a Content-Length and no body.
-
-    Returns:
-        Parsed ``Response``.
-
-    Raises:
-        NetworkError: On I/O or parse error.
-    """
+    """Read and parse a full HTTP response from a TCP stream."""
     var raw = _read_all_tcp(stream)
     return _parse_http_response(raw, method)
 
 
 comptime MAX_BUFFERED_RESPONSE_BYTES: Int = 256 * 1024 * 1024
-"""Largest response the buffered client will hold in memory: head,
-body and framing together. A larger one raises instead of growing the
-buffer until the process runs out of memory; stream it instead."""
+"""Largest response the buffered client will hold in memory: head, body and framing together."""
 
 comptime NO_REPLY_ERROR: String = "HTTP response: no reply"
-"""Prefix of every error the framed reader raises before receiving a
-single response byte. The request may never have been processed, which
-is the one case where retrying on a fresh connection can be safe."""
+"""Prefix of every error the framed reader raises before receiving a single response byte."""
 
 comptime _MAX_RESPONSE_HEAD_BYTES: Int = 64 * 1024
 """Largest response head (1xx heads included) accepted."""
@@ -790,12 +592,7 @@ def _read_http_response_framed_tcp(
     mut can_reuse: Bool,
     method: String = "GET",
 ) raises -> Response:
-    """Read one framed HTTP/1.1 response from a cleartext TCP stream.
-
-    Thin wrapper over :func:`_read_http_response_framed` (which works
-    over any ``Readable``); kept for the existing cleartext pool call
-    site and its name.
-    """
+    """Read one framed HTTP/1.1 response from a cleartext TCP stream."""
     return _read_http_response_framed(stream, can_reuse, method)
 
 
@@ -804,8 +601,8 @@ def _read_http_response_framed_tls(
     mut can_reuse: Bool,
     method: String = "GET",
 ) raises -> Response:
-    """Read one framed HTTP/1.1 response from a TLS stream, for HTTPS
-    keep-alive pooling. See :func:`_read_http_response_framed`."""
+    """Read one framed HTTP/1.1 response from a TLS stream, for HTTPS keep-alive pooling.
+    """
     var resp = _read_http_response_framed(stream, can_reuse, method)
     _refuse_truncated_tls(stream, method, resp)
     return resp^
@@ -831,36 +628,7 @@ def _read_http_response_framed[
 ](
     mut stream: R, mut can_reuse: Bool, method: String = "GET"
 ) raises -> Response:
-    """Read one framed HTTP/1.1 response from a stream.
-
-    Also records whether the connection is in a reusable state.
-
-    Stops at the end of the framed body instead of reading until EOF,
-    so the socket can go back to a connection pool. The framing follows
-    :func:`_response_framing`, and so depends on ``method``: a response
-    to HEAD has a Content-Length and no body, and waiting for that body
-    hung the request. Informational 1xx heads are read past.
-
-    A chunked body is walked chunk by chunk (``scan_chunked_resume``).
-    It used to be found by searching the raw bytes for ``\\r\\n0\\r\\n``,
-    which stopped early when the *payload* contained that pattern --
-    leaving body bytes in the socket for the next pooled request to read
-    as its response -- and never matched an empty chunked body at all.
-
-    Args:
-        stream: The open stream to read from.
-        can_reuse: Set on return to whether the connection can be pooled.
-        method: The request method, which decides how the body is framed.
-
-    Returns:
-        The response. ``can_reuse`` is set when the connection is
-        cleanly at a message boundary, the response is HTTP/1.1 and it is
-        not marked ``close``.
-
-    Raises:
-        NetworkError: On I/O or parse error, EOF inside a message, or a
-            response over ``MAX_BUFFERED_RESPONSE_BYTES``.
-    """
+    """Read one framed HTTP/1.1 response from a stream."""
     can_reuse = False
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)

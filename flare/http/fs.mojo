@@ -1,32 +1,4 @@
-"""``FileServer`` — serve files from a directory with HEAD + Range support.
-
-Reads files synchronously via libc ``open(2)`` / ``read(2)``;
-suitable for sub-100 MB static directories. For larger trees (or
-concurrent reactor pressure) the reactor's ``Pool[T]`` blocking
-escape hatch is the follow-up.
-
-Features:
-
-- ``GET`` and ``HEAD``.
-- Single-range ``Range: bytes=<start>-<end>`` support, RFC 9110
-  paragraph 14.2 / 14.4. Multi-range responses are out of scope —
-  servers may reject them per spec.
-- Path safety: rejects any URL whose normalised path escapes the
-  base directory (``..`` components, absolute paths, NUL bytes), and
-  serves only regular files that resolve under the root (on Linux, a
-  link-free path is opened with ``openat2(RESOLVE_NO_SYMLINKS)``).
-- ``Content-Type`` from a small built-in extension table (covers
-  the common web shapes: HTML/CSS/JS/JSON/PNG/JPG/SVG/WOFF/TXT).
-- Sets ``Last-Modified`` from the file's mtime so caches /
-  conditional GET (``If-Modified-Since``) work correctly.
-- Opt-in precompressed siblings (``precompressed=True``): a GET or
-  HEAD without ``Range`` is answered from ``<file>.br`` or
-  ``<file>.gz`` when the client accepts that coding, as nginx
-  ``gzip_static`` does.
-
-The handler is a plain ``Handler`` so it composes with the rest of
-flare's middleware. Configure via ``FileServer.new(root)``.
-"""
+"""``FileServer`` — serve files from a directory with HEAD + Range support."""
 
 from std.collections import Optional
 from std.ffi import OwnedDLHandle, _get_global, c_int
@@ -110,8 +82,8 @@ def _fs_pread(fns: _FsFns, fd: Int, buf_addr: Int, n: Int, offset: Int) -> Int:
 
 
 def _fs_realpath(root: String) -> List[UInt8]:
-    """``root`` resolved by realpath(3), NUL-terminated; empty when it
-    does not resolve (or the library is missing)."""
+    """``root`` resolved by realpath(3), NUL-terminated; empty when it does not resolve (or the library is missing).
+    """
     try:
         ref fns = _fs_fns()[]
         var cr = root
@@ -130,9 +102,7 @@ def _fs_realpath(root: String) -> List[UInt8]:
 def _fs_open_regular(
     fns: _FsFns, path: String, real_root: List[UInt8], root: String
 ) -> Tuple[Int, Int, Int]:
-    """``(fd, size, mtime)`` for a regular file under ``root``; fd -1
-    otherwise (missing, a directory, or a symlink that leaves root).
-    ``real_root`` is ``root`` already resolved (NUL-terminated), or empty.
+    """``(fd, size, mtime)`` for a regular file under ``root``; fd -1 otherwise (missing, a directory, or a symlink that leaves root).
     """
     var cp = path
     var cr = root
@@ -174,16 +144,7 @@ def _http_date(unix_secs: Int) -> String:
 
 
 def _safe_join(root: String, url_path: String) -> String:
-    """Combine ``root`` with the request URL path, rejecting traversal.
-
-    Returns ``""`` when the request path is unsafe. Acceptable inputs:
-
-    - URL paths starting with ``/``.
-    - Components free of ``..`` and NUL bytes.
-
-    The returned path is ``root`` + the (possibly empty) URL path
-    with a leading ``/`` ensured.
-    """
+    """Combine ``root`` with the request URL path, rejecting traversal."""
     if url_path.byte_length() == 0:
         return ""
     var src = url_path.unsafe_ptr()
@@ -274,13 +235,7 @@ def _content_type_from_ext(ext: String) -> String:
 
 
 struct ByteRange(Copyable, Defaultable):
-    """One ``Range: bytes=start-end`` request.
-
-    Fields are 0-indexed inclusive, matching RFC 9110 paragraph
-    14.1.2's wire format. Negative ``start`` (suffix range) is
-    resolved into an absolute ``[start, end]`` against the file
-    size by ``parse_range``.
-    """
+    """One ``Range: bytes=start-end`` request."""
 
     var start: Int
     var end: Int
@@ -291,12 +246,7 @@ struct ByteRange(Copyable, Defaultable):
 
 
 def _parse_range_digits(s: String, saturate_at: Int = -1) raises -> Int:
-    """Parse strict RFC 9110 §14.1.2 ``1*DIGIT`` without whitespace or signs.
-
-    When ``saturate_at >= 0``, values exceeding ``saturate_at`` saturate
-    there while still validating every remaining byte is an ASCII digit.
-    Otherwise overflow past ``Int.MAX`` raises.
-    """
+    """Parse strict RFC 9110 §14.1.2 ``1*DIGIT`` without whitespace or signs."""
     var b = s.as_bytes()
     var n = len(b)
     if n == 0:
@@ -319,16 +269,7 @@ def _parse_range_digits(s: String, saturate_at: Int = -1) raises -> Int:
 
 
 def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
-    """Parse a single-range ``Range`` header value.
-
-    Returns ``None`` if the header is missing/blank. Returns
-    ``Some(ByteRange{start, end})`` on success. Raises ``Error`` on:
-
-    - Multi-range requests (``,``-separated).
-    - Non-digit bytes (whitespace, ``+``, ``-``) or integer overflow.
-    - Out-of-range / negative-end / inverted ranges.
-    - Non-``bytes=`` units.
-    """
+    """Parse a single-range ``Range`` header value."""
     if value.byte_length() == 0:
         return Optional[ByteRange]()
     if file_size <= 0:
@@ -381,43 +322,7 @@ def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
 
 
 struct FileServer(Copyable, Defaultable, Handler):
-    """Serve files from ``root`` under the request URL path.
-
-    Construction:
-        ```mojo
-        var fs = FileServer.new("./public")
-        var srv = HttpServer.bind(addr)
-        srv.serve(fs^, num_workers=4)
-        ```
-
-    Returns 404 for any path that escapes ``root``, doesn't exist,
-    or is not a regular file. ``HEAD`` returns the response with an
-    empty body. ``Range: bytes=...`` returns 206 with the requested
-    slice; other methods return 405.
-
-    With ``precompressed=True`` a GET or HEAD without ``Range`` whose
-    ``Accept-Encoding`` prefers ``br`` (or ``gzip``) is served from
-    ``<file>.br`` (or ``<file>.gz``) when that sibling is a regular file
-    under ``root``, with ``Content-Encoding`` set and ``Content-Type``
-    taken from ``<file>``. The identity file must exist; a sibling never
-    stands in for it. Every response then carries
-    ``Vary: Accept-Encoding``. Off by default, so stale ``.gz`` files in
-    an existing tree are never served by surprise.
-
-    A path is served only when it ends at a regular file under ``root``.
-    On Linux a path with no ``..`` after the root is opened with one
-    ``openat2(RESOLVE_NO_SYMLINKS)``, which refuses every symlink; a path
-    through one is served only when ``realpath`` places the target under
-    ``root``.
-
-    ``new`` also resolves the libc file-function table once, so serving
-    a request does not repeat that lookup.
-
-    Example:
-        ```mojo
-        var fs = FileServer.new("./public", precompressed=True)
-        ```
-    """
+    """Serve files from ``root`` under the request URL path."""
 
     var root: String
     var index_file: String
@@ -444,24 +349,7 @@ struct FileServer(Copyable, Defaultable, Handler):
         index_file: String = "index.html",
         precompressed: Bool = False,
     ) -> FileServer:
-        """Build a file server rooted at ``root``.
-
-        Args:
-            root: Directory to serve from. It is resolved once here; a
-                request whose path escapes it is answered 404.
-            index_file: File served for a URL whose path ends in ``/``.
-            precompressed: Serve an accepted ``.br`` / ``.gz`` sibling of
-                ``<file>`` when one is a regular file under ``root``, with
-                ``Content-Encoding`` set.
-
-        Returns:
-            A ``FileServer`` ready for ``HttpServer.serve``.
-
-        Example:
-            ```mojo
-            var fs = FileServer.new("./public", precompressed=True)
-            ```
-        """
+        """Build a file server rooted at ``root``."""
         var fs = FileServer()
         fs.root = root
         fs.index_file = index_file
@@ -475,31 +363,13 @@ struct FileServer(Copyable, Defaultable, Handler):
         return fs^
 
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
-        """Open ``path`` if it is a regular file under ``root``.
-
-        On Linux, when the path after ``root`` has no ``..`` component, the
-        file is opened with ``openat2(RESOLVE_NO_SYMLINKS)``; a path through
-        any symlink (``root``'s own included) falls back to the realpath
-        check below, which alone decides whether it is served.
-
-        In the fallback the request path is resolved. The root resolved in
-        ``new`` stands in for realpath(``root``) only while it is still the
-        directory ``root`` names (same device and inode); otherwise (root
-        created, moved or re-pointed since, or ``root`` reassigned) the
-        path is checked against ``root`` resolved anew.
-        """
+        """Open ``path`` if it is a regular file under ``root``."""
         if self.root == self._real_root_of:
             return _fs_open_regular(fns, path, self._real_root, self.root)
         return _fs_open_regular(fns, path, List[UInt8](), self.root)
 
     def _resolve(self, url: String) -> String:
-        """Resolve the URL path under ``root``, applying ``index_file``.
-
-        The query and fragment are not part of the path: ``/app.js?v=3``
-        used to look for a file literally named ``app.js?v=3``. An empty
-        ``root`` would make every URL an absolute path, so it serves
-        nothing.
-        """
+        """Resolve the URL path under ``root``, applying ``index_file``."""
         if self.root.byte_length() == 0:
             return ""
         var cut = url.byte_length()
@@ -521,13 +391,7 @@ struct FileServer(Copyable, Defaultable, Handler):
     def _open_sibling(
         self, fns: _FsFns, path: String, accept: String
     ) raises -> Tuple[Int, Int, Int, String]:
-        """Open the best accepted ``.br``/``.gz`` sibling of ``path``.
-
-        ``(fd, size, mtime, coding)``; fd -1 when no accepted sibling is
-        a regular file under root. The suffix is fixed, never taken from
-        the request, and the open goes through ``_open`` like the
-        identity file.
-        """
+        """Open the best accepted ``.br``/``.gz`` sibling of ``path``."""
         # The bytes are already encoded, so brotli need not be linkable.
         var w = _accept_encoding_weights(accept)
         var pick = _pick_encoding(w, True)

@@ -1,10 +1,4 @@
-"""TLS stream: encrypts a TcpStream via OpenSSL FFI.
-
-Opaque C pointers (``SSL_CTX*``, ``SSL*``) are held as ``Int``. Security
-defaults enforced unconditionally: TLS 1.2+, forward-secret AEAD ciphers,
-certificate verification required unless ``TlsConfig.insecure()``, and SNI
-sent on every hostname target.
-"""
+"""TLS stream: encrypts a TcpStream via OpenSSL FFI."""
 
 from std.sys import stderr
 from std.ffi import OwnedDLHandle, c_char, c_int, CStringSpan

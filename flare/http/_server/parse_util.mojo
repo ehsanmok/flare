@@ -1,13 +1,4 @@
-"""Low-level HTTP/1.1 lexing helpers for ``flare.http._server.parse``.
-
-The byte-level primitives the request parsers build on: ASCII
-``String`` construction without UTF-8 validation, the CRLFCRLF /
-Content-Length scan wrappers, RFC 7230 token / field-value classifiers,
-CRLF line readers (strict + lenient), and decimal integer parsing.
-``flare.http.server`` re-exports every name here under its original
-name. Split out of ``parse.mojo`` to keep both files inside the
-reactor-size budget.
-"""
+"""Low-level HTTP/1.1 lexing helpers for ``flare.http._server.parse``."""
 
 from std.builtin.globals import global_constant
 
@@ -16,38 +7,13 @@ from ..proto.ascii import ascii_unchecked_string
 
 @always_inline
 def _ascii_unchecked_string(span: Span[UInt8, _]) -> String:
-    """Construct a ``String`` from ASCII bytes without UTF-8 validation.
-
-    Thin wrapper over the canonical
-    :func:`flare.http.proto.ascii.ascii_unchecked_string` helper,
-    kept under this module's namespace because the H1 reactor
-    code throughout :mod:`flare.http._server_reactor_impl` and
-    the parser imports it locally; the canonical helper lives in
-    the sans-I/O parser layer.
-
-    Caller contract: the bytes MUST already be valid ASCII
-    (< 0x80). HTTP/1.1 wire artefacts -- method, URL, version,
-    header name, header value -- all satisfy this via the RFC
-    7230 token / VCHAR checks the parser already runs upstream.
-    """
+    """Construct a ``String`` from ASCII bytes without UTF-8 validation."""
     return ascii_unchecked_string(span)
 
 
 @always_inline
 def _ascii_safe(s: String) -> String:
-    """Render ``s`` with every byte outside printable ASCII (0x20-0x7E)
-    replaced by ``'?'``.
-
-    Request-line artefacts (method, request-target, version) reach the
-    parser as raw wire bytes and are wrapped into ``String`` via the
-    unchecked ASCII constructor, so they can carry arbitrary
-    attacker-controlled bytes >= 0x80. Concatenating such a ``String``
-    into an ``Error`` message yields a value that is not guaranteed to be
-    valid UTF-8; any downstream codepoint-aware consumer (a logger, the
-    sanitized 4xx body, a fuzz harness scanning the message) then aborts
-    on a non-codepoint-boundary slice. Mapping the message preview to
-    printable ASCII keeps the diagnostic useful without reflecting raw
-    bytes back out.
+    """Render ``s`` with every byte outside printable ASCII (0x20-0x7E) replaced by ``'?'``.
     """
     var n = s.byte_length()
     if n == 0:
@@ -65,14 +31,7 @@ def _ascii_safe(s: String) -> String:
 
 @always_inline
 def _ascii_strip_slice(span: Span[UInt8, _]) -> String:
-    """Return an owned ``String`` equal to ``span`` with ASCII whitespace
-    (SPACE and HTAB) trimmed from both ends.
-
-    Replaces the ``String(String(unsafe_from_utf8=...)).strip()`` triple
-    that previously allocated three ``String`` objects per header
-    half. The fast path does a single pointer-based construction of
-    the final owned ``String`` from the trimmed sub-span via the
-    ``_ascii_unchecked_string`` helper (no UTF-8 validation).
+    """Return an owned ``String`` equal to ``span`` with ASCII whitespace (SPACE and HTAB) trimmed from both ends.
     """
     var n = len(span)
     var start = 0
@@ -94,27 +53,14 @@ def _ascii_strip_slice(span: Span[UInt8, _]) -> String:
 
 @always_inline
 def _find_crlfcrlf(data: List[UInt8], start: Int) -> Int:
-    """Find \\r\\n\\r\\n in data starting at ``start``.
-
-    Returns the byte offset just past the sequence (start of body),
-    or -1 if not found.
-
-    Thin wrapper over ``flare.http._scan.find_crlfcrlf`` with the
-    default SIMD width (32 lanes) so the public call site keeps the
-    same signature as the scalar implementation. Callers who
-    need a non-default width can import ``find_crlfcrlf`` directly.
-    """
+    """Find \\r\\n\\r\\n in data starting at ``start``."""
     from .._scan import find_crlfcrlf as _sc_find
 
     return _sc_find(data, start)
 
 
 def _scan_content_length(data: Span[UInt8, _], header_end: Int) -> Int:
-    """Scan for ``Content-Length:`` in the header block and parse it.
-
-    Thin wrapper over ``flare.http._scan.scan_content_length`` at the
-    default SIMD width. Returns ``0`` when the header is absent.
-    """
+    """Scan for ``Content-Length:`` in the header block and parse it."""
     from .._scan import scan_content_length as _sc_len
 
     return _sc_len(data, header_end)
@@ -126,10 +72,6 @@ def _scan_content_length(data: Span[UInt8, _], header_end: Int) -> Int:
 @always_inline
 def _is_token_char(c: UInt8) -> Bool:
     """Return True if ``c`` is a valid HTTP token character (RFC 7230 §3.2.6).
-
-    token = 1*tchar
-    tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." /
-            "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
     """
     if c >= 65 and c <= 90:
         return True
@@ -149,11 +91,6 @@ def _is_token_char(c: UInt8) -> Bool:
 @always_inline
 def _is_field_value_char(c: UInt8) -> Bool:
     """Return True if ``c`` is valid in an HTTP header field value (RFC 7230 §3.2).
-
-    field-value = *( field-content / obs-fold )
-    field-content = field-vchar [ 1*( SP / HTAB ) field-vchar ]
-    field-vchar = VCHAR / obs-text
-    VCHAR = 0x21-0x7E; obs-text = 0x80-0xFF; SP = 0x20; HTAB = 0x09
     """
     if c == 9 or c == 32:
         return True
@@ -179,10 +116,7 @@ comptime _C_LOWER: UInt8 = 16
 
 
 def _make_byte_class_table() -> Array[UInt8, 256]:
-    """Build the class bits of every byte from the per-byte predicates.
-
-    A byte with neither ``_C_VALUE`` nor ``_C_OBS`` is a control byte
-    (NUL, CR, LF, the other C0 controls and DEL)."""
+    """Build the class bits of every byte from the per-byte predicates."""
     var t = Array[UInt8, 256](fill=UInt8(0))
     for i in range(256):
         var c = UInt8(i)
@@ -205,25 +139,15 @@ comptime _BYTE_CLASS = _make_byte_class_table()
 
 @always_inline
 def _byte_class(c: UInt8) -> UInt8:
-    """The ``_BYTE_CLASS`` bits of ``c``: one load from the read-only
-    global, with no per-call copy of the table."""
+    """The ``_BYTE_CLASS`` bits of ``c``: one load from the read-only global, with no per-call copy of the table.
+    """
     return global_constant[_BYTE_CLASS]()[Int(c)]
 
 
 def _read_line_buf_lenient(
     data: Span[UInt8, _], mut pos: Int, allow_lf_only: Bool
 ) raises -> Int:
-    """Find one line, enforcing CRLF in strict mode.
-
-    Strict (``allow_lf_only=False``) rejects bare LF terminators
-    per RFC 9112 §2.2; lenient accepts both CRLF and LF. No bytes
-    are copied: the line is ``data[pos_before_call : returned]``,
-    verbatim, so the parser's per-byte validators can inspect it
-    (NUL / control / obs-text handling lives at the parser).
-
-    Returns:
-        The exclusive end of the line, terminator and one CR excluded.
-    """
+    """Find one line, enforcing CRLF in strict mode."""
     var n = len(data)
     var start = pos
     var end = -1
@@ -256,17 +180,7 @@ def _read_line_buf_lenient(
 
 
 def _read_line_buf(data: Span[UInt8, _], mut pos: Int) -> String:
-    """Read one CRLF/LF-terminated line from a byte span, advancing ``pos``.
-
-    Replaces NUL and non-ASCII bytes with '?' since HTTP headers are ASCII
-    per RFC 7230.
-
-    Fast path: scan once for the LF terminator while checking for bad
-    bytes; if none are found, build the line in a single
-    ``String(unsafe_from_utf8=span)`` call. The slow path only runs on
-    malformed / non-ASCII requests and preserves the previous
-    byte-at-a-time sanitisation semantics.
-    """
+    """Read one CRLF/LF-terminated line from a byte span, advancing ``pos``."""
     var n = len(data)
     var start = pos
     var end = -1
@@ -326,12 +240,7 @@ def _parse_int_str(s: String) -> Int:
 
 
 def _is_valid_http_version(v: String) raises -> Bool:
-    """RFC 9112 sec 2.3: ``HTTP/<DIGIT>.<DIGIT>`` and nothing else.
-
-    Without this any third token parses as a version, so a garbage
-    request line is answered 404 instead of 400 -- and a peer that
-    opened with something like an invalid HTTP/2 preface is left
-    holding a keep-alive connection it cannot interpret."""
+    """RFC 9112 sec 2.3: ``HTTP/<DIGIT>.<DIGIT>`` and nothing else."""
     if v.byte_length() != 8:
         return False
     var p = v.unsafe_ptr()

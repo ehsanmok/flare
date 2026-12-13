@@ -1,24 +1,11 @@
-"""``flare.http._extract_core`` -- extractor trait + scalar parsers.
-
-The :class:`Extractor` trait plus the ``_parse_int_param`` /
-``_parse_float64_param`` / ``_parse_bool_param`` scalar parsers that the
-concrete extractors in :mod:`flare.http.extract` build on. Split out so
-``extract.mojo`` stays within the file-size budget;
-``flare.http.extract`` re-exports :class:`Extractor` so existing
-``from flare.http.extract import Extractor`` call sites keep resolving.
-"""
+"""``flare.http._extract_core`` -- extractor trait + scalar parsers."""
 
 from .request import Request
 
 
 @always_inline
 def _parse_int_param(s: String) raises -> Int:
-    """Parse an HTTP path / query / header value into an ``Int``.
-
-    Accepts an optional leading ``-``. Raises on empty input, non-
-    digit bytes, or a lone ``-``. The error message includes the
-    rejected input so a 400 response surfaces what the client sent.
-    """
+    """Parse an HTTP path / query / header value into an ``Int``."""
     var n = s.byte_length()
     if n == 0:
         raise Error("expected integer, got empty string")
@@ -42,11 +29,7 @@ def _parse_int_param(s: String) raises -> Int:
 
 @always_inline
 def _parse_float64_param(s: String) raises -> Float64:
-    """Parse an HTTP path / query / header value into a ``Float64``.
-
-    Delegates to Mojo's built-in ``Float64`` constructor so NaN,
-    Infinity, malformed exponents are caught.
-    """
+    """Parse an HTTP path / query / header value into a ``Float64``."""
     if s.byte_length() == 0:
         raise Error("expected float, got empty string")
     try:
@@ -57,12 +40,7 @@ def _parse_float64_param(s: String) raises -> Float64:
 
 @always_inline
 def _parse_bool_param(s: String) raises -> Bool:
-    """Parse an HTTP path / query / header value into a ``Bool``.
-
-    Accepts ``true`` / ``false`` / ``1`` / ``0`` / ``yes`` / ``no``
-    case-insensitively (same vocabulary the wider HTTP ecosystem
-    uses for ``Accept`` quality flags and similar).
-    """
+    """Parse an HTTP path / query / header value into a ``Bool``."""
     var n = s.byte_length()
     if n == 0:
         raise Error("expected bool, got empty string")
@@ -84,13 +62,7 @@ def _parse_bool_param(s: String) raises -> Bool:
 
 
 trait Extractor(Copyable, Defaultable, Deinitable):
-    """Anything that can extract itself from a ``Request`` in place.
-
-    ``Extracted[H]`` default-constructs the handler struct ``H`` and then
-    calls ``apply(req)`` on each field in declaration order. Implementors
-    should replace their default value with the parsed request value
-    during ``apply``; raising propagates as a 400 through ``Extracted``.
-    """
+    """Anything that can extract itself from a ``Request`` in place."""
 
     def apply(mut self, req: Request) raises:
         ...

@@ -1,17 +1,4 @@
-"""Lazy idle-timer re-arm for HTTP/1.1 connections.
-
-The glue between :class:`IdleDeadline` (the decision) and the loop's
-``TimerWheel`` / ``timers`` bookkeeping. A step that sets an idle timeout
-only moves the connection's deadline while the timer already in the wheel
-fires at or before it; when that timer fires early it is re-armed once for
-the remainder. A keep-alive request therefore costs two field writes
-instead of a cancel and a schedule, and the wheel holds one live entry per
-connection instead of one dead entry per request.
-
-Everywhere else a connection's timer is exact (accept, TLS handshake,
-protocol migration, ``_spare_waiting_requests``); a fresh ``ConnHandle``
-tracks no timer, so those paths need no knowledge of this module.
-"""
+"""Lazy idle-timer re-arm for HTTP/1.1 connections."""
 
 from std.collections import Dict
 from std.memory import Pointer
@@ -29,12 +16,7 @@ def _set_idle_timer(
     mut timers: Dict[Int, UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Give the connection ``timeout_ms`` (> 0) from now before it is idle.
-
-    Touches the wheel only when no timer is tracked or the deadline moved
-    before the tracked timer (a write or body timeout shorter than the
-    idle timeout): then the timer is replaced, as it always was.
-    """
+    """Give the connection ``timeout_ms`` (> 0) from now before it is idle."""
     if not conn_ptr[].idle.extend(wheel.now_ms(), timeout_ms):
         return
     if fd in timers:
@@ -51,15 +33,7 @@ def _rearm_unexpired[
     mut fired_fds: List[Int],
     mut fired_ids: List[UInt64],
 ) raises:
-    """Take out of the fired lists the connections whose deadline has not
-    passed, and arm each a timer for what is left of it.
-
-    Runs right after ``_collect_fired_timers`` and before the poll's events,
-    so what stays in ``fired_fds`` / ``fired_ids`` are exactly the
-    connections whose idle deadline passed: the deferred reap sees what it
-    saw when every step re-armed its timer. ``h1_of`` maps a ``conns`` value
-    to its ``ConnHandle`` address, or 0 for a connection of another kind
-    (whose timers are always exact).
+    """Take out of the fired lists the connections whose deadline has not passed, and arm each a timer for what is left of it.
     """
     if len(fired_fds) == 0:
         return
@@ -95,9 +69,8 @@ def _settle_idle_timer(
     mut timers: Dict[Int, UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Make the connection's timer exact before the connection leaves its
-    ``ConnHandle`` (protocol upgrade): the next owner of ``timers[fd]``
-    expects a timer due at the deadline, not before it."""
+    """Make the connection's timer exact before the connection leaves its ``ConnHandle`` (protocol upgrade): the next owner of ``timers[fd]``
+    """
     var left = conn_ptr[].idle.settle(wheel.now_ms())
     if left == 0:
         return

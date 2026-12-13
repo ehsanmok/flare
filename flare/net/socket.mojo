@@ -1,16 +1,4 @@
-"""Raw POSIX socket wrapper — the single point where flare touches the OS.
-
-Every higher-level type (``TcpStream``, ``UdpSocket``, etc.) is built on
-top of ``RawSocket``. No module above ``flare.net`` calls libc directly.
-
-Safety contracts for this module:
-1. ``fd >= 0`` iff the socket is open. After ``close()`` or ``__deinit__``
-   sets ``fd = INVALID_FD``.
-2. Every libc call that returns -1 reads ``errno`` immediately (before any
-   subsequent libc call) and maps it to a typed error.
-3. ``TCP_NODELAY`` is set by the caller, not here — ``RawSocket`` is
-   transport-agnostic and does not know whether it carries TCP or UDP.
-"""
+"""Raw POSIX socket wrapper — the single point where flare touches the OS."""
 
 from std.ffi import (
     external_call,
@@ -83,24 +71,14 @@ from ._libc import (
 
 
 def _find_flare_lib() -> String:
-    """Return the path to ``libflare_tls.so``.
-
-    Thin wrapper over :func:`flare.utils.dylib.find_flare_lib`
-    pinned to the ``"tls"`` shim name; kept under the
-    ``flare.net`` namespace because every TLS / DNS / raw-IO
-    call site in flare imports it from here. The canonical
-    cross-package finder is :mod:`flare.utils.dylib`.
-    """
+    """Return the path to ``libflare_tls.so``."""
     return find_flare_lib("tls")
 
 
 def _do_flare_set_nonblocking(
     imm lib: OwnedDLHandle, fd: c_int, enable: c_int
 ) raises -> c_int:
-    """Invoke ``flare_set_nonblocking`` with ``lib`` borrowed across both
-    the symbol lookup and the call (macOS path only). See the OwnedDLHandle /
-    ASAP-destruction discussion in ``flare/tls/stream.mojo`` for why the
-    borrow is required.
+    """Invoke ``flare_set_nonblocking`` with ``lib`` borrowed across both the symbol lookup and the call (macOS path only).
     """
     var fn_nb = dl_sym[def(c_int, c_int) thin abi("C") -> c_int](
         lib, "flare_set_nonblocking"
@@ -109,53 +87,14 @@ def _do_flare_set_nonblocking(
 
 
 struct RawSocket(Movable):
-    """A thin, owning wrapper around a POSIX socket file descriptor.
-
-    ``RawSocket`` is ``Movable`` but intentionally **not** ``Copyable``.
-    Duplicating a file descriptor without tracking both copies leads to
-    double-close bugs and hard-to-find resource leaks.
-
-    Lifecycle:
-    - ``__init__``: calls ``socket(2)``; raises on failure.
-    - ``__deinit__``: calls ``close(2)`` when ``fd >= 0``.
-    - ``__moveinit__``: transfers ownership; source ``fd`` becomes ``INVALID_FD``.
-    - ``close()``: explicit, idempotent close.
-
-    Fields:
-        fd: The OS file descriptor. ``INVALID_FD`` means closed/invalid.
-        family: Address family (``AF_INET`` or ``AF_INET6``).
-        kind: Socket type (``SOCK_STREAM`` or ``SOCK_DGRAM``).
-
-    Example:
-        ```mojo
-        var sock = RawSocket(AF_INET, SOCK_STREAM)
-        sock.set_reuse_addr(True)
-        # ... use sock.fd ...
-        sock.close() # or let it fall out of scope
-        ```
-    """
+    """A thin, owning wrapper around a POSIX socket file descriptor."""
 
     var fd: c_int
     var family: c_int
     var kind: c_int
 
     def __init__(out self, family: c_int, kind: c_int) raises:
-        """Create a new socket via ``socket(2)``.
-
-        Args:
-            family: Address family (``AF_INET`` or ``AF_INET6``).
-            kind: Socket type (``SOCK_STREAM`` for TCP, ``SOCK_DGRAM`` for UDP).
-
-        Raises:
-            NetworkError: If ``socket(2)`` returns -1, with the OS errno and
-                          ``strerror`` message included.
-
-        Example:
-            ```mojo
-            var tcp = RawSocket(AF_INET, SOCK_STREAM)
-            var udp = RawSocket(AF_INET, SOCK_DGRAM)
-            ```
-        """
+        """Create a new socket via ``socket(2)``."""
         var fd = _socket(family, kind, c_int(0))
         if fd < 0:
             var e = get_errno()
@@ -178,41 +117,20 @@ struct RawSocket(Movable):
             )
 
     def __init__(out self, fd: c_int, family: c_int, kind: c_int, _wrap: Bool):
-        """Wrap an existing file descriptor without calling ``socket(2)``.
-
-        Args:
-            fd: An already-open file descriptor (from ``accept(2)`` etc.).
-            family: Address family (``AF_INET`` or ``AF_INET6``).
-            kind: Socket type (``SOCK_STREAM`` or ``SOCK_DGRAM``).
-            _wrap: Dummy parameter that disambiguates this overload from the
-                    public ``__init__(family, kind)`` constructor.
-
-        Safety:
-            ``fd`` must be a valid, open file descriptor. The caller
-            transfers ownership — ``RawSocket.__deinit__`` will call
-            ``close(fd)`` exactly once.
-        """
+        """Wrap an existing file descriptor without calling ``socket(2)``."""
         self.fd = fd
         self.family = family
         self.kind = kind
 
     def __deinit__(deinit self):
-        """Close the file descriptor if it is open.
-
-        Safety: safe to call even after a move because ``fd`` is set to
-        ``INVALID_FD`` by the move constructor.
-        """
+        """Close the file descriptor if it is open."""
         if self.fd >= 0:
             _ = _close(self.fd)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def close(mut self):
-        """Close the socket explicitly. Idempotent.
-
-        Sets ``fd = INVALID_FD`` so subsequent calls and the destructor
-        are no-ops.
-        """
+        """Close the socket explicitly. Idempotent."""
         if self.fd >= 0:
             _ = _close(self.fd)
             self.fd = INVALID_FD
@@ -220,154 +138,40 @@ struct RawSocket(Movable):
     # ── Socket options ────────────────────────────────────────────────────────
 
     def set_reuse_addr(self, enabled: Bool) raises:
-        """Set ``SO_REUSEADDR`` so the port can be reused immediately after
-        the socket is closed.
-
-        Should be called before ``bind()``. This is the default for all
-        ``TcpListener`` instances.
-
-        Args:
-            enabled: ``True`` to enable address reuse, ``False`` to disable.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-
-        Example:
-            ```mojo
-            sock.set_reuse_addr(True)
-            ```
+        """Set ``SO_REUSEADDR`` so the port can be reused immediately after the socket is closed.
         """
         self._set_bool_opt(SOL_SOCKET, SO_REUSEADDR, enabled)
 
     def set_reuse_port(self, enabled: Bool) raises:
-        """Set ``SO_REUSEPORT`` for multi-process listener load balancing.
-
-        Allows multiple processes or threads to bind the same port. Each
-        accept loop gets a fair share of incoming connections from the kernel.
-
-        Args:
-            enabled: ``True`` to enable port reuse.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Set ``SO_REUSEPORT`` for multi-process listener load balancing."""
         self._set_bool_opt(SOL_SOCKET, SO_REUSEPORT, enabled)
 
     def set_keepalive(self, enabled: Bool) raises:
-        """Enable or disable ``SO_KEEPALIVE``.
-
-        When enabled, the kernel sends TCP keepalive probes on idle
-        connections to detect dead peers.
-
-        Args:
-            enabled: ``True`` to send keepalive probes.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-
-        Example:
-            ```mojo
-            stream._socket.set_keepalive(True)
-            ```
-        """
+        """Enable or disable ``SO_KEEPALIVE``."""
         self._set_bool_opt(SOL_SOCKET, SO_KEEPALIVE, enabled)
 
     def set_tcp_nodelay(self, enabled: Bool) raises:
-        """Disable Nagle's algorithm via ``TCP_NODELAY``.
-
-        Must be called on all TCP sockets in flare. Nagle coalesces small
-        writes, which introduces latency that surprises virtually every
-        networking caller.
-
-        Args:
-            enabled: ``True`` to disable Nagle (send immediately).
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-
-        Example:
-            ```mojo
-            sock.set_tcp_nodelay(True)
-            ```
-        """
+        """Disable Nagle's algorithm via ``TCP_NODELAY``."""
         self._set_bool_opt(IPPROTO_TCP, TCP_NODELAY, enabled)
 
     def set_recv_timeout(self, ms: Int) raises:
-        """Set a receive timeout via ``SO_RCVTIMEO``.
-
-        After the timeout expires, ``recv``/``recvfrom`` returns ``EAGAIN``.
-
-        Args:
-            ms: Timeout in milliseconds. ``0`` disables the timeout.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-
-        Example:
-            ```mojo
-            sock.set_recv_timeout(5_000) # 5 seconds
-            ```
-        """
+        """Set a receive timeout via ``SO_RCVTIMEO``."""
         self._set_timeval_opt(SO_RCVTIMEO, ms)
 
     def set_send_timeout(self, ms: Int) raises:
-        """Set a send timeout via ``SO_SNDTIMEO``.
-
-        Args:
-            ms: Timeout in milliseconds. ``0`` disables the timeout.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Set a send timeout via ``SO_SNDTIMEO``."""
         self._set_timeval_opt(SO_SNDTIMEO, ms)
 
     def set_recv_buffer(self, bytes: Int) raises:
-        """Request a kernel receive-buffer size via ``SO_RCVBUF``.
-
-        The kernel doubles the request for bookkeeping and clamps it to
-        ``net.core.rmem_max``; the effective size may be smaller than
-        ``bytes``. Larger buffers absorb datagram bursts so the kernel
-        does not drop packets between reactor ticks (which would force
-        the peer into PTO backoff under load).
-
-        Args:
-            bytes: Requested receive-buffer size in bytes.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Request a kernel receive-buffer size via ``SO_RCVBUF``."""
         self._set_int_opt(SOL_SOCKET, SO_RCVBUF, bytes)
 
     def set_send_buffer(self, bytes: Int) raises:
-        """Request a kernel send-buffer size via ``SO_SNDBUF``.
-
-        Args:
-            bytes: Requested send-buffer size in bytes.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Request a kernel send-buffer size via ``SO_SNDBUF``."""
         self._set_int_opt(SOL_SOCKET, SO_SNDBUF, bytes)
 
     def set_nonblocking(self, enabled: Bool) raises:
-        """Toggle non-blocking mode on the socket.
-
-        On macOS/arm64 delegates to ``flare_set_nonblocking`` in
-        ``libflare_tls.so`` to avoid a Mojo ABI bug where ``external_call``
-        silently corrupts the third argument of variadic C functions (like
-        ``fcntl``) on that platform.
-
-        On Linux, calls ``fcntl`` directly via ``external_call``.
-        ``OwnedDLHandle.get_function`` crashes on Linux when calling into a
-        freshly-loaded shared library.
-
-        Args:
-            enabled: ``True`` to enable non-blocking I/O; ``False`` to restore
-                blocking mode.
-
-        Raises:
-            NetworkError: If the underlying ``fcntl(F_SETFL)`` call fails.
-        """
+        """Toggle non-blocking mode on the socket."""
 
         comptime if CompilationTarget.is_macos():
             var lib = OwnedDLHandle(_find_flare_lib())
@@ -393,16 +197,7 @@ struct RawSocket(Movable):
     # ── Local / peer address ──────────────────────────────────────────────────
 
     def local_addr(self) raises -> SocketAddr:
-        """Return the local address assigned by the OS.
-
-        Supports both IPv4 and IPv6 sockets (buffer sized for sockaddr_in6).
-
-        Returns:
-            The local ``SocketAddr`` (IP + port).
-
-        Raises:
-            NetworkError: If ``getsockname(2)`` fails.
-        """
+        """Return the local address assigned by the OS."""
         var buf = stack_allocation[28, UInt8]()
         for i in range(28):
             buf.unsafe_offset(i).unsafe_write(0)
@@ -415,16 +210,7 @@ struct RawSocket(Movable):
         return _sockaddr_to_socket_addr(buf)
 
     def peer_addr(self) raises -> SocketAddr:
-        """Return the remote address of the connected peer.
-
-        Supports both IPv4 and IPv6 sockets.
-
-        Returns:
-            The peer ``SocketAddr``.
-
-        Raises:
-            NetworkError: If ``getpeername(2)`` fails (e.g. not connected).
-        """
+        """Return the remote address of the connected peer."""
         var buf = stack_allocation[28, UInt8]()
         for i in range(28):
             buf.unsafe_offset(i).unsafe_write(0)
@@ -439,16 +225,7 @@ struct RawSocket(Movable):
     # ── Private helpers ───────────────────────────────────────────────────────
 
     def _set_bool_opt(self, level: c_int, opt: c_int, value: Bool) raises:
-        """Helper: call ``setsockopt`` with an ``Int32`` boolean value.
-
-        Args:
-            level: Option level (e.g. ``SOL_SOCKET``).
-            opt: Option name (e.g. ``SO_REUSEADDR``).
-            value: ``True`` to enable, ``False`` to disable.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Helper: call ``setsockopt`` with an ``Int32`` boolean value."""
         var v = stack_allocation[1, c_int]()
         v.unsafe_write(c_int(1) if value else c_int(0))
         var rc = _setsockopt(
@@ -459,16 +236,7 @@ struct RawSocket(Movable):
             raise NetworkError(_os_error("setsockopt"), Int(e.value))
 
     def _set_int_opt(self, level: c_int, opt: c_int, value: Int) raises:
-        """Helper: call ``setsockopt`` with an ``Int32`` value.
-
-        Args:
-            level: Option level (e.g. ``SOL_SOCKET``).
-            opt: Option name (e.g. ``SO_RCVBUF``).
-            value: The integer option value.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
-        """
+        """Helper: call ``setsockopt`` with an ``Int32`` value."""
         var v = stack_allocation[1, c_int]()
         v.unsafe_write(c_int(value))
         var rc = _setsockopt(
@@ -480,16 +248,6 @@ struct RawSocket(Movable):
 
     def _set_timeval_opt(self, opt: c_int, ms: Int) raises:
         """Helper: call ``setsockopt`` with a ``timeval`` for timeout options.
-
-        ``timeval`` layout (64-bit platforms): 8 bytes ``tv_sec`` +
-        8 bytes ``tv_usec`` = 16 bytes total.
-
-        Args:
-            opt: ``SO_RCVTIMEO`` or ``SO_SNDTIMEO``.
-            ms: Timeout in milliseconds. 0 = disable timeout.
-
-        Raises:
-            NetworkError: If ``setsockopt(2)`` fails.
         """
         # timeval: Int64 tv_sec, Int64 tv_usec (16 bytes on 64-bit)
         var tv = stack_allocation[16, UInt8]()
@@ -516,17 +274,6 @@ def _build_sockaddr_in(
     addr: SocketAddr,
 ) raises -> Tuple[type_of(alloc(Layout[UInt8](count=0)).unsafe_leak()), c_uint]:
     """Allocate and populate a heap ``sockaddr_in`` or ``sockaddr_in6`` buffer.
-
-    Branches on ``addr.ip.is_v6()`` to build the correct sockaddr type.
-
-    Args:
-        addr: The socket address to encode (IPv4 or IPv6).
-
-    Returns:
-        A tuple of ``(heap_pointer_to_buf, buf_size_bytes)``.
-
-    Raises:
-        AddressParseError: If the IP string is not a valid address.
     """
     if addr.ip.is_v6():
         var ip_buf = alloc(Layout[UInt8](count=16)).unsafe_leak()
@@ -560,17 +307,6 @@ def _build_sockaddr_in(
 
 def _sockaddr_to_socket_addr(buf: Pointer[UInt8, _]) raises -> SocketAddr:
     """Extract a ``SocketAddr`` from a ``sockaddr_in`` or ``sockaddr_in6`` buffer.
-
-    Reads the address family from the buffer to determine the format.
-
-    Args:
-        buf: Pointer to sockaddr buffer returned by ``getsockname``/``accept``/etc.
-
-    Returns:
-        The decoded ``SocketAddr``.
-
-    Raises:
-        NetworkError: If ``inet_ntop`` fails or the family is unknown.
     """
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_sockaddr_to_socket_addr: null sockaddr buffer"
@@ -586,22 +322,7 @@ def _sockaddr_to_socket_addr(buf: Pointer[UInt8, _]) raises -> SocketAddr:
 
 
 def _raise_net_error(op: String) raises:
-    """Read ``errno`` and raise an appropriate typed error.
-
-    Maps common socket errno values to typed errors; falls back to
-    ``NetworkError`` for all others.
-
-    Args:
-        op: Name of the failing operation for context (e.g. ``"connect"``).
-
-    Raises:
-        ConnectionRefused: On ``ECONNREFUSED``.
-        ConnectionTimeout: On ``ETIMEDOUT``.
-        ConnectionReset: On ``ECONNRESET``.
-        AddressInUse: On ``EADDRINUSE``.
-        BrokenPipe: On ``EPIPE``.
-        NetworkError: For all other errors.
-    """
+    """Read ``errno`` and raise an appropriate typed error."""
     var e = get_errno()
     var msg = _strerror(e.value) + " (" + op + ")"
     if e == ErrNo.ECONNREFUSED:

@@ -1,9 +1,4 @@
-"""Stream-agnostic OpenSSL I/O for a reactor-managed TLS connection.
-
-``TlsTransport`` owns the ``SSL*``, pinned ``libflare_tls.so`` handle,
-and cached hot-path FFI pointers (``_TlsHotFns``) for one connection.
-Does not own the fd so handshake handles can hand off cleanly to H1/H2.
-"""
+"""Stream-agnostic OpenSSL I/O for a reactor-managed TLS connection."""
 
 from std.ffi import OwnedDLHandle, c_int
 from std.collections import List

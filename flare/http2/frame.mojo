@@ -1,32 +1,4 @@
-"""HTTP/2 frame codec (RFC 9113 §4).
-
-Every HTTP/2 frame is a 9-octet header followed by a payload:
-
-::
-
-    +-----------------------------------------------+
-    | Length (24) |
-    +---------------+---------------+---------------+
-    | Type (8) | Flags (8) |
-    +-+-------------+---------------+-------------------------------+
-    |R| Stream Identifier (31) |
-    +=+=============================================================+
-    | Frame Payload (0...) ...
-    +---------------------------------------------------------------+
-
-This module provides:
-
-- :class:`FrameHeader` — the 9-byte fixed header.
-- :class:`Frame` — owned wrapper carrying header + payload.
-- :class:`FrameType` / :class:`FrameFlags` — typed constants.
-- :func:`parse_frame` — best-effort parser; raises ``Http2Error`` on
-  malformed length / oversized payload / invalid stream-id.
-- :func:`encode_frame` — emit the wire representation.
-
-The codec is *connection-agnostic*: it does not enforce stream
-state, frame ordering, or the SETTINGS/window math. Those checks
-live in :mod:`flare.http2.state`.
-"""
+"""HTTP/2 frame codec (RFC 9113 §4)."""
 
 from std.collections import Optional
 
@@ -157,11 +129,7 @@ struct FrameFlags(Copyable, Defaultable):
 
 
 struct FrameHeader(Copyable, Defaultable):
-    """The 9-octet HTTP/2 frame header (RFC 9113 §4.1).
-
-    Stream id is unsigned 31-bit. The reserved high bit is masked
-    off on parse and ignored on emit.
-    """
+    """The 9-octet HTTP/2 frame header (RFC 9113 §4.1)."""
 
     var length: Int
     var type: FrameType
@@ -179,12 +147,7 @@ struct FrameHeader(Copyable, Defaultable):
 
 
 struct Frame(Copyable, Defaultable):
-    """A complete frame: header + owned payload bytes.
-
-    The payload is verbatim from the wire — it has *not* been
-    decoded into HEADERS / SETTINGS / etc. typed fields. Higher
-    layers (``state.mojo`` and ``hpack.mojo``) interpret the bytes.
-    """
+    """A complete frame: header + owned payload bytes."""
 
     var header: FrameHeader
     var payload: List[UInt8]
@@ -198,17 +161,7 @@ struct Frame(Copyable, Defaultable):
 
 
 def parse_frame(buf: Span[UInt8, _]) raises -> Optional[Frame]:
-    """Try to parse one frame from the front of ``buf``.
-
-    Returns:
-        ``None`` if ``buf`` doesn't contain a complete frame yet
-        (callers should keep buffering). ``Some(Frame)`` otherwise.
-
-    Raises:
-        Error: For frames whose declared length exceeds
-        :data:`H2_MAX_FRAME_SIZE` (RFC 9113 §4.2 — connection error
-        ``FRAME_SIZE_ERROR``).
-    """
+    """Try to parse one frame from the front of ``buf``."""
     if len(buf) < 9:
         return Optional[Frame]()
     var length = (Int(buf[0]) << 16) | (Int(buf[1]) << 8) | Int(buf[2])
@@ -243,8 +196,8 @@ def encode_frame_header_into(
     length: Int,
     mut out: List[UInt8],
 ):
-    """Append the 9-octet frame header (RFC 9113 sec 4.1) for a payload of
-    ``length`` bytes; the caller appends the payload itself."""
+    """Append the 9-octet frame header (RFC 9113 sec 4.1) for a payload of ``length`` bytes; the caller appends the payload itself.
+    """
     out.append(UInt8((length >> 16) & 0xFF))
     out.append(UInt8((length >> 8) & 0xFF))
     out.append(UInt8(length & 0xFF))
@@ -258,12 +211,7 @@ def encode_frame_header_into(
 
 
 def patch_frame_length(mut out: List[UInt8], at: Int, length: Int) raises:
-    """Rewrite the length of the frame header already at ``out[at]``.
-
-    For a payload encoded straight after its header, whose size is known
-    only once it is written. Raises when ``out[at:at+9]`` is not in
-    ``out`` or ``length`` does not fit the 24-bit field.
-    """
+    """Rewrite the length of the frame header already at ``out[at]``."""
     if at < 0 or at + 9 > len(out):
         raise Error("h2: frame header offset out of range")
     if length < 0 or length >= (1 << 24):

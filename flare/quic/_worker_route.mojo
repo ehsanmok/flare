@@ -1,18 +1,4 @@
-"""Multi-worker QUIC: which worker owns a connection ID, and the inbox
-a worker forwards another worker's packets through.
-
-Each worker of a multi-worker listener has its own ``SO_REUSEPORT`` UDP
-socket, so the kernel spreads flows by 4-tuple. A connection keeps its
-4-tuple, and so its worker, until the client migrates or a NAT rebinds
-it; then its packets can land on any worker. Server-chosen connection
-IDs therefore name their owner: ``HMAC-SHA256(route key, CID)[0] mod N``,
-drawn so that it equals the issuing worker. The owner is not readable
-without the key, so a CID does not link a client's paths to one server
-(the concern QUIC-LB's encrypted server IDs address). A worker that
-receives a short-header packet for an unknown CID owned by another
-worker hands it to that worker's :class:`DatagramInbox` instead of
-answering with a stateless reset.
-"""
+"""Multi-worker QUIC: which worker owns a connection ID, and the inbox a worker forwards another worker's packets through."""
 
 from std.collections import List
 from std.memory import Layout, Pointer, alloc
@@ -28,8 +14,7 @@ from flare.runtime.handoff import (
 
 
 comptime _INBOX_MAX_BYTES: Int = 4 * 1024 * 1024
-"""Most forwarded bytes an inbox holds; past it datagrams are dropped
-(the peer's loss recovery re-sends them)."""
+"""Most forwarded bytes an inbox holds; past it datagrams are dropped (the peer's loss recovery re-sends them)."""
 
 
 def cid_owner(key: List[UInt8], cid: List[UInt8], workers: Int) raises -> Int:
@@ -40,8 +25,7 @@ def cid_owner(key: List[UInt8], cid: List[UInt8], workers: Int) raises -> Int:
 
 
 struct DatagramInbox(Movable):
-    """Datagrams forwarded to one worker by the others. Shared across
-    threads through its heap address; every access holds the mutex."""
+    """Datagrams forwarded to one worker by the others."""
 
     var mu: Pointer[UInt8, MutUntrackedOrigin]
     var data: List[UInt8]
@@ -86,9 +70,8 @@ struct DatagramInbox(Movable):
 
 
 def new_inbox_table(workers: Int) -> Int:
-    """Heap-allocate one :class:`DatagramInbox` per worker; returns the
-    address of the table of their addresses. Freed by
-    :func:`free_inbox_table` once every worker has stopped."""
+    """Heap-allocate one :class:`DatagramInbox` per worker; returns the address of the table of their addresses.
+    """
     var table = alloc(Layout[Int](count=workers)).unsafe_leak()
     for w in range(workers):
         var box = alloc(Layout[DatagramInbox](count=1)).unsafe_leak()

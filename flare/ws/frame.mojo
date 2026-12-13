@@ -1,29 +1,4 @@
-"""WebSocket frame codec (RFC 6455 §5).
-
-Frame wire format (§5.2):
-
-    0 1 2 3
-    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-   +-+-+-+-+-------+-+-------------+-------------------------------+
-   |F|R|R|R| opcode|M| Payload len | Extended payload length |
-   |I|S|S|S| (4) |A| (7) | (16/64) |
-   |N|V|V|V| |S| | (if payload len==126/127) |
-   | |1|2|3| |K| | |
-   +-+-+-+-+-------+-+-------------+ - - - - - - - - - - - - - - -+
-   | Extended payload length continued, if payload len == 127 |
-   + - - - - - - - - - - - - - - -+-------------------------------+
-   | |Masking-key, if MASK set to 1 |
-   +-------------------------------+-------------------------------+
-   | Masking-key (continued) | Payload Data |
-   +-------------------------------- - - - - - - - - - - - - - - -+
-   : Payload Data continued ... :
-   +---------------------------------------------------------------+
-
-Masking (§5.3):
-    Every client→server frame payload byte is XOR'd with a rotating
-    4-byte masking key. Server→client frames MUST NOT be masked.
-    This implementation uses SIMD-32 masking for payloads ≥ 64 bytes.
-"""
+"""WebSocket frame codec (RFC 6455 §5)."""
 
 from flare.crypto.random import random_bytes
 from std.format import Writable, Writer
@@ -79,17 +54,10 @@ struct WsCloseCode:
 
 
 comptime DEFAULT_MAX_FRAME_BYTES: Int = 16 * 1024 * 1024
-"""Largest frame payload a receiver accepts by default (16 MiB), the
-same bound :data:`DEFAULT_MAX_DECOMPRESSED_BYTES` puts on an inflated
-message. :meth:`WsFrame.decode_one` checks the declared length before
-any payload is buffered, so a header announcing a 4 GiB frame fails
-at once instead of having the reader grow its buffer towards it."""
+"""Largest frame payload a receiver accepts by default (16 MiB), the same bound :data:`DEFAULT_MAX_DECOMPRESSED_BYTES` puts on an inflated"""
 
 comptime WS_TOO_BIG_MARKER: String = "frame too big"
-"""Text in the :class:`WsProtocolError` that :meth:`WsFrame.decode_one`
-raises for a frame over its ``max_payload``. Readers look for it to
-answer with CLOSE :data:`WsCloseCode.MESSAGE_TOO_BIG` (1009) before
-they drop the connection."""
+"""Text in the :class:`WsProtocolError` that :meth:`WsFrame.decode_one` raises for a frame over its ``max_payload``."""
 
 
 struct WsProtocolError(Copyable, Writable):
@@ -112,26 +80,7 @@ def _append_frame_header(
     masked: Bool,
     plen: Int,
 ) -> Int:
-    """Append a frame's header (everything up to the masking key).
-
-    The single writer of the FIN/RSV1/opcode byte and the 7/16/64-bit
-    length encoding, shared by :meth:`WsFrame.encode_with_key` and the
-    direct send path in :class:`flare.ws.WsProtocol`, so the two cannot
-    disagree on the wire.
-
-    Args:
-        out: Destination list.
-        fin: Whether this is the final fragment.
-        rsv1: The RSV1 extension bit.
-        opcode: The frame opcode.
-        masked: Whether the MASK bit is set (the key itself is appended by
-            the caller).
-        plen: Payload length in bytes.
-
-    Returns:
-        The number of header bytes appended (2, 4 or 10), excluding the
-        masking key.
-    """
+    """Append a frame's header (everything up to the masking key)."""
     var byte0 = UInt8(opcode)
     if fin:
         byte0 |= 0x80
@@ -176,26 +125,7 @@ struct _DecodeResult(Movable):
 
 
 struct WsFrame(Movable, Writable):
-    """A single WebSocket frame.
-
-    Represents the decoded wire form: header fields extracted and
-    ``payload`` already de-masked (clients unmask on receive).
-
-    Owns the payload buffer.
-
-    Fields:
-        fin: True if this is the final fragment of a message.
-        rsv1: Extension bit RSV1 (must be False unless extension negotiated).
-        opcode: Frame opcode (see ``WsOpcode.*``).
-        masked: True if the payload was masked on the wire (client→server only).
-        payload: The unmasked payload bytes.
-
-    Example:
-        ```mojo
-        var frame = WsFrame.text("hello")
-        var wire = frame.encode(mask=True) # client sending to server
-        ```
-    """
+    """A single WebSocket frame."""
 
     var fin: Bool
     var rsv1: Bool
@@ -221,67 +151,31 @@ struct WsFrame(Movable, Writable):
 
     @staticmethod
     def text(msg: String) -> WsFrame:
-        """Create a text (UTF-8) frame.
-
-        Args:
-            msg: The UTF-8 text payload.
-
-        Returns:
-            A ``WsFrame`` with opcode ``TEXT`` and ``fin=True``.
-        """
+        """Create a text (UTF-8) frame."""
         return WsFrame(
             opcode=WsOpcode.TEXT, payload=List[UInt8](msg.as_bytes())
         )
 
     @staticmethod
     def binary(data: List[UInt8]) -> WsFrame:
-        """Create a binary frame.
-
-        Args:
-            data: The raw binary payload.
-
-        Returns:
-            A ``WsFrame`` with opcode ``BINARY`` and ``fin=True``.
-        """
+        """Create a binary frame."""
         return WsFrame(opcode=WsOpcode.BINARY, payload=data)
 
     @staticmethod
     def ping(data: List[UInt8] = List[UInt8]()) -> WsFrame:
-        """Create a PING control frame (max 125 bytes payload).
-
-        Args:
-            data: Optional PING payload (echo'd back in PONG, ≤125 bytes).
-
-        Returns:
-            A ``WsFrame`` with opcode ``PING``.
-        """
+        """Create a PING control frame (max 125 bytes payload)."""
         return WsFrame(opcode=WsOpcode.PING, payload=data)
 
     @staticmethod
     def pong(data: List[UInt8] = List[UInt8]()) -> WsFrame:
-        """Create a PONG control frame.
-
-        Args:
-            data: The payload from the corresponding PING.
-
-        Returns:
-            A ``WsFrame`` with opcode ``PONG``.
-        """
+        """Create a PONG control frame."""
         return WsFrame(opcode=WsOpcode.PONG, payload=data)
 
     @staticmethod
     def close(
         code: UInt16 = WsCloseCode.NORMAL, reason: String = ""
     ) -> WsFrame:
-        """Create a CLOSE control frame.
-
-        Args:
-            code: Close status code (see ``WsCloseCode.*``).
-            reason: UTF-8 reason phrase (≤123 bytes after encoding).
-
-        Returns:
-            A ``WsFrame`` with opcode ``CLOSE``.
-        """
+        """Create a CLOSE control frame."""
         var payload = List[UInt8](capacity=2 + reason.byte_length())
         payload.append(UInt8(code >> 8))
         payload.append(UInt8(code & 0xFF))
@@ -292,26 +186,7 @@ struct WsFrame(Movable, Writable):
     # ── Wire encoding ─────────────────────────────────────────────────────────
 
     def encode(self, mask: Bool = False) raises -> List[UInt8]:
-        """Encode this frame to its RFC 6455 wire representation.
-
-        With ``mask=True`` the frame is masked with a fresh 4-byte key from
-        the OS CSPRNG, as RFC 6455 sec 5.3 requires of every client frame.
-        This used to be an all-zero key "for testing", and every client
-        frame flare sent went out that way: masking with zeros leaves the
-        payload unchanged on the wire, which is exactly what the mask exists
-        to prevent (intermediary cache poisoning). Tests that need fixed
-        bytes call ``encode_with_key``.
-
-        Args:
-            mask: True for a client-to-server frame.
-
-        Returns:
-            The complete frame bytes ready to write to the socket.
-
-        Raises:
-            WsProtocolError: If ``rsv1`` is set without a negotiated extension,
-                             or if a control frame payload exceeds 125 bytes.
-        """
+        """Encode this frame to its RFC 6455 wire representation."""
         if self.rsv1:
             raise WsProtocolError(
                 "RSV1 bit requires an extension negotiation (e.g. per-message"
@@ -332,18 +207,7 @@ struct WsFrame(Movable, Writable):
     def encode_with_key(
         self, mask: Bool, key: SIMD[DType.uint8, 4]
     ) raises -> List[UInt8]:
-        """Encode this frame with an explicit 4-byte masking key.
-
-        Args:
-            mask: True to apply the masking key.
-            key: The 4-byte masking key (ignored when ``mask=False``).
-
-        Returns:
-            The complete frame bytes.
-
-        Raises:
-            WsProtocolError: If a control frame payload exceeds 125 bytes.
-        """
+        """Encode this frame with an explicit 4-byte masking key."""
         var plen = len(self.payload)
 
         # Pre-compute header size for capacity estimate
@@ -382,29 +246,7 @@ struct WsFrame(Movable, Writable):
         allow_rsv1: Bool = False,
         max_payload: Int = DEFAULT_MAX_FRAME_BYTES,
     ) raises -> _DecodeResult:
-        """Parse one frame from ``data``.
-
-        Args:
-            data: Raw bytes from the socket (may contain more than one frame).
-            allow_rsv1: Accept a set RSV1 bit. Pass ``True`` only on a
-                connection that negotiated an extension defining it
-                (permessage-deflate, RFC 7692); the default rejects it
-                per RFC 6455 sec 5.2, which requires a receiver to fail
-                the connection on a reserved bit no negotiated extension
-                gives meaning to.
-            max_payload: Largest payload accepted, checked against the
-                declared length as soon as it is parsed, before the
-                payload has arrived.
-
-        Returns:
-            A ``_DecodeResult`` with the parsed frame and bytes consumed.
-
-        Raises:
-            WsProtocolError: If the frame violates RFC 6455 (bad RSV bits,
-                             a reserved opcode, fragmented control frame,
-                             etc.).
-            Error: If ``data`` is too short to contain a complete frame.
-        """
+        """Parse one frame from ``data``."""
         var n = len(data)
         if n < 2:
             raise Error(
@@ -553,27 +395,11 @@ struct WsFrame(Movable, Writable):
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def is_control(self) -> Bool:
-        """Return True if this is a control frame (CLOSE, PING, or PONG).
-
-        Control frames MUST NOT be fragmented (RFC 6455 §5.5).
-
-        Returns:
-            True for CLOSE (0x8), PING (0x9), and PONG (0xA) opcodes.
-        """
+        """Return True if this is a control frame (CLOSE, PING, or PONG)."""
         return (self.opcode & 0x8) != 0
 
     def text_payload(self) raises -> String:
-        """Decode the payload as a UTF-8 string with validation.
-
-        Validates that the payload is well-formed UTF-8 per RFC 6455 §8.1.
-        Raises ``WsProtocolError`` on invalid sequences.
-
-        Returns:
-            Payload bytes decoded as a ``String``.
-
-        Raises:
-            WsProtocolError: If the payload contains invalid UTF-8.
-        """
+        """Decode the payload as a UTF-8 string with validation."""
         if not _is_valid_utf8(self.payload):
             raise WsProtocolError("TEXT frame payload is not valid UTF-8")
         return String(unsafe_from_utf8=Span[UInt8, _](self.payload))
@@ -594,12 +420,7 @@ struct WsFrame(Movable, Writable):
 
 
 def _is_valid_utf8(data: List[UInt8]) -> Bool:
-    """Validate that ``data`` is well-formed UTF-8.
-
-    Checks byte sequences per RFC 3629: 1-byte (ASCII), 2-byte, 3-byte, and
-    4-byte sequences. Rejects overlong encodings, surrogates (U+D800..U+DFFF),
-    and codepoints above U+10FFFF.
-    """
+    """Validate that ``data`` is well-formed UTF-8."""
     var n = len(data)
     var i = 0
     while i < n:
@@ -650,12 +471,7 @@ def _is_valid_utf8(data: List[UInt8]) -> Bool:
 
 
 def ws_frame_length(data: Span[UInt8, _]) -> Int:
-    """Total length of the frame starting at ``data[0]`` once its header
-    is in ``data``, or -1 while the header is still incomplete.
-
-    Reads only the length fields; :meth:`WsFrame.decode_one` validates
-    the frame. A receive loop reads until this many bytes are buffered
-    instead of attempting a decode that raises on every short read.
+    """Total length of the frame starting at ``data[0]`` once its header is in ``data``, or -1 while the header is still incomplete.
     """
     var n = len(data)
     if n < 2:
@@ -686,15 +502,7 @@ def _append_masked(
     payload: List[UInt8],
     key: SIMD[DType.uint8, 4],
 ):
-    """Append ``payload`` bytes XOR'd with ``key`` into ``out``.
-
-    Uses SIMD-32 for chunks ≥ ``_SIMD_W`` bytes; scalar for the tail.
-
-    Args:
-        out: Destination list to append masked bytes into.
-        payload: Unmasked payload bytes.
-        key: 4-byte masking key.
-    """
+    """Append ``payload`` bytes XOR'd with ``key`` into ``out``."""
     var n = len(payload)
     var src = payload.unsafe_ptr()
 

@@ -1,11 +1,4 @@
-"""SCRAM-SHA-256 client (RFC 5802, RFC 7677), sans-I/O.
-
-No channel binding: the gs2 header is ``n,,``. The password bytes are
-used as given (no SASLprep table is shipped): this matches the server
-for ASCII passwords and for non-ASCII passwords already in NFKC form;
-any other password fails AUTH, closed, not open. The password is only
-used to derive SaltedPassword and is dropped right after.
-"""
+"""SCRAM-SHA-256 client (RFC 5802, RFC 7677), sans-I/O."""
 
 from flare.crypto import hmac_sha256, hmac_sha256_verify, pbkdf2_hmac_sha256
 from flare.crypto import sha256
@@ -85,12 +78,7 @@ struct ScramClient(Movable):
         out.extend(Span[UInt8, _](self._first_bare))
 
     def on_server_first(mut self, msg: Span[UInt8, _]) raises PgError:
-        """Strict ``r=<nonce>,s=<salt>,i=<iterations>`` in that order.
-
-        The nonce must extend the client nonce; the salt is base64 of
-        1..64 bytes; iterations in [4096, 100000]. A mandatory extension
-        (``m=``), any other attribute, or trailing bytes is AUTH.
-        """
+        """Strict ``r=<nonce>,s=<salt>,i=<iterations>`` in that order."""
         if self._ready or not _printable(msg):
             raise _auth("bad server-first message")
         if not _starts(msg, 0, "r="):
@@ -160,8 +148,7 @@ struct ScramClient(Movable):
         self._ready = True
 
     def forget(mut self):
-        """Zero and drop the password (a ``trust`` server never asks for
-        it)."""
+        """Zero and drop the password (a ``trust`` server never asks for it)."""
         for i in range(len(self._password)):
             self._password[i] = 0
         self._password.clear()
@@ -173,8 +160,8 @@ struct ScramClient(Movable):
         out.extend(base64_encode(Span[UInt8, _](self._proof)).as_bytes())
 
     def verify_server_final(self, msg: Span[UInt8, _]) raises PgError:
-        """Accept only ``v=<base64 of the 32-byte server signature>``,
-        compared in constant time; ``e=...`` or anything else is AUTH."""
+        """Accept only ``v=<base64 of the 32-byte server signature>``, compared in constant time; ``e=...`` or anything else is AUTH.
+        """
         if not self._ready or not _printable(msg) or not _starts(msg, 0, "v="):
             raise _auth("server signature rejected")
         var sig: List[UInt8]

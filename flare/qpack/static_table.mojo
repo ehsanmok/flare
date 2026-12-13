@@ -1,15 +1,4 @@
-"""QPACK static table (RFC 9204 Appendix A).
-
-The table holds 99 entries (indices 0..98) covering the most
-common HTTP/3 header field shapes (``:authority``, ``:method``,
-``:path``, ``:scheme``, ``:status`` plus a curated set of
-request/response headers with their canonical values). The table
-is read-only at compile time; the encoder picks the lowest-index
-match, and the decoder maps a static index back to the
-``(name, value)`` pair via ``static_table_lookup``.
-
-Sans-I/O: pure data + pure functions.
-"""
+"""QPACK static table (RFC 9204 Appendix A)."""
 
 from std.collections import List
 
@@ -224,16 +213,11 @@ comptime _VALUES: Array[StaticString, 99] = [
 
 
 comptime QPACK_STATIC_TABLE_SIZE: Int = 99
-"""Number of entries in the RFC 9204 Appendix A static table.
-
-Lookups are comptime-unrolled over the literal table, so neither
-side builds the table at run time.
-"""
+"""Number of entries in the RFC 9204 Appendix A static table."""
 
 
 def static_name(index: Int) -> StaticString:
-    """Name at ``index``; the caller has range-checked it. A comptime
-    switch over the table, so no table is built per call."""
+    """Name at ``index``; the caller has range-checked it."""
     comptime for i in range(QPACK_STATIC_TABLE_SIZE):
         if index == i:
             comptime n = _NAMES[i]
@@ -251,11 +235,7 @@ def static_value(index: Int) -> StaticString:
 
 
 def static_table_lookup(index: Int) raises -> QpackHeader:
-    """Return the ``(name, value)`` pair at ``index`` in the
-    RFC 9204 Appendix A static table.
-
-    Raises ``Error`` on out-of-range indices; the QPACK decoder
-    surfaces this as a malformed-field-line failure.
+    """Return the ``(name, value)`` pair at ``index`` in the RFC 9204 Appendix A static table.
     """
     if index < 0 or index >= QPACK_STATIC_TABLE_SIZE:
         raise Error(
@@ -290,29 +270,7 @@ comptime _LONGEST_NAME = _longest_name()
 
 
 def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
-    """Return ``(full, named)``: the lowest static-table index of the
-    ``(name, value)`` pair and the lowest index whose name is ``name``,
-    each ``-1`` when none matches.
-
-    One pass, unrolled at compile time against the literal table. Each
-    distinct static name is compared once, by length, then first byte,
-    then the rest; values are compared only on entries carrying the
-    matched name. Lookup is case-sensitive on both fields -- callers
-    normalise header names to lowercase before consulting the table
-    (HTTP/3 mandates lowercase field names on the wire, RFC 9114 §4.2).
-
-    Args:
-        name: The field name, lowercase.
-        value: The field value.
-
-    Returns:
-        ``(full, named)``; each is ``-1`` when there is no match.
-
-    Example:
-        ```mojo
-        var m = static_table_match(":method", "GET")
-        # m[0] == 17 (full match), m[1] == 15 (first ":method" entry)
-        ```
+    """Return ``(full, named)``: the lowest static-table index of the ``(name, value)`` pair and the lowest index whose name is ``name``,
     """
     var nlen = name.byte_length()
     if nlen == 0:
@@ -338,15 +296,12 @@ def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
 
 
 def static_table_find(name: String, value: String) -> Int:
-    """Return the lowest static-table index for the
-    ``(name, value)`` pair, or ``-1`` if none matches. See
-    :func:`static_table_match`.
+    """Return the lowest static-table index for the ``(name, value)`` pair, or ``-1`` if none matches.
     """
     return static_table_match(name, value)[0]
 
 
 def static_table_find_name(name: String) -> Int:
-    """Return the lowest static-table index whose name is ``name``,
-    independent of value, or ``-1``. See :func:`static_table_match`.
+    """Return the lowest static-table index whose name is ``name``, independent of value, or ``-1``.
     """
     return static_table_match(name, "")[1]

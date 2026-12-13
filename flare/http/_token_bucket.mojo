@@ -1,13 +1,4 @@
-"""Token-bucket decision kernel of ``PerClientRateLimit`` (pure, sans-I/O;
-plain ``Int`` in and out). The refill arithmetic is the same as
-``RateLimit.serve``.
-
-A bucket is ``(tokens, last)``: milli-tokens (one token = 1000) and the
-instant, in ns, up to which refill has been credited. The capacity is
-``burst * 1000`` milli-tokens. Every function is exact as long as
-``rate`` and ``burst * 1e9`` stay at or below 2^62 and ``0 <= last <=
-now``; callers read ``now`` under the lock that guards the bucket.
-"""
+"""Token-bucket decision kernel of ``PerClientRateLimit`` (pure, sans-I/O; plain ``Int`` in and out)."""
 
 comptime TABLE_HIT: Int = 0
 """The key already has a bucket."""
@@ -23,14 +14,7 @@ comptime TABLE_REFUSE: Int = 3
 def bucket_refill(
     rate: Int, burst: Int, tokens: Int, last: Int, now: Int
 ) -> Tuple[Int, Int]:
-    """Credit the refill accrued between ``last`` and ``now``.
-
-    Returns:
-        ``(tokens, last)`` after the refill, tokens clamped to the
-        capacity. The clock advances only by the time the whole
-        milli-tokens took (no remainder lost), or to ``now`` when the
-        bucket is full.
-    """
+    """Credit the refill accrued between ``last`` and ``now``."""
     var elapsed = now - last
     if elapsed < 0:
         elapsed = 0
@@ -62,11 +46,7 @@ def bucket_refill(
 def bucket_step(
     rate: Int, burst: Int, tokens: Int, last: Int, now: Int
 ) -> Tuple[Int, Int, Bool]:
-    """Refill, then spend one token if there is one.
-
-    Returns:
-        ``(tokens, last, allow)``.
-    """
+    """Refill, then spend one token if there is one."""
     var r = bucket_refill(rate, burst, tokens, last, now)
     var new_tokens = r[0]
     var allow = new_tokens >= 1000
@@ -79,16 +59,14 @@ def bucket_step(
 def bucket_is_full(
     rate: Int, burst: Int, tokens: Int, last: Int, now: Int
 ) -> Bool:
-    """Whether the refill at ``now`` reaches the capacity. A full bucket
-    steps exactly like a fresh one stamped ``now``, so dropping it is
-    unobservable."""
+    """Whether the refill at ``now`` reaches the capacity."""
     return bucket_refill(rate, burst, tokens, last, now)[0] >= burst * 1000
 
 
 @always_inline
 def retry_after_s(rate: Int, tokens: Int, last: Int, now: Int) -> Int:
-    """Whole seconds, rounded up and at least 1, until a bucket that was
-    just refilled to ``(tokens, last)`` at ``now`` holds one token."""
+    """Whole seconds, rounded up and at least 1, until a bucket that was just refilled to ``(tokens, last)`` at ``now`` holds one token.
+    """
     var need = 1000 - tokens
     if need <= 0:
         return 1
@@ -103,19 +81,7 @@ def retry_after_s(rate: Int, tokens: Int, last: Int, now: Int) -> Int:
 def table_decide(
     found: Bool, entries: Int, max_keys: Int, head_full: Bool
 ) -> Int:
-    """What the bounded bucket table does for one request.
-
-    Args:
-        found: The key already has a bucket.
-        entries: Buckets held.
-        max_keys: Table capacity.
-        head_full: The least recently used bucket has refilled.
-
-    Returns:
-        One of ``TABLE_HIT``, ``TABLE_INSERT``, ``TABLE_EVICT_INSERT``,
-        ``TABLE_REFUSE``. Only a refilled bucket is ever evicted, so
-        table pressure never hands a client a second burst.
-    """
+    """What the bounded bucket table does for one request."""
     if found:
         return TABLE_HIT
     if entries < max_keys:

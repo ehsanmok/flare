@@ -1,11 +1,4 @@
-"""Per-worker context and pthread entry point for the scheduler.
-
-Split out of ``scheduler.mojo`` when that file crossed the 1000-line
-reactor-size budget. The seam is a real one rather than a line count:
-``_WorkerCtx`` and ``_worker_entry`` are the boundary between the
-scheduler (which owns listeners, threads and lifecycle) and one
-worker's execution, and neither touches ``Scheduler`` internals.
-"""
+"""Per-worker context and pthread entry point for the scheduler."""
 
 from std.ffi import c_int, external_call
 from std.memory import Pointer, alloc
@@ -31,51 +24,20 @@ from .scheduler_stats import (
 
 
 struct _WorkerCtx[F: Frontend](Movable):
-    """Heap-allocated context passed to a pthread start routine.
-
-    Carries a *borrowed* listener fd (the underlying ``TcpListener``
-    is owned by the parent ``Scheduler``), a per-worker copy of
-    the frontend, the shared stopping flag (as a raw address), and
-    a worker index for pinning + logging. Workers must NOT close
-    ``listener_fd`` — that's the ``Scheduler``'s job on shutdown.
-
-    The frontend encapsulates everything protocol-specific that
-    used to live on this struct (handler, server config, HTTP/2
-    settings, auto-protocol toggle); the runtime layer no longer
-    needs to know any of those flags exist.
-    """
+    """Heap-allocated context passed to a pthread start routine."""
 
     var listener_fd: Int
-    """The listener fd this worker will use. Semantics depend on
-    the binding strategy chosen by the Scheduler:
-    * **shared listener (default-off)**: shared across all
-      workers; owned by the Scheduler; workers call
-      register_exclusive (EPOLLEXCLUSIVE) to share accept fairly.
-    * **per-worker SO_REUSEPORT (default-on)**: per-worker fd,
-      bound on the Scheduler thread (so concurrent-bind races
-      can't happen) and handed to this specific worker; owned
-      by the Scheduler's per-worker listener table for cleanup.
-    """
+    """The listener fd this worker will use."""
     var extra_fds: List[Int]
-    """This worker's listeners on the *additional* bind addresses,
-    one fd per extra address, in the order the addresses were passed
-    to :meth:`Scheduler.start`. Empty for a single-address scheduler.
-
-    Each fd is this worker's own ``SO_REUSEPORT`` listener, not a
-    shared one: N addresses x M workers means N*M listeners, all
-    bound serially on the scheduler thread. Owned by the Scheduler;
-    workers must not close them."""
+    """This worker's listeners on the *additional* bind addresses, one fd per extra address, in the order the addresses were passed"""
     var bind_addr: SocketAddr
-    """Bind address (the same one the Scheduler resolved). Kept
-    for diagnostics + future use; the actual fd is in
-    ``listener_fd`` regardless of strategy."""
+    """Bind address (the same one the Scheduler resolved)."""
     var frontend: Self.F
     var stopping_addr: Int
     var worker_idx: Int
     var pin_cores: Bool
     var stats_addr: Int
-    """Heap address of this worker's two-slot ``Int64`` stats cell
-    (in-flight snapshot + exit status). 0 disables the writes."""
+    """Heap address of this worker's two-slot ``Int64`` stats cell (in-flight snapshot + exit status)."""
 
     def __init__(
         out self,
@@ -102,16 +64,7 @@ struct _WorkerCtx[F: Frontend](Movable):
 
 
 def _worker_entry[F: Frontend](arg: _OpaquePtr) -> _OpaquePtr:
-    """Start routine for one reactor worker.
-
-    Casts ``arg`` back to a ``_WorkerCtx[F]`` pointer, optionally
-    pins to a CPU, then delegates to :meth:`Frontend.run_worker`
-    until the shared stopping flag is observed.
-
-    The context was allocated on the main thread with libc ``malloc``
-    plus ``unsafe_write``; the Scheduler main thread destroys and
-    frees it after joining this worker.
-    """
+    """Start routine for one reactor worker."""
     var ctx_addr = Int(arg)
     var raw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=ctx_addr)
     var ctx_ptr = raw.unsafe_bitcast[_WorkerCtx[F]]()

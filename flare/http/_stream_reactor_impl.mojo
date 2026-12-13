@@ -1,46 +1,4 @@
-"""Single-threaded reactor loop for the typed streaming surface.
-
-``run_stream_reactor_loop`` is the multi-connection driver behind
-``HttpServer.serve_streaming``. It owns the reactor and the connection
-table; it dispatches the four ``StreamHandler`` lifecycle callbacks on
-the right edges and owns the outbound drain (EPOLLOUT re-arm) so a
-front never blocks the event loop.
-
-Connection state lives in a ``Dict[Int, StreamConn]`` keyed by client
-fd, accessed by mutable ``ref`` -- no heap-address-as-``Int`` smuggling
-(``StreamConn`` is non-copyable and stays put in the dict). A connection
-may also attach one upstream fd (``StreamConn.attach_upstream``); the
-reactor registers it for read, routes its readiness through
-``up_to_client`` to fire ``on_upstream`` on the owning connection, and
-unregisters it on teardown. The reactor token for a connection is its
-client fd; an attached upstream fd is its own token; the listener fd is
-its own token. A token routes by membership: listener, then
-``up_to_client`` (upstream), then ``conns`` (client).
-
-Scope: the outbound streaming path -- accept, ``on_open``,
-``on_writable``-driven chunking with backpressure-correct draining, and
-upstream pumping via ``on_upstream`` -- plus peer-FIN / error teardown
-via ``on_close``. The front owns the upstream fd's lifetime (open in
-``on_open``, close in ``on_close``); the reactor only watches it.
-Inbound request-body consumption is opt-in via ``StreamConn.enable_inbound``.
-
-Backpressure: a connection's attached upstream fd is read only
-while its client relay buffer is below the high watermark. ``_reconcile_after``
-calls ``StreamConn.apply_backpressure`` (hi/lo hysteresis) and toggles the
-upstream's ``INTEREST_READ`` accordingly, so a slow client throttles the
-upstream instead of forcing unbounded token buffering. The buffer is
-bounded by the high watermark plus at most one upstream read; a relay
-front should also check ``conn.write_buffer_full()`` in its drain loop to
-avoid overshooting within a single readable edge.
-
-While a connection is open and not closing, ``INTEREST_WRITE``
-stays armed, so a front *without an upstream* that stalls without
-producing or closing still busy-spins on level-triggered writable edges.
-The upstream-relay shape (the streaming-proxy case) is fully gated by the
-pending-fd park + watermark backpressure; the residual spin is the
-no-upstream stalled front, expected to produce on every writable edge
-until ``request_close``.
-"""
+"""Single-threaded reactor loop for the typed streaming surface."""
 
 from std.collections import Dict
 from std.ffi import c_int
@@ -53,10 +11,8 @@ from .streaming_server import StreamConn, StreamHandler
 
 
 def _shed_503_bytes(retry_after_s: Int) -> List[UInt8]:
-    """Canned ``503 Service Unavailable`` with ``Retry-After`` and
-    ``Connection: close`` -- the graceful overload signal sent to a
-    connection refused by the admission cap. Fixed/sanitized: no
-    request-derived bytes, so it is safe to emit before ``on_open``."""
+    """Canned ``503 Service Unavailable`` with ``Retry-After`` and ``Connection: close`` -- the graceful overload signal sent to a
+    """
     var ra = retry_after_s if retry_after_s >= 0 else 0
     var s = String("HTTP/1.1 503 Service Unavailable\r\n")
     s += "Retry-After: " + String(ra) + "\r\n"
@@ -71,9 +27,8 @@ def _shed_503_bytes(retry_after_s: Int) -> List[UInt8]:
 
 @always_inline
 def _desired_interest(conn: StreamConn) -> Int:
-    """Interest bits for an open connection: always READ (to see peer
-    FIN); WRITE while there is pending output or the stream is still
-    live (producing)."""
+    """Interest bits for an open connection: always READ (to see peer FIN); WRITE while there is pending output or the stream is still
+    """
     var interest = INTEREST_READ
     if conn.has_pending_out() or not conn.is_closing():
         interest |= INTEREST_WRITE
@@ -90,9 +45,7 @@ def _close_conn[
     fd: Int,
     mut handler: H,
 ):
-    """Tear one connection down: unregister the client fd (and any
-    attached upstream fd), fire ``on_close``, drop (which closes the
-    client socket). Never raises -- teardown is best-effort.
+    """Tear one connection down: unregister the client fd (and any attached upstream fd), fire ``on_close``, drop (which closes the
     """
     if fd not in conns:
         return
@@ -135,12 +88,7 @@ def _reconcile_after(
     mut up_to_client: Dict[Int, Int],
     fd: Int,
 ) raises:
-    """After a lifecycle callback, reconcile the connection's upstream
-    registration (the front may have called ``attach_upstream`` /
-    ``detach_upstream``) and re-arm its client write interest.
-
-    Diffs desired (``upstream_fd``) against registered
-    (``reg_upstream_fd``) so a no-op call costs only two lookups.
+    """After a lifecycle callback, reconcile the connection's upstream registration (the front may have called ``attach_upstream`` /
     """
     ref c = conns[fd]
     # Upstream reconcile (fd attach/detach) + backpressure gating: the
@@ -197,27 +145,7 @@ def run_stream_reactor_loop[
     max_in_flight: Int = 0,
     retry_after_s: Int = 1,
 ) raises:
-    """Run the streaming reactor loop until ``stopping`` flips.
-
-    Args:
-        listener: Bound, listening ``TcpListener``. Borrowed for accept;
-            the caller retains ownership.
-        handler: The streaming front (typed shared state). One instance
-            services every connection via ``mut self``.
-        stopping: External stop flag, checked each iteration.
-        poll_timeout_ms: Reactor poll timeout; bounds how often
-            ``stopping`` is re-checked when idle.
-        max_in_flight: Admission cap. ``0`` = unlimited. When the
-            live-connection count is at the cap, a newly accepted
-            connection is refused with a canned 503 + ``Retry-After``
-            (``on_open`` is never called for it) instead of leaning on the
-            accept backlog -- a deliberate overload policy with a graceful
-            client signal. Unlike the synchronous request/response path
-            (where ``serve`` runs one at a time so in-flight is always 1),
-            the streaming reactor holds many connections concurrently, so
-            this cap is meaningful and enforced at the accept edge.
-        retry_after_s: ``Retry-After`` seconds advertised in the 503.
-    """
+    """Run the streaming reactor loop until ``stopping`` flips."""
     listener._socket.set_nonblocking(True)
     _run_stream_loop_impl[H, is_shared=False](
         Int(listener._socket.fd),
@@ -240,20 +168,7 @@ def run_stream_reactor_loop_shared[
     max_in_flight: Int = 0,
     retry_after_s: Int = 1,
 ) raises:
-    """Multi-worker streaming reactor loop sharing a borrowed listener fd.
-
-    The scheduler-driven twin of :func:`run_stream_reactor_loop`: each
-    worker calls this with the same (or a per-worker SO_REUSEPORT)
-    ``listener_fd`` and its own ``handler`` copy + heap ``stopping``
-    flag, mirroring :func:`run_reactor_loop_shared` on the Handler path.
-    The listener is registered with ``EPOLLEXCLUSIVE`` so a shared fd
-    wakes one worker per accept event; per-worker SO_REUSEPORT fds also
-    work (the exclusive flag is a harmless no-op there).
-
-    ``stats_addr`` is accepted for :trait:`flare.runtime.Frontend`
-    signature parity; the streaming loop does not publish per-worker
-    stats yet (documented ceiling).
-    """
+    """Multi-worker streaming reactor loop sharing a borrowed listener fd."""
     _run_stream_loop_impl[H, is_shared=True](
         listener_fd,
         handler,
@@ -274,9 +189,7 @@ def _run_stream_loop_impl[
     max_in_flight: Int,
     retry_after_s: Int,
 ) raises:
-    """Shared body for the streaming reactor loop (single- and
-    multi-worker). ``is_shared`` picks ``register_exclusive`` (shared
-    listener) vs plain ``register`` for the listener fd."""
+    """Shared body for the streaming reactor loop (single- and multi-worker)."""
     var reactor = Reactor()
 
     comptime if is_shared:

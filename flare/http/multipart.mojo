@@ -1,40 +1,4 @@
-"""``multipart/form-data`` parsing (RFC 7578).
-
-Browsers emit ``multipart/form-data`` for forms with file inputs or a
-non-default ``enctype``. The body is a sequence of parts separated
-by a boundary string declared in the request's
-``Content-Type: multipart/form-data; boundary=<token>`` header. Each
-part has its own headers and body bytes; binary file uploads do not
-need any encoding (text fields stay verbatim too).
-
-Wire format:
-
-    --boundary\\r\\n
-    Content-Disposition: form-data; name="<field>"; filename="<file>"\\r\\n
-    Content-Type: <mime>\\r\\n
-    \\r\\n
-    <bytes...>\\r\\n
-    --boundary\\r\\n
-    Content-Disposition: form-data; name="<text-field>"\\r\\n
-    \\r\\n
-    <text...>\\r\\n
-    --boundary--\\r\\n
-
-This module ships:
-
-- ``MultipartPart`` — one form part: name, optional filename, optional
-  content type, body bytes, raw header map.
-- ``MultipartForm`` — name → part(s) collection; supports lookup by
-  name plus iteration in receive order.
-- ``parse_multipart_form_data`` — bytes + ``Content-Type`` header →
-  ``MultipartForm``. The ``Multipart`` extractor in
-  [`extract.mojo`](extract.mojo) is the typed wrapper.
-
-The parser is buffered (the entire body is a ``List[UInt8]`` already
-held by ``Request.body``); a streaming variant on top of
-``ChunkSource`` is left for a future revision when uploads exceed
-``ServerConfig.max_body_size``.
-"""
+"""``multipart/form-data`` parsing (RFC 7578)."""
 
 from std.collections import Optional
 
@@ -45,10 +9,7 @@ from .proto.utf8 import utf8_lossy_string
 def _bytes_eq(
     haystack: Span[UInt8, _], at: Int, needle: Span[UInt8, _]
 ) -> Bool:
-    """Return True if ``haystack[at:at+len(needle)] == needle``.
-
-    Bounds-safe: returns False if ``at + len(needle) > len(haystack)``.
-    """
+    """Return True if ``haystack[at:at+len(needle)] == needle``."""
     var hn = len(haystack)
     var nn = len(needle)
     if at + nn > hn:
@@ -78,20 +39,7 @@ def _find_bytes(
 
 
 def _extract_boundary(content_type: String) raises -> String:
-    """Extract the ``boundary=`` parameter from a ``Content-Type`` value.
-
-    Args:
-        content_type: Raw header value such as
-                      ``"multipart/form-data; boundary=abc123"``.
-
-    Returns:
-        The boundary token (without the leading ``--``). Quotes around
-        the boundary are stripped per RFC 2046.
-
-    Raises:
-        Error: When the header is missing the ``boundary=`` parameter
-               or the parameter is empty.
-    """
+    """Extract the ``boundary=`` parameter from a ``Content-Type`` value."""
     var n = content_type.byte_length()
     if n == 0:
         raise Error("multipart: missing Content-Type")
@@ -142,11 +90,7 @@ def _extract_boundary(content_type: String) raises -> String:
 
 
 def _parse_disposition_param(disp: String, name: String) -> String:
-    """Return parameter ``name`` from a ``Content-Disposition`` value.
-
-    Returns ``""`` when the parameter is absent. Quoted-string values
-    are unquoted; unquoted values run until the next ``;``.
-    """
+    """Return parameter ``name`` from a ``Content-Disposition`` value."""
     var n = disp.byte_length()
     var key = name + "="
     var key_len = key.byte_length()
@@ -196,21 +140,7 @@ def _parse_disposition_param(disp: String, name: String) -> String:
 
 
 struct MultipartPart(Copyable):
-    """A single part inside a ``multipart/form-data`` body.
-
-    Fields:
-        name: ``name="..."`` from ``Content-Disposition``;
-                      empty if absent (treated as malformed).
-        filename: ``filename="..."`` if present (file uploads);
-                      empty for plain text fields.
-        content_type: ``Content-Type`` of this part if specified;
-                      empty otherwise (defaults to
-                      ``text/plain; charset=US-ASCII`` per RFC 7578
-                      §4.4 if a consumer needs a non-empty fallback).
-        body: The part's raw payload bytes (no trailing CRLF).
-        headers: Every header line for this part as a parallel
-                      ``List[String]`` pair.
-    """
+    """A single part inside a ``multipart/form-data`` body."""
 
     var name: String
     var filename: String
@@ -228,12 +158,7 @@ struct MultipartPart(Copyable):
         self.header_values = List[String]()
 
     def text(self) -> String:
-        """Decode the part body as a UTF-8 ``String``.
-
-        Invalid UTF-8 sequences are replaced with the Unicode
-        replacement character: part bodies are raw client-supplied bytes
-        (RFC 7578 §4.2), so this never raises on malformed input.
-        """
+        """Decode the part body as a UTF-8 ``String``."""
         if len(self.body) == 0:
             return ""
         return utf8_lossy_string(Span[UInt8, _](self.body))
@@ -320,21 +245,7 @@ struct MultipartForm(Copyable, Defaultable):
 def parse_multipart_form_data(
     body: List[UInt8], content_type: String
 ) raises -> MultipartForm:
-    """Parse a buffered multipart/form-data body.
-
-    Args:
-        body: The raw request body bytes.
-        content_type: The request's ``Content-Type`` header value
-                      (must include ``boundary=<token>``).
-
-    Returns:
-        A populated ``MultipartForm``.
-
-    Raises:
-        Error: When the boundary parameter is missing, the body does
-               not begin with the expected delimiter, or any part is
-               truncated (no closing CRLF before the next boundary).
-    """
+    """Parse a buffered multipart/form-data body."""
     var boundary = _extract_boundary(content_type)
     var bb = List[UInt8]()
     bb.append(UInt8(45))

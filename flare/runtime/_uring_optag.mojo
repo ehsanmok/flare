@@ -1,16 +1,4 @@
-"""io_uring operation-tag encoding + completion record for
-:mod:`flare.runtime.uring_reactor`.
-
-The ``URING_OP_*`` op-kind constants, the ``pack_user_data`` /
-``unpack_op`` / ``unpack_conn_id`` bit-packing helpers that round-trip
-the 64-bit SQE ``user_data`` tag, and the decoded ``UringCompletion``
-record (plus ``_cqe_to_completion``) the server reactor's hot-path
-dispatch consumes. Split out of ``uring_reactor.mojo`` to keep that
-module within the file-size budget; ``uring_reactor`` re-exports every
-name so existing ``from flare.runtime.uring_reactor import
-pack_user_data / UringCompletion / URING_OP_ACCEPT ...`` (server
-reactor, tests, fuzz) call sites keep resolving unchanged.
-"""
+"""io_uring operation-tag encoding + completion record for :mod:`flare.runtime.uring_reactor`."""
 
 from flare.runtime.io_uring_sqe import IoUringCqe
 
@@ -22,14 +10,11 @@ from flare.runtime.io_uring_sqe import IoUringCqe
 # ``comptime`` so any accidental renumber breaks compilation.
 
 comptime URING_OP_ACCEPT: UInt64 = 1
-"""Multishot accept on the listener fd. ``conn_id`` is 0 or the
-listener slot id."""
+"""Multishot accept on the listener fd. ``conn_id`` is 0 or the listener slot id."""
 comptime URING_OP_RECV: UInt64 = 2
-"""Multishot recv on a connected fd. ``conn_id`` is the
-connection slot."""
+"""Multishot recv on a connected fd. ``conn_id`` is the connection slot."""
 comptime URING_OP_SEND: UInt64 = 3
-"""Single send on a connected fd. ``conn_id`` is the connection
-slot."""
+"""Single send on a connected fd. ``conn_id`` is the connection slot."""
 comptime URING_OP_CLOSE: UInt64 = 4
 """Async close. ``conn_id`` is the connection slot."""
 comptime URING_OP_CANCEL: UInt64 = 5
@@ -37,21 +22,11 @@ comptime URING_OP_CANCEL: UInt64 = 5
 comptime URING_OP_WAKEUP: UInt64 = 6
 """Cross-thread wakeup CQE; ``conn_id`` is 0."""
 comptime URING_OP_POLL: UInt64 = 7
-"""Multishot poll CQE; ``conn_id`` is the registered fd's slot.
-The kernel posts one CQE per readiness change (analog of an
-``epoll_wait`` event); the userspace driver inspects
-``UringCompletion.res`` to see which poll bits fired."""
+"""Multishot poll CQE; ``conn_id`` is the registered fd's slot."""
 comptime URING_OP_POLL_REMOVE: UInt64 = 8
-"""CQE for an ``IORING_OP_POLL_REMOVE`` we issued ourselves;
-the kernel posts it under the remove SQE's own user_data and
-the cancelled poll's final CQE arrives separately under
-``URING_OP_POLL`` without ``IORING_CQE_F_MORE``."""
+"""CQE for an ``IORING_OP_POLL_REMOVE`` we issued ourselves; the kernel posts it under the remove SQE's own user_data and"""
 comptime URING_OP_PROVIDE_BUFFERS: UInt64 = 9
-"""CQE for an ``IORING_OP_PROVIDE_BUFFERS`` we issued ourselves
-to seed (or refill) a buffer ring that recv-buffer-select uses.
-``conn_id`` is typically the buffer-group id so the dispatch
-loop can route refill ACKs to the right ring without a separate
-table."""
+"""CQE for an ``IORING_OP_PROVIDE_BUFFERS`` we issued ourselves to seed (or refill) a buffer ring that recv-buffer-select uses."""
 
 
 comptime _OP_SHIFT: UInt64 = 56
@@ -60,11 +35,7 @@ comptime _CONN_MASK: UInt64 = (UInt64(1) << _OP_SHIFT) - UInt64(1)
 
 @always_inline
 def pack_user_data(op: UInt64, conn_id: UInt64) -> UInt64:
-    """Pack ``(op, conn_id)`` into the 64-bit user_data slot.
-
-    ``op`` lives in the top 8 bits, ``conn_id`` in the bottom
-    56 bits. ``debug_assert``ed: ``conn_id <= 2^56 - 1``.
-    """
+    """Pack ``(op, conn_id)`` into the 64-bit user_data slot."""
     debug_assert[assert_mode="safe"](
         Int(conn_id) <= Int(_CONN_MASK),
         "pack_user_data: conn_id exceeds 56-bit range; got ",
@@ -95,20 +66,7 @@ def unpack_conn_id(user_data: UInt64) -> UInt64:
 
 @fieldwise_init
 struct UringCompletion(Copyable, ImplicitlyCopyable):
-    """A decoded io_uring completion, suitable for the
-    server reactor's hot-path dispatch.
-
-    Fields:
-        op: One of ``URING_OP_*``.
-        conn_id: Connection slot id from the original SQE tag.
-        res: ``IoUringCqe.res()``; negative on failure
-            (``-errno``).
-        flags: ``IoUringCqe.flags()``; carries
-            ``IORING_CQE_F_MORE`` (multishot still armed) and
-            ``IORING_CQE_F_BUFFER`` (kernel-picked buffer id in
-            the high 16 bits).
-        has_more: True iff the originating multishot is still
-            armed.
+    """A decoded io_uring completion, suitable for the server reactor's hot-path dispatch.
     """
 
     var op: UInt64
@@ -132,8 +90,8 @@ struct UringCompletion(Copyable, ImplicitlyCopyable):
 
 @always_inline
 def _cqe_to_completion(cqe: IoUringCqe) -> UringCompletion:
-    """Decode an :class:`IoUringCqe` into a high-level
-    :class:`UringCompletion` ready for the server reactor."""
+    """Decode an :class:`IoUringCqe` into a high-level :class:`UringCompletion` ready for the server reactor.
+    """
     var ud = cqe.user_data()
     return UringCompletion(
         op=unpack_op(ud),

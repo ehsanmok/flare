@@ -1,11 +1,4 @@
-"""Test-side PostgreSQL backend: v3 server-message encoders and a real
-SCRAM-SHA-256 server (sans-I/O).
-
-For tests, fuzz harnesses and scripted mock servers of ``flare.pg``. The
-SCRAM server verifies the client proof and answers with the matching
-server signature, so a client that computes either wrongly cannot pass.
-Encoders append to a caller-owned ``mut out: List[UInt8]``.
-"""
+"""Test-side PostgreSQL backend: v3 server-message encoders and a real SCRAM-SHA-256 server (sans-I/O)."""
 
 from flare.crypto import hmac_sha256, pbkdf2_hmac_sha256, sha256
 from flare.crypto.base64 import base64_decode, base64_encode
@@ -40,8 +33,8 @@ def be_msg(tag: String, body: List[UInt8], mut out: List[UInt8]):
 
 
 def be_empty(tag: String, mut out: List[UInt8]):
-    """``1`` ParseComplete, ``2`` BindComplete, ``n`` NoData, ``I``
-    EmptyQueryResponse."""
+    """``1`` ParseComplete, ``2`` BindComplete, ``n`` NoData, ``I`` EmptyQueryResponse.
+    """
     be_msg(tag, List[UInt8](), out)
 
 
@@ -168,8 +161,8 @@ struct ScramServer(Movable):
         self._server_first = String("")
 
     def on_initial(mut self, msg: Span[UInt8, _], mut out: List[UInt8]) raises:
-        """Read a SASLInitialResponse (``p``); append
-        AuthenticationSASLContinue."""
+        """Read a SASLInitialResponse (``p``); append AuthenticationSASLContinue.
+        """
         if len(msg) < 5 or msg[0] != UInt8(ord("p")):
             raise Error("ScramServer: not a SASLInitialResponse")
         var z = find_nul(msg, 5, len(msg))
@@ -193,8 +186,8 @@ struct ScramServer(Movable):
         be_auth(11, self._server_first, out)
 
     def on_final(mut self, msg: Span[UInt8, _], mut out: List[UInt8]) raises:
-        """Read a SASLResponse (``p``) and verify the client proof:
-        append AuthenticationSASLFinal, or raise."""
+        """Read a SASLResponse (``p``) and verify the client proof: append AuthenticationSASLFinal, or raise.
+        """
         if len(msg) < 5 or msg[0] != UInt8(ord("p")):
             raise Error("ScramServer: not a SASLResponse")
         var cf = String(unsafe_from_utf8=msg[5:])
@@ -234,8 +227,8 @@ comptime TEST_PASSWORD = "pencil-Secret-42"
 def feed_all(
     mut s: PgSession, data: List[UInt8], mut out: List[UInt8]
 ) raises PgError -> Int:
-    """Feed ``data`` as a driver does (until the session needs more);
-    returns the bytes consumed."""
+    """Feed ``data`` as a driver does (until the session needs more); returns the bytes consumed.
+    """
     var pos = 0
     while pos < len(data):
         var n = s.feed(Span[UInt8, _](data)[pos:], out)

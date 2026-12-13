@@ -1,10 +1,4 @@
-"""Typed request extractors with reflective auto-injection.
-
-Concrete scalar extractors (``Path*``, ``OptionalPath*``, ``Query*``,
-``OptionalQuery*``, ``Header*``, ``OptionalHeader*``) are comptime
-aliases over parametric field extractors, keeping the public surface
-identical while eliminating 24 copy-pasted struct definitions.
-"""
+"""Typed request extractors with reflective auto-injection."""
 
 from std.collections import Optional
 from json import loads, Value, Null

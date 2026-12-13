@@ -1,111 +1,4 @@
-"""``io_uring`` backend substrate.
-
-Lands the direct-syscall FFI + ``IoUringRing`` setup/teardown
-primitive for the Linux 5.1+ ``io_uring`` reactor backend.
-This is the **substrate**: the syscall wrappers, the
-``io_uring_params`` struct, runtime feature detection, and
-allocation/teardown of a kernel ring. Submission-queue / completion-
-queue plumbing (SQE construction, CQE drain, multishot accept /
-recv / send) lands in follow-up commits that bolt onto this
-primitive without changing its public API.
-
-Why io_uring
-------------
-
-epoll/kqueue need 2-3 syscalls per request on the keep-alive
-hot path: ``epoll_wait`` → ``recvmsg`` → ``sendmsg``. At
-realistic high-throughput targets (>200K req/s on 4 workers),
-that's ≥ 660 K syscalls / s per worker. Each syscall costs a
-syscall instruction (≈ 100-200 cycles), a context switch into
-the kernel, and a TLB flush on speculation-mitigation kernels.
-
-``io_uring`` (RFC-equivalent: Jens Axboe's 2019 LWN articles +
-``man 7 io_uring``) lets the application **submit + reap many
-operations per syscall** via a kernel-shared SQ/CQ ring.
-Multishot accept/recv/send mean accept-loop and per-connection
-recv don't need to be re-armed after each completion. For
-plaintext TFB, the syscall count drops from 3-per-request to
-~0.1-per-request.
-
-Production servers built on io_uring (tigerbeetle, scylla-seastar,
-glommio) routinely measure 2-5x throughput improvements vs.
-epoll on the same kernel.
-
-Why ship the substrate first
-----------------------------
-
-io_uring's full support surface is vast — the kernel ABI grew
-from 7 ops in 5.1 (Read / Write / Fsync / ReadFixed /
-WriteFixed / PollAdd / PollRemove) to 40+ ops by 6.10 (Provide-
-Buffers, BufferRing, Multishot variants, Linked, Hardlinked,
-Splice, Tee, ZeroCopy, Discard, Bind, Listen, Sendmsg-zerocopy
-…). flare needs only a small subset for HTTP/1.1 (multishot
-accept on the listener fd + recv on each accepted fd + send /
-sendv for the response). Shipping the substrate first lets the
-follow-up commits land that subset incrementally without
-re-touching the syscall-ABI plumbing.
-
-What this module provides
--------------------------
-
-* **Syscall numbers** — ``SYS_IO_URING_SETUP``,
-  ``SYS_IO_URING_ENTER``, ``SYS_IO_URING_REGISTER`` for x86_64
-  / aarch64 Linux. (io_uring is a Linux-only feature; macOS /
-  BSD callers fall through to the existing kqueue path.)
-* **``IoUringParams``** — Mojo mirror of the
-  ``struct io_uring_params`` ABI. Holds the ring sizes
-  (``sq_entries`` / ``cq_entries``), the kernel-returned
-  feature flags, and the per-region offset blobs needed for
-  the upcoming SQ/CQ mmaps.
-* **``io_uring_setup(entries, params) -> Int``** — wraps the
-  ``SYS_io_uring_setup(2)`` syscall. Returns the ring file
-  descriptor or a negative ``-errno`` on failure.
-* **``io_uring_enter(fd, to_submit, min_complete, flags) -> Int``**
-  — wraps ``SYS_io_uring_enter(2)``. The submission /
-  completion driver call.
-* **``io_uring_register(fd, opcode, arg, nr_args) -> Int``** —
-  wraps ``SYS_io_uring_register(2)``. Used to register fixed
-  buffers / files / probe the kernel feature set.
-* **``IoUringRing(entries)``** — owning wrapper that:
-  - Calls ``io_uring_setup`` to allocate a kernel ring of
-    ``entries`` SQEs (rounded up to a power of two by the
-    kernel).
-  - Closes the ring fd on drop.
-  - Exposes ``fd()``, ``params()``, and the (currently
-    unmmapped) per-region offsets.
-* **``is_io_uring_available()``** — runtime feature detection.
-  Tries ``io_uring_setup(1, ...)``; on success closes the
-  ring + returns ``True``; on EINVAL / ENOSYS / EPERM
-  (kernel too old, sandbox, …) returns ``False`` without
-  raising.
-
-Why direct syscall FFI vs liburing
------------------------------------
-
-``liburing`` is the upstream userspace library that wraps these
-syscalls + provides the standard SQE/CQE constructors. flare
-chooses the direct-syscall route because:
-
-1. **Zero new conda dependency** — io_uring's ABI is stable
-   since Linux 5.1 (May 2019); the syscall numbers don't drift.
-   Linking against liburing.so adds a deployment dependency
-   that conda-forge does ship (``liburing``) but the
-   Mojo-FFI-via-shared-library plumbing is awkward (no
-   ``ctypes``-equivalent ergonomics yet).
-2. **Smaller binary surface** — liburing is ~40 KB; the
-   subset flare needs (setup / enter / register + SQE/CQE
-   layout) is ~500 lines of FFI + struct definitions in
-   pure Mojo.
-3. **Better integration with flare's typed errors** — the
-   syscall wrapper raises ``IoError`` / ``BrokenPipe`` /
-   ``Timeout`` directly instead of returning C ``errno``.
-
-Wiring into the ``Reactor`` (the comptime branch that selects
-``UringReactor`` vs ``EpollReactor`` vs ``KqueueReactor`` based
-on kernel feature detection) is a follow-up commit that bolts
-onto this primitive without changing the existing
-``flare.runtime.Reactor`` public surface.
-"""
+"""``io_uring`` backend substrate."""
 
 from std.ffi import (
     external_call,
@@ -124,14 +17,11 @@ from std.sys.info import CompilationTarget
 
 
 comptime SYS_IO_URING_SETUP: Int = 425
-"""``SYS_io_uring_setup`` syscall number on x86_64 + aarch64
-Linux. Stable since Linux 5.1.
-"""
+"""``SYS_io_uring_setup`` syscall number on x86_64 + aarch64 Linux. Stable since Linux 5.1."""
 comptime SYS_IO_URING_ENTER: Int = 426
 """``SYS_io_uring_enter`` syscall number. Stable since 5.1."""
 comptime SYS_IO_URING_REGISTER: Int = 427
-"""``SYS_io_uring_register`` syscall number. Stable since 5.1.
-"""
+"""``SYS_io_uring_register`` syscall number. Stable since 5.1."""
 
 
 # ── io_uring_params (Mojo mirror of the struct) ─────────────────────────────
@@ -139,31 +29,7 @@ comptime SYS_IO_URING_REGISTER: Int = 427
 
 @fieldwise_init
 struct IoUringParams(Movable):
-    """Mojo mirror of the kernel ``struct io_uring_params``.
-
-    Field layout exactly matches the kernel ABI (see
-    ``include/uapi/linux/io_uring.h`` in the Linux source). The
-    struct is 120 bytes total; the high 12 bytes are reserved.
-
-    Fields:
-        sq_entries: Kernel-returned actual SQ size (rounded up
-                    to a power of two from the caller's request).
-        cq_entries: Kernel-returned actual CQ size (typically
-                    ``2 * sq_entries`` unless ``IORING_SETUP_CQSIZE``
-                    is set in flags).
-        flags: ``IORING_SETUP_*`` flags. 0 for the default
-               configuration; set ``IORING_SETUP_SQPOLL`` for a
-               kernel-side polling thread, etc.
-        sq_thread_cpu / sq_thread_idle: ``IORING_SETUP_SQ_AFF`` /
-               ``IORING_SETUP_SQPOLL`` knobs.
-        features: Kernel-returned ``IORING_FEAT_*`` flags
-               describing what this kernel supports.
-        wq_fd: Worker-queue fd for cross-ring sharing (unused
-               in the default setup).
-        sq_off / cq_off: Per-region offsets returned by the
-               kernel; the caller mmaps the ring fd at these
-               offsets to get the SQ / CQ control regions.
-    """
+    """Mojo mirror of the kernel ``struct io_uring_params``."""
 
     var sq_entries: UInt32
     var cq_entries: UInt32
@@ -204,12 +70,7 @@ struct IoUringParams(Movable):
 
     @staticmethod
     def empty() -> IoUringParams:
-        """Construct an all-zeros ``IoUringParams`` for use as
-        the ``params`` arg of :func:`io_uring_setup`.
-
-        Caller may then set ``flags`` / ``sq_thread_cpu`` /
-        ``sq_thread_idle`` before passing to
-        ``io_uring_setup``.
+        """Construct an all-zeros ``IoUringParams`` for use as the ``params`` arg of :func:`io_uring_setup`.
         """
         return IoUringParams(
             UInt32(0),
@@ -250,20 +111,7 @@ struct IoUringParams(Movable):
 
 @always_inline
 def io_uring_setup(entries: Int, params: Pointer[UInt8, _]) -> Int:
-    """Wrap ``SYS_io_uring_setup(2)`` via the libc ``syscall(2)``
-    multiplexer.
-
-    Args:
-        entries: Number of SQEs to allocate (kernel rounds up
-                 to a power of two; max 32 768 in current
-                 kernels).
-        params: Pointer to a 120-byte ``IoUringParams`` buffer
-                (in/out — kernel fills in the per-region
-                offsets and feature flags).
-
-    Returns:
-        On success, the ring file descriptor (≥ 0). On failure,
-        a negative ``-errno`` value.
+    """Wrap ``SYS_io_uring_setup(2)`` via the libc ``syscall(2)`` multiplexer.
     """
     # Always pass 6 syscall arguments (padding with 0) so all
     # three io_uring syscall wrappers below share one
@@ -289,20 +137,7 @@ def io_uring_setup(entries: Int, params: Pointer[UInt8, _]) -> Int:
 def io_uring_enter(
     fd: Int, to_submit: Int, min_complete: Int, flags: Int
 ) -> Int:
-    """Wrap ``SYS_io_uring_enter(2)`` via ``syscall(2)``.
-
-    Args:
-        fd: Ring file descriptor returned by
-            :func:`io_uring_setup`.
-        to_submit: Number of SQEs to submit from the SQ ring.
-        min_complete: Minimum number of completions to wait for
-                      before returning. 0 = non-blocking submit.
-        flags: ``IORING_ENTER_*`` flags.
-
-    Returns:
-        Number of SQEs consumed on success; negative ``-errno``
-        on failure.
-    """
+    """Wrap ``SYS_io_uring_enter(2)`` via ``syscall(2)``."""
     var rc = external_call["syscall", c_int](
         c_int(SYS_IO_URING_ENTER),
         c_size_t(fd),
@@ -318,32 +153,13 @@ def io_uring_enter(
 
 
 comptime _IORING_ENTER_EXT_ARG: Int = 0x08
-"""``IORING_ENTER_EXT_ARG`` (Linux 5.11+): the syscall's fifth argument is
-a ``struct io_uring_getevents_arg`` rather than a signal mask."""
+"""``IORING_ENTER_EXT_ARG`` (Linux 5.11+): the syscall's fifth argument is a ``struct io_uring_getevents_arg`` rather than a signal mask."""
 
 
 def io_uring_enter_timeout(
     fd: Int, to_submit: Int, min_complete: Int, flags: Int, timeout_ms: Int
 ) -> Int:
-    """``SYS_io_uring_enter(2)`` that waits at most ``timeout_ms``.
-
-    Passes ``IORING_ENTER_EXT_ARG`` with a ``struct
-    io_uring_getevents_arg`` (``sigmask``, ``sigmask_sz``, ``pad``, ``ts``;
-    24 bytes) whose ``ts`` points at a ``struct __kernel_timespec``. The
-    kernel copies both before it waits, so stack storage is enough.
-
-    Args:
-        fd: Ring file descriptor.
-        to_submit: Number of SQEs to submit from the SQ ring.
-        min_complete: Completions to wait for before returning.
-        flags: ``IORING_ENTER_*`` flags (``EXT_ARG`` is added here).
-        timeout_ms: Longest wait, in milliseconds (clamped to >= 0).
-
-    Returns:
-        Number of SQEs consumed on success; ``-errno`` on failure. A wait
-        that ran out of time reports ``-ETIME`` (-62); callers treat it as
-        "nothing arrived".
-    """
+    """``SYS_io_uring_enter(2)`` that waits at most ``timeout_ms``."""
     var ms = timeout_ms
     if ms < 0:
         ms = 0
@@ -370,21 +186,7 @@ def io_uring_enter_timeout(
 
 @always_inline
 def io_uring_register(fd: Int, opcode: Int, arg: Int, nr_args: Int) -> Int:
-    """Wrap ``SYS_io_uring_register(2)`` via ``syscall(2)``.
-
-    Used to register fixed buffers / files / probe the kernel
-    feature set.
-
-    Args:
-        fd: Ring file descriptor.
-        opcode: ``IORING_REGISTER_*`` opcode.
-        arg: Pointer-or-int argument (cast to ``UInt64`` for
-             the syscall ABI).
-        nr_args: Number of arguments at ``arg``.
-
-    Returns:
-        0 on success; negative ``-errno`` on failure.
-    """
+    """Wrap ``SYS_io_uring_register(2)`` via ``syscall(2)``."""
     var rc = external_call["syscall", c_int](
         c_int(SYS_IO_URING_REGISTER),
         c_size_t(fd),
@@ -403,20 +205,12 @@ def io_uring_register(fd: Int, opcode: Int, arg: Int, nr_args: Int) -> Int:
 
 
 comptime _IO_URING_PARAMS_BYTES: Int = 120
-"""Size of the kernel ``struct io_uring_params`` (10 × 4-byte
-fields + 40-byte sq_off + 40-byte cq_off = 120 bytes).
-"""
+"""Size of the kernel ``struct io_uring_params`` (10 × 4-byte fields + 40-byte sq_off + 40-byte cq_off = 120 bytes)."""
 
 
 @always_inline
 def _read_u32_le(buf: Pointer[UInt8, _], offset: Int) -> Int:
-    """Read a 32-bit little-endian value out of the params
-    buffer at ``offset``.
-
-    Bounds-checked under ``-D ASSERT=safe``: ``offset`` must
-    name a 4-byte window inside the 120-byte params buffer.
-    See ``.agent/rules/sanitizers-and-bounds-checking.mdc``
-    §4.4 for the FFI-buffer-read pattern.
+    """Read a 32-bit little-endian value out of the params buffer at ``offset``.
     """
     debug_assert[assert_mode="safe"](
         offset >= 0 and offset + 4 <= _IO_URING_PARAMS_BYTES,
@@ -433,24 +227,7 @@ def _read_u32_le(buf: Pointer[UInt8, _], offset: Int) -> Int:
 
 
 struct IoUringRing(Movable):
-    """Owning wrapper over an io_uring kernel ring.
-
-    Allocates the ring on construction and closes the fd on
-    drop. Future commits will mmap the SQ / CQ regions onto
-    public ``sq()`` / ``cq()`` accessors so callers can submit
-    SQEs and reap CQEs.
-
-    The kernel-filled ``io_uring_params`` struct (120 bytes) is
-    held as a raw byte buffer; field accessors read 32-bit LE
-    values out of it via fixed offsets.
-
-    Fields:
-        _fd: Ring file descriptor returned by
-             ``io_uring_setup``. -1 means "not set up yet"
-             (after move-out or on a failed setup).
-        _params_buf: Owning pointer to the 120-byte params
-                     buffer. Freed on drop.
-    """
+    """Owning wrapper over an io_uring kernel ring."""
 
     var _fd: Int
     var _params_buf: Pointer[UInt8, MutUntrackedOrigin]
@@ -462,33 +239,7 @@ struct IoUringRing(Movable):
         sq_thread_cpu: UInt32 = UInt32(0),
         sq_thread_idle: UInt32 = UInt32(0),
     ) raises:
-        """Set up an io_uring with ``entries`` SQEs.
-
-        Args:
-            entries: Number of SQEs (kernel rounds up to a power
-                     of two; max 32 768).
-            setup_flags: Bitwise-OR of ``IORING_SETUP_*`` flags
-                from :mod:`flare.runtime.io_uring_sqe`. Default 0
-                (interrupt-driven, single-thread, no kernel
-                scheduler hints) matches the historical behaviour.
-                Bufring callers typically pass
-                ``COOP_TASKRUN | TASKRUN_FLAG | SUBMIT_ALL`` and
-                add ``SINGLE_ISSUER | DEFER_TASKRUN`` on kernels
-                >= 6.1 (probe via :func:`is_io_uring_available`'s
-                features field). The kernel rejects the
-                io_uring_setup with EINVAL if it doesn't support a
-                requested flag, so callers can pass the highest
-                set they want and fall back on EINVAL.
-            sq_thread_cpu: For ``IORING_SETUP_SQPOLL +
-                IORING_SETUP_SQ_AFF``, the CPU to pin the kernel
-                SQPOLL thread to. Ignored otherwise.
-            sq_thread_idle: For ``IORING_SETUP_SQPOLL``, the
-                idle period in milliseconds before the kernel
-                SQPOLL thread sleeps. Ignored otherwise.
-
-        Raises:
-            Error: On ``io_uring_setup`` failure.
-        """
+        """Set up an io_uring with ``entries`` SQEs."""
         # Kernel hard-caps SQ at 32 768 entries (IORING_MAX_ENTRIES);
         # zero / negative is a programming error caught here so the
         # debug build aborts with a clear message instead of letting
@@ -542,15 +293,12 @@ struct IoUringRing(Movable):
         return self._fd
 
     def sq_entries(self) -> Int:
-        """Return the kernel-allocated SQ size (≥ caller's
-        request, rounded up to a power of two).
+        """Return the kernel-allocated SQ size (≥ caller's request, rounded up to a power of two).
         """
         return _read_u32_le(self._params_buf, 0)
 
     def cq_entries(self) -> Int:
-        """Return the kernel-allocated CQ size (default
-        ``2 * sq_entries``).
-        """
+        """Return the kernel-allocated CQ size (default ``2 * sq_entries``)."""
         return _read_u32_le(self._params_buf, 4)
 
     def features(self) -> Int:
@@ -562,18 +310,7 @@ struct IoUringRing(Movable):
 
 
 def is_io_uring_available() -> Bool:
-    """Runtime check: does the host kernel expose io_uring?
-
-    Tries to set up a 1-entry ring; on success closes it +
-    returns ``True``. On EINVAL / ENOSYS / EPERM (kernel too
-    old, sandbox, container without ``io_uring_setup`` syscall
-    permitted, …) returns ``False`` without raising.
-
-    Useful for the upcoming ``Reactor`` comptime branch:
-    ``UringReactor`` is selected when both
-    ``CompilationTarget.is_linux()`` and
-    ``is_io_uring_available()`` are true.
-    """
+    """Runtime check: does the host kernel expose io_uring?"""
     comptime if not CompilationTarget.is_linux():
         return False
     var raw = alloc(Layout[UInt8](count=_IO_URING_PARAMS_BYTES)).unsafe_leak()

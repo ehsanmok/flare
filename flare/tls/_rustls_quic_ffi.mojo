@@ -1,19 +1,4 @@
-"""`flare.tls._rustls_quic_ffi` -- FFI plumbing for the rustls QUIC cdylib.
-
-This is the internal binding layer for ``libflare_rustls_quic.so``,
-the Rust crate at ``flare/tls/ffi/rustls_wrapper/`` exposing
-``rustls::quic::ServerConnection`` over a C ABI. The
-``flare.tls.rustls_quic`` public surface (``RustlsQuicAcceptor``,
-``RustlsQuicSession``, etc.) holds the typed Mojo carriers; this
-module is the unsafe / FFI bottom layer.
-
-Every helper routes through ``read lib: OwnedDLHandle`` so Mojo's
-ASAP destructor cannot unmap the .so between the
-``get_function`` call and the actual invocation. The same
-defensive pattern is documented at length in
-``flare/tls/stream.mojo`` for the OpenSSL FFI surface and in
-``flare/tls/ffi/build.sh`` for the ``-z nodelete`` safety net.
-"""
+"""`flare.tls._rustls_quic_ffi` -- FFI plumbing for the rustls QUIC cdylib."""
 
 from std.collections import List
 from std.ffi import OwnedDLHandle, c_char, c_int, CStringSpan
@@ -22,25 +7,12 @@ from ..utils.dylib import find_flare_lib, dl_sym
 
 
 def _find_rustls_quic_lib() -> String:
-    """Resolve the canonical path to ``libflare_rustls_quic.so``.
-
-    Thin wrapper over :func:`flare.utils.dylib.find_flare_lib`
-    pinned to the ``"rustls_quic"`` shim name. The activation
-    script ``flare/tls/ffi/build_rustls.sh`` populates
-    ``$CONDA_PREFIX/lib/libflare_rustls_quic.so``; see
-    :func:`flare.utils.dylib.find_flare_lib` for the full order.
-    """
+    """Resolve the canonical path to ``libflare_rustls_quic.so``."""
     return find_flare_lib("rustls_quic")
 
 
 def _encode_alpn_wire(protos: List[String]) raises -> List[UInt8]:
-    """Convert an ALPN protocol list to the wire format the rustls
-    FFI expects: ``len_byte || proto_bytes || len_byte || proto_bytes || ...``.
-
-    Mirrors the encoding used by :func:`TlsAcceptor.__init__` for the
-    OpenSSL backend so the two sides accept the same ALPN list shape.
-    Raises if any protocol identifier is empty or longer than 255
-    bytes (RFC 7301 §3.1 caps the wire-format length at 255).
+    """Convert an ALPN protocol list to the wire format the rustls FFI expects: ``len_byte || proto_bytes || len_byte || proto_bytes || ...``.
     """
     var out = List[UInt8]()
     for i in range(len(protos)):
@@ -85,11 +57,8 @@ def _as_fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
 
 @fieldwise_init
 struct RustlsQuicPacketFns(ImplicitlyCopyable, Movable):
-    """Addresses of the four per-packet FFI entry points (AEAD seal /
-    open, header protect / unprotect), looked up once per library
-    handle. ``dlsym`` by name on every packet was the top cost of the
-    1-RTT path. A zero address (symbol missing) raises at call time,
-    the same failure :func:`dl_sym` reported before."""
+    """Addresses of the four per-packet FFI entry points (AEAD seal / open, header protect / unprotect), looked up once per library
+    """
 
     var packet_encrypt: Int
     var packet_decrypt: Int
@@ -122,14 +91,7 @@ def _do_acceptor_new(
     imm alpn_wire: List[UInt8],
     max_early_data: UInt32,
 ) raises -> Int:
-    """Call ``flare_rustls_quic_acceptor_new`` and return the
-    ``Box<Acceptor>*`` as an ``Int``. Zero on failure (read
-    :func:`_do_last_error` for the reason).
-
-    ``max_early_data`` (ABI 4) is the 0-RTT toggle: 0 leaves the
-    server 1-RTT-only (prior behavior); any non-zero value installs
-    a TLS1.3 ticketer and sets the RFC-9001 0xffffffff QUIC early-data
-    window on the rustls ServerConfig.
+    """Call ``flare_rustls_quic_acceptor_new`` and return the ``Box<Acceptor>*`` as an ``Int``.
     """
     var f = dl_sym[
         def(Int, Int, Int, Int, Int, Int, UInt32) thin abi("C") -> Int
@@ -146,9 +108,7 @@ def _do_acceptor_new(
 
 
 def _do_acceptor_free(imm lib: OwnedDLHandle, handle: Int) raises:
-    """Free an acceptor allocated by :func:`_do_acceptor_new`.
-    NULL handle is a no-op (so the destructor is safe to call on
-    a zero-initialised carrier whose construction failed)."""
+    """Free an acceptor allocated by :func:`_do_acceptor_new`."""
     if handle == 0:
         return
     var f = dl_sym[def(Int) thin abi("C") -> None](
@@ -163,9 +123,8 @@ def _do_acceptor_free(imm lib: OwnedDLHandle, handle: Int) raises:
 def _do_accept(
     imm lib: OwnedDLHandle, acceptor: Int, imm transport_params: List[UInt8]
 ) raises -> Int:
-    """Call ``flare_rustls_quic_accept`` to construct a fresh
-    per-connection session. Returns the ``Box<Session>*`` as
-    ``Int``; zero on failure (read :func:`_do_last_error`)."""
+    """Call ``flare_rustls_quic_accept`` to construct a fresh per-connection session.
+    """
     var f = dl_sym[def(Int, Int, Int) thin abi("C") -> Int](
         lib, "flare_rustls_quic_accept"
     )
@@ -177,8 +136,7 @@ def _do_accept(
 
 
 def _do_session_free(imm lib: OwnedDLHandle, handle: Int) raises:
-    """Free a session allocated by :func:`_do_accept`. NULL is a
-    no-op."""
+    """Free a session allocated by :func:`_do_accept`. NULL is a no-op."""
     if handle == 0:
         return
     var f = dl_sym[def(Int) thin abi("C") -> None](
@@ -195,10 +153,7 @@ def _do_connector_new(
     imm ca_pem: List[UInt8],
     imm alpn_wire: List[UInt8],
 ) raises -> Int:
-    """Call ``flare_rustls_quic_connector_new`` and return the
-    ``Box<Connector>*`` as an ``Int``. Zero on failure (read
-    :func:`_do_last_error` for the reason). The client-role mirror
-    of :func:`_do_acceptor_new`.
+    """Call ``flare_rustls_quic_connector_new`` and return the ``Box<Connector>*`` as an ``Int``.
     """
     var f = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> Int](
         lib, "flare_rustls_quic_connector_new"
@@ -215,10 +170,8 @@ def _do_connector_new_native_roots(
     imm lib: OwnedDLHandle,
     imm alpn_wire: List[UInt8],
 ) raises -> Int:
-    """Call ``flare_rustls_quic_connector_new_native_roots`` and
-    return the ``Box<Connector>*`` as an ``Int``. Zero on failure
-    (read :func:`_do_last_error` for the reason). Builds a connector
-    trusting the OS CA bundle (loaded via rustls-native-certs)."""
+    """Call ``flare_rustls_quic_connector_new_native_roots`` and return the ``Box<Connector>*`` as an ``Int``.
+    """
     var f = dl_sym[def(Int, Int) thin abi("C") -> Int](
         lib, "flare_rustls_quic_connector_new_native_roots"
     )
@@ -229,8 +182,8 @@ def _do_connector_new_native_roots(
 
 
 def _do_connector_free(imm lib: OwnedDLHandle, handle: Int) raises:
-    """Free a connector allocated by :func:`_do_connector_new`.
-    NULL handle is a no-op."""
+    """Free a connector allocated by :func:`_do_connector_new`. NULL handle is a no-op.
+    """
     if handle == 0:
         return
     var f = dl_sym[def(Int) thin abi("C") -> None](
@@ -245,10 +198,8 @@ def _do_connect(
     imm server_name: List[UInt8],
     imm transport_params: List[UInt8],
 ) raises -> Int:
-    """Call ``flare_rustls_quic_connect`` to construct a fresh
-    client-role per-connection session for ``server_name`` (SNI).
-    Returns the ``Box<Session>*`` as ``Int``; zero on failure
-    (read :func:`_do_last_error`)."""
+    """Call ``flare_rustls_quic_connect`` to construct a fresh client-role per-connection session for ``server_name`` (SNI).
+    """
     var f = dl_sym[def(Int, Int, Int, Int, Int) thin abi("C") -> Int](
         lib, "flare_rustls_quic_connect"
     )
@@ -267,9 +218,8 @@ def _do_connect(
 def _do_feed_crypto(
     imm lib: OwnedDLHandle, session: Int, level: Int, imm data: List[UInt8]
 ) raises -> Int:
-    """Push inbound CRYPTO frame bytes into the rustls handshake
-    state machine. Returns 0 on success, -1 on bad pointer, -2 on
-    a rustls protocol error (read :func:`_do_last_error`)."""
+    """Push inbound CRYPTO frame bytes into the rustls handshake state machine.
+    """
     var f = dl_sym[def(Int, c_int, Int, Int) thin abi("C") -> c_int](
         lib, "flare_rustls_quic_feed_crypto"
     )
@@ -279,16 +229,7 @@ def _do_feed_crypto(
 def _do_take_crypto(
     imm lib: OwnedDLHandle, session: Int, level: Int
 ) raises -> List[UInt8]:
-    """Drain pending outbound CRYPTO frame bytes at ``level``.
-
-    Returns an owned buffer; empty when nothing is pending. The
-    helper allocates a 4 KiB scratch and re-tries with a larger
-    buffer once if the FFI reports the same byte count came back
-    (rustls coalesces outbound bytes per level, and 4 KiB is
-    enough for a full ClientHello / EncryptedExtensions burst in
-    practice -- the loop covers ServerCertificate which may exceed
-    4 KiB with a deep chain).
-    """
+    """Drain pending outbound CRYPTO frame bytes at ``level``."""
     var cap = 4096
     var out = List[UInt8](length=cap, fill=0)
     var written: Int = 0
@@ -322,13 +263,7 @@ def _take_crypto_call(
     cap: Int,
     written_addr: Int,
 ) raises -> Int:
-    """Inner one-shot helper: route the FFI thunk through a
-    ``read lib`` borrow so Mojo's ASAP destructor cannot unmap
-    the .so between the symbol resolution and the call.
-
-    `written_addr` is a raw pointer (as ``Int``) to a stack-resident
-    ``Int`` cell that the FFI writes back the actual byte count
-    copied into ``out_buf``.
+    """Inner one-shot helper: route the FFI thunk through a ``read lib`` borrow so Mojo's ASAP destructor cannot unmap
     """
     var f = dl_sym[def(Int, c_int, Int, Int, Int) thin abi("C") -> c_int](
         lib, "flare_rustls_quic_take_crypto"
@@ -347,9 +282,8 @@ def _take_crypto_call(
 def _do_is_handshake_complete(
     imm lib: OwnedDLHandle, session: Int
 ) raises -> Bool:
-    """``flare_rustls_quic_is_handshake_complete`` returns 1 once
-    the 1-RTT keys are derived, 0 while still handshaking, -1 on
-    NULL session (treated as "not complete" by callers)."""
+    """``flare_rustls_quic_is_handshake_complete`` returns 1 once the 1-RTT keys are derived, 0 while still handshaking, -1 on
+    """
     if session == 0:
         return False
     var f = dl_sym[def(Int) thin abi("C") -> c_int](
@@ -359,8 +293,7 @@ def _do_is_handshake_complete(
 
 
 def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
-    """Return the negotiated ALPN identifier (empty if none).
-    Raises on the FFI's bad-pointer / out-cap-too-small codes."""
+    """Return the negotiated ALPN identifier (empty if none)."""
     if session == 0:
         raise Error(
             "flare_rustls_quic_alpn: NULL session (the rustls"
@@ -399,16 +332,7 @@ def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
 def _do_peer_transport_params(
     imm lib: OwnedDLHandle, session: Int
 ) raises -> List[UInt8]:
-    """Copy the peer's raw ``quic_transport_parameters`` extension
-    out of the rustls session. Returns an empty list when rustls
-    has not yet surfaced them (handshake flight not processed).
-    Raises on the FFI's bad-pointer / out-cap-too-small codes.
-
-    The readback uses a fixed 1024-byte buffer. A peer's
-    transport-parameters blob is a handful of varint params (well
-    under 256 bytes in practice); the FFI returns -1 (raise) rather
-    than truncating if a peer ever exceeds the cap -- upgrade path
-    is a grow-and-retry loop keyed off ``written``.
+    """Copy the peer's raw ``quic_transport_parameters`` extension out of the rustls session.
     """
     if session == 0:
         raise Error("flare_rustls_quic_peer_transport_params: NULL session")
@@ -439,17 +363,7 @@ def _do_peer_transport_params(
 def _do_have_keys(
     imm lib: OwnedDLHandle, session: Int, level: Int
 ) raises -> Int:
-    """``flare_rustls_quic_have_keys``: 1 if rustls has installed
-    keys at ``level``, 0 otherwise, -1 on bad pointer / level out
-    of range.
-
-    The QuicListener reactor calls this after every take_crypto
-    pump to learn whether the Handshake (2) or 1-RTT (3) `Keys`
-    slot has flipped from None to Some(_). Once
-    installed, the matching packet/header thunks below dispatch
-    AEAD + HP through rustls's already-derived `Keys` instead of
-    re-deriving them from a traffic secret on the flare side
-    (rustls's `quic::Secrets` is `pub(crate)`-sealed).
+    """``flare_rustls_quic_have_keys``: 1 if rustls has installed keys at ``level``, 0 otherwise, -1 on bad pointer / level out
     """
     if session == 0:
         return -1
@@ -460,13 +374,7 @@ def _do_have_keys(
 
 
 def _do_install_early_keys(imm lib: OwnedDLHandle, session: Int) raises -> Int:
-    """``flare_rustls_quic_install_early_keys``: capture rustls's
-    0-RTT (EarlyData) ``DirectionalKeys`` into the session's slot.
-
-    Returns 1 if 0-RTT keys are available (resumed client / accepted
-    server), 0 if rustls has none for this connection, -1 on a NULL
-    session. After a ``1``, the EARLY_DATA (level 1) packet/header
-    thunks below encrypt/decrypt 0-RTT packets.
+    """``flare_rustls_quic_install_early_keys``: capture rustls's 0-RTT (EarlyData) ``DirectionalKeys`` into the session's slot.
     """
     if session == 0:
         return -1
@@ -479,10 +387,8 @@ def _do_install_early_keys(imm lib: OwnedDLHandle, session: Int) raises -> Int:
 def _do_is_early_data_accepted(
     imm lib: OwnedDLHandle, session: Int
 ) raises -> Int:
-    """``flare_rustls_quic_is_early_data_accepted``: 1 if the server
-    accepted the client's 0-RTT data, 0 if not (or not a resumed
-    client), -1 on a NULL session. Client-role only; the server
-    side always returns 0."""
+    """``flare_rustls_quic_is_early_data_accepted``: 1 if the server accepted the client's 0-RTT data, 0 if not (or not a resumed
+    """
     if session == 0:
         return -1
     var f = dl_sym[def(Int) thin abi("C") -> c_int](
@@ -501,20 +407,7 @@ def _packet_encrypt_to(
     payload_len: Int,
     tag_addr: Int,
 ) raises:
-    """``flare_rustls_quic_packet_encrypt``: encrypt the payload at
-    ``payload_addr`` in place and write its 16-byte tag at ``tag_addr``.
-
-    ``header`` is the QUIC packet header (used as AEAD AAD per
-    RFC 9001 §5.3). Raises if the FFI returns a non-zero code: rustls
-    error text is in :func:`_do_last_error`.
-
-    The FFI also reports the tag length via ``tag_written``, but that
-    out-parameter read-back is unreliable across the opaque FFI call
-    (the optimizer folds it to the initial 0, which would truncate the
-    tag to an empty slice and ship unauthenticated packets). The QUIC
-    AEAD suites (AES-GCM / ChaCha20-Poly1305) always emit a 16-byte tag
-    (RFC 9001 sec 5.3), so callers keep all 16 bytes rather than depend
-    on the readback.
+    """``flare_rustls_quic_packet_encrypt``: encrypt the payload at ``payload_addr`` in place and write its 16-byte tag at ``tag_addr``.
     """
     _need(fns.packet_encrypt, "flare_rustls_quic_packet_encrypt")
     var f = _as_fn[_PacketEncryptFn](fns.packet_encrypt)
@@ -547,9 +440,8 @@ def _do_packet_encrypt(
     imm header: List[UInt8],
     mut payload: List[UInt8],
 ) raises -> List[UInt8]:
-    """Encrypt ``payload`` in place at the given encryption level and
-    return the 16-byte authentication tag; the caller appends it to the
-    on-wire packet. See :func:`_packet_encrypt_to`."""
+    """Encrypt ``payload`` in place at the given encryption level and return the 16-byte authentication tag; the caller appends it to the
+    """
     var tag = List[UInt8](length=16, fill=0)
     _packet_encrypt_to(
         fns,
@@ -572,13 +464,7 @@ def _do_packet_decrypt(
     imm header: List[UInt8],
     mut payload: List[UInt8],
 ) raises -> Int:
-    """``flare_rustls_quic_packet_decrypt``: verify + strip the
-    AEAD tag from ``payload`` in place at the given encryption
-    level. Returns the plaintext length (always
-    ``len(payload) - 16`` for AEAD-GCM / ChaCha20-Poly1305).
-
-    Raises if rustls rejects the tag (the typical "wrong keys at
-    this level" symptom).
+    """``flare_rustls_quic_packet_decrypt``: verify + strip the AEAD tag from ``payload`` in place at the given encryption
     """
     _need(fns.packet_decrypt, "flare_rustls_quic_packet_decrypt")
     var f = _as_fn[_PacketDecryptFn](fns.packet_decrypt)
@@ -616,11 +502,8 @@ def _do_packet_decrypt_1rtt(
     imm header: List[UInt8],
     mut payload: List[UInt8],
 ) raises -> Int:
-    """``flare_rustls_quic_packet_decrypt_1rtt``: open a 1-RTT payload
-    in place under the header's key phase bit (RFC 9001 sec 6.3).
-    Returns 1 when the packet carried the peer's next phase and the
-    session's keys rotated (the caller now sends in the new phase), 0
-    otherwise. Raises on any failure; a failed open never rotates."""
+    """``flare_rustls_quic_packet_decrypt_1rtt``: open a 1-RTT payload in place under the header's key phase bit (RFC 9001 sec 6.3).
+    """
     _need(fns.packet_decrypt_1rtt, "flare_rustls_quic_packet_decrypt_1rtt")
     var f = _as_fn[_PacketDecrypt1RttFn](fns.packet_decrypt_1rtt)
     var plaintext_len: Int = 0
@@ -646,8 +529,8 @@ def _do_packet_decrypt_1rtt(
 
 
 def _do_key_update(imm lib: OwnedDLHandle, session: Int) raises -> Int:
-    """``flare_rustls_quic_key_update``: rotate to the next 1-RTT key
-    generation (RFC 9001 sec 6.1); returns the new key phase bit."""
+    """``flare_rustls_quic_key_update``: rotate to the next 1-RTT key generation (RFC 9001 sec 6.1); returns the new key phase bit.
+    """
     var f = dl_sym[def(Int) thin abi("C") -> c_int](
         lib, "flare_rustls_quic_key_update"
     )
@@ -666,18 +549,7 @@ def _do_header_encrypt(
     pn_addr: Int,
     pn_len: Int,
 ) raises:
-    """``flare_rustls_quic_header_encrypt``: apply QUIC header
-    protection (RFC 9001 §5.4) to the packet's first byte +
-    packet-number bytes using rustls's
-    ``Keys.local.header.encrypt_in_place``.
-
-    ``sample`` MUST be 16 bytes from the encrypted payload (the
-    region starting 4 bytes after the start of the packet-number
-    field, regardless of declared pn length -- rustls samples
-    exactly 16 bytes for the cipher suites we speak).
-    ``first_byte_addr`` / ``pn_addr`` are raw pointer values (as
-    Int) so the caller can keep the byte cells on the stack and
-    let rustls write through.
+    """``flare_rustls_quic_header_encrypt``: apply QUIC header protection (RFC 9001 §5.4) to the packet's first byte +
     """
     _need(fns.header_encrypt, "flare_rustls_quic_header_encrypt")
     var f = _as_fn[_HeaderProtectFn](fns.header_encrypt)
@@ -707,10 +579,7 @@ def _do_header_decrypt(
     pn_addr: Int,
     pn_len: Int,
 ) raises:
-    """``flare_rustls_quic_header_decrypt``: remove QUIC header
-    protection from the packet's first byte + packet-number
-    bytes using rustls's ``Keys.remote.header.decrypt_in_place``.
-    Same sample contract as :func:`_do_header_encrypt`.
+    """``flare_rustls_quic_header_decrypt``: remove QUIC header protection from the packet's first byte + packet-number
     """
     _need(fns.header_decrypt, "flare_rustls_quic_header_decrypt")
     var f = _as_fn[_HeaderProtectFn](fns.header_decrypt)
@@ -732,10 +601,7 @@ def _do_header_decrypt(
 
 
 def _do_last_error(imm lib: OwnedDLHandle) raises -> String:
-    """Read the thread-local last-error message set by the
-    rustls FFI. Returns an empty string when no message is
-    recorded.
-    """
+    """Read the thread-local last-error message set by the rustls FFI."""
     var f = dl_sym[def() thin abi("C") -> Pointer[UInt8, MutUntrackedOrigin]](
         lib, "flare_rustls_quic_last_error"
     )

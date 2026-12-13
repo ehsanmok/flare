@@ -1,11 +1,4 @@
-"""HTTP/1.1 response serialization extracted from ``flare.http.server``.
-
-``_write_response_buffered`` (one-buffer-one-write serializer), the
-allocation-free ``itoa`` / byte-append primitives it relies on, the
-status-reason table, and the legacy stream writer. ``flare.http.server``
-re-exports every name here (including the ``_ascii_lower`` alias the
-reactor and gRPC adapter import from ``flare.http.server``).
-"""
+"""HTTP/1.1 response serialization extracted from ``flare.http.server``."""
 
 from std.memory import unsafe_memcpy, stack_allocation
 
@@ -24,16 +17,7 @@ from ..proto.ascii import ascii_lower as _ascii_lower
 def _write_response_buffered(
     mut stream: TcpStream, resp: Response, keep_alive: Bool
 ) raises:
-    """Serialise ``resp`` into a single buffer and write it in one call.
-
-    Args:
-        stream: Open ``TcpStream`` for the client connection.
-        resp: The response to send.
-        keep_alive: If True, sends ``Connection: keep-alive``; otherwise ``close``.
-
-    Raises:
-        NetworkError: On I/O failure.
-    """
+    """Serialise ``resp`` into a single buffer and write it in one call."""
     var reason = resp.reason
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)
@@ -84,13 +68,7 @@ def _write_response_buffered(
 
 @always_inline
 def _append_str(mut buf: List[UInt8], s: String):
-    """Append all bytes of ``s`` to ``buf``.
-
-    Bulk extend via resize + pointer copy. The naive per-byte
-    ``buf.append(...)`` loop was called O(100) times per serialized
-    response (status line + each header + body) which added measurable
-    cost at 100K+ req/s.
-    """
+    """Append all bytes of ``s`` to ``buf``."""
     var n = s.byte_length()
     if n == 0:
         return
@@ -105,13 +83,7 @@ def _append_str(mut buf: List[UInt8], s: String):
 
 @always_inline
 def _append_int(mut buf: List[UInt8], var n: Int):
-    """Append the ASCII decimal form of ``n`` to ``buf``.
-
-    Hot path on every serialised response (status line + Content-Length).
-    Stack-buffer ``itoa`` keeps it allocation-free; the previous
-    ``String(int)`` path forced a per-call heap allocation just to throw
-    the bytes back into the wire buffer.
-    """
+    """Append the ASCII decimal form of ``n`` to ``buf``."""
     if n == 0:
         buf.append(UInt8(48))  # '0'
         return
@@ -199,32 +171,7 @@ def _write_response(mut stream: TcpStream, resp: Response) raises:
 def frame_h1_stream_head_into(
     mut out: List[UInt8], resp: Response, keep_alive: Bool
 ):
-    """Append the HTTP/1.1 head (status line + headers + blank line) of a
-    *streaming* response to ``out``.
-
-    This is the h1 member of the per-wire streaming-response head framers:
-    the reusable framing adapter behind :meth:`StreamConn.send_response`
-    and any HTTPS front that streams over :class:`TlsConnHandle` (the head
-    bytes are transport-agnostic -- write them via ``send`` on plaintext or
-    ``SSL_write`` on TLS). The sibling wires frame their heads through their
-    own codecs: **h2** via HPACK (``encode_headers`` in the h2 server) and
-    **h3** via QPACK (``encode_response_headers`` in the h3 response
-    writer); those are frames on a multiplexed connection, not raw bytes,
-    so they live with their drivers rather than here.
-
-    Framing rules (streaming-specific, distinct from the buffered
-    serialiser):
-
-    - Any inbound ``Connection`` header is dropped; ``Connection`` is set
-      solely from ``keep_alive``.
-    - ``Content-Length`` is emitted from ``len(resp.body)`` **only** when
-      the response declares neither ``Transfer-Encoding`` nor
-      ``Content-Length`` -- a chunked / SSE front sets ``Transfer-Encoding``
-      itself and streams the body via ``send``, so this must not force a
-      length onto it.
-
-    The fixed body (if any) is the caller's to append after the head.
-    """
+    """Append the HTTP/1.1 head (status line + headers + blank line) of a"""
     var reason = resp.reason
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)

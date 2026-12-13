@@ -1,23 +1,4 @@
-"""Park ledger: the accounting kernel for deferred responses.
-
-A request whose handler returned ``defer(p)`` is *parked* on a worker
-until its ``Pending`` completes or the request is released (peer close,
-deadline, drain, error). This file decides, for one worker, who holds a
-park slot and when it ends. It is sans-I/O: plain values in, plain
-values out. The fds, timers, boxes and responses live in
-``flare/http/_reactor/park.mojo``, which calls it for every admit,
-terminal and wake on the h1, h2 and h3 paths.
-
-What it guarantees (proved for the Lean model in
-``formal/Flare/Kernels/ParkLedger.lean``):
-
-- a ``(slot, generation)`` gets at most one terminal event; a later
-  terminal or wake for it changes nothing but ``stale_wakes``;
-- ``parked <= max_per_worker`` and, per connection, the live count is
-  ``<= max_per_conn``;
-- ``admitted == completed + released_* + parked``;
-- an admit at a limit only increments ``rejected``.
-"""
+"""Park ledger: the accounting kernel for deferred responses."""
 
 comptime PARK_REJECT: Int = -1
 """``admit`` result when a limit refuses the request."""
@@ -27,8 +8,7 @@ comptime PARK_END_PEER: Int = 1
 comptime PARK_END_TIMEOUT: Int = 2
 comptime PARK_END_SHUTDOWN: Int = 3
 comptime PARK_END_ERROR: Int = 4
-"""Terminal reasons; the values of ``CancelReason`` (``NONE`` ..
-``REJECTED``)."""
+"""Terminal reasons; the values of ``CancelReason`` (``NONE`` .. ``REJECTED``)."""
 
 
 struct ParkLedger(Movable):
@@ -39,17 +19,14 @@ struct ParkLedger(Movable):
     var owner: Int
     """Thread id of the owning worker (data only; ``Waker`` checks it)."""
     var ctl: Int
-    """Address of the server's shared counter block (data only; a
-    ``Waker`` reports a stale wake there), or 0."""
+    """Address of the server's shared counter block (data only; a ``Waker`` reports a stale wake there), or 0."""
 
     var live: List[Bool]
     var gen: List[Int]
-    """Bumped on every admit, so a handle from an earlier tenant of the
-    slot never matches."""
+    """Bumped on every admit, so a handle from an earlier tenant of the slot never matches."""
     var conn: List[Int]
     var queued: List[Bool]
-    """The slot is on ``ready`` for its current generation (wakes
-    coalesce)."""
+    """The slot is on ``ready`` for its current generation (wakes coalesce)."""
     var free: List[Int]
     var per_conn: Dict[Int, Int]
     var ready: List[Int]
@@ -97,8 +74,8 @@ struct ParkLedger(Movable):
         )
 
     def admit(mut self, conn: Int) -> Int:
-        """Give ``conn`` a slot and queue its first poll; ``PARK_REJECT``
-        at either limit (nothing but ``rejected`` changes)."""
+        """Give ``conn`` a slot and queue its first poll; ``PARK_REJECT`` at either limit (nothing but ``rejected`` changes).
+        """
         var held = self.per_conn.get(conn, 0)
         if self.parked >= self.max_per_worker or held >= self.max_per_conn:
             self.rejected += 1
@@ -124,8 +101,8 @@ struct ParkLedger(Movable):
         return slot
 
     def finish(mut self, slot: Int, gen: Int, reason: Int) -> Bool:
-        """The one terminal event of ``(slot, gen)``. False, and no
-        change, when it already ended."""
+        """The one terminal event of ``(slot, gen)``. False, and no change, when it already ended.
+        """
         if not self.is_live(slot, gen):
             return False
         self._end(slot, reason)
@@ -157,8 +134,8 @@ struct ParkLedger(Movable):
             self.released_error += 1
 
     def mark_ready(mut self, slot: Int, gen: Int) -> Bool:
-        """Queue a poll of a live ``(slot, gen)``; repeated calls before
-        the poll coalesce. False when it is not live."""
+        """Queue a poll of a live ``(slot, gen)``; repeated calls before the poll coalesce.
+        """
         if not self.is_live(slot, gen):
             return False
         if not self.queued[slot]:
@@ -175,16 +152,16 @@ struct ParkLedger(Movable):
         return False
 
     def take_ready(mut self, mut slots: List[Int], mut gens: List[Int]):
-        """Move the queue out; wakes issued from here on wait for the
-        next take."""
+        """Move the queue out; wakes issued from here on wait for the next take.
+        """
         swap(slots, self.ready)
         swap(gens, self.ready_gen)
         self.ready.clear()
         self.ready_gen.clear()
 
     def begin_poll(mut self, slot: Int, gen: Int) -> Bool:
-        """Whether a taken queue entry is still due; clears the queued
-        mark so a wake during the poll queues another one."""
+        """Whether a taken queue entry is still due; clears the queued mark so a wake during the poll queues another one.
+        """
         if not self.is_live(slot, gen) or not self.queued[slot]:
             return False
         self.queued[slot] = False

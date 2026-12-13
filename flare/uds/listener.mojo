@@ -1,21 +1,4 @@
-"""AF_UNIX listener — bound + listening Unix domain socket.
-
-``UnixListener`` is the UDS sibling of
-:class:`flare.tcp.TcpListener`. Same lifecycle (``bind`` → 0..N
-``accept`` → automatic ``close`` on destruction), same
-``accept_uds_fd`` shape for the multi-worker shared-listener
-scheduler. The differences:
-
-- ``bind`` takes a filesystem path, not a :class:`SocketAddr`.
-- A previous socket file at the same path is unlinked before
-  ``bind(2)`` (controllable via ``unlink_existing=False``).
-- ``UnixListener.__deinit__`` unlinks the socket file on destruction
-  by default — opt out via ``cleanup_path=False`` for the
-  shared-listener case where one fd is being passed to many
-  workers and the path lifecycle is owned externally.
-- ``SO_REUSEADDR`` is not set (UDS has no port concept; the path
-  collision is handled by the unlink step).
-"""
+"""AF_UNIX listener — bound + listening Unix domain socket."""
 
 from std.ffi import c_int, c_uint, get_errno, ErrNo
 from std.memory import stack_allocation
@@ -48,16 +31,7 @@ from .stream import UnixStream
 
 
 def _socket_path_is_stale(path: String) raises -> Bool:
-    """Probe the socket file at ``path`` with a throwaway ``connect(2)``.
-
-    Returns ``True`` only when the probe proves nobody is listening:
-    ``ECONNREFUSED`` (a leftover file) or ``ENOENT`` (already gone).
-    Every other outcome keeps the file: a successful connect means a live
-    server, and any other errno (``EACCES`` on a socket file the caller
-    may not write, ``EAGAIN`` on a full backlog, ``EPROTOTYPE`` for a
-    socket of another type, ...) says nothing about liveness, so the
-    socket must be treated as in use rather than taken over.
-    """
+    """Probe the socket file at ``path`` with a throwaway ``connect(2)``."""
     var sock = RawSocket(AF_UNIX, SOCK_STREAM)
     var sa = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
     for i in range(Int(SOCKADDR_UN_SIZE)):
@@ -74,27 +48,14 @@ def _socket_path_is_stale(path: String) raises -> Bool:
 
 
 struct UnixListener(Movable):
-    """A bound + listening AF_UNIX socket.
-
-    Lifecycle: ``bind(path)`` then 0..N ``accept()`` calls then an
-    automatic close + (optional) ``unlink(path)`` when the struct
-    is destroyed.
-
-    Thread safety:
-        Not thread-safe. Do not call ``accept()`` concurrently.
-        For the multi-worker shared-listener case, hand out the
-        listener fd via :meth:`as_raw_fd` and have each worker
-        call :func:`accept_uds_fd`; that mirrors
-        :func:`flare.tcp.accept_fd`.
-    """
+    """A bound + listening AF_UNIX socket."""
 
     var _socket: RawSocket
     var _path: String
     var _cleanup_path: Bool
     var _dev: UInt64
     var _ino: UInt64
-    """Device and inode of the socket file this listener created, so
-    the destructor removes that file and not one that replaced it."""
+    """Device and inode of the socket file this listener created, so the destructor removes that file and not one that replaced it."""
 
     def __init__(
         out self,
@@ -102,11 +63,7 @@ struct UnixListener(Movable):
         path: String,
         cleanup_path: Bool,
     ):
-        """Wrap an already-bound, listening ``RawSocket``.
-
-        Safety: ``socket`` must be in the listening state and
-        bound to ``path``.
-        """
+        """Wrap an already-bound, listening ``RawSocket``."""
         self._socket = socket^
         self._path = path
         self._cleanup_path = cleanup_path
@@ -121,11 +78,7 @@ struct UnixListener(Movable):
             pass
 
     def __deinit__(deinit self):
-        """Close the socket. If ``cleanup_path`` is ``True`` (the
-        :meth:`bind` default), also ``unlink(2)`` the socket file
-        so the next ``bind(path)`` doesn't have to fight a stale
-        file. Failure to unlink is silent (the file may already
-        have been moved / deleted by an admin)."""
+        """Close the socket."""
         self._socket.close()
         if self._cleanup_path and self._path.byte_length() > 0:
             # Only the file this listener made. It was unlinked by
@@ -147,12 +100,7 @@ struct UnixListener(Movable):
 
     @staticmethod
     def bind(path: String) raises -> UnixListener:
-        """Bind a UDS listener at ``path`` with default options.
-
-        Cleans up a stale socket at ``path`` (``unlink(2)``) before
-        ``bind(2)`` so a crashed-and-restarted server can come
-        back without manual intervention. The backlog is 128.
-        """
+        """Bind a UDS listener at ``path`` with default options."""
         return UnixListener.bind_with_options(path)
 
     @staticmethod
@@ -162,34 +110,7 @@ struct UnixListener(Movable):
         unlink_existing: Bool = True,
         cleanup_path: Bool = True,
     ) raises -> UnixListener:
-        """Bind with explicit backlog + path-cleanup control.
-
-        Args:
-            path: Filesystem path for the socket. Must fit the
-                platform's ``sun_path`` field (108 bytes on
-                Linux, 104 on macOS, including NUL); paths longer
-                than that raise ``Error``.
-            backlog: ``listen(2)`` backlog.
-            unlink_existing: Remove a stale socket at ``path`` before
-                ``bind(2)``: one a probe ``connect(2)`` proves nobody
-                is listening on (``ECONNREFUSED``). A live socket, or
-                one the probe cannot judge (``EACCES`` on a socket
-                file the caller may not write, a socket of another
-                type, ...), raises ``AddressInUse`` and anything that
-                is not a socket raises ``NetworkError``; neither is
-                touched. Defaults ``True`` so a crashed-then-restarted
-                process recovers cleanly. Set ``False`` if you
-                want a hard ``EADDRINUSE`` when a previous
-                instance is still running.
-            cleanup_path: ``unlink(path)`` on destruction.
-                Defaults ``True``. Set ``False`` for the
-                multi-worker shared-listener case where the path
-                lifecycle is owned externally (e.g. by systemd).
-
-        Raises:
-            AddressInUse: ``EADDRINUSE`` on bind.
-            NetworkError: Other libc failures.
-        """
+        """Bind with explicit backlog + path-cleanup control."""
         var sock = RawSocket(AF_UNIX, SOCK_STREAM)
         if unlink_existing:
             # Remove only a stale socket. The path used to be unlinked
@@ -234,12 +155,7 @@ struct UnixListener(Movable):
     # ── Accept ────────────────────────────────────────────────────────────
 
     def accept(self) raises -> UnixStream:
-        """Block until an incoming connection arrives and return it.
-
-        Returns a connected :class:`UnixStream` whose ``peer_path``
-        is the empty string — UDS clients are anonymous unless they
-        explicitly bind() a path before connect() (rare).
-        """
+        """Block until an incoming connection arrives and return it."""
         var peer_buf = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
         for i in range(Int(SOCKADDR_UN_SIZE)):
             (peer_buf.unsafe_offset(i)).unsafe_write(0)
@@ -262,10 +178,8 @@ struct UnixListener(Movable):
         return self._path
 
     def queried_local_path(self) raises -> String:
-        """Round-trip the path through ``getsockname(2)`` —
-        primarily for the test suite (proves we built a
-        correctly-shaped ``sockaddr_un``). Most callers want
-        :meth:`local_path` instead."""
+        """Round-trip the path through ``getsockname(2)`` — primarily for the test suite (proves we built a
+        """
         var sa = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
         for i in range(Int(SOCKADDR_UN_SIZE)):
             (sa.unsafe_offset(i)).unsafe_write(0)
@@ -280,31 +194,16 @@ struct UnixListener(Movable):
         return read_path_from_sockaddr_un(sa, len_buf[])
 
     def as_raw_fd(self) -> c_int:
-        """Return the underlying file descriptor.
-
-        Same contract as :meth:`flare.tcp.TcpListener.as_raw_fd`:
-        the fd is borrowed, its lifetime is tied to ``self``,
-        callers must not ``close(fd)`` themselves.
-        """
+        """Return the underlying file descriptor."""
         return self._socket.fd
 
     def close(mut self):
-        """Close the listening socket. Idempotent.
-
-        Does **not** unlink the path; that happens in
-        :meth:`__deinit__` if ``cleanup_path`` was set."""
+        """Close the listening socket. Idempotent."""
         self._socket.close()
 
 
 def accept_uds_fd(listener_fd: c_int) raises -> UnixStream:
-    """Accept one connection on a borrowed listener fd.
-
-    Functionally equivalent to :meth:`UnixListener.accept` but
-    takes the listener as a raw integer fd, so the multi-worker
-    scheduler can share a single listener across worker pthreads
-    without any one worker owning the :class:`UnixListener`
-    object. Mirror of :func:`flare.tcp.accept_fd`.
-    """
+    """Accept one connection on a borrowed listener fd."""
     var peer_buf = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
     for i in range(Int(SOCKADDR_UN_SIZE)):
         (peer_buf.unsafe_offset(i)).unsafe_write(0)
