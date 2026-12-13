@@ -73,16 +73,24 @@ struct TimerWheel(Movable):
             var slot = (self._current_slot + delay) & _WHEEL_MASK
             self._wheel[slot].append(id)
         else:
+            if (
+                len(self._overflow) > 4096
+                and len(self._overflow) > self._live * 2
+            ):
+                var compacted = List[UInt64](capacity=self._live + 64)
+                for i in range(len(self._overflow)):
+                    var oid = self._overflow[i]
+                    if oid in self._entries:
+                        compacted.append(oid)
+                self._overflow = compacted^
             self._overflow.append(id)
         return id
 
     def cancel(mut self, id: UInt64) raises -> Bool:
         """Cancel a previously-scheduled timer."""
         if id in self._entries:
-            var e = self._entries[id]
+            var e = self._entries.pop(id)
             if e.active:
-                e.active = False
-                self._entries[id] = e
                 self._live -= 1
                 return True
         return False

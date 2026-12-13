@@ -80,7 +80,7 @@ struct TcpListener(Movable):
     @staticmethod
     def bind_with_options(
         addr: SocketAddr,
-        backlog: Int = 128,
+        backlog: Int = 8192,
         reuse_port: Bool = False,
     ) raises -> TcpListener:
         """Bind with explicit backlog and ``SO_REUSEPORT`` control."""
