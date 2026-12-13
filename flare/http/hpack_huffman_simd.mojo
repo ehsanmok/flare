@@ -1,10 +1,15 @@
 """HPACK Huffman fast decoder."""
 
+from std.builtin.globals import global_constant
+
 from .hpack_huffman import (
     HuffmanError,
     _CANON_SYMS,
     _CANON_TABLE,
+    _HUFF_CODES,
+    _HUFF_LENS,
     _build_decode_lookup,
+    _decode_lookup_rodata,
     _make_canon_table,
     _hpack_table_code,
     _hpack_table_length,
@@ -17,9 +22,7 @@ comptime SIMD_HUFFMAN_THRESHOLD_BYTES: Int = 32
 
 @always_inline
 def _build_fast_table() -> List[UInt16]:
-    var table = List[UInt16](capacity=256)
-    for _ in range(256):
-        table.append(UInt16(0))
+    var table = List[UInt16](length=256, fill=UInt16(0))
     for sym in range(256):
         var clen = _hpack_table_length(sym)
         if clen <= 8:
@@ -33,11 +36,13 @@ def _build_fast_table() -> List[UInt16]:
 
 
 def _make_root_table() -> Array[UInt16, 256]:
+    var codes = materialize[_HUFF_CODES]()
+    var lens = materialize[_HUFF_LENS]()
     var table = Array[UInt16, 256](fill=UInt16(0))
     for sym in range(256):
-        var clen = _hpack_table_length(sym)
+        var clen = Int(lens[sym])
         if clen <= 8:
-            var code = _hpack_table_code(sym)
+            var code = Int(codes[sym])
             var shift = 8 - clen
             var base = code << shift
             var fanout = 1 << shift
@@ -50,8 +55,6 @@ comptime _ROOT_TABLE = _make_root_table()
 
 
 def _make_long_limits() -> Array[Int32, 31]:
-    """``[L]`` is one past the last code of length <= ``L``, left-aligned to 30 bits: ``(first + count) << (30 - L)`` of the longest non-empty
-    """
     var canon = _make_canon_table()
     var t = Array[Int32, 31](fill=Int32(0))
     var limit = 0
@@ -67,26 +70,18 @@ comptime _LONG_LIMITS = _make_long_limits()
 
 
 @always_inline
-def _long_code_lookup(
-    bits: UInt64,
-    nbits: Int,
-    limits: Array[Int32, 31],
-    canon: Array[Int32, 93],
-    syms: Array[Int16, 257],
-) -> Int:
-    """Decode the code of 9..30 bits at the top of the ``nbits``-bit accumulator ``bits``.
-    """
+def _long_code_lookup(bits: UInt64, nbits: Int) -> Int:
     var w: Int
     if nbits >= 30:
         w = Int((bits >> UInt64(nbits - 30)) & UInt64(0x3FFFFFFF))
     else:
         w = Int((bits << UInt64(30 - nbits)) & UInt64(0x3FFFFFFF))
     var L = 9
-    while L < 30 and w >= Int(limits[L]):
+    while L < 30 and w >= Int(global_constant[_LONG_LIMITS]()[L]):
         L += 1
     if L > nbits:
         return -1
-    var sym = _build_decode_lookup(canon, syms, w >> (30 - L), L)
+    var sym = _decode_lookup_rodata(w >> (30 - L), L)
     if sym < 0:
         return -1
     return (sym << 8) | L
@@ -100,46 +95,36 @@ def huffman_decode_simd(
     if n == 0:
         return
     output.reserve(len(output) + ((n * 8) + 4) // 5)
-    var root = materialize[_ROOT_TABLE]()
-    var canon = materialize[_CANON_TABLE]()
-    var syms = materialize[_CANON_SYMS]()
-    var limits = materialize[_LONG_LIMITS]()
     var bits = UInt64(0)
     var nbits = 0
     var i = 0
+    var ptr = input.unsafe_ptr()
     while i < n:
-        bits = (bits << UInt64(8)) | UInt64(Int(input[i]))
+        bits = (bits << UInt64(8)) | UInt64(Int(ptr[unsafe_offset=i]))
         i += 1
         nbits += 8
-        # Inner emit loop -- pull as many symbols as the
         while nbits >= 8:
             var top = Int((bits >> UInt64(nbits - 8)) & UInt64(0xFF))
-            var entry = Int(root[top])
+            var entry = Int(global_constant[_ROOT_TABLE]()[top])
             var clen = entry & 0xFF
             if clen > 0:
-                var sym = entry >> 8
-                output.append(UInt8(sym))
+                output.append(UInt8(entry >> 8))
                 nbits -= clen
-                if nbits > 0:
-                    bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
-                else:
-                    bits = UInt64(0)
+                bits = bits & (
+                    (UInt64(1) << UInt64(nbits)) - UInt64(1)
+                ) if nbits > 0 else UInt64(0)
                 continue
-            # Code of 9..30 bits: one canonical lookup.
-            var hit = _long_code_lookup(bits, nbits, limits, canon, syms)
+            var hit = _long_code_lookup(bits, nbits)
             if hit < 0:
-                # Need more input bytes to disambiguate.
                 break
             var sym = hit >> 8
             if sym == 256:
                 raise HuffmanError(HuffmanError.EOS_IN_INPUT)
             output.append(UInt8(sym))
             nbits -= hit & 0xFF
-            if nbits > 0:
-                bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
-            else:
-                bits = UInt64(0)
-    # would emit. We walk in the same MSB-first order, trying
+            bits = bits & (
+                (UInt64(1) << UInt64(nbits)) - UInt64(1)
+            ) if nbits > 0 else UInt64(0)
     while True:
         var matched = False
         for clen in range(5, 31):
@@ -148,21 +133,19 @@ def huffman_decode_simd(
             var code = Int(
                 (bits >> UInt64(nbits - clen)) & UInt64((1 << clen) - 1)
             )
-            var sym = _build_decode_lookup(canon, syms, code, clen)
+            var sym = _decode_lookup_rodata(code, clen)
             if sym >= 0:
                 if sym == 256:
                     raise HuffmanError(HuffmanError.EOS_IN_INPUT)
                 output.append(UInt8(sym))
                 nbits -= clen
-                if nbits > 0:
-                    bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
-                else:
-                    bits = UInt64(0)
+                bits = bits & (
+                    (UInt64(1) << UInt64(nbits)) - UInt64(1)
+                ) if nbits > 0 else UInt64(0)
                 matched = True
                 break
         if not matched:
             break
-    # Padding rules -- identical to scalar codec.
     if nbits > 7:
         raise HuffmanError(HuffmanError.PADDING_TOO_LONG)
     if nbits > 0:
