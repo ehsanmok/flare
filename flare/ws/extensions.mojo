@@ -220,26 +220,50 @@ def build_permessage_deflate_offer(cfg: PermessageDeflateConfig) -> String:
     return out^
 
 
+def _parse_window_bits(val: String) -> Int:
+    """Parse strict RFC 7692 §7.1.2 window-bits integer (8..15, no leading 0).
+
+    Returns the integer in 8..15, or -1 if invalid.
+    """
+    var b = val.as_bytes()
+    var n = len(b)
+    if n == 0 or n > 2:
+        return -1
+    if n == 2 and b[0] == UInt8(ord("0")):
+        return -1
+    var acc = 0
+    for i in range(n):
+        var c = b[i]
+        if c < UInt8(ord("0")) or c > UInt8(ord("9")):
+            return -1
+        acc = acc * 10 + (Int(c) - ord("0"))
+    if acc < 8 or acc > 15:
+        return -1
+    return acc
+
+
 def negotiate_permessage_deflate(
     offers: List[ExtensionOffer], cfg: PermessageDeflateConfig
 ) raises -> Optional[Tuple[String, PermessageDeflateConfig]]:
-    """Server-side negotiation: pick the first acceptable
+    """Server-side negotiation (RFC 7692 §7.1): pick the first acceptable
     ``permessage-deflate`` offer.
 
     Returns ``None`` if the client offered nothing acceptable or
     the server has the extension disabled. Otherwise returns the
     ``(Sec-WebSocket-Extensions response value, negotiated_cfg)``
-    pair the caller writes into the 101 response. The negotiator
-    always enforces ``no_context_takeover`` on both sides so the
-    response value is fully deterministic regardless of the
-    client's offer.
+    pair the caller writes into the 101 response.
 
-    Args:
-        offers: Parsed offers from the client's
-            ``Sec-WebSocket-Extensions`` header.
-        cfg: The server's :class:`PermessageDeflateConfig`. Must
-            have ``enabled=True``; otherwise this returns
-            ``None``.
+    RFC 7692 §7.1.2 window-bits compliance:
+    - Unknown or duplicate parameters, or values attached to
+      ``*_no_context_takeover``, decline the offer.
+    - ``server_max_window_bits`` MUST carry an integer in ``8..15``;
+      because the no-context compressor operates at 15 bits, any
+      offer requesting ``server_max_window_bits < 15`` (or an invalid
+      / missing value) is declined rather than silently upgraded.
+    - ``client_max_window_bits`` may be a bare flag or an integer in
+      ``8..15``; valid values are honoured (an inflater at 15 bits
+      decodes any 8..15-bit stream), while out-of-range / non-numeric
+      values decline the offer.
     """
     if not cfg.enabled:
         return None
@@ -247,29 +271,66 @@ def negotiate_permessage_deflate(
         if offers[i].name != "permessage-deflate":
             continue
         var negotiated = cfg.copy()
-        # Honour the client-bit-set parameters so the response
-        # value reflects what was offered (handshake honesty), but
-        # always force both no_context_takeover bits so the
-        # no-context-takeover codec model is in effect.
         negotiated.client_no_context_takeover = True
         negotiated.server_no_context_takeover = True
-        # Cap window bits at the RFC default (we don't do < 15).
-        var cmw = offers[i].get("client_max_window_bits")
-        if cmw and cmw.value().byte_length() > 0:
-            try:
-                var bits = Int(cmw.value())
-                if bits >= 8 and bits <= 15:
-                    negotiated.client_max_window_bits = 15
-            except:
-                pass
-        var smw = offers[i].get("server_max_window_bits")
-        if smw and smw.value().byte_length() > 0:
-            try:
-                var bits = Int(smw.value())
-                if bits >= 8 and bits <= 15:
-                    negotiated.server_max_window_bits = 15
-            except:
-                pass
+        negotiated.server_max_window_bits = 15
+        negotiated.client_max_window_bits = 15
+
+        var seen_snct = False
+        var seen_cnct = False
+        var seen_smw = False
+        var seen_cmw = False
+        var ok = True
+
+        for p_idx in range(len(offers[i].params)):
+            var pname = offers[i].params[p_idx].name
+            var pval = offers[i].params[p_idx].value
+            if pname == "server_no_context_takeover":
+                if seen_snct or pval.byte_length() > 0:
+                    ok = False
+                    break
+                seen_snct = True
+            elif pname == "client_no_context_takeover":
+                if seen_cnct or pval.byte_length() > 0:
+                    ok = False
+                    break
+                seen_cnct = True
+            elif pname == "server_max_window_bits":
+                if seen_smw or pval.byte_length() == 0:
+                    ok = False
+                    break
+                seen_smw = True
+                var bits = _parse_window_bits(pval)
+                if bits != 15:
+                    # Compressor uses windowBits=-15; decline < 15 or invalid
+                    # per RFC 7692 §7.1.2.1.
+                    ok = False
+                    break
+                negotiated.server_max_window_bits = 15
+            elif pname == "client_max_window_bits":
+                if seen_cmw:
+                    ok = False
+                    break
+                seen_cmw = True
+                if pval.byte_length() > 0:
+                    var bits = _parse_window_bits(pval)
+                    if bits < 0:
+                        ok = False
+                        break
+                    negotiated.client_max_window_bits = min(
+                        bits, cfg.client_max_window_bits
+                    )
+                else:
+                    negotiated.client_max_window_bits = (
+                        cfg.client_max_window_bits
+                    )
+            else:
+                ok = False
+                break
+
+        if not ok:
+            continue
+
         return Optional[Tuple[String, PermessageDeflateConfig]](
             (
                 build_permessage_deflate_offer(negotiated),

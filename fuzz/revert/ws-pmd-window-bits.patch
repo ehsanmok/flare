@@ -1,0 +1,12 @@
+diff --git a/flare/ws/extensions.mojo b/flare/ws/extensions.mojo
+--- a/flare/ws/extensions.mojo
++++ b/flare/ws/extensions.mojo
+@@ -303,7 +303,5 @@ def negotiate_permessage_deflate(
+                 var bits = _parse_window_bits(pval)
+-                if bits != 15:
+-                    # Compressor uses windowBits=-15; decline < 15 or invalid
+-                    # per RFC 7692 §7.1.2.1.
++                if bits < 0:
+                     ok = False
+                     break
+                 negotiated.server_max_window_bits = 15

@@ -225,7 +225,7 @@ File: `Ws/Close.lean`.
 - **Encoder trailers.** The encoder does not filter forbidden trailer names; trailers are chosen by the application, and flare's own client refuses them. `cDec_roundtrip` therefore assumes `ClientTrailersOK`, and every round trip assumes trailer lines without CR or LF (which `HeaderMap` guarantees).
 - **`scan_roundtrip`** assumes chunks below 2^60 bytes, because the scanner caps size lines at 16 hex digits (deliberate, see "Checked"), and trailer lines of at most `CHUNK_LINE_MAX` bytes (the H1-01 cap).
 - **The close model** works at the level of the application API: frames are values, and their encoding is covered by `Ws/Frame.lean`. The peer is arbitrary, since `CloseOK` quantifies over every trace.
-- **permessage-deflate is not modelled because flare does not implement it.** No handshake sends or accepts `Sec-WebSocket-Extensions`, and RSV1 is always refused, so there is no code to model.
+- **permessage-deflate is not yet modelled in Lean.** `flare/ws/permessage_deflate.mojo` and `flare/ws/extensions.mojo` implement the RFC 7692 codec and `Sec-WebSocket-Extensions` negotiation, though standalone `WsServer` does not negotiate extensions by default and refuses RSV1 frames unless opted in.
 - **WebSocket length bound.** `decode_encode` assumes payloads below 2^32. Larger payloads exceed any sane `max_payload`.
 - **UInt8 header bit facts** (`byte0_bits_all`, `byte1_bits_all`) are checked by kernel `decide` over `Fin 16 × Bool × Bool` and `Fin 128 × Bool`, not over strings.
 

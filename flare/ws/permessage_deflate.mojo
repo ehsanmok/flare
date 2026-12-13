@@ -36,8 +36,10 @@ Two codec paths are exposed:
 
 Shared invariants:
 
-- ``max_window_bits`` is fixed at 15 (the default); any
-  smaller-window offer is silently negotiated up to 15.
+- The one-shot compressor uses ``max_window_bits = 15``; offers
+  requesting ``server_max_window_bits < 15`` are declined during
+  negotiation per RFC 7692 §7.1.2.1, while valid
+  ``client_max_window_bits`` in 8..15 are honoured.
 - A per-message decompressed-size cap (default 16 MiB) is
   enforced before any allocation -- the same zip-bomb defense
   applied across the rest of flare's compression paths.
