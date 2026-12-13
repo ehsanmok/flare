@@ -23,6 +23,11 @@ from std.ffi import c_int, get_errno
 from std.memory import Pointer
 
 from flare.http.cancel import CancelReason
+from flare.http.fs import (
+    _fs_drain_inotify,
+    _fs_inotify_fd,
+    _fs_set_reactor_managed,
+)
 from flare.http.handler import Handler
 from flare.http.server import ServerConfig
 from flare.http2.server import Http2Config
@@ -1157,6 +1162,14 @@ def _run_unified_loop_for_fd[
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     var bal = Balancer.open(stats_addr, reactor.wake_fd())
+    comptime INOTIFY_TOKEN: UInt64 = 0x300_0000_0000
+    var inotify_fd = _fs_inotify_fd()
+    if inotify_fd >= 0:
+        try:
+            reactor.register(c_int(inotify_fd), INOTIFY_TOKEN, INTEREST_READ)
+            _fs_set_reactor_managed(True)
+        except:
+            inotify_fd = -1
     while not load_stop_flag(stopping_addr):
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
         bal.publish(len(conns))
@@ -1193,6 +1206,9 @@ def _run_unified_loop_for_fd[
         for i in range(len(events)):
             var evt = events[i]
             if evt.is_wakeup():
+                continue
+            if evt.token == INOTIFY_TOKEN:
+                _fs_drain_inotify()
                 continue
             if evt.token == LISTENER_TOKEN:
                 _accept_loop_unified_fd(
@@ -1270,6 +1286,12 @@ def _run_unified_loop_for_fd[
         gate.sync(reactor, len(conns), config.max_connections)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
+    if inotify_fd >= 0:
+        _fs_set_reactor_managed(False)
+        try:
+            reactor.unregister(c_int(inotify_fd))
+        except:
+            pass
     bal.close()
     while True:
         var left = bal.pop()

@@ -13,7 +13,7 @@ from std.memory import (
 from std.os import getenv
 
 from .handler import Handler
-from .middleware import _accept_encoding_weights, _pick_encoding
+from .middleware import _accept_encoding_weights, _fast_ae_pref, _pick_encoding
 from .request import Request
 from .response import Response
 from ..net.cstr import EMPTY_REJECT, c_str_addr
@@ -25,6 +25,12 @@ comptime _OpenFn = def(Int, Int, Int, Int, Int) thin abi("C") -> c_int
 comptime _PreadFn = def(c_int, Int, Int, Int64) thin abi("C") -> Int64
 comptime _CloseFn = def(c_int) thin abi("C") -> c_int
 comptime _RealpathFn = def(Int, Int, Int) thin abi("C") -> Int64
+comptime _CacheResolveFn = def(
+    Int, Int, Int, Int, Int, Int, Int, Int, c_int, Pointer[Int64, MutAnyOrigin]
+) thin abi("C") -> c_int
+comptime _InotifyFdFn = def() thin abi("C") -> c_int
+comptime _DrainInotifyFn = def() thin abi("C") -> None
+comptime _SetReactorManagedFn = def(c_int) thin abi("C") -> None
 
 
 struct _FsFns(Movable):
@@ -34,12 +40,26 @@ struct _FsFns(Movable):
     var pread: _PreadFn
     var close: _CloseFn
     var realpath: _RealpathFn
+    var cache_resolve: _CacheResolveFn
+    var inotify_fd: _InotifyFdFn
+    var drain_inotify: _DrainInotifyFn
+    var set_reactor_managed: _SetReactorManagedFn
 
     def __init__(out self, lib: OwnedDLHandle) raises:
         self.open_under = dl_sym[_OpenFn](lib, "flare_fs_open_under")
         self.pread = dl_sym[_PreadFn](lib, "flare_fs_pread")
         self.close = dl_sym[_CloseFn](lib, "flare_fs_close")
         self.realpath = dl_sym[_RealpathFn](lib, "flare_fs_realpath")
+        self.cache_resolve = dl_sym[_CacheResolveFn](
+            lib, "flare_fs_cache_resolve"
+        )
+        self.inotify_fd = dl_sym[_InotifyFdFn](lib, "flare_fs_inotify_fd")
+        self.drain_inotify = dl_sym[_DrainInotifyFn](
+            lib, "flare_fs_cache_drain_inotify"
+        )
+        self.set_reactor_managed = dl_sym[_SetReactorManagedFn](
+            lib, "flare_fs_set_reactor_managed"
+        )
 
 
 def _fs_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
@@ -69,6 +89,32 @@ def _fs_fns() raises -> Pointer[_FsFns, MutUntrackedOrigin]:
 
 def _fs_close(fns: _FsFns, fd: Int):
     _ = fns.close(c_int(fd))
+
+
+def _fs_inotify_fd() -> Int:
+    """Thread-local Linux inotify fd for ``FileServer`` cache, or -1."""
+    try:
+        return Int(_fs_fns()[].inotify_fd())
+    except:
+        return -1
+
+
+def _fs_drain_inotify():
+    """Drain pending inotify events and invalidate thread-local cache if dirty.
+    """
+    try:
+        _fs_fns()[].drain_inotify()
+    except:
+        pass
+
+
+def _fs_set_reactor_managed(managed: Bool):
+    """Toggle reactor-driven inotify invalidation on the current worker thread.
+    """
+    try:
+        _fs_fns()[].set_reactor_managed(c_int(1 if managed else 0))
+    except:
+        pass
 
 
 def _fs_pread(fns: _FsFns, fd: Int, buf_addr: Int, n: Int, offset: Int) -> Int:
@@ -194,6 +240,134 @@ def _ext(path: String) -> String:
             return out^
         i -= 1
     return ""
+
+
+@always_inline
+def _lower_ascii(b: UInt8) -> UInt8:
+    return b + 32 if (b >= 65 and b <= 90) else b
+
+
+def _content_type_from_bytes(
+    ptr: Pointer[UInt8, ImmutAnyOrigin], n: Int
+) -> StaticString:
+    """Zero-alloc extension-to-MIME lookup directly from path bytes."""
+    var i = n - 1
+    while i >= 0:
+        var c = ptr[unsafe_offset=i]
+        if c == 47:  # '/'
+            return "application/octet-stream"
+        if c == 46:  # '.'
+            var elen = n - i - 1
+            if elen == 2:
+                var b0 = _lower_ascii(ptr[unsafe_offset=i + 1])
+                var b1 = _lower_ascii(ptr[unsafe_offset=i + 2])
+                if b0 == 106 and b1 == 115:  # js
+                    return "application/javascript"
+                if b0 == 109 and b1 == 100:  # md
+                    return "text/plain; charset=utf-8"
+                return "application/octet-stream"
+            if elen == 3:
+                var w = (
+                    (Int(_lower_ascii(ptr[unsafe_offset=i + 1])) << 16)
+                    | (Int(_lower_ascii(ptr[unsafe_offset=i + 2])) << 8)
+                    | Int(_lower_ascii(ptr[unsafe_offset=i + 3]))
+                )
+                if w == 0x637373:  # css
+                    return "text/css; charset=utf-8"
+                if w == 0x68746D:  # htm
+                    return "text/html; charset=utf-8"
+                if w == 0x6D6A73:  # mjs
+                    return "application/javascript"
+                if w == 0x747874:  # txt
+                    return "text/plain; charset=utf-8"
+                if w == 0x706E67:  # png
+                    return "image/png"
+                if w == 0x6A7067:  # jpg
+                    return "image/jpeg"
+                if w == 0x676966:  # gif
+                    return "image/gif"
+                if w == 0x737667:  # svg
+                    return "image/svg+xml"
+                if w == 0x69636F:  # ico
+                    return "image/x-icon"
+                if w == 0x706466:  # pdf
+                    return "application/pdf"
+                return "application/octet-stream"
+            if elen == 4:
+                var w = (
+                    (Int(_lower_ascii(ptr[unsafe_offset=i + 1])) << 24)
+                    | (Int(_lower_ascii(ptr[unsafe_offset=i + 2])) << 16)
+                    | (Int(_lower_ascii(ptr[unsafe_offset=i + 3])) << 8)
+                    | Int(_lower_ascii(ptr[unsafe_offset=i + 4]))
+                )
+                if w == 0x68746D6C:  # html
+                    return "text/html; charset=utf-8"
+                if w == 0x6A736F6E:  # json
+                    return "application/json"
+                if w == 0x6A706567:  # jpeg
+                    return "image/jpeg"
+                if w == 0x776F6666:  # woff
+                    return "font/woff"
+                if w == 0x7761736D:  # wasm
+                    return "application/wasm"
+                return "application/octet-stream"
+            if elen == 5:
+                if (
+                    _lower_ascii(ptr[unsafe_offset=i + 1]) == 119  # w
+                    and _lower_ascii(ptr[unsafe_offset=i + 2]) == 111  # o
+                    and _lower_ascii(ptr[unsafe_offset=i + 3]) == 102  # f
+                    and _lower_ascii(ptr[unsafe_offset=i + 4]) == 102  # f
+                    and ptr[unsafe_offset=i + 5] == 50  # 2
+                ):
+                    return "font/woff2"
+            return "application/octet-stream"
+        i -= 1
+    return "application/octet-stream"
+
+
+def _url_path_valid_cut(url: String) -> Int:
+    """Return length up to '?'/'#' if ``url`` is a safe '/'-rooted path without NUL or '..', else -1.
+    """
+    var ulen = url.byte_length()
+    if ulen == 0:
+        return -1
+    var up = url.unsafe_ptr()
+    if up[unsafe_offset=0] != 47:  # '/'
+        return -1
+    var cut = ulen
+    for i in range(ulen):
+        var c = up[unsafe_offset=i]
+        if c == 0:
+            return -1
+        if c == 63 or c == 35:  # '?' or '#'
+            cut = i
+            break
+    var i = 0
+    while i < cut:
+        var end = cut
+        for j in range(i, cut):
+            if up[unsafe_offset=j] == 47:
+                end = j
+                break
+        if (
+            end - i == 2
+            and up[unsafe_offset=i] == 46
+            and up[unsafe_offset=i + 1] == 46
+        ):
+            return -1
+        i = end + 1
+    return cut
+
+
+def _string_from_addr(addr: Int, length: Int) -> String:
+    var out = String(unsafe_uninit_length=length)
+    if length > 0:
+        unsafe_memcpy(
+            dest=out.unsafe_ptr_mut(),
+            src=Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=addr),
+            count=length,
+        )
+    return out^
 
 
 def _content_type_from_ext(ext: String) -> String:
@@ -404,8 +578,8 @@ struct FileServer(Copyable, Defaultable, Handler):
             resp.headers.set("Allow", "GET, HEAD")
             return resp^
 
-        var path = self._resolve(req.url)
-        if path.byte_length() == 0:
+        var cut = _url_path_valid_cut(req.url)
+        if cut < 0 or self.root.byte_length() == 0:
             return Response(status=404)
 
         var fns_ptr = (
@@ -415,6 +589,122 @@ struct FileServer(Copyable, Defaultable, Handler):
             != 0 else _fs_fns()
         )
         ref fns = fns_ptr[]
+
+        var range_value = req.headers.get("range")
+        if self.root == self._real_root_of and len(self._real_root) > 1:
+            var ae_pref = 0
+            if self.precompressed and range_value.byte_length() == 0:
+                ae_pref = _fast_ae_pref(req.headers.get("accept-encoding"))
+            var out = Array[Int64, 6](fill=Int64(0))
+            var rc = Int(
+                fns.cache_resolve(
+                    Int(self.root.unsafe_ptr()),
+                    self.root.byte_length(),
+                    Int(self._real_root.unsafe_ptr()),
+                    len(self._real_root) - 1,
+                    Int(req.url.unsafe_ptr()),
+                    cut,
+                    Int(self.index_file.unsafe_ptr()),
+                    self.index_file.byte_length(),
+                    c_int(ae_pref),
+                    out.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+                )
+            )
+            if rc == 0:
+                return Response(status=404)
+            if rc == 1:
+                var op = out.unsafe_ptr()
+                var data_addr = Int(op[unsafe_offset=0])
+                var size = Int(op[unsafe_offset=1])
+                var lm_addr = Int(op[unsafe_offset=2])
+                var cl_addr = Int(op[unsafe_offset=3])
+                var cl_len = Int(op[unsafe_offset=4])
+                var coding_id = Int(op[unsafe_offset=5])
+
+                var maybe_range: Optional[ByteRange]
+                try:
+                    maybe_range = parse_range(range_value, size)
+                except:
+                    var resp = Response(status=416)
+                    resp.headers.set(
+                        "Content-Range", String("bytes */") + String(size)
+                    )
+                    return resp^
+
+                var start: Int = 0
+                var end: Int = size - 1
+                var status: Int = 200
+                var partial = False
+                if maybe_range:
+                    var br = maybe_range.value().copy()
+                    start = br.start
+                    end = br.end
+                    status = 206
+                    partial = True
+
+                var slice_len = end - start + 1
+                var body = List[UInt8]()
+                if req.method == "GET" and slice_len > 0:
+                    body = List[UInt8](capacity=slice_len)
+                    body.resize(unsafe_uninit_length=slice_len)
+                    unsafe_memcpy(
+                        dest=body.unsafe_ptr(),
+                        src=Pointer[UInt8, ImmutAnyOrigin](
+                            unsafe_from_address=data_addr + start
+                        ),
+                        count=slice_len,
+                    )
+
+                var resp = Response(status=status)
+                resp.headers.reserve(6 if partial else 5)
+                var url_ptr = Pointer[UInt8, ImmutAnyOrigin](
+                    unsafe_from_address=Int(req.url.unsafe_ptr())
+                )
+                var ct: StaticString
+                if url_ptr[unsafe_offset=cut - 1] == 47:
+                    ct = _content_type_from_bytes(
+                        Pointer[UInt8, ImmutAnyOrigin](
+                            unsafe_from_address=Int(
+                                self.index_file.unsafe_ptr()
+                            )
+                        ),
+                        self.index_file.byte_length(),
+                    )
+                else:
+                    ct = _content_type_from_bytes(url_ptr, cut)
+                resp.headers._append_validated("Content-Type", String(ct))
+                if coding_id == 0:
+                    resp.headers._append_validated("Accept-Ranges", "bytes")
+                if not partial:
+                    resp.headers._append_validated(
+                        "Content-Length", _string_from_addr(cl_addr, cl_len)
+                    )
+                else:
+                    resp.headers._append_validated(
+                        "Content-Length", String(slice_len)
+                    )
+                resp.headers._append_validated(
+                    "Last-Modified", _string_from_addr(lm_addr, 29)
+                )
+                if coding_id == 2:
+                    resp.headers._append_validated("Content-Encoding", "br")
+                elif coding_id == 1:
+                    resp.headers._append_validated("Content-Encoding", "gzip")
+                if partial:
+                    var hdr = String("bytes ")
+                    hdr += String(start)
+                    hdr += "-"
+                    hdr += String(end)
+                    hdr += "/"
+                    hdr += String(size)
+                    resp.headers._append_validated("Content-Range", hdr)
+                resp.body = body^
+                return resp^
+
+        var path = self._resolve(req.url)
+        if path.byte_length() == 0:
+            return Response(status=404)
+
         var opened = self._open(fns, path)
         var fd = opened[0]
         if fd < 0:
@@ -423,7 +713,6 @@ struct FileServer(Copyable, Defaultable, Handler):
         var mtime = opened[2]
 
         # Range handling. A range always refers to the identity file.
-        var range_value = req.headers.get("range")
         var coding = String("")
         if self.precompressed and range_value.byte_length() == 0:
             var sib = self._open_sibling(

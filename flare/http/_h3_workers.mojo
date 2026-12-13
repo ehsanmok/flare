@@ -28,6 +28,7 @@ from ._park import (
 )
 from ._server.config import ServerConfig
 from .cancel import Cancel, CancelReason
+from .fs import _fs_drain_inotify, _fs_set_reactor_managed
 from .handler import Handler
 from .response import Response
 
@@ -214,6 +215,7 @@ def _serve_loop[
         config.handler_timeout_ms,
         park_ctl,
     )
+    _fs_set_reactor_managed(True)
     try:
         while not listener._stopping and h3_control_get(ctl, 0) == 0:
             # once its requests are answered (RFC 9114 sec 5.2); the loop
@@ -250,6 +252,7 @@ def _serve_loop[
                 _ = listener.tick(timeout_ms=listener.poll_timeout_ms())
             if ws:
                 ws_h3_accept(ws.value(), listener, tunnels)
+            _fs_drain_inotify()
             _ = pump_h3_requests[H](listener, handler, parks)
             if park_table(parks)[].active():
                 _h3_park_phase(listener, parks, reactor)
@@ -260,6 +263,7 @@ def _serve_loop[
             _ = listener.drain_all_egress()
             _ = listener.advance_timers(_monotonic_ms())
     finally:
+        _fs_set_reactor_managed(False)
         _h3_park_drain(listener, parks, reactor)
         park_table_free(parks, reactor)
 

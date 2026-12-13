@@ -159,7 +159,7 @@ _fs_needs_rebuild() {
 
 if _fs_needs_rebuild; then
     echo "Building libflare_fs.so..."
-    if $CC -O2 -fPIC -shared \
+    if $CC -O3 -fPIC -shared \
         -o "$FS_TARGET" \
         "$FS_SOURCE" \
         $NODELETE; then

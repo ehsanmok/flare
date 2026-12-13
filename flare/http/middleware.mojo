@@ -139,10 +139,104 @@ def _parse_q(src: Span[UInt8, _], start: Int, end: Int) -> Int:
     return q
 
 
+@always_inline
+def _bytes_eq_lit(src: Span[UInt8, _], lit: StaticString) -> Bool:
+    var b = lit.as_bytes()
+    var n = len(b)
+    if len(src) != n:
+        return False
+    var p = src.unsafe_ptr()
+    var q = b.unsafe_ptr()
+    var i = 0
+    while i + 8 <= n:
+        if (
+            p.unsafe_offset(i).unsafe_bitcast[UInt64]()[]
+            != q.unsafe_offset(i).unsafe_bitcast[UInt64]()[]
+        ):
+            return False
+        i += 8
+    while i < n:
+        if p[unsafe_offset=i] != q[unsafe_offset=i]:
+            return False
+        i += 1
+    return True
+
+
+def _fast_ae_pref(accept: String) -> Int:
+    """Fast-path Accept-Encoding preference for precompressed files.
+
+    Returns:
+        0 = identity only
+        1 = gzip then identity
+        2 = br then identity
+        3 = br then gzip then identity
+    """
+    var n = accept.byte_length()
+    if n == 0:
+        return 0
+    var src = accept.as_bytes()
+    if n == 4 and _bytes_eq_lit(src, "gzip"):
+        return 1
+    if n == 2 and _bytes_eq_lit(src, "br"):
+        return 2
+    if n == 17 and _bytes_eq_lit(src, "gzip, deflate, br"):
+        return 3
+    if n == 8 and (
+        _bytes_eq_lit(src, "gzip, br") or _bytes_eq_lit(src, "br, gzip")
+    ):
+        return 3
+    if n == 13 and _bytes_eq_lit(src, "gzip, deflate"):
+        return 1
+    if n == 23 and _bytes_eq_lit(src, "gzip, deflate, br, zstd"):
+        return 3
+    if n == 8 and _bytes_eq_lit(src, "identity"):
+        return 0
+    var w = _accept_encoding_weights(accept)
+    var pick = _pick_encoding(w, True)
+    if pick.quality <= 0 or pick.encoding == "identity":
+        return 0
+    if pick.encoding == "br":
+        var pick2 = _pick_encoding(w, False)
+        if pick2.quality > 0 and pick2.encoding == "gzip":
+            return 3
+        return 2
+    if pick.encoding == "gzip":
+        return 1
+    return 0
+
+
 def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:
     """Pick the best ``Content-Encoding`` for an ``Accept-Encoding``."""
-    if accept.byte_length() == 0:
+    var n = accept.byte_length()
+    if n == 0:
         return _AcceptEncodingPick()
+    var src = accept.as_bytes()
+    var pick = _AcceptEncodingPick()
+    if n == 4 and _bytes_eq_lit(src, "gzip"):
+        pick.encoding = "gzip"
+        return pick^
+    if n == 2 and _bytes_eq_lit(src, "br"):
+        if brotli_ok:
+            pick.encoding = "br"
+        else:
+            pick.encoding = "identity"
+            pick.quality = 0
+        return pick^
+    if (
+        (n == 17 and _bytes_eq_lit(src, "gzip, deflate, br"))
+        or (
+            n == 8
+            and (
+                _bytes_eq_lit(src, "gzip, br") or _bytes_eq_lit(src, "br, gzip")
+            )
+        )
+        or (n == 23 and _bytes_eq_lit(src, "gzip, deflate, br, zstd"))
+    ):
+        pick.encoding = "br" if brotli_ok else "gzip"
+        return pick^
+    if n == 13 and _bytes_eq_lit(src, "gzip, deflate"):
+        pick.encoding = "gzip"
+        return pick^
     return _pick_encoding(_accept_encoding_weights(accept), brotli_ok)
 
 
