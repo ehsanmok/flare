@@ -457,28 +457,17 @@ struct HttpClient(Movable):
         auto_decompress: Bool = True,
     ):
         """Initialise an ``HttpClient`` with custom TLS configuration."""
+        self = Self(
+            base_url=base_url,
+            max_redirects=max_redirects,
+            timeout_ms=timeout_ms,
+            user_agent=user_agent,
+            prefer_h2c=prefer_h2c,
+            h2c_upgrade=h2c_upgrade,
+            prefer_http3=prefer_http3,
+            auto_decompress=auto_decompress,
+        )
         self._config = tls.copy()
-        self._max_redirects = max_redirects
-        self._timeout_ms = timeout_ms
-        self._user_agent = user_agent
-        self._base_url = base_url
-        self._auth_header = ""
-        self._prefer_h2c = prefer_h2c
-        self._h2c_upgrade = h2c_upgrade
-        self._pool = ClientPool.disabled()
-        self._prefer_http3 = prefer_http3
-        self._alt_svc = AltSvcStore.new()
-        self._quic_pool = QuicConnectionPool.new()
-        self._h2_pool = IdleConnPool[H2Link].new()
-        self._tls_pool = TlsConnectionPool.disabled()
-        self._redirect_policy = RedirectPolicy.follow_all(max_redirects)
-        self._auto_decompress = auto_decompress
-        self._max_decompressed_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES
-        self._retry = RetryPolicy()
-        self._retry_enabled = False
-        self._cookies = CookieStore.disabled()
-        self._proxy = String("")
-        self._read_timeout_ms = 0
 
     def __init__[
         A: Auth
@@ -495,30 +484,19 @@ struct HttpClient(Movable):
         auto_decompress: Bool = True,
     ) raises:
         """Initialise an ``HttpClient`` with authentication."""
-        self._config = TlsConfig()
-        self._max_redirects = max_redirects
-        self._timeout_ms = timeout_ms
-        self._user_agent = user_agent
-        self._base_url = base_url
+        self = Self(
+            base_url=base_url,
+            max_redirects=max_redirects,
+            timeout_ms=timeout_ms,
+            user_agent=user_agent,
+            prefer_h2c=prefer_h2c,
+            h2c_upgrade=h2c_upgrade,
+            prefer_http3=prefer_http3,
+            auto_decompress=auto_decompress,
+        )
         var auth_headers = HeaderMap()
         auth.apply(auth_headers)
         self._auth_header = auth_headers.get("Authorization")
-        self._prefer_h2c = prefer_h2c
-        self._h2c_upgrade = h2c_upgrade
-        self._pool = ClientPool.disabled()
-        self._prefer_http3 = prefer_http3
-        self._alt_svc = AltSvcStore.new()
-        self._quic_pool = QuicConnectionPool.new()
-        self._h2_pool = IdleConnPool[H2Link].new()
-        self._tls_pool = TlsConnectionPool.disabled()
-        self._redirect_policy = RedirectPolicy.follow_all(max_redirects)
-        self._auto_decompress = auto_decompress
-        self._max_decompressed_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES
-        self._retry = RetryPolicy()
-        self._retry_enabled = False
-        self._cookies = CookieStore.disabled()
-        self._proxy = String("")
-        self._read_timeout_ms = 0
 
     def __init__[
         A: Auth
@@ -535,30 +513,17 @@ struct HttpClient(Movable):
         auto_decompress: Bool = True,
     ) raises:
         """Initialise an ``HttpClient`` with a base URL and authentication."""
-        self._config = TlsConfig()
-        self._max_redirects = max_redirects
-        self._timeout_ms = timeout_ms
-        self._user_agent = user_agent
-        self._base_url = base_url
-        var auth_headers = HeaderMap()
-        auth.apply(auth_headers)
-        self._auth_header = auth_headers.get("Authorization")
-        self._prefer_h2c = prefer_h2c
-        self._h2c_upgrade = h2c_upgrade
-        self._pool = ClientPool.disabled()
-        self._prefer_http3 = prefer_http3
-        self._alt_svc = AltSvcStore.new()
-        self._quic_pool = QuicConnectionPool.new()
-        self._h2_pool = IdleConnPool[H2Link].new()
-        self._tls_pool = TlsConnectionPool.disabled()
-        self._redirect_policy = RedirectPolicy.follow_all(max_redirects)
-        self._auto_decompress = auto_decompress
-        self._max_decompressed_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES
-        self._retry = RetryPolicy()
-        self._retry_enabled = False
-        self._cookies = CookieStore.disabled()
-        self._proxy = String("")
-        self._read_timeout_ms = 0
+        self = Self(
+            auth,
+            base_url=base_url,
+            max_redirects=max_redirects,
+            timeout_ms=timeout_ms,
+            user_agent=user_agent,
+            prefer_h2c=prefer_h2c,
+            h2c_upgrade=h2c_upgrade,
+            prefer_http3=prefer_http3,
+            auto_decompress=auto_decompress,
+        )
 
     def __deinit__(deinit self):
         """Free the pooled fds + the ``Alt-Svc`` store owned by this
@@ -2003,238 +1968,72 @@ struct HttpClient(Movable):
             status, String(""), rh^, String("h2"), h2_addr=addr
         )
 
-    def post(self, url: String, body: String) raises -> Response:
-        """Perform a POST request with a JSON string body.
-
-        Sets ``Content-Type: application/json`` automatically. This is the
-        default for string bodies because virtually every HTTP API that accepts
-        a string payload expects JSON.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The JSON request body as a ``String``.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-
-        Example:
-            ```mojo
-            var resp = client.post("https://httpbin.org/post", '{"key": "value"}')
-            resp.raise_for_status()
-            ```
-        """
-        var body_bytes = List[UInt8](body.as_bytes())
+    def _send_json(
+        self, method: String, url: String, body: String
+    ) raises -> Response:
         var req = Request(
-            method=Method.POST, url=self._resolve_url(url), body=body_bytes^
+            method=method,
+            url=self._resolve_url(url),
+            body=List[UInt8](body.as_bytes()),
         )
         req.headers.set("Content-Type", "application/json")
         return self.send(req)
+
+    def _send_bytes(
+        self, method: String, url: String, body: List[UInt8]
+    ) raises -> Response:
+        return self.send(
+            Request(method=method, url=self._resolve_url(url), body=body.copy())
+        )
+
+    def post(self, url: String, body: String) raises -> Response:
+        """POST with a JSON string body (sets ``Content-Type: application/json``).
+        """
+        return self._send_json(Method.POST, url, body)
 
     def post(self, url: String, body: JsonValue) raises -> Response:
-        """Perform a POST request with a ``json.Value`` body.
-
-        Serialises ``body`` to JSON with ``dumps`` and sets
-        ``Content-Type: application/json`` automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: A ``json.Value`` to serialise and send.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        return self.post(url, dumps(body))
+        """POST with a ``json.Value`` body."""
+        return self._send_json(Method.POST, url, dumps(body))
 
     def post(self, url: String, body: List[UInt8]) raises -> Response:
-        """Perform a POST request with a raw byte body.
-
-        No ``Content-Type`` header is set automatically; the caller is
-        responsible for setting it via a custom ``Request`` if required.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The raw request body bytes.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var req = Request(
-            method=Method.POST, url=self._resolve_url(url), body=body.copy()
-        )
-        return self.send(req)
+        """POST with raw bytes (no automatic ``Content-Type``)."""
+        return self._send_bytes(Method.POST, url, body)
 
     def put(self, url: String, body: String) raises -> Response:
-        """Perform a PUT request with a JSON string body.
-
-        Sets ``Content-Type: application/json`` automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The JSON request body as a ``String``.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var body_bytes = List[UInt8](body.as_bytes())
-        var req = Request(
-            method=Method.PUT, url=self._resolve_url(url), body=body_bytes^
-        )
-        req.headers.set("Content-Type", "application/json")
-        return self.send(req)
+        """PUT with a JSON string body."""
+        return self._send_json(Method.PUT, url, body)
 
     def put(self, url: String, body: JsonValue) raises -> Response:
-        """Perform a PUT request with a ``json.Value`` body.
-
-        Serialises ``body`` to JSON with ``dumps`` and sets
-        ``Content-Type: application/json`` automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: A ``json.Value`` to serialise and send.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        return self.put(url, dumps(body))
+        """PUT with a ``json.Value`` body."""
+        return self._send_json(Method.PUT, url, dumps(body))
 
     def put(self, url: String, body: List[UInt8]) raises -> Response:
-        """Perform a PUT request with a raw byte body.
-
-        No ``Content-Type`` header is set automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The raw request body bytes.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var req = Request(
-            method=Method.PUT, url=self._resolve_url(url), body=body.copy()
-        )
-        return self.send(req)
+        """PUT with raw bytes."""
+        return self._send_bytes(Method.PUT, url, body)
 
     def delete(self, url: String) raises -> Response:
-        """Perform a DELETE request.
-
-        Args:
-            url: The target URL.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var req = Request(method=Method.DELETE, url=self._resolve_url(url))
-        return self.send(req)
+        """Perform a DELETE request."""
+        return self.send(
+            Request(method=Method.DELETE, url=self._resolve_url(url))
+        )
 
     def head(self, url: String) raises -> Response:
-        """Perform a HEAD request.
-
-        Identical to ``GET`` but the server MUST NOT include a message body
-        in the response (RFC 7231 §4.3.2).
-
-        Args:
-            url: The target URL.
-
-        Returns:
-            The server's ``Response`` (empty body).
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var req = Request(method=Method.HEAD, url=self._resolve_url(url))
-        return self.send(req)
+        """Perform a HEAD request."""
+        return self.send(
+            Request(method=Method.HEAD, url=self._resolve_url(url))
+        )
 
     def patch(self, url: String, body: String) raises -> Response:
-        """Perform a PATCH request with a JSON string body.
-
-        Sets ``Content-Type: application/json`` automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The JSON request body as a ``String``.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var body_bytes = List[UInt8](body.as_bytes())
-        var req = Request(
-            method=Method.PATCH, url=self._resolve_url(url), body=body_bytes^
-        )
-        req.headers.set("Content-Type", "application/json")
-        return self.send(req)
+        """PATCH with a JSON string body."""
+        return self._send_json(Method.PATCH, url, body)
 
     def patch(self, url: String, body: JsonValue) raises -> Response:
-        """Perform a PATCH request with a ``json.Value`` body.
-
-        Serialises ``body`` to JSON with ``dumps`` and sets
-        ``Content-Type: application/json`` automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: A ``json.Value`` to serialise and send.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        return self.patch(url, dumps(body))
+        """PATCH with a ``json.Value`` body."""
+        return self._send_json(Method.PATCH, url, dumps(body))
 
     def patch(self, url: String, body: List[UInt8]) raises -> Response:
-        """Perform a PATCH request with a raw byte body.
-
-        No ``Content-Type`` header is set automatically.
-
-        Args:
-            url: The target URL (absolute or relative to ``base_url``).
-            body: The raw request body bytes.
-
-        Returns:
-            The server's ``Response``.
-
-        Raises:
-            NetworkError: On connection or I/O failure.
-            TooManyRedirects: If the redirect limit is exceeded.
-        """
-        var req = Request(
-            method=Method.PATCH, url=self._resolve_url(url), body=body.copy()
-        )
-        return self.send(req)
+        """PATCH with raw bytes."""
+        return self._send_bytes(Method.PATCH, url, body)
 
     # ── Core ──────────────────────────────────────────────────────────────────
 
