@@ -124,7 +124,7 @@ def _url_path_end(url: String) -> Int:
 
 @always_inline
 def _eq_static_slice(url: String, path_end: Int, pat: StaticString) -> Bool:
-    comptime pn = pat.byte_length()
+    var pn = pat.byte_length()
     if path_end != pn:
         return False
     var up = url.unsafe_ptr()
