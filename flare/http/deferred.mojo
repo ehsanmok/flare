@@ -30,6 +30,7 @@ comptime POLL_READY: Int = 0
 comptime POLL_READABLE: Int = 1
 comptime POLL_WRITABLE: Int = 2
 comptime POLL_WOKEN: Int = 3
+comptime POLL_AFTER_MS: Int = 4
 
 
 struct Poll(Movable):
@@ -65,6 +66,11 @@ struct Poll(Movable):
     def woken() -> Poll:
         """Park until this request's ``Waker.wake()`` is called."""
         return Poll(POLL_WOKEN, -1)
+
+    @staticmethod
+    def after_ms(ms: Int) -> Poll:
+        """Park until ``ms`` milliseconds elapse on the worker's timer wheel."""
+        return Poll(POLL_AFTER_MS, ms if ms > 0 else 0)
 
 
 struct Waker(Copyable, ImplicitlyCopyable):

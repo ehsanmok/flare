@@ -197,6 +197,7 @@ from .template import (
     TemplateNode,
     TemplateRecord,
     html_escape,
+    html_escape_into,
 )
 from .request_chunks import RequestChunkSource
 from .cors import Cors, CorsConfig

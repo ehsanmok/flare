@@ -27,7 +27,7 @@ comptime _BPF_JMP_JSET_K: UInt16 = 0x0045
 comptime _BPF_ALU_XOR_K: UInt16 = 0x00A4
 comptime _BPF_ALU_MOD_K: UInt16 = 0x0094
 comptime _BPF_RET_A: UInt16 = 0x0016
-comptime _SKF_AD_CPU: UInt32 = 0xFFFFF024
+comptime _SKF_AD_RXHASH: UInt32 = 0xFFFFF014
 
 
 @fieldwise_init
@@ -72,10 +72,10 @@ def attach_quic_reuseport_cbpf(
         return False
     var secret = UInt32(key[0]) if len(key) > 0 else UInt32(0)
     var w = UInt32(workers)
-    var insns = stack_allocation[20, _SockFilter]()
+    var insns = stack_allocation[19, _SockFilter]()
     # 0..1: need at least 2 bytes for short header flag + DCID[0]
     insns[unsafe_offset=0] = _SockFilter(_BPF_LD_W_LEN, 0, 0, 0)
-    insns[unsafe_offset=1] = _SockFilter(_BPF_JMP_JGE_K, 0, 15, 2)
+    insns[unsafe_offset=1] = _SockFilter(_BPF_JMP_JGE_K, 0, 14, 2)
     # 2..3: byte[0] bit 7 selects Long Header (1) vs Short Header (0)
     insns[unsafe_offset=2] = _SockFilter(_BPF_LD_B_ABS, 0, 0, 0)
     insns[unsafe_offset=3] = _SockFilter(_BPF_JMP_JSET_K, 4, 0, 0x80)
@@ -84,25 +84,25 @@ def attach_quic_reuseport_cbpf(
     insns[unsafe_offset=5] = _SockFilter(_BPF_ALU_XOR_K, 0, 0, secret)
     insns[unsafe_offset=6] = _SockFilter(_BPF_ALU_MOD_K, 0, 0, w)
     insns[unsafe_offset=7] = _SockFilter(_BPF_RET_A, 0, 0, 0)
-    # 8..16: Long Header -> Initial (type bits 0x30 == 0) uses CPU fallback;
-    # Handshake / 0-RTT steers by DCID[0] at byte[6] when len >= 7 and dcid_len >= 1.
-    insns[unsafe_offset=8] = _SockFilter(_BPF_JMP_JSET_K, 0, 8, 0x30)
-    insns[unsafe_offset=9] = _SockFilter(_BPF_LD_W_LEN, 0, 0, 0)
-    insns[unsafe_offset=10] = _SockFilter(_BPF_JMP_JGE_K, 0, 6, 7)
-    insns[unsafe_offset=11] = _SockFilter(_BPF_LD_B_ABS, 0, 0, 5)
-    insns[unsafe_offset=12] = _SockFilter(_BPF_JMP_JGE_K, 0, 4, 1)
-    insns[unsafe_offset=13] = _SockFilter(_BPF_LD_B_ABS, 0, 0, 6)
-    insns[unsafe_offset=14] = _SockFilter(_BPF_ALU_XOR_K, 0, 0, secret)
-    insns[unsafe_offset=15] = _SockFilter(_BPF_ALU_MOD_K, 0, 0, w)
-    insns[unsafe_offset=16] = _SockFilter(_BPF_RET_A, 0, 0, 0)
-    # 17..19: Initial / fallback -> SKF_AD_CPU % workers
-    insns[unsafe_offset=17] = _SockFilter(_BPF_LD_W_ABS, 0, 0, _SKF_AD_CPU)
-    insns[unsafe_offset=18] = _SockFilter(_BPF_ALU_MOD_K, 0, 0, w)
-    insns[unsafe_offset=19] = _SockFilter(_BPF_RET_A, 0, 0, 0)
+    # 8..15: Long Header -> steer by DCID[0] at byte[6] (Initial has a random
+    # >=8B client DCID giving uniform spread across all workers 0..w-1;
+    # Handshake/0-RTT carry our minted SCID[0] steering to the exact owner).
+    insns[unsafe_offset=8] = _SockFilter(_BPF_LD_W_LEN, 0, 0, 0)
+    insns[unsafe_offset=9] = _SockFilter(_BPF_JMP_JGE_K, 0, 6, 7)
+    insns[unsafe_offset=10] = _SockFilter(_BPF_LD_B_ABS, 0, 0, 5)
+    insns[unsafe_offset=11] = _SockFilter(_BPF_JMP_JGE_K, 0, 4, 1)
+    insns[unsafe_offset=12] = _SockFilter(_BPF_LD_B_ABS, 0, 0, 6)
+    insns[unsafe_offset=13] = _SockFilter(_BPF_ALU_XOR_K, 0, 0, secret)
+    insns[unsafe_offset=14] = _SockFilter(_BPF_ALU_MOD_K, 0, 0, w)
+    insns[unsafe_offset=15] = _SockFilter(_BPF_RET_A, 0, 0, 0)
+    # 16..18: short/empty-DCID fallback -> SKF_AD_RXHASH % workers
+    insns[unsafe_offset=16] = _SockFilter(_BPF_LD_W_ABS, 0, 0, _SKF_AD_RXHASH)
+    insns[unsafe_offset=17] = _SockFilter(_BPF_ALU_MOD_K, 0, 0, w)
+    insns[unsafe_offset=18] = _SockFilter(_BPF_RET_A, 0, 0, 0)
 
     var prog = stack_allocation[1, _SockFprog]()
     prog[unsafe_offset=0] = _SockFprog(
-        UInt16(20), UInt16(0), UInt32(0), Int(insns)
+        UInt16(19), UInt16(0), UInt32(0), Int(insns)
     )
     var rc = _setsockopt(
         fd,

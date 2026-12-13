@@ -116,19 +116,35 @@ def _append_raw(
     return True
 
 
-def _append_escaped(
-    value: String, mut out: List[UInt8], mut remaining: Int
+def _append_escaped_span(
+    bytes: Span[UInt8, _], mut out: List[UInt8], mut remaining: Int
 ) -> Bool:
-    """Append ``value`` HTML-escaped, scanning it once in bulk: each maximal run of bytes outside the five escapable bytes is copied
-    """
-    var n = value.byte_length()
+    """Append ``bytes`` HTML-escaped using SIMD-32 scanning for the five
+    OWASP XSS bytes ``& < > " '``."""
+    var n = len(bytes)
     if n == 0:
         return True
-    var p = value.unsafe_ptr()
-    var bytes = value.as_bytes()
+    var p = bytes.unsafe_ptr()
+    var v_amp = SIMD[DType.uint8, 32](0x26)
+    var v_lt = SIMD[DType.uint8, 32](0x3C)
+    var v_gt = SIMD[DType.uint8, 32](0x3E)
+    var v_quot = SIMD[DType.uint8, 32](0x22)
+    var v_apos = SIMD[DType.uint8, 32](0x27)
     var i = 0
     while i < n:
         var run_start = i
+        while i + 32 <= n:
+            var chunk = p.unsafe_load[width=32, alignment=1](i)
+            var hit = (
+                chunk.eq(v_amp)
+                | chunk.eq(v_lt)
+                | chunk.eq(v_gt)
+                | chunk.eq(v_quot)
+                | chunk.eq(v_apos)
+            )
+            if hit.reduce_or():
+                break
+            i += 32
         while i < n and not _escapable(p[unsafe_offset=i]):
             i += 1
         if i > run_start:
@@ -154,6 +170,19 @@ def _append_escaped(
                 return False
             i += 1
     return True
+
+
+def _append_escaped(
+    value: String, mut out: List[UInt8], mut remaining: Int
+) -> Bool:
+    """Append ``value`` HTML-escaped, scanning it in bulk with SIMD-32."""
+    return _append_escaped_span(value.as_bytes(), out, remaining)
+
+
+def html_escape_into(value: Span[UInt8, _], mut out: List[UInt8]):
+    """Append ``value`` HTML-escaped directly into ``out`` using SIMD-32."""
+    var remaining = len(value) * 6 + 1
+    _ = _append_escaped_span(value, out, remaining)
 
 
 def html_escape(s: String) -> String:

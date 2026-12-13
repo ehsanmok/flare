@@ -18,6 +18,7 @@ from flare.runtime._thread import current_thread_id
 
 from .cancel import CancelCell, CancelReason
 from .deferred import (
+    POLL_AFTER_MS,
     POLL_READY,
     POLL_WOKEN,
     POLL_WRITABLE,
@@ -36,6 +37,7 @@ from ._pending_box import pending_drop
 from .response import Response
 
 comptime PARK_TOKEN: UInt64 = 0x200_0000_0000
+comptime _PARK_WAKE_TAG: UInt64 = UInt64(1) << UInt64(62)
 
 
 struct ParkDone(Movable):
@@ -99,6 +101,7 @@ struct ParkTable(Movable):
     var wait_w: List[Bool]
     var kill: List[Int]
     var timer: List[UInt64]
+    var wake_timer: List[UInt64]
     var expose: List[Bool]
     var rid: List[String]
     var headers: List[HeaderMap]
@@ -131,6 +134,7 @@ struct ParkTable(Movable):
         self.wait_w = List[Bool]()
         self.kill = List[Int]()
         self.timer = List[UInt64]()
+        self.wake_timer = List[UInt64]()
         self.expose = List[Bool]()
         self.rid = List[String]()
         self.headers = List[HeaderMap]()
@@ -170,17 +174,24 @@ struct ParkTable(Movable):
                 self.published[i] = now[i]
 
     def _sync_clock(mut self) raises:
-        """Advance the deadline wheel; an expired request is queued for release with ``TIMEOUT``.
-        """
+        """Advance the timer wheel; wake timers resume their slot while deadline
+        timers queue release with ``TIMEOUT``."""
         var fired = List[UInt64]()
         self.wheel.advance(UInt64(monotonic_now_ms()), fired)
+        var l = self._l()
         for i in range(len(fired)):
-            var slot = Int(fired[i])
-            var l = self._l()
-            if slot < len(self.kill) and l[].live[slot]:
-                if self.kill[slot] == 0:
-                    self.kill[slot] = CancelReason.TIMEOUT
-                _ = l[].mark_ready(slot, l[].gen[slot])
+            var tok = fired[i]
+            if (tok & _PARK_WAKE_TAG) != UInt64(0):
+                var slot = Int(tok ^ _PARK_WAKE_TAG)
+                if slot < len(self.wake_timer) and l[].live[slot]:
+                    self.wake_timer[slot] = 0
+                    _ = l[].mark_ready(slot, l[].gen[slot])
+            else:
+                var slot = Int(tok)
+                if slot < len(self.kill) and l[].live[slot]:
+                    if self.kill[slot] == 0:
+                        self.kill[slot] = CancelReason.TIMEOUT
+                    _ = l[].mark_ready(slot, l[].gen[slot])
 
     def admit(
         mut self,
@@ -216,6 +227,7 @@ struct ParkTable(Movable):
             self.wait_w.append(False)
             self.kill.append(0)
             self.timer.append(0)
+            self.wake_timer.append(0)
             self.expose.append(False)
             self.rid.append(String(""))
             self.headers.append(HeaderMap())
@@ -239,6 +251,7 @@ struct ParkTable(Movable):
         self.serial[slot] = serial
         self.wait_fd[slot] = -1
         self.kill[slot] = 0
+        self.wake_timer[slot] = 0
         self.expose[slot] = expose
         self.rid[slot] = rid
         swap(self.headers[slot], resp.headers)
@@ -369,6 +382,12 @@ struct ParkTable(Movable):
             _ = self.wheel.cancel(self.timer[slot])
         except:
             pass
+        if self.wake_timer[slot] != 0:
+            try:
+                _ = self.wheel.cancel(self.wake_timer[slot])
+            except:
+                pass
+            self.wake_timer[slot] = 0
         self._publish()
         var addr = self.box[slot]
         self.box[slot] = 0
@@ -413,6 +432,12 @@ struct ParkTable(Movable):
         if not l[].begin_poll(slot, gen):
             return Optional[ParkDone]()
         self._detach(slot, reactor)
+        if self.wake_timer[slot] != 0:
+            try:
+                _ = self.wheel.cancel(self.wake_timer[slot])
+            except:
+                pass
+            self.wake_timer[slot] = 0
         var why = self.kill[slot]
         if why != 0:
             _ = l[].finish(slot, gen, why)
@@ -451,6 +476,17 @@ struct ParkTable(Movable):
                 )
             )
         if out.kind == POLL_WOKEN:
+            return Optional[ParkDone]()
+        if out.kind == POLL_AFTER_MS:
+            if out.fd <= 0:
+                _ = l[].mark_ready(slot, gen)
+                return Optional[ParkDone]()
+            try:
+                self.wake_timer[slot] = self.wheel.schedule(
+                    out.fd, _PARK_WAKE_TAG | UInt64(slot)
+                )
+            except:
+                return self._fail(slot, gen)
             return Optional[ParkDone]()
         try:
             self._attach(slot, out.fd, out.kind == POLL_WRITABLE, reactor)
