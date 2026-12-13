@@ -1,0 +1,14 @@
+diff --git a/flare/quic/transport_params.mojo b/flare/quic/transport_params.mojo
+index 11111111..22222222 100644
+--- a/flare/quic/transport_params.mojo
++++ b/flare/quic/transport_params.mojo
+@@ -496,9 +496,4 @@ def decode_transport_parameters(
+         elif id == TP_ID_INITIAL_MAX_STREAMS_BIDI:
+             var v = _read_param_varint(value)
+-            if v > _MAX_STREAMS_LIMIT:
+-                raise Error(
+-                    "quic transport_params: initial_max_streams_bidi > 2^60"
+-                    " (RFC 9000 §18.2)"
+-                )
+             out.initial_max_streams_bidi = Optional[UInt64](v)
+         elif id == TP_ID_INITIAL_MAX_STREAMS_UNI:

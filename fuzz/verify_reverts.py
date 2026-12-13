@@ -97,8 +97,17 @@ PATCH_TESTS: dict[str, str] = {
     "http-url-userinfo-last-at.patch": (
         "tests/http/test_http_url_middleware_property.mojo"
     ),
+    "qpack-decoded-field-section-cap.patch": (
+        "tests/quic/test_quic_qpack_invariants_property.mojo"
+    ),
     "quic-0rtt-budget-overflow.patch": (
         "tests/quic/test_quic_0rtt_replay_property.mojo"
+    ),
+    "quic-server-reject-handshake-done.patch": (
+        "tests/quic/test_quic_qpack_invariants_property.mojo"
+    ),
+    "quic-tp-max-streams-bound.patch": (
+        "tests/quic/test_quic_qpack_invariants_property.mojo"
     ),
     "ws-pmd-window-bits.patch": (
         "tests/ws/test_ws_pmd_negotiation_property.mojo"

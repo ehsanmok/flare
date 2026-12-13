@@ -1,0 +1,18 @@
+diff --git a/flare/quic/state.mojo b/flare/quic/state.mojo
+index 11111111..22222222 100644
+--- a/flare/quic/state.mojo
++++ b/flare/quic/state.mojo
+@@ -803,13 +803,3 @@ struct _ConnFrameHandler(FrameHandler):
+     def on_handshake_done(mut self) raises:
+-        if self._conn()[].is_server:
+-            # RFC 9000 §19.20: only a server sends HANDSHAKE_DONE.
+-            connection_close(
+-                self._conn()[],
+-                QUIC_PROTOCOL_VIOLATION,
+-                "HANDSHAKE_DONE received by a server",
+-            )
+-            raise Error(
+-                "QUIC PROTOCOL_VIOLATION: HANDSHAKE_DONE sent to a server"
+-            )
+         _arrive(self._conn()[], self.now_us, ack_eliciting=True)
+         apply_handshake_done(self._conn()[], self._events()[])
