@@ -6,14 +6,12 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
-      - 'formal/**'
       - 'LICENSE'
   pull_request:
     branches: [main]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
-      - 'formal/**'
       - 'LICENSE'
   workflow_dispatch:
 
@@ -163,6 +161,13 @@ jobs:
         # one run in three went green.
         run: bash tests/tools/retry_on_runtime_crash.sh pixi run tests
 
+      - name: Verify revert-patch mutation checks
+        if: matrix.os == 'ubuntu-latest'
+        # Each patch in fuzz/revert/ reintroduces a fixed bug against HEAD;
+        # verify_reverts.py runs in an isolated detached git worktree and
+        # asserts every patch applies cleanly and breaks its paired test.
+        run: pixi run verify-reverts
+
       - name: Run tests (macOS)
         if: matrix.os == 'macos-15'
         # macos-15 has an intermittent full-suite hang (confirmed running
@@ -304,3 +309,21 @@ jobs:
             target/conformance/h2spec.txt
             target/conformance/autobahn/
           if-no-files-found: warn
+
+  formal:
+    name: Formal (Lean proofs, spec guard, difftest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup Pixi
+        uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          pixi-version: v0.83.0
+          environments: formal
+          locked: true
+          cache: false
+          post-cleanup: false
+      - name: Lean build, spec guard, anchors & report check
+        run: pixi run -e formal formal-check
+      - name: Differential tests (Lean vs Mojo, quick)
+        run: pixi run -e formal difftest --quick

@@ -724,6 +724,7 @@ stress-scheduler = "mojo -I . tests/runtime/stress_scheduler.mojo"
 # `pixi run mojo -I . tests/<area>/<file>.mojo`.
 tests     = "bash tests/tools/run_test_aggregates.sh"
 tests-gen = "python3 tests/tools/gen_test_aggregates.py"   # regenerate tests/_agg after adding a test file
+verify-reverts = "python3 fuzz/verify_reverts.py"          # verify every fuzz/revert/*.patch fails its paired property test
 
 # `tests-per-file` used to live here: a hand-maintained `&&` chain of
 # ~300 `mojo -I .` invocations covering tests and examples together.
