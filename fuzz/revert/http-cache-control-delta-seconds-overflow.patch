@@ -1,0 +1,12 @@
+diff --git a/flare/http/cache/control.mojo b/flare/http/cache/control.mojo
+--- a/flare/http/cache/control.mojo
++++ b/flare/http/cache/control.mojo
+@@ -137,7 +137,3 @@ def _parse_int(s: String) -> Optional[Int]:
+             return Optional[Int]()
+-        var d = Int(c) - ord("0")
+-        if acc > (_MAX_DELTA_SECONDS - d) // 10:
+-            acc = _MAX_DELTA_SECONDS
+-        else:
+-            acc = acc * 10 + d
++        acc = acc * 10 + (Int(c) - ord("0"))
+     return Optional[Int](acc)

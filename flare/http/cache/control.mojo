@@ -121,6 +121,10 @@ def _trim(s: String) -> String:
     return out^
 
 
+comptime _MAX_DELTA_SECONDS: Int = 2_147_483_647
+"""RFC 9111 §1.2.2 delta-seconds saturation ceiling (2^31 - 1)."""
+
+
 def _parse_int(s: String) -> Optional[Int]:
     var n = s.byte_length()
     if n == 0:
@@ -131,7 +135,11 @@ def _parse_int(s: String) -> Optional[Int]:
         var c = p[unsafe_offset=i]
         if c < UInt8(ord("0")) or c > UInt8(ord("9")):
             return Optional[Int]()
-        acc = acc * 10 + (Int(c) - ord("0"))
+        var d = Int(c) - ord("0")
+        if acc > (_MAX_DELTA_SECONDS - d) // 10:
+            acc = _MAX_DELTA_SECONDS
+        else:
+            acc = acc * 10 + d
     return Optional[Int](acc)
 
 
