@@ -11,7 +11,7 @@ from flare.http.server import ServerConfig
 from flare.http.proto.h2_config import Http2Config
 from flare.net import RawSocket, SocketAddr
 from flare.net._libc import AF_INET, SOCK_STREAM, _close
-from flare.runtime import Pool
+from flare.runtime import Pool, Reactor
 from flare.runtime.io_uring_sqe import IORING_CQE_F_BUFFER, POLLIN
 from flare.runtime.scheduler import (
     WORKER_STAT_INFLIGHT,
@@ -48,6 +48,13 @@ from ._h2_conn_handle import (
     _pending_conn_alloc_addr,
     _pending_conn_free_addr,
     _pending_conn_ptr_from_int,
+)
+from ._park import (
+    ParkDone,
+    park_table,
+    park_table_free,
+    park_table_new,
+    park_take_ready,
 )
 from ._reactor import ConnHandle, STATE_READING, STATE_WRITING, StepResult
 from ._reactor.fd_map import FdMap
@@ -87,6 +94,26 @@ from .fs import _fs_drain_inotify, _fs_inotify_fd, _fs_set_reactor_managed
 comptime _URING_INOTIFY_CONN_ID: UInt64 = 0x00FF_FFFF_FFFF_FFFF
 
 
+@always_inline
+def _stage_pbuf_return(
+    ring_addr: Int,
+    pool_addr: Int,
+    bid: Int,
+    pbuf_tail: UInt16,
+    mut pbuf_returned: Int,
+):
+    _pbuf_ring_add(
+        ring_addr,
+        _URING_BR_NBUFS,
+        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+        UInt32(_URING_BR_BUF_SIZE),
+        UInt16(bid),
+        pbuf_returned,
+        pbuf_tail,
+    )
+    pbuf_returned += 1
+
+
 def _alloc_pending_from_fd(fd: Int) raises -> Int:
     var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, True)
     raw.set_tcp_nodelay(True)
@@ -95,11 +122,28 @@ def _alloc_pending_from_fd(fd: Int) raises -> Int:
     return _pending_conn_alloc_addr(stream^)
 
 
+@always_inline
+def _uring_submit_h1_write(
+    fd: Int,
+    conn_id: UInt64,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    mut ureactor: UringReactor,
+) raises:
+    ureactor.submit_send(
+        fd,
+        ch_ptr[].write_buf.unsafe_ptr().unsafe_offset(ch_ptr[].write_pos),
+        len(ch_ptr[].write_buf) - ch_ptr[].write_pos,
+        conn_id,
+    )
+    ch_ptr[].send_in_flight = True
+
+
 def _uring_cleanup_unified(
     conn_id: UInt64,
     mut conns: FdMap[Int],
     mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
+    mut park_reactor: Reactor,
 ):
     var fd = _br_unpack_fd(conn_id)
     if conn_ids.get_or_zero(fd) != conn_id:
@@ -117,8 +161,14 @@ def _uring_cleanup_unified(
     if k == KIND_PENDING:
         _pending_conn_free_addr(a)
     elif k == KIND_H1:
+        var parks = _conn_ptr_from_int(a)[].parks
+        if parks != 0 and park_table(parks)[].active():
+            park_table(parks)[].close_conn(fd, park_reactor)
         _conn_free_addr(a)
     elif k == KIND_H2:
+        var parks2 = _h2_conn_ptr_from_int(a)[].parks
+        if parks2 != 0 and park_table(parks2)[].active():
+            park_table(parks2)[].close_conn(fd, park_reactor)
         _h2_conn_free_addr(a)
     elif k == KIND_WS:
         _ws_conn_free_addr(a)
@@ -172,6 +222,7 @@ def _uring_migrate_h1_to_h2(
     var leftover = List[UInt8]()
     swap(leftover, h1[].read_buf)
     var peer = h1[].peer
+    var parks = h1[].parks
     var inherited = h1[]._stream._socket.fd
     h1[]._stream._socket.fd = c_int(-1)
     _conn_free_addr(h1_addr)
@@ -182,6 +233,7 @@ def _uring_migrate_h1_to_h2(
             stream^, h2_config.copy(), req, settings_payload^, ws_hooks.copy()
         )
         conns[fd] = _pack(KIND_H2, addr)
+        _h2_conn_ptr_from_int(addr)[].parks = parks
         if len(leftover) > 0:
             _h2_conn_ptr_from_int(addr)[].push_initial_bytes(
                 Span[UInt8, _](leftover)
@@ -306,15 +358,7 @@ def _uring_drive_h1[
                         if ch_ptr[].body_src:
                             step_done = True
                             break
-                        ureactor.submit_send(
-                            fd,
-                            ch_ptr[]
-                            .write_buf.unsafe_ptr()
-                            .unsafe_offset(ch_ptr[].write_pos),
-                            len(ch_ptr[].write_buf) - ch_ptr[].write_pos,
-                            conn_id,
-                        )
-                        ch_ptr[].send_in_flight = True
+                        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
                         break
                 elif last_step.want_read and ch_ptr[].has_buffered_request():
                     var empty_buf = stack_allocation[1, UInt8]()
@@ -333,15 +377,7 @@ def _uring_drive_h1[
             and ch_ptr[].state == STATE_WRITING
             and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
         ):
-            ureactor.submit_send(
-                fd,
-                ch_ptr[]
-                .write_buf.unsafe_ptr()
-                .unsafe_offset(ch_ptr[].write_pos),
-                len(ch_ptr[].write_buf) - ch_ptr[].write_pos,
-                conn_id,
-            )
-            ch_ptr[].send_in_flight = True
+            _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
     except:
         step_done = True
     return step_done
@@ -511,6 +547,15 @@ def run_uring_unified_reactor_loop_shared[
         setup_flags=_probe_bufring_setup_flags(),
         enable_wakeup=False,
     )
+    var park_reactor = Reactor()
+    var parks = park_table_new(
+        config.max_parked_per_worker,
+        config.max_parked_per_conn,
+        config.handler_timeout_ms,
+        0,
+    )
+    var p_slots = List[Int](capacity=64)
+    var p_gens = List[Int](capacity=64)
     var conns = FdMap[Int]()
     var conn_ids = FdMap[UInt64]()
     var next_gen: UInt64 = 1
@@ -549,8 +594,11 @@ def run_uring_unified_reactor_loop_shared[
     while not load_stop_flag(stopping_addr):
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
         completions.clear()
+        var wait_ms = URING_STOP_POLL_MS
+        if park_table(parks)[].active():
+            wait_ms = park_table(parks)[].poll_timeout(URING_STOP_POLL_MS)
         try:
-            _ = ureactor.poll(1, completions, 512, URING_STOP_POLL_MS)
+            _ = ureactor.poll(1, completions, 512, wait_ms)
         except:
             exit_status = WORKER_STATUS_CRASHED
             break
@@ -581,7 +629,9 @@ def run_uring_unified_reactor_loop_shared[
                         True,
                     )
                 except:
-                    _uring_cleanup_unified(conn_id, conns, conn_ids, ureactor)
+                    _uring_cleanup_unified(
+                        conn_id, conns, conn_ids, ureactor, park_reactor
+                    )
                 continue
 
             if comp.op == URING_OP_POLL:
@@ -615,7 +665,7 @@ def run_uring_unified_reactor_loop_shared[
                     send_done = True
                 if send_done:
                     _uring_cleanup_unified(
-                        send_conn_id, conns, conn_ids, ureactor
+                        send_conn_id, conns, conn_ids, ureactor, park_reactor
                     )
                 continue
 
@@ -630,18 +680,13 @@ def run_uring_unified_reactor_loop_shared[
             var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
-                    _pbuf_ring_add(
-                        ring_addr,
-                        _URING_BR_NBUFS,
-                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                        UInt32(_URING_BR_BUF_SIZE),
-                        UInt16(bid),
-                        pbuf_returned,
-                        pbuf_tail,
+                    _stage_pbuf_return(
+                        ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                    pbuf_returned += 1
                 if decision.action == RECV_CLOSE:
-                    _uring_cleanup_unified(conn_id, conns, conn_ids, ureactor)
+                    _uring_cleanup_unified(
+                        conn_id, conns, conn_ids, ureactor, park_reactor
+                    )
                 continue
 
             var n = Int(comp.res)
@@ -671,29 +716,15 @@ def run_uring_unified_reactor_loop_shared[
                         submit_send,
                     )
                     if decision.return_buf:
-                        _pbuf_ring_add(
-                            ring_addr,
-                            _URING_BR_NBUFS,
-                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                            UInt32(_URING_BR_BUF_SIZE),
-                            UInt16(bid),
-                            pbuf_returned,
-                            pbuf_tail,
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
-                        pbuf_returned += 1
                 else:
                     ch_ptr[].read_buf.extend(view)
                     if decision.return_buf:
-                        _pbuf_ring_add(
-                            ring_addr,
-                            _URING_BR_NBUFS,
-                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                            UInt32(_URING_BR_BUF_SIZE),
-                            UInt16(bid),
-                            pbuf_returned,
-                            pbuf_tail,
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
-                        pbuf_returned += 1
                     if not ch_ptr[].send_in_flight:
                         var empty_buf = stack_allocation[1, UInt8]()
                         step_done = _uring_drive_h1[H](
@@ -715,16 +746,9 @@ def run_uring_unified_reactor_loop_shared[
                 except:
                     step_done = True
                 if decision.return_buf:
-                    _pbuf_ring_add(
-                        ring_addr,
-                        _URING_BR_NBUFS,
-                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                        UInt32(_URING_BR_BUF_SIZE),
-                        UInt16(bid),
-                        pbuf_returned,
-                        pbuf_tail,
+                    _stage_pbuf_return(
+                        ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                    pbuf_returned += 1
                 if not step_done and not h2_ptr[].send_in_flight:
                     try:
                         var st = h2_ptr[].dispatch_fed(handler, config)
@@ -748,29 +772,15 @@ def run_uring_unified_reactor_loop_shared[
                     # bytes into inbox and dispatch when send completes.
                     ws_ptr[].session.proto.inbox.extend(view)
                     if decision.return_buf:
-                        _pbuf_ring_add(
-                            ring_addr,
-                            _URING_BR_NBUFS,
-                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                            UInt32(_URING_BR_BUF_SIZE),
-                            UInt16(bid),
-                            pbuf_returned,
-                            pbuf_tail,
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
-                        pbuf_returned += 1
                 else:
                     var ws_step = ws_ptr[].on_readable_from_buf(view)
                     if decision.return_buf:
-                        _pbuf_ring_add(
-                            ring_addr,
-                            _URING_BR_NBUFS,
-                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                            UInt32(_URING_BR_BUF_SIZE),
-                            UInt16(bid),
-                            pbuf_returned,
-                            pbuf_tail,
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
-                        pbuf_returned += 1
                     step_done = ws_step.done
                     if not step_done and ws_step.want_write:
                         if not submit_send:
@@ -804,16 +814,9 @@ def run_uring_unified_reactor_loop_shared[
                 var pending_ptr = _pending_conn_ptr_from_int(a)
                 var proto = pending_ptr[].feed_bytes(view)
                 if decision.return_buf:
-                    _pbuf_ring_add(
-                        ring_addr,
-                        _URING_BR_NBUFS,
-                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
-                        UInt32(_URING_BR_BUF_SIZE),
-                        UInt16(bid),
-                        pbuf_returned,
-                        pbuf_tail,
+                    _stage_pbuf_return(
+                        ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                    pbuf_returned += 1
                 if proto != PROTO_NEED_MORE:
                     var prefaced = pending_ptr[].take_stream_and_buf()
                     var inherited_fd = pending_ptr[]._stream._socket.fd
@@ -831,6 +834,7 @@ def run_uring_unified_reactor_loop_shared[
                             )
                             conns[fd] = _pack(KIND_H2, h2_addr)
                             var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
+                            h2_ptr[].parks = parks
                             if len(prefaced) > 0:
                                 h2_ptr[].push_initial_bytes(
                                     Span[UInt8, _](prefaced)
@@ -856,6 +860,7 @@ def run_uring_unified_reactor_loop_shared[
                             conns[fd] = _pack(KIND_H1, h1_addr)
                             var ch_ptr = _conn_ptr_from_int(h1_addr)
                             ch_ptr[].h2c_upgrade_allowed = True
+                            ch_ptr[].parks = parks
                             step_done = _uring_drive_h1[H](
                                 fd,
                                 conn_id,
@@ -884,11 +889,88 @@ def run_uring_unified_reactor_loop_shared[
                     step_done = True
 
             if step_done:
-                _uring_cleanup_unified(conn_id, conns, conn_ids, ureactor)
+                _uring_cleanup_unified(
+                    conn_id, conns, conn_ids, ureactor, park_reactor
+                )
 
         if pbuf_returned > 0:
             pbuf_tail = pbuf_tail + UInt16(pbuf_returned)
             _pbuf_ring_set_tail(ring_addr, pbuf_tail)
+
+        if park_table(parks)[].active():
+            p_slots.clear()
+            p_gens.clear()
+            park_take_ready(parks, p_slots, p_gens)
+            for pi in range(len(p_slots)):
+                var done = park_table(parks)[].step(
+                    p_slots[pi], p_gens[pi], park_reactor
+                )
+                if not done:
+                    continue
+                var d = done.take()
+                var pfd = d.conn
+                var ppacked = conns.get_or_zero(pfd)
+                if ppacked == 0 or not d.resp:
+                    continue
+                var pk = _kind(ppacked)
+                var pa = _addr(ppacked)
+                var pcid = conn_ids.get_or_zero(pfd)
+                var pdone = False
+                if pk == KIND_H1:
+                    var pch = _conn_ptr_from_int(pa)
+                    _ = pch[].finish_parked(d.resp.take(), d.close)
+                    try:
+                        if (
+                            submit_send
+                            and not pch[].body_src
+                            and len(pch[].write_buf) > pch[].write_pos
+                        ):
+                            _uring_submit_h1_write(pfd, pcid, pch, ureactor)
+                        elif len(pch[].write_buf) > pch[].write_pos:
+                            var wr = pch[].on_writable(config)
+                            pdone = wr.done
+                            if (not pdone) and wr.want_write:
+                                if pch[].body_src:
+                                    pdone = True
+                                else:
+                                    _uring_submit_h1_write(
+                                        pfd, pcid, pch, ureactor
+                                    )
+                        if (
+                            not pdone
+                            and not pch[].send_in_flight
+                            and pch[].state == STATE_READING
+                            and len(pch[].read_buf) > 0
+                        ):
+                            var empty_buf = stack_allocation[1, UInt8]()
+                            pdone = _uring_drive_h1[H](
+                                pfd,
+                                pcid,
+                                Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
+                                config,
+                                h2_config,
+                                handler,
+                                conns,
+                                ureactor,
+                                ws_hooks,
+                                submit_send,
+                            )
+                    except:
+                        pdone = True
+                elif pk == KIND_H2:
+                    var ph2 = _h2_conn_ptr_from_int(pa)
+                    ph2[].finish_parked(d.sid, d.resp.take())
+                    try:
+                        if not ph2[].send_in_flight:
+                            pdone = _uring_flush_h2(
+                                pfd, pcid, config, pa, submit_send, ureactor
+                            )
+                    except:
+                        pdone = True
+                if pdone:
+                    _uring_cleanup_unified(
+                        pcid, conns, conn_ids, ureactor, park_reactor
+                    )
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
     if inotify_fd >= 0:
@@ -898,7 +980,10 @@ def run_uring_unified_reactor_loop_shared[
     conns.keys_into(leftover)
     for i in range(len(leftover)):
         var lfd = leftover[i]
-        _uring_cleanup_unified(conn_ids[lfd], conns, conn_ids, ureactor)
+        _uring_cleanup_unified(
+            conn_ids[lfd], conns, conn_ids, ureactor, park_reactor
+        )
+    park_table_free(parks, park_reactor)
     try:
         ureactor.unregister_pbuf_ring(
             _URING_BR_BGID, ring_addr, _URING_BR_NBUFS

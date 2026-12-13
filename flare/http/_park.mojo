@@ -109,6 +109,7 @@ struct ParkTable(Movable):
     var waiters: Dict[Int, List[Int]]
     var interest: Dict[Int, Int]
     var wheel: TimerWheel
+    var _fired_scratch: List[UInt64]
     var published: List[Int]
 
     def __init__(
@@ -141,6 +142,7 @@ struct ParkTable(Movable):
         self.waiters = Dict[Int, List[Int]]()
         self.interest = Dict[Int, Int]()
         self.wheel = TimerWheel(now_ms=UInt64(monotonic_now_ms()))
+        self._fired_scratch = List[UInt64](capacity=64)
         self.published = List[Int](length=PARK_CTL_STATS, fill=0)
 
     @always_inline
@@ -176,11 +178,11 @@ struct ParkTable(Movable):
     def _sync_clock(mut self) raises:
         """Advance the timer wheel; wake timers resume their slot while deadline
         timers queue release with ``TIMEOUT``."""
-        var fired = List[UInt64]()
-        self.wheel.advance(UInt64(monotonic_now_ms()), fired)
+        self._fired_scratch.clear()
+        self.wheel.advance(UInt64(monotonic_now_ms()), self._fired_scratch)
         var l = self._l()
-        for i in range(len(fired)):
-            var tok = fired[i]
+        for i in range(len(self._fired_scratch)):
+            var tok = self._fired_scratch[i]
             if (tok & _PARK_WAKE_TAG) != UInt64(0):
                 var slot = Int(tok ^ _PARK_WAKE_TAG)
                 if slot < len(self.wake_timer) and l[].live[slot]:
