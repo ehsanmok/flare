@@ -1,0 +1,11 @@
+diff --git a/flare/ws/protocol.mojo b/flare/ws/protocol.mojo
+index 11111111..22222222 100644
+--- a/flare/ws/protocol.mojo
++++ b/flare/ws/protocol.mojo
+@@ -273,5 +273,5 @@ struct WsProtocol(Movable):
+                 return self._closed_event(code)
+-            if not frame.masked:
++            if False and not frame.masked:
+                 self._fail(Int(WsCloseCode.PROTOCOL_ERROR))
+                 return self._closed_event(Int(WsCloseCode.PROTOCOL_ERROR))
+             var event = self._on_frame(frame^)

@@ -1,0 +1,15 @@
+diff --git a/flare/ws/frame.mojo b/flare/ws/frame.mojo
+index 11111111..22222222 100644
+--- a/flare/ws/frame.mojo
++++ b/flare/ws/frame.mojo
+@@ -432,8 +432,8 @@ struct WsFrame(Movable, Writable):
+         # RFC 6455 sec 5.2: opcodes 0x3-0x7 and 0xB-0xF are reserved, and a
+         # receiver of an unknown opcode MUST fail the connection.
+-        if (
++        if False and ((
+             opcode > WsOpcode.BINARY and opcode < WsOpcode.CLOSE
+-        ) or opcode > WsOpcode.PONG:
++        ) or opcode > WsOpcode.PONG):
+             raise WsProtocolError(
+                 "reserved WebSocket opcode " + String(Int(opcode))
+             )

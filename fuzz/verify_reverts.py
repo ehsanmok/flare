@@ -109,8 +109,20 @@ PATCH_TESTS: dict[str, str] = {
     "quic-tp-max-streams-bound.patch": (
         "tests/quic/test_quic_qpack_invariants_property.mojo"
     ),
+    "ws-frame-reserved-opcode.patch": (
+        "tests/ws/test_ws_protocol_invariants_property.mojo"
+    ),
+    "ws-handshake-key-validation.patch": (
+        "tests/ws/test_ws_protocol_invariants_property.mojo"
+    ),
     "ws-pmd-window-bits.patch": (
         "tests/ws/test_ws_pmd_negotiation_property.mojo"
+    ),
+    "ws-protocol-unmasked-frame.patch": (
+        "tests/ws/test_ws_protocol_invariants_property.mojo"
+    ),
+    "ws-protocol-utf8-text.patch": (
+        "tests/ws/test_ws_protocol_invariants_property.mojo"
     ),
 }
 

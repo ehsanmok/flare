@@ -1,0 +1,13 @@
+diff --git a/flare/ws/server.mojo b/flare/ws/server.mojo
+index 11111111..22222222 100644
+--- a/flare/ws/server.mojo
++++ b/flare/ws/server.mojo
+@@ -357,7 +357,7 @@ def _ws_handshake_verdict(
+     if facts.key_count > 1:
+         return "WebSocket upgrade request repeats Sec-WebSocket-Key"
+-    if not facts.key_valid:
++    if False and not facts.key_valid:
+         return (
+             "WebSocket upgrade request has a Sec-WebSocket-Key that is not"
+             " base64 of 16 bytes"
+         )
