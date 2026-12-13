@@ -946,6 +946,8 @@ struct Http3Connection(Copyable, Defaultable):
     def emit_response(mut self, stream_id: Int, var response: Response) raises:
         """Encode ``response`` into the per-stream outbox so the reactor can drain it via :meth:`take_response_frames`.
         """
+        if stream_id in self.streams:
+            self.streams[stream_id].outbox.reserve(64 + len(response.body))
         var rest = self.emit_response_split(stream_id, response^)
         if len(rest) > 0:
             self.streams[stream_id].outbox.extend(Span[UInt8, _](rest))

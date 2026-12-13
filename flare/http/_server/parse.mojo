@@ -161,6 +161,7 @@ def _parse_http_request_bytes(
 
     # 2. Headers with RFC 7230 token validation
     var headers = HeaderMap()
+    headers.reserve(8)
     var header_bytes = 0
     var prev_header_name = String("")
     var prev_header_value = String("")
@@ -314,7 +315,7 @@ def _parse_http_request_bytes(
                 )
             var n2 = end - pos
             if n2 > 0:
-                body.resize(n2, UInt8(0))
+                body.resize(unsafe_uninit_length=n2)
                 unsafe_memcpy(
                     dest=body.unsafe_ptr(),
                     src=data.unsafe_ptr().unsafe_offset(pos),

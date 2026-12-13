@@ -81,6 +81,7 @@ def encode_response_head(
     """
     if status < 100 or status > 599:
         raise Error("h3 writer: invalid HTTP status " + String(status))
+    out.reserve(len(out) + 64)
     # Reserve 1-byte H3 frame type (0x01) + 1-byte length placeholder.
     out.append(UInt8(H3_FRAME_TYPE_HEADERS))
     var len_pos = len(out)

@@ -22,7 +22,7 @@ open Flare Flare.L3.H1.Text Flare.L3.H1.FieldValue
 
 def isSPHT (c : UInt8) : Bool := c == 32 || c == 9
 
-/-- mirrors flare/http/_server/parse_util.mojo#_ascii_strip_slice sha=bac9f9c64e73 at=59bda50f -/
+/-- mirrors flare/http/_server/parse_util.mojo#_ascii_strip_slice sha=bac9f9c64e73 at=321853bb -/
 def aStrip (l : Bytes) : Bytes := ((l.dropWhile isSPHT).reverse.dropWhile isSPHT).reverse
 
 theorem all_dropWhile {α : Type} {p q : α → Bool} (h : ∀ x, q x = true → p x = true) :
@@ -55,7 +55,7 @@ abbrev Field := Bytes × Bytes
 `FieldValue.valueAccepted`); `valueOk` leaves that out, so this loop accepts
 a superset of what the code accepts. The code checks a value before it strips
 it; `valueOk_aStrip` shows the order does not change the verdict.
-mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=fbab76c7258c at=2523052d (fixed, H1-10) -/
+mirrors flare/http/_server/parse.mojo#_check_field_value+_parse_http_request_bytes sha=369c0212e365 at=321853bb (fixed, H1-10) -/
 def fields (obsFold obsText : Bool) : Option Field → List Bytes → Except String (List Field)
   | prev, [] => .ok prev.toList
   | prev, l :: ls =>

@@ -19,7 +19,7 @@ def _string_to_bytes(s: String) -> List[UInt8]:
     var body_bytes = List[UInt8]()
     if n == 0:
         return body_bytes^
-    body_bytes.resize(n, UInt8(0))
+    body_bytes.resize(unsafe_uninit_length=n)
     var src = s.as_bytes()
     unsafe_memcpy(dest=body_bytes.unsafe_ptr(), src=src.unsafe_ptr(), count=n)
     return body_bytes^

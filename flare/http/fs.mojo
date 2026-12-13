@@ -1,5 +1,6 @@
 """``FileServer`` — serve files from a directory with HEAD + Range support."""
 
+from std.atomic import Atomic
 from std.collections import Optional
 from std.ffi import OwnedDLHandle, _get_global, c_int
 from std.memory import (
@@ -16,6 +17,7 @@ from .middleware import _accept_encoding_weights, _pick_encoding
 from .request import Request
 from .response import Response
 from ..net.cstr import EMPTY_REJECT, c_str_addr
+from ..runtime.date_cache import _format_imf_fixdate
 from ..utils.dylib import dl_sym, pinned_flare_lib
 
 
@@ -109,27 +111,26 @@ def _fs_open_regular(
     var rr = Int(StaticString("\0").unsafe_ptr())
     if len(real_root) > 0:
         rr = Int(real_root.unsafe_ptr())
-    var out = List[Int64](length=2, fill=Int64(0))
+    var sz_cell = Atomic[Int64](Int64(0))
+    var mt_cell = Atomic[Int64](Int64(0))
     var fd = Int(
         fns.open_under(
             cp_addr,
             rr,
             cr_addr,
-            Int(out.unsafe_ptr()),
-            Int(out.unsafe_ptr()) + 8,
+            Int(Pointer(to=sz_cell)),
+            Int(Pointer(to=mt_cell)),
         )
     )
     _ = cp^
     _ = cr^
-    return (fd, Int(out[0]), Int(out[1]))
+    return (fd, Int(sz_cell.load()), Int(mt_cell.load()))
 
 
 def _http_date(unix_secs: Int) -> String:
-    from flare.runtime.date_cache import _format_imf_fixdate
-
-    var buf = List[UInt8](length=29, fill=UInt8(0))
-    _format_imf_fixdate(unix_secs, buf.unsafe_ptr())
-    return String(unsafe_from_utf8=Span[UInt8, _](buf))
+    var out = String(unsafe_uninit_length=29)
+    _format_imf_fixdate(unix_secs, out.unsafe_ptr_mut())
+    return out^
 
 
 def _safe_join(root: String, url_path: String) -> String:
@@ -158,9 +159,16 @@ def _safe_join(root: String, url_path: String) -> String:
         ):
             return ""
         i = end + 1
-    var out = String("")
-    out += root
-    out += url_path
+    var rlen = root.byte_length()
+    var ulen = url_path.byte_length()
+    var out = String(unsafe_uninit_length=rlen + ulen)
+    var dst = out.unsafe_ptr_mut()
+    if rlen > 0:
+        unsafe_memcpy(dest=dst, src=root.unsafe_ptr(), count=rlen)
+    if ulen > 0:
+        unsafe_memcpy(
+            dest=dst.unsafe_offset(rlen), src=url_path.unsafe_ptr(), count=ulen
+        )
     return out^
 
 
@@ -173,13 +181,16 @@ def _ext(path: String) -> String:
         if c == 47:  # '/'
             return ""
         if c == 46:  # '.'
-            var out = String(capacity_bytes=n - i)
-            for j in range(i + 1, n):
-                var ec = src[unsafe_offset=j]
-                if ec >= 65 and ec <= 90:
-                    out += chr(Int(ec) + 32)
-                else:
-                    out += chr(Int(ec))
+            var elen = n - i - 1
+            if elen <= 0:
+                return ""
+            var out = String(unsafe_uninit_length=elen)
+            var dst = out.unsafe_ptr_mut()
+            for j in range(elen):
+                var ec = src[unsafe_offset=i + 1 + j]
+                dst[unsafe_offset=j] = (
+                    ec + 32 if (ec >= 65 and ec <= 90) else ec
+                )
             return out^
         i -= 1
     return ""
@@ -352,6 +363,8 @@ struct FileServer(Copyable, Defaultable, Handler):
                 cut = i
                 break
         var path = _safe_join(
+            self.root, url
+        ) if cut == url.byte_length() else _safe_join(
             self.root, String(unsafe_from_utf8=url.as_bytes()[:cut])
         )
         if path.byte_length() == 0:
@@ -460,14 +473,17 @@ struct FileServer(Copyable, Defaultable, Handler):
         _fs_close(fns, fd)
 
         var resp = Response(status=status)
+        resp.headers.reserve(6 if partial else 5)
         var ext = _ext(path)
-        resp.headers.set("Content-Type", _content_type_from_ext(ext))
+        resp.headers._append_validated(
+            "Content-Type", _content_type_from_ext(ext)
+        )
         if coding.byte_length() == 0:
-            resp.headers.set("Accept-Ranges", "bytes")
-        resp.headers.set("Content-Length", String(body_len))
-        resp.headers.set("Last-Modified", _http_date(mtime))
+            resp.headers._append_validated("Accept-Ranges", "bytes")
+        resp.headers._append_validated("Content-Length", String(body_len))
+        resp.headers._append_validated("Last-Modified", _http_date(mtime))
         if coding.byte_length() > 0:
-            resp.headers.set("Content-Encoding", coding)
+            resp.headers._append_validated("Content-Encoding", coding)
         if partial:
             var hdr = String("bytes ")
             hdr += String(start)
@@ -475,6 +491,6 @@ struct FileServer(Copyable, Defaultable, Handler):
             hdr += String(end)
             hdr += "/"
             hdr += String(size)
-            resp.headers.set("Content-Range", hdr)
+            resp.headers._append_validated("Content-Range", hdr)
         resp.body = body^
         return resp^

@@ -33,15 +33,14 @@ def _write_response_buffered(
     var wire = List[UInt8](capacity=estimated)
 
     _append_str(wire, "HTTP/1.1 ")
-    _append_str(wire, String(resp.status))
+    _append_int(wire, resp.status)
     _append_str(wire, " ")
     _append_str(wire, reason)
     _append_str(wire, "\r\n")
 
     for i in range(resp.headers.len()):
-        var k = resp.headers._keys[i]
-        var kl = _ascii_lower(k)
-        if kl == "content-length" or kl == "connection":
+        ref k = resp.headers._keys[i]
+        if _eq_icase(k, "content-length") or _eq_icase(k, "connection"):
             continue
         _append_str(wire, k)
         _append_str(wire, ": ")
@@ -49,7 +48,7 @@ def _write_response_buffered(
         _append_str(wire, "\r\n")
 
     _append_str(wire, "Content-Length: ")
-    _append_str(wire, String(body_len))
+    _append_int(wire, body_len)
     _append_str(wire, "\r\n")
 
     if keep_alive:
@@ -59,8 +58,14 @@ def _write_response_buffered(
 
     _append_str(wire, "\r\n")
 
-    for i in range(body_len):
-        wire.append(resp.body[i])
+    if body_len > 0:
+        var old_len = len(wire)
+        wire.resize(unsafe_uninit_length=old_len + body_len)
+        unsafe_memcpy(
+            dest=wire.unsafe_ptr().unsafe_offset(old_len),
+            src=resp.body.unsafe_ptr(),
+            count=body_len,
+        )
 
     stream.write_all(Span[UInt8, _](wire))
 
@@ -71,7 +76,7 @@ def _append_str(mut buf: List[UInt8], s: String):
     if n == 0:
         return
     var old_len = len(buf)
-    buf.resize(old_len + n, UInt8(0))
+    buf.resize(unsafe_uninit_length=old_len + n)
     unsafe_memcpy(
         dest=buf.unsafe_ptr().unsafe_offset(old_len),
         src=s.unsafe_ptr(),
@@ -96,7 +101,7 @@ def _append_int(mut buf: List[UInt8], var n: Int):
         i += 1
     var old_len = len(buf)
     var sign = 1 if negative else 0
-    buf.resize(old_len + sign + i, UInt8(0))
+    buf.resize(unsafe_uninit_length=old_len + sign + i)
     var p = buf.unsafe_ptr().unsafe_offset(old_len)
     if negative:
         p[unsafe_offset=0] = UInt8(45)  # '-'
@@ -172,12 +177,12 @@ def frame_h1_stream_head_into(
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)
     _append_str(out, "HTTP/1.1 ")
-    _append_str(out, String(resp.status))
+    _append_int(out, resp.status)
     _append_str(out, " ")
     _append_str(out, reason)
     _append_str(out, "\r\n")
     for i in range(resp.headers.len()):
-        var k = resp.headers._keys[i]
+        ref k = resp.headers._keys[i]
         if _eq_icase(k, "connection"):
             continue
         _append_str(out, k)
@@ -188,7 +193,7 @@ def frame_h1_stream_head_into(
         "transfer-encoding"
     ) and not resp.headers.contains("content-length"):
         _append_str(out, "Content-Length: ")
-        _append_str(out, String(len(resp.body)))
+        _append_int(out, len(resp.body))
         _append_str(out, "\r\n")
     if keep_alive:
         _append_str(out, "Connection: keep-alive\r\n")
