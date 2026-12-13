@@ -529,28 +529,28 @@ def test_first_pass_respects_request_cap() raises:
     var w = _Wire()
     var stream = String()
     var want = String()
-    for i in range(40):
+    for i in range(72):
         var req = "GET /n" + String(i) + " HTTP/1.1\r\nHost: a\r\n\r\n"
         stream += req
         want += _alone(req, cfg)
     w.send(stream)
     _ = w.ch.on_readable(h, cfg)
     w.flush(cfg)
-    assert_equal(_count(w.text(), "HTTP/1.1 200"), 32)
+    assert_equal(_count(w.text(), "HTTP/1.1 200"), 64)
     _pump(w, cfg)
     assert_equal(w.text(), want)
     w.close()
 
 
 def test_first_pass_respects_byte_cap() raises:
-    """A pass stops adding responses once the queued bytes exceed 64 KiB:
+    """A pass stops adding responses once the queued bytes exceed 128 KiB:
     with ~20 KB responses the first flush carries the response that
     crossed the cap and no more."""
     var cfg = _cfg()
     var big = String("GET /big HTTP/1.1\r\nHost: a\r\n\r\n")
     var one = _alone(big, cfg)
     var size = one.byte_length()
-    var expect_first = 65536 // size + 1
+    var expect_first = 131072 // size + 1
     var h = FnHandler(_echo)
     var w = _Wire()
     var stream = String()
@@ -997,7 +997,7 @@ def test_fully_consumed_batch_releases_the_read_buffer() raises:
         assert_equal(_count(w.text(), "HTTP/1.1 200"), 41, _path_name(path))
         assert_equal(w.ch.state, STATE_READING)
         assert_equal(len(w.ch.read_buf), 0, _path_name(path))
-        assert_equal(w.ch.read_buf.capacity(), 0, _path_name(path))
+        assert_true(w.ch.read_buf.capacity() <= 16384, _path_name(path))
         w.close()
 
 
@@ -1010,7 +1010,7 @@ def _age_date(mut ch: ConnHandle):
     """Make the connection's cached ``Date`` stale and recognisable."""
     var old = _b(_OLD_DATE)
     for i in range(len(old)):
-        ch._date_cache._buf[i] = old[i]
+        ch._date_cache._buf[23 + i] = old[i]
     ch._date_cache._epoch_second = 0
 
 

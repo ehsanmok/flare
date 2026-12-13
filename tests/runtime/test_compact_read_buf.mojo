@@ -90,14 +90,22 @@ def test_drop_more_than_len_clears_buffer() raises:
 
 
 def test_drop_all_releases_capacity() raises:
-    """Full consumption frees the allocation, not just the length."""
-    var buf = List[UInt8](capacity=8192)
+    """Full consumption retains small keep-alive buffers (<= 16 KiB) and
+    releases oversized buffers."""
+    var small = List[UInt8](capacity=8192)
     for _ in range(40):
-        buf.append(UInt8(ord("x")))
-    assert_true(buf.capacity() >= 8192)
-    _compact_read_buf_drop_prefix(buf, 40)
-    assert_equal(len(buf), 0)
-    assert_equal(buf.capacity(), 0)
+        small.append(UInt8(ord("x")))
+    _compact_read_buf_drop_prefix(small, 40)
+    assert_equal(len(small), 0)
+    assert_true(small.capacity() <= 16384)
+
+    var big = List[UInt8](capacity=32768)
+    for _ in range(40):
+        big.append(UInt8(ord("x")))
+    assert_true(big.capacity() >= 32768)
+    _compact_read_buf_drop_prefix(big, 40)
+    assert_equal(len(big), 0)
+    assert_equal(big.capacity(), 0)
 
 
 def test_drop_prefix_keeps_pipelined_tail_and_data() raises:
