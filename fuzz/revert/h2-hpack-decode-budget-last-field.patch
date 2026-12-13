@@ -1,0 +1,19 @@
+diff --git a/flare/http2/hpack.mojo b/flare/http2/hpack.mojo
+index 4b6093c4..11111111 100644
+--- a/flare/http2/hpack.mojo
++++ b/flare/http2/hpack.mojo
+@@ -462,14 +462,4 @@ struct HpackDecoder(Copyable, Defaultable):
+                 var v = self._decode_string(buf, off)
+                 off = v.offset
+                 headers.append(HpackHeader(name, v.value.copy()))
+-        if budget > 0:
+-            while charged < len(headers):
+-                decoded += (
+-                    headers[charged].name.byte_length()
+-                    + headers[charged].value.byte_length()
+-                    + 32
+-                )
+-                charged += 1
+-                if decoded > budget:
+-                    raise Error(HPACK_BUDGET_ERROR)
+         return headers^

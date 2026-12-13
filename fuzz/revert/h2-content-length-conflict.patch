@@ -1,0 +1,15 @@
+diff --git a/flare/http2/state.mojo b/flare/http2/state.mojo
+index 11111111..22222222 100644
+--- a/flare/http2/state.mojo
++++ b/flare/http2/state.mojo
+@@ -861,9 +861,6 @@ struct Connection(Copyable, Defaultable):
+                     if c < 48 or c > 57:
+                         return -2
+-                    if acc > (Int.MAX - (c - 48)) // 10:
+-                        return -2
+                     acc = acc * 10 + (c - 48)
+-                if declared >= 0 and acc != declared:
+-                    return -2
++                return acc
+                 declared = acc
+         return declared

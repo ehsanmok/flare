@@ -46,6 +46,15 @@ PATCH_TESTS: dict[str, str] = {
     "grpc-unary-driver-typed-errors.patch": (
         "tests/grpc/test_grpc_unary_outcome_property.mojo"
     ),
+    "h2-content-length-conflict.patch": (
+        "tests/http2/test_hpack_invariants_property.mojo"
+    ),
+    "h2-header-name-colon-nonascii.patch": (
+        "tests/http2/test_hpack_invariants_property.mojo"
+    ),
+    "h2-hpack-decode-budget-last-field.patch": (
+        "tests/http2/test_hpack_invariants_property.mojo"
+    ),
     "http-cache-control-delta-seconds-overflow.patch": (
         "tests/http/test_cache_control_delta_seconds_property.mojo"
     ),
@@ -121,7 +130,7 @@ def _verify_one(name: str, mojo_bin: str) -> tuple[str, bool, str]:
             return (name, False, f"git apply failed: {apply_res.stderr.strip()}")
 
         test_res = _run(
-            [mojo_bin, "-I", str(wt_dir), str(wt_dir / test_rel)], cwd=wt_dir
+            [mojo_bin, "-I", str(wt_dir), str(ROOT / test_rel)], cwd=wt_dir
         )
         combined = (test_res.stdout or "") + "\n" + (test_res.stderr or "")
 

@@ -1,0 +1,14 @@
+diff --git a/flare/http2/state.mojo b/flare/http2/state.mojo
+index 11111111..22222222 100644
+--- a/flare/http2/state.mojo
++++ b/flare/http2/state.mojo
+@@ -1932,7 +1932,8 @@ def validate_request_fields(
+         var np = name.unsafe_ptr()
+         var is_pseudo = np[unsafe_offset=0] == UInt8(ord(":"))
+         for k in range(1 if is_pseudo else 0, name.byte_length()):
+-            if not (_field_class(np[unsafe_offset=k]) & _F_NAME):
++            var c = Int(np[unsafe_offset=k])
++            if (c >= 65 and c <= 90) or c <= 0x20 or c == 0x7F:
+                 return False
+         if not _is_valid_field_value(hdrs[i].value):
+             return False
