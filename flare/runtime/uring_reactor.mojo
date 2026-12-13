@@ -366,42 +366,69 @@ struct UringReactor(Movable):
         timeout_ms: Int = -1,
     ) raises -> Int:
         """Submit any pending SQEs, drain ready CQEs, then optionally block for more.
+
+        Uses a single ``io_uring_enter`` syscall when submitting and waiting
+        (eliminating the redundant non-blocking ``submit_and_wait(0)`` before
+        blocking), and skips the syscall altogether when no SQEs are pending
+        and ``>= min_complete`` CQEs are already sitting in the CQ ring.
         """
         out.clear()
         self._try_arm_wakeup()
 
-        # Phase 1: non-blocking submit + collect already-ready
-        # CQEs. submit_and_wait(0) flushes the SQ tail to the
-        var rc0 = self._driver.submit_and_wait(0)
-        if rc0 < 0 and rc0 != -4:  # -EINTR
-            raise Error(
-                "UringReactor.poll: io_uring_enter(0) failed; rc=" + String(rc0)
-            )
+        if min_complete <= 0:
+            if self._driver.has_pending_sqes() or self._driver.cqe_count() == 0:
+                var rc0 = self._driver.submit_and_wait(0)
+                if rc0 < 0 and rc0 != -4:  # -EINTR
+                    raise Error(
+                        "UringReactor.poll: io_uring_enter(0) failed; rc="
+                        + String(rc0)
+                    )
+                self._try_arm_wakeup()
+            return self._drain_into(out, max_completions)
 
-        self._try_arm_wakeup()
+        # Fast path: no SQEs to flush and CQ ring already satisfies min_complete.
+        if (
+            not self._driver.has_pending_sqes()
+            and self._driver.cqe_count() >= min_complete
+        ):
+            var raw0: Int = 0
+            var n0 = self._drain_into_tracking(out, max_completions, raw0)
+            if n0 > 0 or raw0 > 0:
+                return n0
 
-        var raw_consumed: Int = 0
-        var n = self._drain_into_tracking(out, max_completions, raw_consumed)
-
-        # ``need`` is the residual; submit_and_wait(need) blocks
-        var need = min_complete - n
-        if need > 0 and n < max_completions and raw_consumed == 0:
-            var rc1: Int
-            if timeout_ms >= 0:
-                rc1 = self._driver.submit_and_wait_timeout(need, timeout_ms)
-            else:
-                rc1 = self._driver.submit_and_wait(need)
-            # -EINTR: signal; -ETIME: the bounded wait ran out.
-            if rc1 < 0 and rc1 != -4 and rc1 != -62:
+        # RT-03 liveness guard: when cross-thread wakeup is enabled and the SQ
+        # was too full for _try_arm_wakeup() above, flush first so the wakeup
+        # read SQE is guaranteed armed before we enter a blocking wait.
+        if self._cross_thread_wakeup and (not self._wake_armed):
+            var rc0 = self._driver.submit_and_wait(0)
+            if rc0 < 0 and rc0 != -4:  # -EINTR
                 raise Error(
-                    "UringReactor.poll: io_uring_enter("
-                    + String(need)
-                    + ") failed; rc="
-                    + String(rc1)
+                    "UringReactor.poll: io_uring_enter(0) failed; rc="
+                    + String(rc0)
                 )
-            n += self._drain_into(out, max_completions - n)
+            self._try_arm_wakeup()
+            var raw1: Int = 0
+            var n1 = self._drain_into_tracking(out, max_completions, raw1)
+            if n1 >= min_complete or raw1 > 0:
+                return n1
 
-        return n
+        # Single-syscall submit + wait (with DEFER_TASKRUN this flushes SQEs,
+        # runs deferred task_work, and returns immediately if CQEs are ready).
+        var rc1: Int
+        if timeout_ms >= 0:
+            rc1 = self._driver.submit_and_wait_timeout(min_complete, timeout_ms)
+        else:
+            rc1 = self._driver.submit_and_wait(min_complete)
+        # -EINTR: signal; -ETIME: the bounded wait ran out.
+        if rc1 < 0 and rc1 != -4 and rc1 != -62:
+            raise Error(
+                "UringReactor.poll: io_uring_enter("
+                + String(min_complete)
+                + ") failed; rc="
+                + String(rc1)
+            )
+        self._try_arm_wakeup()
+        return self._drain_into(out, max_completions)
 
     def _drain_into(
         mut self,
@@ -417,23 +444,26 @@ struct UringReactor(Movable):
         max_completions: Int,
         mut raw_consumed: Int,
     ) raises -> Int:
-        """Like :func:`_drain_into` but also writes the raw consumed count into ``raw_consumed`` (which includes
-        """
+        """Batched CQ drain: one acquire-load of CQ tail, decode up to
+        ``max_completions`` CQEs, and one release-store of CQ head."""
+        var batch = self._driver.cq_begin_batch()
+        var head = batch[0]
+        var avail = batch[1]
+        if avail <= 0 or max_completions <= 0:
+            raw_consumed = 0
+            return 0
+        var count = avail if avail < max_completions else max_completions
         var n = 0
-        raw_consumed = 0
-        while raw_consumed < max_completions:
-            var maybe = self._driver.reap_cqe()
-            if not Bool(maybe):
-                break
-            var cqe = maybe.value()
+        for i in range(count):
+            var cqe = self._driver.cq_peek_at(head + UInt32(i))
             var comp = _cqe_to_completion(cqe)
-            raw_consumed += 1
-            # Wakeup CQEs get re-armed lazily and not surfaced.
             if comp.op == URING_OP_WAKEUP:
                 self._wake_armed = False
                 continue
             out.append(comp)
             n += 1
+        self._driver.cq_advance(head + UInt32(count))
+        raw_consumed = count
         return n
 
     def wakeup(self) raises -> None:

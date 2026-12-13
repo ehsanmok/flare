@@ -1308,25 +1308,10 @@ struct ConnHandle(Movable):
         ref handler: H,
         config: ServerConfig,
     ) raises -> StepResult:
-        """``on_readable[H]`` variant for the io_uring recv-multishot
-        path: takes pre-recv'd bytes from a kernel-delivered buffer
-        instead of looping on ``_recv()`` itself.
-
-        The ``IORING_OP_RECV`` CQE with ``res == 0`` (peer closed)
-        is handled by the caller, not here -- this method only
-        runs when there are real bytes to feed.
-
-        Args:
-            bytes: New bytes to feed into the read pipeline. May be
-                empty (legitimate when the kernel re-issues a
-                multishot completion immediately after re-arm; we
-                skip the parse step in that case).
-            handler: Request -> Response callback.
-            config: Server configuration.
-
-        Returns:
-            A ``StepResult`` describing the new reactor-interest
-            state.
+        """``on_readable[H]`` variant for the io_uring recv-multishot path:
+        takes pre-recv'd bytes from a kernel-delivered buffer instead of
+        calling ``recv()``, then runs the same 64-request coalesced pipeline
+        batch, recycled ``self._req`` parse, and WS/h2c upgrade handling.
         """
         if self.state != STATE_READING:
             return StepResult(
@@ -1336,80 +1321,15 @@ struct ConnHandle(Movable):
         var appended = self._append_pre_recv_bytes(bytes, config)
         if appended:
             return appended.value()
-        var pending = self._check_request_complete(
-            config, body_timeout_ms=config.read_body_timeout_ms
-        )
-        if pending:
-            return pending.value()
 
-        var req: Request
-        var close_after: Bool
-        try:
-            if config.skip_header_decode_for_short_requests:
-                req = _parse_http_request_bytes_minimal(
-                    Span[UInt8, _](self.read_buf)[
-                        self.read_off : self.read_off + self.body_total
-                    ],
-                    self.headers_end,
-                    self.content_length,
-                    config.max_body_size,
-                    config.max_uri_length,
-                    self.peer,
-                    config.expose_error_messages,
-                )
-                close_after = _wants_close(
-                    Span[UInt8, _](self.read_buf)[self.read_off :],
-                    self.headers_end,
-                )
-            else:
-                req = _parse_http_request_bytes(
-                    Span[UInt8, _](self.read_buf)[
-                        self.read_off : self.read_off + self.body_total
-                    ],
-                    config.max_header_size,
-                    config.max_body_size,
-                    config.max_uri_length,
-                    self.peer,
-                    config.expose_error_messages,
-                    config.h1_leniency,
-                )
-                close_after = _close_after_parsed(req)
-            self.head_request = req.method == "HEAD"
-            if self.is_chunked:
-                # The parsers deliberately do not decode chunked bodies
-                # (they only use TE to resolve the CL/TE ambiguity), so
-                # the framed bytes are decoded here into the body the
-                # handler sees.
-                req.body = List[UInt8]()
-                _ = decode_chunked_body(
-                    Span[UInt8, _](self.read_buf)[
-                        self.read_off : self.read_off + self.body_total
-                    ],
-                    self.headers_end,
-                    req.body,
-                )
-                decode_chunked_trailers(
-                    Span[UInt8, _](self.read_buf)[
-                        self.read_off : self.read_off + self.body_total
-                    ],
-                    self.headers_end,
-                    req.trailers,
-                )
-        except:
-            self._queue_error(400, "Bad Request")
-            return self._transition_to_writing()
-
-        var final_close = self._apply_keepalive_policy(config, close_after)
-        var expose_errors = req.expose_errors
-        var resp: Response
-        try:
-            resp = handler.serve(req).lower()
-        except e:
-            log_handler_error(req.headers.get("x-request-id"), String(e))
-            var mapped = map_handler_error(String(e), expose_errors)
-            self._queue_error(mapped.status, mapped.reason)
-            return self._transition_to_writing()
-        return self._finalise_response(resp^, final_close)
+        self.batch_pass = True
+        self.date_read_in_pass = False
+        var step = self._serve_next(handler, config, False)
+        var served = 1
+        while served < PIPELINE_BATCH_REQUESTS and self._batch_continues():
+            step = self._serve_next(handler, config, False)
+            served += 1
+        return self._end_pass(step)
 
     def on_readable_cancel[
         CH: CancelHandler

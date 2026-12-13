@@ -339,12 +339,39 @@ struct IoUringDriver(Movable):
             self.fd(), to_submit, min_complete, 1, timeout_ms
         )
 
+    @always_inline
+    def has_pending_sqes(self) -> Bool:
+        """True if userspace has committed SQEs not yet flushed to the kernel.
+        """
+        var k_tail = _atomic_load_u32_relaxed(self._sq_tail_ptr)
+        return self._sq_local_tail != k_tail
+
     def cqe_count(self) -> Int:
         """Return the number of pending CQEs (kernel-visible tail - userspace head).
         """
         var k_tail = _atomic_load_u32_acquire(self._cq_tail_ptr)
         var u_head = _atomic_load_u32_relaxed(self._cq_head_ptr)
         return _ring_distance(k_tail, u_head)
+
+    @always_inline
+    def cq_begin_batch(self) -> Tuple[UInt32, Int]:
+        """Acquire-load the CQ tail once and return ``(head, available_count)``.
+        """
+        var k_tail = _atomic_load_u32_acquire(self._cq_tail_ptr)
+        var u_head = _atomic_load_u32_relaxed(self._cq_head_ptr)
+        return (u_head, _ring_distance(k_tail, u_head))
+
+    @always_inline
+    def cq_peek_at(self, seq: UInt32) -> IoUringCqe:
+        """Decode the CQE at ring sequence ``seq`` without advancing head."""
+        var idx = Int(seq & self._cq_ring_mask)
+        var slot = self._cq_cqes_ptr.unsafe_offset(idx * IO_URING_CQE_BYTES)
+        return decode_cqe_at(slot)
+
+    @always_inline
+    def cq_advance(mut self, new_head: UInt32):
+        """Release-store the CQ head once after draining a batch."""
+        _atomic_store_u32_release(self._cq_head_ptr, new_head)
 
     def reap_cqe(mut self) -> Optional[IoUringCqe]:
         """Return the next pending CQE, or ``None`` if the CQ is empty."""

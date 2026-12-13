@@ -32,7 +32,7 @@ structure W where
   cq : List Bool
   deriving DecidableEq, Repr
 
-/-- mirrors flare/runtime/uring_reactor.mojo#UringReactor._try_arm_wakeup+UringReactor._arm_wakeup_recv sha=e974f0d95dfe at=8f1df299 (fixed, RT-03)
+/-- mirrors flare/runtime/uring_reactor.mojo#UringReactor._try_arm_wakeup+UringReactor._arm_wakeup_recv sha=e974f0d95dfe at=f4a67887 (fixed, RT-03)
 Lazy arm: `_arm_wakeup_recv` raises when `next_sqe` is NULL (SQ full); the
 exception is swallowed and `_wake_armed` stays false. -/
 def lazyArm (s : W) : W :=
@@ -48,7 +48,7 @@ def ksubmit (s : W) : W :=
     { s with pending := 0, armQ := false, kArmed := false, ev := 0, cq := s.cq ++ [true] }
   else { s with pending := 0, armQ := false, kArmed := s.kArmed || s.armQ }
 
-/-- mirrors flare/runtime/uring_reactor.mojo#UringReactor._drain_into_tracking sha=cd7fe4a4f5e8 at=8f1df299 (fixed, RT-03)
+/-- mirrors flare/runtime/uring_reactor.mojo#UringReactor._drain_into_tracking sha=6a5d5b2fb551 at=f4a67887 (fixed, RT-03)
 Drain up to `max` CQEs; returns new state, surfaced count `n`, raw count. -/
 def drain (s : W) (max : Nat) : W × Nat × Nat :=
   let taken := s.cq.take max
@@ -73,7 +73,7 @@ structure Res where
 /-- `poll`: `_try_arm_wakeup()` runs again after phase 1 (RT-03). A
 `timeout_ms >= 0` only bounds the phase-3 wait (`-ETIME` reads as nothing
 arrived); it submits the same SQEs, so it is not modelled.
-mirrors flare/runtime/uring_reactor.mojo#UringReactor.poll sha=fa94c924ea73 at=12630564 (fixed, RT-03) -/
+mirrors flare/runtime/uring_reactor.mojo#UringReactor.poll sha=32b161bbcacc at=f4a67887 (fixed, RT-03) -/
 def poll (s : W) (minC maxC : Nat) : Res :=
   let s0 := lazyArm s
   let s1 := ksubmit s0                                  -- phase 1

@@ -72,7 +72,6 @@ from ._server_reactor_uring import (
     _URING_BR_NBUFS,
     _alloc_recv_buffer_pool,
     _br_pack_conn_id,
-    _br_return_buf,
     _br_unpack_fd,
     _free_recv_buffer_pool,
 )
@@ -285,7 +284,7 @@ def _uring_drive_h1[
                         fd, conn_id, config, h2_addr, submit_send, ureactor
                     )
                 break
-            if submit_send:
+            if submit_send and not ch_ptr[].body_src:
                 if last_step.want_read and ch_ptr[].has_buffered_request():
                     var empty_buf = stack_allocation[1, UInt8]()
                     last_step = ch_ptr[].on_readable_from_buf(
@@ -329,6 +328,7 @@ def _uring_drive_h1[
                     break
         if (
             submit_send
+            and (not ch_ptr[].body_src)
             and (not step_done)
             and ch_ptr[].state == STATE_WRITING
             and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
@@ -433,6 +433,13 @@ def _uring_on_send_complete[
         if h2_ptr[].should_close:
             return True
         h2_ptr[].state = STATE_READING
+        var st = h2_ptr[].dispatch_fed(handler, config)
+        if st.done:
+            return True
+        if len(h2_ptr[].write_buf) > h2_ptr[].write_pos:
+            return _uring_flush_h2(
+                fd, conn_id, config, a, submit_send, ureactor
+            )
         return False
     if k == KIND_WS:
         var ws_ptr = _ws_conn_ptr_from_int(a)
@@ -444,6 +451,17 @@ def _uring_on_send_complete[
         ws_ptr[].send_in_flight = False
         if ws_ptr[].close_code != 0 or ws_ptr[].peer_gone:
             return True
+        if len(ws_ptr[].session.proto.inbox) > ws_ptr[].session.proto._in_pos:
+            var empty_buf = stack_allocation[1, UInt8]()
+            var ws_step = ws_ptr[].on_readable_from_buf(
+                Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
+            )
+            if ws_step.done:
+                return True
+            if ws_step.want_write and len(ws_ptr[].session.proto.outbox) > 0:
+                ref out2 = ws_ptr[].session.proto.outbox
+                ureactor.submit_send(fd, out2.unsafe_ptr(), len(out2), conn_id)
+                ws_ptr[].send_in_flight = True
         return False
     return False
 
@@ -496,7 +514,7 @@ def run_uring_unified_reactor_loop_shared[
     var conns = FdMap[Int]()
     var conn_ids = FdMap[UInt64]()
     var next_gen: UInt64 = 1
-    var submit_send = getenv("FLARE_SUBMIT_SEND") == "1"
+    var submit_send = getenv("FLARE_SUBMIT_SEND", "1") != "0"
 
     var pool_addr = _alloc_recv_buffer_pool()
     var ring_addr = ureactor.register_pbuf_ring(_URING_BR_BGID, _URING_BR_NBUFS)
@@ -510,7 +528,8 @@ def run_uring_unified_reactor_loop_shared[
             i,
             UInt16(0),
         )
-    _pbuf_ring_set_tail(ring_addr, UInt16(_URING_BR_NBUFS))
+    var pbuf_tail = UInt16(_URING_BR_NBUFS)
+    _pbuf_ring_set_tail(ring_addr, pbuf_tail)
 
     ureactor.arm_listener_multishot(listener_fd, UInt64(0))
 
@@ -536,6 +555,7 @@ def run_uring_unified_reactor_loop_shared[
             exit_status = WORKER_STATUS_CRASHED
             break
 
+        var pbuf_returned = 0
         for i in range(len(completions)):
             var comp = completions[i]
             if comp.op == URING_OP_ACCEPT:
@@ -610,7 +630,16 @@ def run_uring_unified_reactor_loop_shared[
             var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
-                    _br_return_buf(ring_addr, pool_addr, bid)
+                    _pbuf_ring_add(
+                        ring_addr,
+                        _URING_BR_NBUFS,
+                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                        UInt32(_URING_BR_BUF_SIZE),
+                        UInt16(bid),
+                        pbuf_returned,
+                        pbuf_tail,
+                    )
+                    pbuf_returned += 1
                 if decision.action == RECV_CLOSE:
                     _uring_cleanup_unified(conn_id, conns, conn_ids, ureactor)
                 continue
@@ -642,11 +671,29 @@ def run_uring_unified_reactor_loop_shared[
                         submit_send,
                     )
                     if decision.return_buf:
-                        _br_return_buf(ring_addr, pool_addr, bid)
+                        _pbuf_ring_add(
+                            ring_addr,
+                            _URING_BR_NBUFS,
+                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                            UInt32(_URING_BR_BUF_SIZE),
+                            UInt16(bid),
+                            pbuf_returned,
+                            pbuf_tail,
+                        )
+                        pbuf_returned += 1
                 else:
                     ch_ptr[].read_buf.extend(view)
                     if decision.return_buf:
-                        _br_return_buf(ring_addr, pool_addr, bid)
+                        _pbuf_ring_add(
+                            ring_addr,
+                            _URING_BR_NBUFS,
+                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                            UInt32(_URING_BR_BUF_SIZE),
+                            UInt16(bid),
+                            pbuf_returned,
+                            pbuf_tail,
+                        )
+                        pbuf_returned += 1
                     if not ch_ptr[].send_in_flight:
                         var empty_buf = stack_allocation[1, UInt8]()
                         step_done = _uring_drive_h1[H](
@@ -668,13 +715,22 @@ def run_uring_unified_reactor_loop_shared[
                 except:
                     step_done = True
                 if decision.return_buf:
-                    _br_return_buf(ring_addr, pool_addr, bid)
-                if not step_done:
+                    _pbuf_ring_add(
+                        ring_addr,
+                        _URING_BR_NBUFS,
+                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                        UInt32(_URING_BR_BUF_SIZE),
+                        UInt16(bid),
+                        pbuf_returned,
+                        pbuf_tail,
+                    )
+                    pbuf_returned += 1
+                if not step_done and not h2_ptr[].send_in_flight:
                     try:
                         var st = h2_ptr[].dispatch_fed(handler, config)
                         if st.done:
                             step_done = True
-                        elif not h2_ptr[].send_in_flight:
+                        else:
                             step_done = _uring_flush_h2(
                                 fd,
                                 conn_id,
@@ -687,30 +743,60 @@ def run_uring_unified_reactor_loop_shared[
                         step_done = True
             elif k == KIND_WS:
                 var ws_ptr = _ws_conn_ptr_from_int(a)
-                var ws_step = ws_ptr[].on_readable_from_buf(view)
-                if decision.return_buf:
-                    _br_return_buf(ring_addr, pool_addr, bid)
-                step_done = ws_step.done
-                if (
-                    not step_done
-                    and ws_step.want_write
-                    and not ws_ptr[].send_in_flight
-                ):
-                    ref out = ws_ptr[].session.proto.outbox
-                    if len(out) > 0:
-                        try:
-                            ureactor.submit_send(
-                                fd, out.unsafe_ptr(), len(out), conn_id
-                            )
-                            ws_ptr[].send_in_flight = True
-                        except:
-                            step_done = True
+                if ws_ptr[].send_in_flight:
+                    # Outbox pointer is owned by in-flight OP_SEND; stage raw
+                    # bytes into inbox and dispatch when send completes.
+                    ws_ptr[].session.proto.inbox.extend(view)
+                    if decision.return_buf:
+                        _pbuf_ring_add(
+                            ring_addr,
+                            _URING_BR_NBUFS,
+                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                            UInt32(_URING_BR_BUF_SIZE),
+                            UInt16(bid),
+                            pbuf_returned,
+                            pbuf_tail,
+                        )
+                        pbuf_returned += 1
+                else:
+                    var ws_step = ws_ptr[].on_readable_from_buf(view)
+                    if decision.return_buf:
+                        _pbuf_ring_add(
+                            ring_addr,
+                            _URING_BR_NBUFS,
+                            UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                            UInt32(_URING_BR_BUF_SIZE),
+                            UInt16(bid),
+                            pbuf_returned,
+                            pbuf_tail,
+                        )
+                        pbuf_returned += 1
+                    step_done = ws_step.done
+                    if not step_done and ws_step.want_write:
+                        ref out = ws_ptr[].session.proto.outbox
+                        if len(out) > 0:
+                            try:
+                                ureactor.submit_send(
+                                    fd, out.unsafe_ptr(), len(out), conn_id
+                                )
+                                ws_ptr[].send_in_flight = True
+                            except:
+                                step_done = True
             else:
                 # KIND_PENDING: sniff HTTP/2 preface vs HTTP/1.1.
                 var pending_ptr = _pending_conn_ptr_from_int(a)
                 var proto = pending_ptr[].feed_bytes(view)
                 if decision.return_buf:
-                    _br_return_buf(ring_addr, pool_addr, bid)
+                    _pbuf_ring_add(
+                        ring_addr,
+                        _URING_BR_NBUFS,
+                        UInt64(pool_addr + bid * _URING_BR_BUF_SIZE),
+                        UInt32(_URING_BR_BUF_SIZE),
+                        UInt16(bid),
+                        pbuf_returned,
+                        pbuf_tail,
+                    )
+                    pbuf_returned += 1
                 if proto != PROTO_NEED_MORE:
                     var prefaced = pending_ptr[].take_stream_and_buf()
                     var inherited_fd = pending_ptr[]._stream._socket.fd
@@ -782,6 +868,10 @@ def run_uring_unified_reactor_loop_shared[
 
             if step_done:
                 _uring_cleanup_unified(conn_id, conns, conn_ids, ureactor)
+
+        if pbuf_returned > 0:
+            pbuf_tail = pbuf_tail + UInt16(pbuf_returned)
+            _pbuf_ring_set_tail(ring_addr, pbuf_tail)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
     if inotify_fd >= 0:
