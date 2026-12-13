@@ -103,8 +103,47 @@ def _trace(data: List[UInt8]) raises -> String:
         elif len(f.payload) == 0:
             sends += "C."
         else:
-            sends += "C" + String(Int(f.payload[0]) * 256 + Int(f.payload[1])) + "."
+            sends += (
+                "C" + String(Int(f.payload[0]) * 256 + Int(f.payload[1])) + "."
+            )
     return "OK:" + events + "|" + sends + "|" + String(len(proto.outbox))
+
+
+def _ws_frame_decode(data: List[UInt8]) -> String:
+    if len(data) == 0:
+        return "ERR"
+    var cfg = Int(data[0])
+    var allow_rsv1 = (cfg & 1) == 1
+    var max_table = [0, 4, 16, 125, 126, 256, 65536, 1 << 20]
+    var max_p = max_table[(cfg >> 1) % 8]
+    var rest = List[UInt8](capacity=len(data) - 1)
+    for i in range(1, len(data)):
+        rest.append(data[i])
+    try:
+        var r = WsFrame.decode_one(
+            Span[UInt8, _](rest), allow_rsv1=allow_rsv1, max_payload=max_p
+        )
+        var consumed = r.consumed
+        var f = r^.take_frame()
+        var fin_s = "1" if f.fin else "0"
+        var rsv1_s = "1" if f.rsv1 else "0"
+        var masked_s = "1" if f.masked else "0"
+        return (
+            "OK:"
+            + fin_s
+            + ","
+            + rsv1_s
+            + ","
+            + String(Int(f.opcode))
+            + ","
+            + masked_s
+            + ","
+            + String(consumed)
+            + ","
+            + hex(Span[UInt8, _](f.payload))
+        )
+    except:
+        return "ERR"
 
 
 def main() raises:
@@ -116,6 +155,8 @@ def main() raises:
                 lines.append(_trace(c.data))
             except e:
                 lines.append("BAD:" + String(e))
+        elif c.target == "ws_frame.decode":
+            lines.append(_ws_frame_decode(c.data))
         else:
             lines.append("BAD:unknown target " + c.target)
     write_lines(String(args[2]), lines)

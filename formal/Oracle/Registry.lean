@@ -13,6 +13,7 @@ import Oracle.H2
 import Oracle.Ws
 import Oracle.Pg
 import Oracle.Redis
+import Oracle.ProtoQuicH3
 /-!
 # Oracle targets
 
@@ -340,7 +341,16 @@ def targets : List Target := [
   { name := "pg_session.trace", impl := Oracle.Pg.sessionTrace },
   { name := "pg_frame.decode", impl := Oracle.Pg.frameDecode },
   { name := "redis_session.accept", impl := Oracle.Redis.sessionAccept },
-  { name := "redis_resp.decode", impl := Oracle.Redis.respDecode }
+  { name := "redis_resp.decode", impl := Oracle.Redis.respDecode },
+  { name := "proto_varint.encode", impl := Oracle.ProtoQuicH3.protoVarintEncode },
+  { name := "proto_varint.decode", impl := Oracle.ProtoQuicH3.protoVarintDecode },
+  { name := "h1_field_value.check", impl := Oracle.ProtoQuicH3.h1FieldValueCheck },
+  { name := "quic_pn.decode", impl := Oracle.ProtoQuicH3.quicPnDecode false,
+    spec := some (Oracle.ProtoQuicH3.quicPnDecode true) },
+  { name := "quic_tp.decode", impl := Oracle.ProtoQuicH3.quicTpDecode false,
+    spec := some (Oracle.ProtoQuicH3.quicTpDecode true) },
+  { name := "h3_frame.decode", impl := Oracle.ProtoQuicH3.h3FrameDecode },
+  { name := "ws_frame.decode", impl := Oracle.ProtoQuicH3.wsFrameDecode }
 ]
 
 def find? (name : String) : Option Target := targets.find? (·.name == name)

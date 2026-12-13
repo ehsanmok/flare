@@ -451,10 +451,72 @@ def g_redis_resp(r, m):
     return out[:m]
 
 
+def _qv(v):
+    if v < 64:
+        return bytes([v])
+    if v < 16384:
+        return bytes([0x40 | (v >> 8), v & 0xFF])
+    if v < (1 << 30):
+        return bytes([0x80 | (v >> 24), (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF])
+    return bytes([0xC0 | ((v >> 56) & 0x3F)] + [(v >> s) & 0xFF for s in (48, 40, 32, 24, 16, 8, 0)])
+
+
+def g_quic_tp(r, m):
+    if r.randrange(4) == 0:
+        return g_bytes(r, m)
+    out = bytearray()
+    known_ids = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x20, 0xFF04DE1B, 0x77]
+    for _ in range(r.randrange(5)):
+        tid = r.choice(known_ids)
+        if tid in (0x00, 0x0F, 0x10):
+            val = bytes(r.randrange(256) for _ in range(r.choice([0, 4, 8])))
+        elif tid == 0x02:
+            val = bytes(r.randrange(256) for _ in range(r.choice([0, 15, 16, 17])))
+        elif tid == 0x0C:
+            val = b"" if r.randrange(4) else b"\x00"
+        elif tid == 0x0D:
+            cid_len = r.choice([0, 1, 8, 20, 21])
+            val = bytes(22) + bytes([cid_len]) + bytes(cid_len) + bytes(16)
+        else:
+            v = r.choice([0, 1, 2, 20, 21, 1199, 1200, 16383, 16384, (1 << 60), (1 << 60) + 1, r.randrange(1 << 20)])
+            val = _qv(v)
+        out += _qv(tid) + _qv(len(val)) + val
+    return bytes(out[:m])
+
+
+def g_h3_frame(r, m):
+    if r.randrange(3) == 0:
+        return g_bytes(r, m)
+    ftype = r.choice([0x00, 0x01, 0x03, 0x04, 0x05, 0x07, 0x0D, 0x21, r.randrange(1 << 14)])
+    plen = r.randrange(min(20, max(1, m - 2)))
+    payload = bytes(r.randrange(256) for _ in range(plen))
+    if r.randrange(5) == 0:
+        plen += r.randrange(1, 8)  # truncated payload
+    return (_qv(ftype) + _qv(plen) + payload)[:m]
+
+
+def g_ws_frame(r, m):
+    if m < 2:
+        return g_bytes(r, m)
+    cfg = r.randrange(256)
+    if r.randrange(3) == 0:
+        return bytes([cfg]) + g_bytes(r, m - 1)
+    fin = 0x80 if r.randrange(4) else 0x00
+    rsv = r.choice([0x00, 0x00, 0x40, 0x20, 0x10])
+    op = r.choice([0, 1, 2, 3, 7, 8, 9, 10, 15])
+    masked = r.randrange(2)
+    plen = r.randrange(min(24, max(1, m - 7)))
+    b1 = (0x80 if masked else 0) | plen
+    key = bytes(r.randrange(256) for _ in range(4)) if masked else b""
+    payload = bytes(r.randrange(256) for _ in range(plen))
+    return bytes([cfg, fin | rsv | op, b1]) + key + payload
+
+
 GENERATORS = {"cstr": g_cstr, "bytes": g_bytes, "text": g_text, "hpack_int_decode": g_hpack_int_decode,
               "pg_frame": g_pg_frame, "redis_session": g_redis_session, "redis_resp": g_redis_resp,
               "hpack_int_encode": g_hpack_int_encode, "quic_decode": g_quic_decode,
-              "quic_encode": g_quic_encode, "utf8": g_utf8, "chunked": g_chunked, "h2": g_h2}
+              "quic_encode": g_quic_encode, "utf8": g_utf8, "chunked": g_chunked, "h2": g_h2,
+              "quic_tp": g_quic_tp, "h3_frame": g_h3_frame, "ws_frame": g_ws_frame}
 
 _SEED_RE = re.compile(r'_bytes\("((?:[^"\\]|\\.)*)"\)')
 

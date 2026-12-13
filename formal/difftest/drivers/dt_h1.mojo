@@ -10,6 +10,7 @@ Run: pixi run mojo -I . formal/difftest/drivers/dt_h1.mojo IN OUT
 
 from std.sys import argv
 
+from flare.http._server.parse import _check_field_value
 from flare.http.proto.chunked import scan_chunked_resume
 
 from _dtio import read_cases, write_lines
@@ -34,12 +35,28 @@ def _chunked_resume(data: List[UInt8]) -> String:
     return "OK:" + String(v) + "," + String(cursor) + "," + String(total)
 
 
+def _field_value_check(data: List[UInt8]) -> String:
+    if len(data) == 0:
+        return "ERR"
+    var obs = (data[0] & UInt8(1)) == UInt8(1)
+    var val = List[UInt8](capacity=len(data) - 1)
+    for i in range(1, len(data)):
+        val.append(data[i])
+    try:
+        _check_field_value(Span[UInt8, _](val), obs)
+        return "OK:1"
+    except:
+        return "OK:0"
+
+
 def main() raises:
     var args = argv()
     var lines = List[String]()
     for c in read_cases(String(args[1])):
         if c.target == "h1_chunked.resume":
             lines.append(_chunked_resume(c.data))
+        elif c.target == "h1_field_value.check":
+            lines.append(_field_value_check(c.data))
         else:
             lines.append("BAD:unknown target " + c.target)
     write_lines(String(args[2]), lines)
