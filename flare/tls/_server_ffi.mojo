@@ -282,6 +282,35 @@ def _do_ssl_free(imm lib: OwnedDLHandle, ssl_addr: Int) raises:
     f(ssl_addr)
 
 
+comptime _FnSslIoEx = def(Int, Int, c_int) thin abi("C") -> c_int
+comptime _FnSslInt = def(Int) thin abi("C") -> c_int
+comptime _FnSslFree = def(Int) thin abi("C") -> None
+
+
+struct _TlsHotFns(Copyable, Movable):
+    """Cached OpenSSL C-shim pointers resolved once per ``TlsTransport``.
+
+    Eliminates per-call ``dlsym`` lookups on every non-blocking ``recv``,
+    ``send``, ``pending``, ``has_pending``, and handshake step. The owning
+    ``TlsTransport`` keeps its ``OwnedDLHandle`` alive across every call.
+    """
+
+    var read_ex: _FnSslIoEx
+    var write_ex: _FnSslIoEx
+    var pending: _FnSslInt
+    var has_pending: _FnSslInt
+    var do_handshake: _FnSslInt
+    var free: _FnSslFree
+
+    def __init__(out self, imm lib: OwnedDLHandle) raises:
+        self.read_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_read_ex")
+        self.write_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_write_ex")
+        self.pending = dl_sym[_FnSslInt](lib, "flare_ssl_pending")
+        self.has_pending = dl_sym[_FnSslInt](lib, "flare_ssl_has_pending")
+        self.do_handshake = dl_sym[_FnSslInt](lib, "flare_ssl_do_handshake")
+        self.free = dl_sym[_FnSslFree](lib, "flare_ssl_free")
+
+
 # ── ServerCtx wrapper ─────────────────────────────────────────────────────
 
 
