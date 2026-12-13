@@ -194,8 +194,10 @@ from .template import (
     Template,
     TemplateContext,
     TemplateError,
+    TemplateFieldWriter,
     TemplateNode,
     TemplateRecord,
+    TemplateRows,
     html_escape,
     html_escape_into,
 )

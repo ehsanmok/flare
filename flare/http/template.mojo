@@ -934,6 +934,140 @@ def _truthy(ctx: TemplateContext, name: String) raises TemplateError -> Bool:
     return False
 
 
+struct TemplateFieldWriter[o: MutOrigin]:
+    """Auto-escaping byte sink handed to :trait:`TemplateRows` by
+    :meth:`Template.render_rows_into`."""
+
+    var out: Pointer[List[UInt8], Self.o]
+    var remaining: Int
+    var safe: Bool
+
+    @always_inline
+    def __init__(
+        out self,
+        out_ptr: Pointer[List[UInt8], Self.o],
+        remaining: Int,
+        safe: Bool,
+    ):
+        self.out = out_ptr
+        self.remaining = remaining
+        self.safe = safe
+
+    @always_inline
+    def write_bytes(mut self, bytes: Span[UInt8, _]) raises TemplateError:
+        """Append ``bytes``, HTML-escaped unless the template used ``| safe``.
+        """
+        if self.safe:
+            var n = len(bytes)
+            if n > self.remaining:
+                raise TemplateError(_variant=16, detail=String(""))
+            self.out[].extend(bytes)
+            self.remaining -= n
+        else:
+            if not _append_escaped_span(bytes, self.out[], self.remaining):
+                raise TemplateError(_variant=16, detail=String(""))
+
+    @always_inline
+    def write_int(mut self, value: Int) raises TemplateError:
+        """Append decimal ``value`` (digits and ``-`` never need HTML escaping).
+        """
+        var buf = Array[UInt8, 24](fill=0)
+        var pos = 24
+        var v = value
+        var neg = v < 0
+        if neg:
+            v = -v
+        if v == 0:
+            pos -= 1
+            buf[pos] = UInt8(48)
+        else:
+            while v > 0:
+                pos -= 1
+                buf[pos] = UInt8(48 + (v % 10))
+                v //= 10
+        if neg:
+            pos -= 1
+            buf[pos] = UInt8(45)
+        var n = 24 - pos
+        if n > self.remaining:
+            raise TemplateError(_variant=16, detail=String(""))
+        var start = len(self.out[])
+        self.out[].resize(unsafe_uninit_length=start + n)
+        var dst = self.out[].unsafe_ptr().unsafe_offset(start)
+        for i in range(n):
+            dst[unsafe_offset=i] = buf[pos + i]
+        self.remaining -= n
+
+
+trait TemplateRows:
+    """Zero-copy typed row provider for :meth:`Template.render_rows_into`."""
+
+    def row_count(self) -> Int:
+        ...
+
+    def write_field[
+        o: MutOrigin
+    ](
+        self,
+        row: Int,
+        field: String,
+        mut writer: TemplateFieldWriter[o],
+    ) raises TemplateError:
+        ...
+
+
+def _render_nodes_rows[
+    R: TemplateRows
+](
+    nodes: List[TemplateNode],
+    iterable: String,
+    rows: R,
+    loop_var: String,
+    row_idx: Int,
+    mut out: List[UInt8],
+    mut remaining: Int,
+) raises TemplateError:
+    for i in range(len(nodes)):
+        ref node = nodes[i]
+        if node.kind == _NODE_TEXT:
+            if not _append_raw(node.text, out, remaining):
+                raise TemplateError(_variant=16, detail=String(""))
+        elif node.kind == _NODE_VAR or node.kind == _NODE_VAR_SAFE:
+            if (
+                row_idx >= 0
+                and node.loop_var.byte_length() > 0
+                and node.name == loop_var
+            ):
+                var w = TemplateFieldWriter(
+                    Pointer(to=out),
+                    remaining,
+                    node.kind == _NODE_VAR_SAFE,
+                )
+                rows.write_field(row_idx, node.loop_var, w)
+                remaining = w.remaining
+            else:
+                raise TemplateError(_variant=10, detail=node.name.copy())
+        elif node.kind == _NODE_FOR:
+            if node.name != iterable:
+                raise TemplateError(_variant=11, detail=node.name.copy())
+            var count = rows.row_count()
+            for k in range(count):
+                _render_nodes_rows(
+                    node.children,
+                    iterable,
+                    rows,
+                    node.loop_var,
+                    k,
+                    out,
+                    remaining,
+                )
+        else:
+            raise TemplateError(
+                _variant=12,
+                detail=String("kind=") + String(node.kind),
+            )
+
+
 @fieldwise_init
 struct Template(Copyable):
     """Compiled template ready to render against a :class:`TemplateContext`."""
@@ -987,6 +1121,26 @@ struct Template(Copyable):
             var remaining = _MAX_OUTPUT_BYTES
             var frames = _RecordFrames()
             _render_nodes_into(self.nodes, ctx, empty, out, remaining, frames)
+        except e:
+            out.shrink(start)
+            raise e
+
+    def render_rows_into[
+        R: TemplateRows
+    ](
+        self,
+        iterable: String,
+        rows: R,
+        mut out: List[UInt8],
+    ) raises TemplateError:
+        """Render this template against a zero-copy :trait:`TemplateRows`
+        provider, appending auto-escaped HTML directly into ``out``."""
+        var start = len(out)
+        try:
+            var remaining = _MAX_OUTPUT_BYTES
+            _render_nodes_rows(
+                self.nodes, iterable, rows, String(""), -1, out, remaining
+            )
         except e:
             out.shrink(start)
             raise e
