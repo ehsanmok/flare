@@ -106,7 +106,7 @@ theorem checked_eq_spec (r : Role) (c : Ctx) (k : Kind) (sid : Nat) :
 /-! ## The server -/
 
 /-- The route checks of `_route_http3_stream_chunks` on a STREAM frame.
-mirrors flare/quic/server.mojo#QuicListener._route_http3_stream_chunks sha=dd96844227f2 at=12630564 -/
+mirrors flare/quic/server.mojo#QuicListener._route_http3_stream_chunks sha=57b716d62ef9 at=af2309ae -/
 def route (c : Ctx) (sid : Nat) : Option Err :=
   if sid % 2 = 1 then some .state
   else if sid % 4 = 0 ∧ c.maxBidi < sid / 4 + 1 then some .limit
@@ -117,7 +117,7 @@ def route (c : Ctx) (sid : Nat) : Option Err :=
 server's connection has `check_stream_ids`); a STREAM frame that passes
 then meets `route`. MAX_STREAMS, DATA_BLOCKED and STREAMS_BLOCKED name no
 stream.
-mirrors flare/quic/state.mojo#check_stream_frame_id+_ConnFrameHandler.on_stream+_ConnFrameHandler.on_reset_stream+_ConnFrameHandler.on_stop_sending+_ConnFrameHandler.on_max_stream_data+_ConnFrameHandler.on_stream_data_blocked+_ConnFrameHandler.on_max_streams+_ConnFrameHandler.on_data_blocked+_ConnFrameHandler.on_streams_blocked sha=b0951d91e9b9 at=12630564 -/
+mirrors flare/quic/state.mojo#check_stream_frame_id+_ConnFrameHandler.on_stream+_ConnFrameHandler.on_reset_stream+_ConnFrameHandler.on_stop_sending+_ConnFrameHandler.on_max_stream_data+_ConnFrameHandler.on_stream_data_blocked+_ConnFrameHandler.on_max_streams+_ConnFrameHandler.on_data_blocked+_ConnFrameHandler.on_streams_blocked sha=b0951d91e9b9 at=af2309ae -/
 def server (c : Ctx) (k : Kind) (sid : Nat) : Option Err :=
   match checked .server c k sid with
   | some e => some e
@@ -127,8 +127,8 @@ def server (c : Ctx) (k : Kind) (sid : Nat) : Option Err :=
 flight, then exactly its HTTP/3 control stream 3 (RFC 9114 §6.2.1), which
 `_drain_1rtt_coalesced` sends and records with `mark_local_stream_opened`.
 It answers requests on the client's bidirectional streams.
-mirrors flare/quic/state.mojo#mark_local_stream_opened sha=5c6368f1a77a at=3c9599e2 and
-flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=fb82d335bfd3 at=3c9599e2 -/
+mirrors flare/quic/state.mojo#mark_local_stream_opened sha=5c6368f1a77a at=af2309ae and
+flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=1e0b5664593a at=af2309ae -/
 def ServerOpened (sent : Bool) (c : Ctx) : Prop := ∀ sid, c.opened sid = (sent && sid == 3)
 
 theorem route_eq_checked (sent : Bool) (c : Ctx) (hc : ServerOpened sent c) (sid : Nat) :
@@ -160,7 +160,7 @@ theorem serverFixed_eq_spec (sent : Bool) (c : Ctx) (hc : ServerOpened sent c) (
 
 /-! ## The client -/
 
-/-- mirrors flare/quic/client.mojo#QuicClientConnection._dispatch_frames sha=96f9aaa8a2be at=12630564 (`_dispatch_frames`
+/-- mirrors flare/quic/client.mojo#QuicClientConnection._dispatch_frames sha=96f9aaa8a2be at=af2309ae (`_dispatch_frames`
 hands every frame to the shared state machine, whose frame handlers run
 `check_stream_frame_id`, QUIC-17) -/
 def client (c : Ctx) (k : Kind) (sid : Nat) : Option Err :=
@@ -189,8 +189,8 @@ structure Halves where
   sendReset : Bool := false
   deriving DecidableEq, Repr
 
-/-- mirrors flare/quic/state.mojo#apply_reset_stream+apply_stop_sending sha=dfde8aa9b69d at=cc5a947e and
-flare/quic/client.mojo#QuicClientConnection.cancel_stream sha=c8a6473218d3 at=cc5a947e (fixed, QUIC-18: each sets only its own
+/-- mirrors flare/quic/state.mojo#apply_reset_stream+apply_stop_sending sha=dfde8aa9b69d at=af2309ae and
+flare/quic/client.mojo#QuicClientConnection.cancel_stream sha=c8a6473218d3 at=af2309ae (fixed, QUIC-18: each sets only its own
 flag, `peer_reset` / `send_reset`) -/
 def stepHalves (h : Halves) : Ev → Halves
   | .resetIn => { h with recvReset := true }
@@ -200,10 +200,10 @@ def stepHalves (h : Halves) : Ev → Halves
 
 def runHalves (evs : List Ev) : Halves := evs.foldl stepHalves {}
 
-/-- mirrors flare/quic/client.mojo#QuicClientConnection.stream_reset sha=f0dc7dbddb34 at=cc5a947e (fixed, QUIC-18) -/
+/-- mirrors flare/quic/client.mojo#QuicClientConnection.stream_reset sha=f0dc7dbddb34 at=af2309ae (fixed, QUIC-18) -/
 def resetSeenH (h : Halves) : Bool := h.recvReset
 
-/-- mirrors flare/quic/client.mojo#QuicClientConnection.send_stream sha=40d19bc6fc6a at=12630564's reset check (fixed, QUIC-18) -/
+/-- mirrors flare/quic/client.mojo#QuicClientConnection.send_stream sha=40d19bc6fc6a at=af2309ae's reset check (fixed, QUIC-18) -/
 def sendRefusedH (h : Halves) : Bool := h.sendReset
 
 theorem runHalves_go (evs : List Ev) : ∀ h : Halves,

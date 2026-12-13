@@ -13,11 +13,11 @@ is the RFC 9204 §4.5.1.1 pseudocode over `Nat` (no wraparound). We prove
 -/
 namespace Flare.L3.Qpack.Ric
 
-/-- mirrors flare/qpack/dynamic.mojo#encode_required_insert_count sha=a83362cc09ba at=59bda50f -/
+/-- mirrors flare/qpack/dynamic.mojo#encode_required_insert_count sha=a83362cc09ba at=af2309ae -/
 def implEncode (ric maxEntries : UInt64) : UInt64 :=
   if ric = 0 then 0 else ric % (2 * maxEntries) + 1
 
-/-- mirrors flare/qpack/dynamic.mojo#decode_required_insert_count sha=7099cde3b033 at=59bda50f
+/-- mirrors flare/qpack/dynamic.mojo#decode_required_insert_count sha=7099cde3b033 at=af2309ae
 (`none` = raised `Error`). -/
 def implDecode (enc total maxEntries : UInt64) : Option UInt64 :=
   if enc = 0 then some 0
@@ -233,7 +233,7 @@ def sectionSpec (dec : Option Nat) (ic : Nat) (refsOk : Bool) (blocked B : Nat) 
 /-- Every QPACK decode failure on a request stream is a connection error
 QPACK_DECOMPRESSION_FAILED: `feed_stream_chunk` sets `connection_error_code`
 and `_route_http3_stream_chunks` closes the slot with it.
-mirrors flare/http3/request_reader.mojo#feed_into sha=f6a053b89960 at=e767e34c, flare/http3/server.mojo#Http3Connection.feed_stream_chunk sha=eb2ac688b7da at=e767e34c, flare/quic/server.mojo#QuicListener._route_http3_stream_chunks sha=dd96844227f2 at=e767e34c (fixed, QPACK-05) -/
+mirrors flare/http3/request_reader.mojo#feed_into sha=f6a053b89960 at=af2309ae, flare/http3/server.mojo#Http3Connection.feed_stream_chunk sha=9e1072836915 at=af2309ae, flare/quic/server.mojo#QuicListener._route_http3_stream_chunks sha=57b716d62ef9 at=af2309ae (fixed, QPACK-05) -/
 def sectionImpl (dec : Option Nat) (ic : Nat) (refsOk : Bool) : SectionRes :=
   match dec with
   | none => .connErr

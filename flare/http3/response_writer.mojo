@@ -6,7 +6,7 @@ from std.collections.span import Span
 from flare.http.proto.ascii import ascii_eq_ignore_case, ascii_lower
 from flare.http.wire import HeaderMap
 from flare.qpack import QpackHeader, encode_field_line, encode_field_section
-from flare.quic.varint import encode_varint_into
+from flare.quic.varint import encode_varint_into, varint_encoded_length
 
 from .frame import H3_FRAME_TYPE_DATA, H3_FRAME_TYPE_HEADERS, encode_http3_frame
 
@@ -57,20 +57,43 @@ def _has_upper(s: String) -> Bool:
     return False
 
 
+@always_inline
+def _encode_qpack_status(status: Int, mut out: List[UInt8]):
+    # RFC 9204 Appendix A single-byte indexed static entries (indices 24..28).
+    if status == 200:
+        out.append(UInt8(0xC0 | 25))
+    elif status == 404:
+        out.append(UInt8(0xC0 | 27))
+    elif status == 304:
+        out.append(UInt8(0xC0 | 26))
+    elif status == 503:
+        out.append(UInt8(0xC0 | 28))
+    elif status == 103:
+        out.append(UInt8(0xC0 | 24))
+    else:
+        encode_field_line(":status", String(status), out)
+
+
 def encode_response_head(
     status: Int, headers: HeaderMap, mut out: List[UInt8]
 ) raises:
-    """:func:`encode_response_headers` straight from a handler's :class:`HeaderMap`: the field lines go into one buffer with no
+    """:func:`encode_response_headers` straight from a handler's :class:`HeaderMap`, writing directly into ``out`` without an intermediate buffer.
     """
     if status < 100 or status > 599:
         raise Error("h3 writer: invalid HTTP status " + String(status))
-    var section = List[UInt8](capacity=64)
-    section.append(UInt8(0x00))
-    section.append(UInt8(0x00))
-    encode_field_line(":status", String(status), section)
+    # Reserve 1-byte H3 frame type (0x01) + 1-byte length placeholder.
+    out.append(UInt8(H3_FRAME_TYPE_HEADERS))
+    var len_pos = len(out)
+    out.append(UInt8(0))
+    var payload_start = len(out)
+    # QPACK field section prefix: Required Insert Count = 0, Delta Base = 0.
+    out.append(UInt8(0x00))
+    out.append(UInt8(0x00))
+    _encode_qpack_status(status, out)
     for i in range(headers.len()):
         ref name = headers._keys[i]
         if name.byte_length() > 0 and name.as_bytes()[0] == UInt8(ord(":")):
+            out.shrink(len_pos - 1)
             raise Error(
                 "h3 writer: pseudo-header '"
                 + name
@@ -79,10 +102,25 @@ def encode_response_head(
         if _is_connection_specific(name):
             continue
         if _has_upper(name):
-            encode_field_line(ascii_lower(name), headers._values[i], section)
+            encode_field_line(ascii_lower(name), headers._values[i], out)
         else:
-            encode_field_line(name, headers._values[i], section)
-    encode_http3_frame(H3_FRAME_TYPE_HEADERS, Span[UInt8, _](section), out)
+            encode_field_line(name, headers._values[i], out)
+    var plen = len(out) - payload_start
+    if plen < 64:
+        out[len_pos] = UInt8(plen)
+    else:
+        var vlen = varint_encoded_length(UInt64(plen))
+        var shift = vlen - 1
+        var old_end = len(out)
+        out.resize(unsafe_uninit_length=old_end + shift)
+        var k = plen - 1
+        while k >= 0:
+            out[payload_start + shift + k] = out[payload_start + k]
+            k -= 1
+        var hdr_tmp = List[UInt8](capacity=8)
+        encode_varint_into(UInt64(plen), hdr_tmp)
+        for j in range(vlen):
+            out[len_pos + j] = hdr_tmp[j]
 
 
 def encode_response_data(

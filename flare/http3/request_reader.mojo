@@ -80,6 +80,20 @@ struct Http3RequestReader(Copyable):
             ),
         )
 
+    @staticmethod
+    def with_table(
+        max_field_section_bytes: UInt64,
+        max_body_bytes: UInt64,
+        qpack_table: ArcPointer[QpackDynamicTable],
+    ) -> Self:
+        return Self(
+            state=H3_REQUEST_STATE_INIT,
+            max_field_section_bytes=max_field_section_bytes,
+            max_body_bytes=max_body_bytes,
+            body_bytes=UInt64(0),
+            qpack_table=qpack_table,
+        )
+
 
 def _parse_frame_header(
     buf: Span[UInt8, _],
@@ -250,4 +264,136 @@ def feed_into[
 
     # Unknown / grease -- ignore per RFC 9114 §7.2.8.
     handler.on_unknown_frame(ftype)
+    return total
+
+
+def feed_into_direct(
+    mut reader: Http3RequestReader,
+    buf: Span[UInt8, _],
+    mut headers_out: List[QpackHeader],
+    mut headers_fired: Bool,
+    mut body_out: List[UInt8],
+    mut trailers_out: List[QpackHeader],
+    mut trailers_fired: Bool,
+    mut unknown_out: List[UInt64],
+    mut error_out: String,
+    mut error_fired: Bool,
+) raises -> Int:
+    """Zero-copy fast twin of :func:`feed_into`: moves decoded headers/trailers directly into the stream's lists and extends ``body_out`` from ``buf`` without intermediate copies.
+    """
+    headers_fired = False
+    trailers_fired = False
+    error_fired = False
+    if reader.state == H3_REQUEST_STATE_DONE or len(buf) == 0:
+        return 0
+    var ftype: UInt64
+    var flen: UInt64
+    var header_size: Int
+    try:
+        var t = _parse_frame_header(buf)
+        ftype = t[0]
+        flen = t[1]
+        header_size = t[2]
+    except:
+        return 0
+    if ftype == H3_FRAME_TYPE_HEADERS and flen > reader.max_field_section_bytes:
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String("h3 reader: HEADERS field section above limit")
+        error_fired = True
+        return header_size
+    if (
+        ftype == H3_FRAME_TYPE_DATA
+        and reader.body_bytes + flen > reader.max_body_bytes
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String("h3 reader: request body above limit")
+        error_fired = True
+        return header_size
+    if (
+        ftype != H3_FRAME_TYPE_HEADERS
+        and ftype != H3_FRAME_TYPE_DATA
+        and flen > reader.max_field_section_bytes
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: H3_EXCESSIVE_LOAD: frame of "
+            + String(flen)
+            + " bytes above the limit"
+        )
+        error_fired = True
+        return header_size
+    var total = header_size + Int(flen)
+    if total > len(buf):
+        return 0
+    if ftype == H3_FRAME_TYPE_HEADERS:
+        if reader.state == H3_REQUEST_STATE_TRAILERS:
+            reader.state = H3_REQUEST_STATE_DONE
+            error_out = String("h3 reader: HEADERS after trailers")
+            error_fired = True
+            return total
+        var payload = buf[header_size:total]
+        var decoded: List[QpackHeader]
+        try:
+            decoded = decode_field_section_dynamic(
+                payload, reader.qpack_table[], reader.max_field_section_bytes
+            )
+        except e:
+            reader.state = H3_REQUEST_STATE_DONE
+            if "field section above limit" in String(e):
+                error_out = String(
+                    "h3 reader: HEADERS field section above limit"
+                )
+            else:
+                error_out = String(
+                    "h3 reader: QPACK decode failed"
+                    " (QPACK_DECOMPRESSION_FAILED)"
+                )
+            error_fired = True
+            return total
+        if reader.state == H3_REQUEST_STATE_INIT:
+            reader.state = H3_REQUEST_STATE_BODY
+            headers_out = decoded^
+            headers_fired = True
+            return total
+        reader.state = H3_REQUEST_STATE_TRAILERS
+        trailers_out = decoded^
+        trailers_fired = True
+        return total
+    if ftype == H3_FRAME_TYPE_DATA:
+        if reader.state != H3_REQUEST_STATE_BODY:
+            reader.state = H3_REQUEST_STATE_DONE
+            error_out = String("h3 reader: DATA outside body window")
+            error_fired = True
+            return total
+        body_out.extend(buf[header_size:total])
+        reader.body_bytes += flen
+        return total
+    if (
+        ftype == H3_FRAME_TYPE_SETTINGS
+        or ftype == H3_FRAME_TYPE_GOAWAY
+        or ftype == H3_FRAME_TYPE_MAX_PUSH_ID
+        or ftype == H3_FRAME_TYPE_CANCEL_PUSH
+        or ftype == H3_FRAME_TYPE_PUSH_PROMISE
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: control-stream frame type on request stream"
+        )
+        error_fired = True
+        return total
+    if (
+        ftype == H3_FRAME_TYPE_H2_PRIORITY
+        or ftype == H3_FRAME_TYPE_H2_PING
+        or ftype == H3_FRAME_TYPE_H2_WINDOW_UPDATE
+        or ftype == H3_FRAME_TYPE_H2_CONTINUATION
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: H3_FRAME_UNEXPECTED: HTTP/2-reserved frame type "
+            + String(ftype)
+            + " on request stream"
+        )
+        error_fired = True
+        return total
+    unknown_out.append(ftype)
     return total

@@ -29,6 +29,7 @@ from flare.http3.request_reader import (
     Http3RequestEventHandler,
     Http3RequestReader,
     feed_into,
+    feed_into_direct,
 )
 from flare.http3.response_writer import (
     encode_response_data_header,
@@ -174,6 +175,10 @@ struct _Http3StreamState(Copyable, Defaultable):
 
     var tunnel: Bool
 
+    var delivered_fast: UInt64
+
+    var ready_queued: Bool
+
     def __init__(out self):
         self.reader = Http3RequestReader.new()
         self.inbox = List[UInt8]()
@@ -191,12 +196,49 @@ struct _Http3StreamState(Copyable, Defaultable):
         self.streaming = False
         self.pipe = None
         self.tunnel = False
+        self.delivered_fast = UInt64(0)
+        self.ready_queued = False
 
     @staticmethod
     def with_limits(max_field_section_bytes: UInt64) -> Self:
         var out = Self()
         out.reader = Http3RequestReader.new(max_field_section_bytes)
         return out^
+
+    def __init__(
+        out self,
+        max_field_section_bytes: UInt64,
+        max_body_bytes: UInt64,
+        qpack_table: ArcPointer[QpackDynamicTable],
+    ):
+        self.reader = Http3RequestReader.with_table(
+            max_field_section_bytes, max_body_bytes, qpack_table
+        )
+        self.inbox = List[UInt8]()
+        self.headers = List[QpackHeader]()
+        self.body = List[UInt8]()
+        self.trailers = List[QpackHeader]()
+        self.headers_complete = False
+        self.fin_received = False
+        self.protocol_error = String("")
+        self.unknown_frames = List[UInt64]()
+        self.outbox = List[UInt8]()
+        self.response_emitted = False
+        self.request_taken = False
+        self.too_large = False
+        self.streaming = False
+        self.pipe = None
+        self.tunnel = False
+        self.delivered_fast = UInt64(0)
+        self.ready_queued = False
+
+    @staticmethod
+    def with_table(
+        max_field_section_bytes: UInt64,
+        max_body_bytes: UInt64,
+        qpack_table: ArcPointer[QpackDynamicTable],
+    ) -> Self:
+        return Self(max_field_section_bytes, max_body_bytes, qpack_table)
 
 
 @fieldwise_init
@@ -394,6 +436,8 @@ struct Http3Connection(Copyable, Defaultable):
 
     var connection_error_reason: String
 
+    var _ready_queue: List[Int]
+
     def __init__(out self):
         self.config = Http3Config()
         self.peer_settings_received = False
@@ -425,6 +469,7 @@ struct Http3Connection(Copyable, Defaultable):
         self.control_stream_sent = False
         self.connection_error_code = 0
         self.connection_error_reason = String("")
+        self._ready_queue = List[Int]()
 
     @staticmethod
     def with_config(config: Http3Config) -> Self:
@@ -446,17 +491,49 @@ struct Http3Connection(Copyable, Defaultable):
                 "Http3Connection.open_request_stream: GOAWAY emitted;"
                 " new request streams are rejected"
             )
-        var state = _Http3StreamState.with_limits(
-            self.config.max_field_section_size
+        var state = _Http3StreamState.with_table(
+            self.config.max_field_section_size,
+            self.config.max_body_size,
+            self.qpack_table,
         )
-        state.reader.max_body_bytes = self.config.max_body_size
-        state.reader.qpack_table = self.qpack_table
         self.streams[stream_id] = state^
+
+    def _remove_from_ready(mut self, stream_id: Int):
+        var n = len(self._ready_queue)
+        for i in range(n):
+            if self._ready_queue[i] == stream_id:
+                for j in range(i, n - 1):
+                    self._ready_queue[j] = self._ready_queue[j + 1]
+                _ = self._ready_queue.pop()
+                return
+
+    def _maybe_queue_ready(mut self, stream_id: Int) raises:
+        ref state = self.streams[stream_id]
+        if (
+            state.ready_queued
+            or state.request_taken
+            or not state.headers_complete
+        ):
+            return
+        if state.protocol_error.byte_length() != 0 and not state.too_large:
+            return
+        var done = (
+            state.too_large
+            or state.streaming
+            or state.fin_received
+            or state.tunnel
+            or state.reader.state == H3_REQUEST_STATE_DONE
+        )
+        if done:
+            state.ready_queued = True
+            self._ready_queue.append(stream_id)
 
     def close_request_stream(mut self, stream_id: Int) raises:
         """Drop the per-stream carrier."""
         if stream_id in self.streams:
             var st = self.streams.pop(stream_id)
+            if st.ready_queued:
+                self._remove_from_ready(stream_id)
             if st.pipe and not st.pipe.value()[].done:
                 st.pipe.value()[].failed = True
         if stream_id in self.reassembly:
@@ -486,8 +563,36 @@ struct Http3Connection(Copyable, Defaultable):
     ) raises:
         """Feed one QUIC STREAM frame, by offset."""
         var is_uni = (stream_id & 0x2) != 0
-        if not is_uni and self.is_closed_request_stream(stream_id):
-            return
+        if not is_uni:
+            if self.is_closed_request_stream(stream_id):
+                return
+            if stream_id not in self.reassembly:
+                if (
+                    stream_id in self.streams
+                    and self.streams[stream_id].fin_received
+                ):
+                    var fsize = self.streams[stream_id].delivered_fast
+                    var end = offset + UInt64(len(data))
+                    if (fin and end != fsize) or end > fsize:
+                        raise Error("h3: inconsistent QUIC final size")
+                    return
+                if offset == 0:
+                    if fin:
+                        if len(data) > 0:
+                            self._feed_stream_span(stream_id, data)
+                        elif stream_id not in self.streams:
+                            self.open_request_stream(stream_id)
+                        self.streams[stream_id].delivered_fast = UInt64(
+                            len(data)
+                        )
+                        self.signal_end_of_stream(stream_id)
+                        return
+                    var r0 = _StreamReassembly()
+                    r0.next_offset = UInt64(len(data))
+                    self.reassembly[stream_id] = r0^
+                    if len(data) > 0:
+                        self._feed_stream_span(stream_id, data)
+                    return
         if stream_id not in self.reassembly:
             self.reassembly[stream_id] = _StreamReassembly()
         var ready: List[UInt8]
@@ -507,9 +612,13 @@ struct Http3Connection(Copyable, Defaultable):
         """Bytes of ``stream_id`` delivered in order so far (0 for a stream not seen).
         """
         try:
-            return self.reassembly[stream_id].next_offset
+            if stream_id in self.reassembly:
+                return self.reassembly[stream_id].next_offset
+            if stream_id in self.streams:
+                return self.streams[stream_id].delivered_fast
         except:
-            return UInt64(0)
+            pass
+        return UInt64(0)
 
     def has_stream(self, stream_id: Int) -> Bool:
         """Whether the driver currently tracks a carrier for this stream ID."""
@@ -541,35 +650,40 @@ struct Http3Connection(Copyable, Defaultable):
             return String("")
         return String(self.streams[stream_id].protocol_error)
 
-    def feed_stream_chunk(
-        mut self, stream_id: Int, var chunk: List[UInt8]
-    ) raises:
-        """Feed a reassembled stream-data chunk into the per- stream reader."""
-        if stream_id not in self.streams:
-            self.open_request_stream(stream_id)
+    def _drain_stream_buf(
+        mut self, stream_id: Int, buf: Span[UInt8, _]
+    ) raises -> Int:
         ref state = self.streams[stream_id]
-        if state.reader.state == H3_REQUEST_STATE_DONE:
-            return  # nothing more is read; it used to pile up in the inbox
-        if len(state.inbox) == 0:
-            state.inbox = chunk^
-        else:
-            state.inbox.extend(Span[UInt8, _](chunk))
         var cursor = 0
-        while cursor < len(state.inbox):
-            var collector = _Http3EventCollector.new()
-            var consumed = feed_into(
-                state.reader, Span[UInt8, _](state.inbox)[cursor:], collector
+        var hdrs = List[QpackHeader]()
+        var trls = List[QpackHeader]()
+        var err_msg = String("")
+        while cursor < len(buf):
+            var h_fired = False
+            var t_fired = False
+            var e_fired = False
+            var consumed = feed_into_direct(
+                state.reader,
+                buf[cursor:],
+                hdrs,
+                h_fired,
+                state.body,
+                trls,
+                t_fired,
+                state.unknown_frames,
+                err_msg,
+                e_fired,
             )
             if consumed == 0:
                 break
             cursor += consumed
-            if collector.headers_fired:
+            if h_fired:
                 if state.headers_complete:
                     state.protocol_error = String(
                         "h3 server: unexpected duplicate HEADERS"
                     )
                 else:
-                    state.headers = collector.headers.copy()
+                    swap(state.headers, hdrs)
                     state.headers_complete = True
                     if self.config.enable_connect_protocol:
                         for i in range(len(state.headers)):
@@ -578,23 +692,17 @@ struct Http3Connection(Copyable, Defaultable):
                     if self.config.stream_request_bodies and not state.tunnel:
                         state.streaming = True
                         state.reader.max_body_bytes = UInt64.MAX
-            if collector.data_fired:
-                state.body.extend(Span[UInt8, _](collector.data))
-            if collector.trailers_fired:
-                state.trailers = collector.trailers.copy()
-            if collector.unknown_fired:
-                state.unknown_frames.append(collector.unknown_frame_type)
-            if collector.error_fired:
-                state.protocol_error = String(collector.error_message)
+            if t_fired:
+                swap(state.trailers, trls)
+            if e_fired:
+                state.protocol_error = err_msg
                 state.too_large = "body above limit" in state.protocol_error
-                # unanswered (QPACK-05, RFC 9204 sec 2.1.2, 2.2.3).
                 if (
                     "QPACK_DECOMPRESSION_FAILED" in state.protocol_error
                     and self.connection_error_code == 0
                 ):
                     self.connection_error_code = QPACK_DECOMPRESSION_FAILED
                     self.connection_error_reason = String(state.protocol_error)
-                # type H3_FRAME_UNEXPECTED (RFC 9114 sec 7.2.8, 11.2.1;
                 elif (
                     "H3_FRAME_UNEXPECTED" in state.protocol_error
                     and self.connection_error_code == 0
@@ -604,16 +712,72 @@ struct Http3Connection(Copyable, Defaultable):
                 break
             if state.reader.state == H3_REQUEST_STATE_DONE:
                 break
-        if cursor > 0:
-            var rest = List[UInt8](capacity=len(state.inbox) - cursor)
-            rest.extend(Span[UInt8, _](state.inbox)[cursor:])
-            state.inbox = rest^
+        return cursor
+
+    def _finish_stream_feed(mut self, stream_id: Int) raises:
+        ref state = self.streams[stream_id]
         if state.pipe:
             ref p = state.pipe.value()[]
             p.data.extend(Span[UInt8, _](state.body))
             state.body.clear()
             if state.protocol_error.byte_length() > 0:
                 p.failed = True
+        self._maybe_queue_ready(stream_id)
+
+    def _feed_stream_span(
+        mut self, stream_id: Int, data: Span[UInt8, _]
+    ) raises:
+        if stream_id not in self.streams:
+            self.open_request_stream(stream_id)
+        if self.streams[stream_id].reader.state == H3_REQUEST_STATE_DONE:
+            return
+        if len(self.streams[stream_id].inbox) == 0:
+            var cursor = self._drain_stream_buf(stream_id, data)
+            if cursor < len(data):
+                self.streams[stream_id].inbox.extend(data[cursor:])
+            self._finish_stream_feed(stream_id)
+            return
+        self.streams[stream_id].inbox.extend(data)
+        var inbox_span = Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=self.streams[stream_id]
+            .inbox.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmutAnyOrigin](),
+            length=len(self.streams[stream_id].inbox),
+        )
+        var cursor = self._drain_stream_buf(stream_id, inbox_span)
+        if cursor > 0:
+            ref ib = self.streams[stream_id].inbox
+            var rem = len(ib) - cursor
+            if rem == 0:
+                ib.clear()
+            else:
+                for k in range(rem):
+                    ib[k] = ib[cursor + k]
+                ib.shrink(rem)
+        self._finish_stream_feed(stream_id)
+
+    def feed_stream_chunk(
+        mut self, stream_id: Int, var chunk: List[UInt8]
+    ) raises:
+        """Feed a reassembled stream-data chunk into the per- stream reader."""
+        if stream_id not in self.streams:
+            self.open_request_stream(stream_id)
+        if self.streams[stream_id].reader.state == H3_REQUEST_STATE_DONE:
+            return
+        if len(self.streams[stream_id].inbox) == 0:
+            var cursor = self._drain_stream_buf(
+                stream_id, Span[UInt8, _](chunk)
+            )
+            if cursor == 0:
+                self.streams[stream_id].inbox = chunk^
+            elif cursor < len(chunk):
+                self.streams[stream_id].inbox.extend(
+                    Span[UInt8, _](chunk)[cursor:]
+                )
+            self._finish_stream_feed(stream_id)
+            return
+        self._feed_stream_span(stream_id, Span[UInt8, _](chunk))
 
     def signal_end_of_stream(mut self, stream_id: Int) raises:
         """Signal that the QUIC layer observed FIN on ``stream_id``. The reader's sans-I/O frame state has
@@ -624,31 +788,27 @@ struct Http3Connection(Copyable, Defaultable):
         state.fin_received = True
         if state.pipe:
             state.pipe.value()[].done = True
+        self._maybe_queue_ready(stream_id)
+
+    def take_completed_streams_into(self, mut out: List[Int]) raises:
+        """Populate ``out`` with IDs of streams ready for handler dispatch."""
+        out.clear()
+        for i in range(len(self._ready_queue)):
+            var sid = self._ready_queue[i]
+            if sid not in self.streams:
+                continue
+            ref st = self.streams[sid]
+            if st.request_taken:
+                continue
+            if st.protocol_error.byte_length() != 0 and not st.too_large:
+                continue
+            out.append(sid)
 
     def take_completed_streams(self) raises -> List[Int]:
         """Return the IDs of streams that have a request ready for handler dispatch.
         """
-        var ready = List[Int]()
-        for entry in self.streams.items():
-            if entry.value.request_taken:
-                continue
-            if not entry.value.headers_complete:
-                continue
-            if (
-                entry.value.protocol_error.byte_length() != 0
-                and not entry.value.too_large
-            ):
-                continue
-            var done = (
-                entry.value.too_large
-                or entry.value.streaming
-                or entry.value.fin_received
-                or entry.value.tunnel
-                or entry.value.reader.state == H3_REQUEST_STATE_DONE
-            )
-            if not done:
-                continue
-            ready.append(entry.key)
+        var ready = List[Int](capacity=len(self._ready_queue))
+        self.take_completed_streams_into(ready)
         return ready^
 
     def take_request(mut self, stream_id: Int) raises -> Request:
@@ -666,6 +826,9 @@ struct Http3Connection(Copyable, Defaultable):
             )
         if state.too_large:
             state.request_taken = True
+            if state.ready_queued:
+                state.ready_queued = False
+                self._remove_from_ready(stream_id)
             raise Error("Http3Connection.take_request: request body too large")
         if not state.headers_complete:
             raise Error(
@@ -688,15 +851,20 @@ struct Http3Connection(Copyable, Defaultable):
             state.trailers, True, False, trailer_method_at, trailer_path_at
         ):
             state.request_taken = True
+            if state.ready_queued:
+                state.ready_queued = False
+                self._remove_from_ready(stream_id)
             raise Error(
                 "Http3Connection.take_request: malformed request on stream "
                 + String(stream_id)
             )
         # A classic CONNECT has no :path; its target stays empty.
-        var req = Request(
-            method=state.headers[method_at].value,
-            url=state.headers[path_at].value if path_at >= 0 else String(""),
-        )
+        var req_method = String()
+        var req_url = String()
+        swap(req_method, state.headers[method_at].value)
+        if path_at >= 0:
+            swap(req_url, state.headers[path_at].value)
+        var req = Request(method=req_method^, url=req_url^)
         swap(req.body, state.body)
         if state.streaming and not state.fin_received:
             var body = List[UInt8]()
@@ -704,30 +872,46 @@ struct Http3Connection(Copyable, Defaultable):
             req.body_pipe = ArcPointer(BodyPipe(body^, False))
             state.pipe = req.body_pipe
         # cookie crumbs are joined (RFC 9114 sec 4.2.1), and :authority
+        var n_hdrs = len(state.headers)
+        if n_hdrs > 3:
+            req.headers.reserve(n_hdrs - 3)
         var cookie = String("")
-        for i in range(len(state.headers)):
-            ref name = state.headers[i].name
-            if name == ":authority":
-                req.headers.set("Host", String(state.headers[i].value))
+        for i in range(n_hdrs):
+            if i == method_at or i == path_at:
                 continue
-            if name == ":method" or name == ":path" or name == ":scheme":
+            ref name = state.headers[i].name
+            if name == ":scheme":
+                continue
+            if name == ":authority":
+                var v = String()
+                swap(v, state.headers[i].value)
+                req.headers.set("Host", v^)
                 continue
             if name == "cookie":
                 if cookie.byte_length() > 0:
                     cookie += "; "
-                cookie += String(state.headers[i].value)
+                cookie += state.headers[i].value
                 continue
             if name == "host" and req.headers.contains("Host"):
                 continue
-            req.headers.append(state.headers[i].name, state.headers[i].value)
+            var k = String()
+            var v = String()
+            swap(k, state.headers[i].name)
+            swap(v, state.headers[i].value)
+            req.headers.append(k^, v^)
         if cookie.byte_length() > 0:
-            req.headers.append("cookie", cookie)
+            req.headers.append("cookie", cookie^)
         for i in range(len(state.trailers)):
             if trailer_field_allowed(state.trailers[i].name):
-                req.trailers.append(
-                    state.trailers[i].name, state.trailers[i].value
-                )
+                var tk = String()
+                var tv = String()
+                swap(tk, state.trailers[i].name)
+                swap(tv, state.trailers[i].value)
+                req.trailers.append(tk^, tv^)
         state.request_taken = True
+        if state.ready_queued:
+            state.ready_queued = False
+            self._remove_from_ready(stream_id)
         return req^
 
     def is_tunnel(self, stream_id: Int) -> Bool:

@@ -57,17 +57,17 @@ def Canon : Ranges → Prop
   | [p] => p.1 ≤ p.2
   | p :: q :: r => p.1 ≤ p.2 ∧ q.2 + 2 ≤ p.1 ∧ Canon (q :: r)
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 (one insertion
+/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae (one insertion
 step: the element goes after every `low` not greater than its own) -/
 def sortIns (x : Nat × Nat) : Ranges → Ranges
   | [] => [x]
   | y :: ys => if y.1 > x.1 then x :: y :: ys else y :: sortIns x ys
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 -/
+/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae -/
 def isort (l : Ranges) : Ranges := l.foldl (fun acc x => sortIns x acc) []
 
 /-- The merge loop; the accumulator is `(ml, mh)` reversed (head = last).
-mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 -/
+mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae -/
 def mergeAcc : Ranges → Ranges → Ranges
   | acc, [] => acc
   | [], x :: r => mergeAcc [x] r
@@ -80,7 +80,7 @@ def cap : Nat := 32
 /-- All merged ranges, descending, before the cap. -/
 def merged (flat : Ranges) (pn : Nat) : Ranges := mergeAcc [] (isort (flat ++ [(pn, pn)]))
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 -/
+/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae -/
 def record (flat : Ranges) (pn : Nat) : Ranges := (merged flat pn).take cap
 
 /-- The tracked state (fixed, QUIC-14): the stored ranges plus the floor, one
@@ -97,24 +97,24 @@ def floorAfter (s : St) (pn : Nat) : Nat :=
   | [] => s.floor
   | q :: _ => max s.floor (q.2 + 1)
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 incl. the floor
+/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae incl. the floor
 slot (fixed, QUIC-14) -/
 def recordSt (s : St) (pn : Nat) : St :=
   { flat := record s.flat pn, floor := floorAfter s pn }
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_contains sha=4116dc21abac at=faa8bba1 (fixed, QUIC-14):
+/-- mirrors flare/quic/_server_support.mojo#_ack_contains sha=4116dc21abac at=af2309ae (fixed, QUIC-14):
 in a stored range, or below the floor -/
 def contains (s : St) (pn : Nat) : Bool :=
   s.flat.any (fun p => decide (p.1 ≤ pn ∧ pn ≤ p.2)) || decide (pn < s.floor)
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_from_ranges sha=e95413c36735 at=59bda50f (the ranges
+/-- mirrors flare/quic/_server_support.mojo#_ack_from_ranges sha=e95413c36735 at=af2309ae (the ranges
 below the first, as `(gap, length)`) -/
 def gaps (prevLow : Nat) : Ranges → List (Nat × Nat)
   | [] => []
   | (l, h) :: r => (prevLow - h - 2, h - l) :: gaps l r
 
 /-- `(largest, first_ack_range, ranges)`; `none` is the "empty range set"
-raise. mirrors flare/quic/_server_support.mojo#_ack_from_ranges sha=e95413c36735 at=59bda50f -/
+raise. mirrors flare/quic/_server_support.mojo#_ack_from_ranges sha=e95413c36735 at=af2309ae -/
 def fromRanges : Ranges → Option (Nat × Nat × List (Nat × Nat))
   | [] => none
   | (l, h) :: r => some (h, h - l, gaps l r)
@@ -458,14 +458,14 @@ theorem ack_roundtrip (flat : Ranges) (hc : Canon flat) {largest first : Nat}
 
 /-! ## Driver: owe an ACK, emit it on the next drain -/
 
-/-- mirrors flare/quic/server.mojo#QuicListener+QuicListener._process_one_packet sha=66b725fd4aff at=a0db0a2a (`rx_1rtt_ranges`,
+/-- mirrors flare/quic/server.mojo#QuicListener+QuicListener._process_one_packet sha=a85873f7aae0 at=af2309ae (`rx_1rtt_ranges`,
 `rx_1rtt_ack_pending`) -/
 structure Rx where
   flat : Ranges := []
   floor : Nat := 0
   pending : Bool := false
 
-/-- mirrors flare/quic/server.mojo#QuicListener._process_one_packet sha=e7525f448f1f at=12630564 (duplicates dropped,
+/-- mirrors flare/quic/server.mojo#QuicListener._process_one_packet sha=e7525f448f1f at=af2309ae (duplicates dropped,
 then record, then owe an ACK if the packet was ack-eliciting) -/
 def recv (s : Rx) (pn : Nat) (eliciting : Bool) : Rx :=
   if contains ⟨s.flat, s.floor⟩ pn then s
@@ -475,7 +475,7 @@ def recv (s : Rx) (pn : Nat) (eliciting : Bool) : Rx :=
 /-- `due` is `ack_due`: false only while the peer's ACK_FREQUENCY lets the
 owed ACK wait (below its threshold and delay, no IMMEDIATE_ACK); the ACK
 then stays owed.
-mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=fb82d335bfd3 at=3c9599e2 -/
+mirrors flare/quic/server.mojo#QuicListener._drain_1rtt_coalesced sha=1e0b5664593a at=af2309ae -/
 def drain (s : Rx) (due : Bool := true) : Option (Nat × Nat × List (Nat × Nat)) × Rx :=
   if s.pending ∧ 2 ≤ 2 * s.flat.length ∧ due then (fromRanges s.flat, { s with pending := false })
   else (none, s)
@@ -621,7 +621,7 @@ theorem drain_held (s : Rx) : drain s false = (none, s) := by
 
 /-! ## The in-order fast path of `_ack_record` -/
 
-/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=12630564 (the fast path,
+/-- mirrors flare/quic/_server_support.mojo#_ack_record sha=018fa7a5b4ab at=af2309ae (the fast path,
 then the full rebuild `recordSt`) -/
 def recordFast (s : St) (pn : Nat) : St :=
   match s.flat with

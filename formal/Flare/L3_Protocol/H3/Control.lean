@@ -54,7 +54,7 @@ inductive H3Err
 
 /-! ## SETTINGS -/
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings+Http3Connection sha=7a7c94d4e85b at=12630564 (the fields of
+/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings+Http3Connection sha=8b6dde07bf5c at=af2309ae (the fields of
 `Http3Connection` it writes) -/
 structure PeerSettings where
   maxFieldSection : Option Nat := none
@@ -64,7 +64,7 @@ structure PeerSettings where
   h3Datagram : Option Bool := none
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings sha=aa13c1763f9b at=c738a911 -/
+/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings sha=aa13c1763f9b at=af2309ae -/
 def applySetting (ps : PeerSettings) (p : Nat × Nat) : PeerSettings :=
   if p.1 = 0x06 then { ps with maxFieldSection := some p.2 }
   else if p.1 = 0x01 then { ps with qpackCap := some p.2 }
@@ -81,7 +81,7 @@ def isH2Setting (id : Nat) : Bool := 2 ≤ id && id ≤ 5
 def datagramBad (qd : Bool) (p : Nat × Nat) : Bool :=
   p.1 = 0x33 && (decide (p.2 > 1) || (p.2 = 1 && !qd))
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings sha=aa13c1763f9b at=c738a911 (fixed, H3-04): reserved
+/-- mirrors flare/http3/server.mojo#Http3Connection._apply_peer_settings sha=aa13c1763f9b at=af2309ae (fixed, H3-04): reserved
 identifiers raise before any value is applied; a bad H3_DATAGRAM raises
 while applying, so the connection errors either way. -/
 def applySettings (qd : Bool) (ps : PeerSettings) (ss : List (Nat × Nat)) :
@@ -131,7 +131,7 @@ theorem applySettingsFixed_eq_spec (qd : Bool) (ps : PeerSettings) (ss : List (N
 
 /-! ## Control-stream frames -/
 
-/-- mirrors flare/http3/server.mojo#Http3Connection.__init__ sha=54a3b07d96c3 at=12630564 (initial values),
+/-- mirrors flare/http3/server.mojo#Http3Connection.__init__ sha=9ff08c6efabe at=af2309ae (initial values),
 1170-1211 (fields read and written) -/
 structure CtlState where
   settingsReceived : Bool := false
@@ -157,7 +157,7 @@ def specGoaway (s : CtlState) (p : Bytes) : Except H3Err CtlState :=
   | none => .error .frameError
   | some (id, k) => if k = p.length then goawayId s id else .error .frameError
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._dispatch_control_frame sha=ee593a4f5552 at=dbaf85ab (fixed, H3-06): one varint is
+/-- mirrors flare/http3/server.mojo#Http3Connection._dispatch_control_frame sha=ee593a4f5552 at=af2309ae (fixed, H3-06): one varint is
 decoded, then the `goaway_id.consumed != len(payload)` check. -/
 def goaway (s : CtlState) (p : Bytes) : Except H3Err CtlState :=
   if p.length = 0 then .error .frameError
@@ -180,7 +180,7 @@ theorem goawayFixed_eq_spec (s : CtlState) (p : Bytes) :
       simp only
       by_cases hk : k = tl.length + 1 <;> simp [hk]
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._dispatch_control_frame sha=ee593a4f5552 at=12630564 (fixed, H3-03): the forbidden-type
+/-- mirrors flare/http3/server.mojo#Http3Connection._dispatch_control_frame sha=ee593a4f5552 at=af2309ae (fixed, H3-03): the forbidden-type
 check comes after the SETTINGS-first check. -/
 def dispatchControl (s : CtlState) (t : Nat) (p : Bytes) : Except H3Err CtlState :=
   if t = 0x04 then
@@ -243,7 +243,7 @@ theorem dispatchControlFixed_eq_spec (s : CtlState) (t : Nat) (p : Bytes) :
 
 /-- The frame loop of the control stream: returns the new state and the
 carry (an incomplete trailing frame).
-mirrors flare/http3/server.mojo#Http3Connection._feed_peer_control_stream sha=98223f54c12e at=59bda50f -/
+mirrors flare/http3/server.mojo#Http3Connection._feed_peer_control_stream sha=98223f54c12e at=af2309ae -/
 def feedControlLoop : Nat → CtlState → Bytes → Except H3Err (CtlState × Bytes)
   | 0, s, b => .ok (s, b)
   | fuel + 1, s, b =>
@@ -291,18 +291,18 @@ theorem feedControl_le (s : CtlState) (b : Bytes) (s' : CtlState) (c : Bytes)
 
 /-! ## Unidirectional stream types -/
 
-/-- mirrors flare/http3/server.mojo#Http3StreamType sha=34043455cbab at=59bda50f -/
+/-- mirrors flare/http3/server.mojo#Http3StreamType sha=34043455cbab at=af2309ae -/
 inductive UKind | control | push | qpackEnc | qpackDec | unknown
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http3/server.mojo#Http3Connection.__init__ sha=54a3b07d96c3 at=12630564 -/
+/-- mirrors flare/http3/server.mojo#Http3Connection.__init__ sha=9ff08c6efabe at=af2309ae -/
 structure UniState where
   ctrl : Option Nat := none
   enc : Option Nat := none
   dec : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http3/server.mojo#Http3Connection._classify_uni_kind sha=7251d5d92cee at=4304b15a (fixed, H3-05). -/
+/-- mirrors flare/http3/server.mojo#Http3Connection._classify_uni_kind sha=7251d5d92cee at=af2309ae (fixed, H3-05). -/
 def classify (u : UniState) (code sid : Nat) : Except H3Err (UniState × UKind) :=
   if code = 0x00 then
     if u.ctrl.isSome then .error .streamCreation
@@ -405,7 +405,7 @@ structure Conn where
   ctl : CtlState := {}
 
 /-- Route a resolved stream's bytes by kind.
-mirrors flare/http3/server.mojo#Http3Connection.feed_uni_stream_chunk sha=fafab470df20 at=59bda50f -/
+mirrors flare/http3/server.mojo#Http3Connection.feed_uni_stream_chunk sha=fafab470df20 at=af2309ae -/
 def route (c : Conn) (k : UKind) (buf : Bytes) : Except H3Err Conn :=
   match k with
   | .control => match feedControl c.ctl buf with
@@ -415,7 +415,7 @@ def route (c : Conn) (k : UKind) (buf : Bytes) : Except H3Err Conn :=
                    bufs := if carry = [] then c.bufs else set c.bufs (c.uni.ctrl.getD 0) carry }
   | _ => .ok c
 
-/-- mirrors flare/http3/server.mojo#Http3Connection.feed_uni_stream_chunk sha=fafab470df20 at=59bda50f -/
+/-- mirrors flare/http3/server.mojo#Http3Connection.feed_uni_stream_chunk sha=fafab470df20 at=af2309ae -/
 def feedUni (c : Conn) (sid : Nat) (chunk : Bytes) : Except H3Err Conn :=
   let buf := (lookup c.bufs sid).getD [] ++ chunk
   let c := { c with bufs := erase c.bufs sid }

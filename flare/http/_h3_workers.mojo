@@ -119,8 +119,9 @@ def pump_h3_requests[
     """Run ``handler`` over every completed request on every connection of ``listener``; returns how many were answered or parked.
     """
     var dispatched = 0
+    var ready = List[Int]()
     for slot in listener.take_ready_slots():
-        var ready = listener.take_http3_completed_streams(slot)
+        listener.take_http3_completed_streams_into(slot, ready)
         for j in range(len(ready)):
             _serve_h3_stream[H](listener, slot, ready[j], handler, parks)
             dispatched += 1

@@ -424,7 +424,7 @@ def decode_field_section_dynamic(
 ) raises -> List[QpackHeader]:
     """Decode a field section against ``table``, resolving dynamic indexed / name-reference / post-base lines (RFC 9204 section 4.5).
     """
-    var headers = List[QpackHeader]()
+    var headers = List[QpackHeader](capacity=16)
     var used = UInt64(0)
     if len(buf) < 2:
         raise Error("qpack: field section prefix truncated")

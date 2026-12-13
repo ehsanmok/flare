@@ -1,5 +1,6 @@
 """QPACK static table (RFC 9204 Appendix A)."""
 
+from std.builtin.globals import global_constant
 from std.collections import List
 
 from flare.http2.hpack import HpackHeader as QpackHeader
@@ -217,20 +218,16 @@ comptime QPACK_STATIC_TABLE_SIZE: Int = 99
 
 def static_name(index: Int) -> StaticString:
     """Name at ``index``; the caller has range-checked it."""
-    comptime for i in range(QPACK_STATIC_TABLE_SIZE):
-        if index == i:
-            comptime n = _NAMES[i]
-            return n
-    return ""
+    if index < 0 or index >= QPACK_STATIC_TABLE_SIZE:
+        return ""
+    return global_constant[_NAMES]()[index]
 
 
 def static_value(index: Int) -> StaticString:
     """Value at ``index``; the caller has range-checked it."""
-    comptime for i in range(QPACK_STATIC_TABLE_SIZE):
-        if index == i:
-            comptime v = _VALUES[i]
-            return v
-    return ""
+    if index < 0 or index >= QPACK_STATIC_TABLE_SIZE:
+        return ""
+    return global_constant[_VALUES]()[index]
 
 
 def static_table_lookup(index: Int) raises -> QpackHeader:
@@ -272,7 +269,7 @@ def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
     var nlen = name.byte_length()
     if nlen == 0:
         return (-1, -1)  # no static name is empty
-    var n0 = name.unsafe_ptr()[0]
+    var n0 = name.unsafe_ptr()[unsafe_offset=0]
     var vlen = value.byte_length()
     comptime for length in range(1, _LONGEST_NAME + 1):
         if nlen == length:
@@ -281,7 +278,7 @@ def static_table_match(name: String, value: String) -> Tuple[Int, Int]:
                 comptime if (
                     n.byte_length() == length and _first_index_of_name(i) == i
                 ):
-                    if n0 == n.unsafe_ptr()[0] and name == n:
+                    if n0 == n.unsafe_ptr()[unsafe_offset=0] and name == n:
                         comptime for j in range(i, QPACK_STATIC_TABLE_SIZE):
                             comptime if _first_index_of_name(j) == i:
                                 comptime v = _VALUES[j]

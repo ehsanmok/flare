@@ -49,7 +49,7 @@ def effective (p : IdleParams) : Option Nat :=
     else if p.peerIdle = 0 then some p.localIdle else some (min p.localIdle p.peerIdle)
   m.map fun v => max v (3 * p.pto)
 
-/-- mirrors flare/quic/_server_support.mojo#_effective_idle_ms sha=125091334ee3 at=4b4e9f4c (fixed,
+/-- mirrors flare/quic/_server_support.mojo#_effective_idle_ms sha=125091334ee3 at=af2309ae (fixed,
 QUIC-20): 0 stands for "no timeout". -/
 def effectiveMs (localIdle peerIdle pto : Nat) : Nat :=
   let m := if localIdle = 0 then peerIdle else if peerIdle = 0 then localIdle else min localIdle peerIdle
@@ -86,11 +86,11 @@ def ispecStep (p : IdleParams) (s : ISpec) : IEv → ISpec
 /-- The timer the server runs (fixed, QUIC-20): armed from the effective
 timeout, re-armed only by an authenticated receipt or the first ack-eliciting
 send after one, not armed when there is no effective timeout.
-mirrors flare/quic/server.mojo#QuicListener._handle_inbound+QuicListener._process_one_packet sha=5dce8b038aa3 at=12630564 (only packets for which
+mirrors flare/quic/server.mojo#QuicListener._handle_inbound+QuicListener._process_one_packet sha=517569bc50a6 at=af2309ae (only packets for which
 `_process_one_packet` succeeded), `_build_1rtt_response` (first ack-eliciting
 send, `idle_sent_since_rx`), `schedule_idle_timeout`, `_client_params_ok` (the
-peer's value) and flare/quic/_server_support.mojo#_effective_idle_ms sha=125091334ee3 at=12630564. The
-client runs the same timer (fixed, QUIC-21): flare/quic/client.mojo#QuicClientConnection._dispatch_frames sha=96f9aaa8a2be at=12630564 (processed packets, with the monotonic clock),
+peer's value) and flare/quic/_server_support.mojo#_effective_idle_ms sha=125091334ee3 at=af2309ae. The
+client runs the same timer (fixed, QUIC-21): flare/quic/client.mojo#QuicClientConnection._dispatch_frames sha=96f9aaa8a2be at=af2309ae (processed packets, with the monotonic clock),
 `_note_ack_eliciting_send`, `_apply_peer_transport_params` (the server's value)
 and `_check_idle` (called from `poll`) -/
 structure IFix where
@@ -259,9 +259,9 @@ A peer CONNECTION_CLOSE enters draining from the open state
 (`apply_connection_close`); the slot then ends with its idle timer. While
 closing, `_handle_inbound` processes nothing, so the peer's CONNECTION_CLOSE
 is answered like any other packet and the closing timer ends the slot.
-mirrors flare/quic/server.mojo#QuicListener._build_1rtt_response+QuicListener._seal_1rtt_into+QuicListener._build_initial_response+QuicListener._build_handshake_response+QuicListener._drain_and_send sha=7d8c5bedfa78 at=5747dee4,
-flare/quic/state.mojo#apply_connection_close sha=59dee456aa9d at=4c1f34bc,
-flare/quic/server.mojo#QuicListener._close_for+QuicListener._enter_closing+QuicListener._answer_closing+QuicListener._handle_inbound+QuicListener.advance_timers sha=be199d49b02d at=4c1f34bc -/
+mirrors flare/quic/server.mojo#QuicListener._build_1rtt_response+QuicListener._seal_1rtt_into+QuicListener._build_initial_response+QuicListener._build_handshake_response+QuicListener._drain_and_send sha=a671199f2cb2 at=af2309ae,
+flare/quic/state.mojo#apply_connection_close sha=59dee456aa9d at=af2309ae,
+flare/quic/server.mojo#QuicListener._close_for+QuicListener._enter_closing+QuicListener._answer_closing+QuicListener._handle_inbound+QuicListener.advance_timers sha=6936bc3e0d5b at=af2309ae -/
 def srvStepNow (pto : Nat) (s : SSt) : CEv → SSt
   | .localClose t => match s.phase with
     | .opened => ⟨.closing (t + 3 * pto), false, .cc :: s.out⟩
@@ -322,7 +322,7 @@ theorem srvFix_refines (pto : Nat) (s : SSt) (h : SOk s) (e : CEv)
 (and the Initial, Handshake and 0-RTT builders) return no datagram when the
 connection state is DRAINING, which covers `_drain_egress`, `_check_pto`,
 `keepalive` and `shutdown`; `send_stream` raises instead of sending.
-mirrors flare/quic/client.mojo#QuicClientConnection._build_1rtt+QuicClientConnection.send_stream sha=6139df454e5d at=12630564 -/
+mirrors flare/quic/client.mojo#QuicClientConnection._build_1rtt+QuicClientConnection.send_stream sha=6139df454e5d at=af2309ae -/
 def cliStepNow (s : CSt) : CEv → CSt
   | .localClose _ => match s.phase with
     | .opened => ⟨.gone, .cc :: s.out⟩

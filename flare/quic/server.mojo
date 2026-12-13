@@ -285,6 +285,8 @@ struct QuicListener(Movable):
     var _rx_ecn: Int
     var _tx_ecn: Int
     var _gso_ecn: Int
+    var _tick_now_ms: UInt64
+    var _tick_dirty: List[Int]
 
     def __init__(
         out self,
@@ -361,9 +363,15 @@ struct QuicListener(Movable):
         self._rx_ecn = 0
         self._tx_ecn = 0
         self._gso_ecn = 0
+        self._tick_now_ms = UInt64(0)
+        self._tick_dirty = List[Int]()
         self._rx_batch_ok = udp_batch_supported() and (
             getenv("FLARE_QUIC_NO_BATCH", "0") != "1"
         )
+
+    @always_inline
+    def _now_ms(self) -> UInt64:
+        return self._tick_now_ms if self._tick_now_ms != 0 else _monotonic_ms()
 
     def __deinit__(deinit self):
         """Drop the listener: release every rustls session in the slab exactly once.
@@ -465,7 +473,7 @@ struct QuicListener(Movable):
     def _handle_inbound(
         mut self, slot: Int, datagram: Span[UInt8, _]
     ) raises -> Bool:
-        var now_us = _monotonic_ms() * UInt64(1000)
+        var now_us = self._now_ms() * UInt64(1000)
         # Closing state (RFC 9000 sec 10.2.1): nothing in the packet is
         if (
             slot >= 0
@@ -1199,6 +1207,8 @@ struct QuicListener(Movable):
             self._close_for(slot, h3_code, h3_reason, application=True)
             return
         for i in range(len(events.stream_chunks)):
+            if events.stream_chunks[i].fin:
+                continue
             var sid = Int(events.stream_chunks[i].stream_id)
             if self.http3_connections[slot].body_backlog(sid) >= 0:
                 continue  # credited as its handler reads (_credit_bodies)
@@ -1219,7 +1229,7 @@ struct QuicListener(Movable):
             var window = qc.fc_stream_window
             if st.max_recv_data - end >= window // 2:
                 return
-            var now = _monotonic_ms()
+            var now = self._now_ms()
             var srtt = self.loss[slot].smoothed_rtt if slot < len(
                 self.loss
             ) else UInt64(0)
@@ -1242,6 +1252,16 @@ struct QuicListener(Movable):
         if slot < 0 or slot >= len(self.http3_connections):
             return List[Int]()
         return self.http3_connections[slot].take_completed_streams()
+
+    def take_http3_completed_streams_into(
+        self, slot: Int, mut out: List[Int]
+    ) raises:
+        """Populate ``out`` with stream ids ready for handler dispatch on ``slot``.
+        """
+        if slot < 0 or slot >= len(self.http3_connections):
+            out.clear()
+            return
+        self.http3_connections[slot].take_completed_streams_into(out)
 
     def take_http3_request(
         mut self, slot: Int, stream_id: Int
@@ -1850,9 +1870,12 @@ struct QuicListener(Movable):
             self._rcv_timeout_ms = timeout_ms
         # (RFC 9000 sec 13.2.1 asks for one per two ack-eliciting).
         var dirty = List[Int]()
+        swap(dirty, self._tick_dirty)
+        dirty.clear()
         if self._rx_batch_ok:
             try:
                 var n = self._rx_batch.recv(self._socket.fd(), wait=wait)
+                self._tick_now_ms = _monotonic_ms()
                 for i in range(n):
                     self._rx_ecn = self._rx_batch.ecn(i)
                     var nslot = self.dispatch_datagram(
@@ -1864,18 +1887,24 @@ struct QuicListener(Movable):
                 self._take_forwarded(dirty)
                 if n == 0:
                     _ = self.drain_all_egress()
+                    self._tick_now_ms = UInt64(0)
+                    swap(dirty, self._tick_dirty)
                     return False
                 self._drain_slots(dirty)
+                self._tick_now_ms = UInt64(0)
+                swap(dirty, self._tick_dirty)
                 return True
             except e:
                 self._rx_ecn = 0
+                self._tick_now_ms = UInt64(0)
                 if String(e).startswith("UdpBatchUnsupported"):
                     self._rx_batch_ok = False
                 else:
                     self._drain_slots(dirty)
+                    swap(dirty, self._tick_dirty)
                     raise e^
         var buf = List[UInt8]()
-        buf.resize(Int(self.config.max_udp_payload_size), 0)
+        buf.resize(unsafe_uninit_length=Int(self.config.max_udp_payload_size))
         var sender: SocketAddr
         var got: Int
         try:
@@ -1890,34 +1919,45 @@ struct QuicListener(Movable):
                 var fwd = List[Int]()
                 self._take_forwarded(fwd)
                 _ = self.drain_all_egress()
+                swap(dirty, self._tick_dirty)
                 return False
+            swap(dirty, self._tick_dirty)
             raise e^
         if got <= 0:
             var fwd = List[Int]()
             self._take_forwarded(fwd)
             _ = self.drain_all_egress()
+            swap(dirty, self._tick_dirty)
             return False
-        var slot = self.dispatch_datagram(Span[UInt8, _](buf[:got]), sender)
-        if slot >= 0:
-            dirty.append(slot)
-        for _ in range(_RX_BATCH - 1):
-            var nb_got: Int
-            var nb_sender: SocketAddr
-            try:
-                var nb = self._socket.try_recv_from(Span[UInt8, _](buf))
-                nb_got = nb[0]
-                nb_sender = nb[1]
-            except:
-                break
-            if nb_got <= 0:
-                break
-            var nslot = self.dispatch_datagram(
-                Span[UInt8, _](buf[:nb_got]), nb_sender
-            )
-            if nslot >= 0 and nslot not in dirty:
-                dirty.append(nslot)
-        self._take_forwarded(dirty)
-        self._drain_slots(dirty)
+        self._tick_now_ms = _monotonic_ms()
+        try:
+            var slot = self.dispatch_datagram(Span[UInt8, _](buf[:got]), sender)
+            if slot >= 0:
+                dirty.append(slot)
+            for _ in range(_RX_BATCH - 1):
+                var nb_got: Int
+                var nb_sender: SocketAddr
+                try:
+                    var nb = self._socket.try_recv_from(Span[UInt8, _](buf))
+                    nb_got = nb[0]
+                    nb_sender = nb[1]
+                except:
+                    break
+                if nb_got <= 0:
+                    break
+                var nslot = self.dispatch_datagram(
+                    Span[UInt8, _](buf[:nb_got]), nb_sender
+                )
+                if nslot >= 0 and nslot not in dirty:
+                    dirty.append(nslot)
+            self._take_forwarded(dirty)
+            self._drain_slots(dirty)
+        except e:
+            self._tick_now_ms = UInt64(0)
+            swap(dirty, self._tick_dirty)
+            raise e^
+        self._tick_now_ms = UInt64(0)
+        swap(dirty, self._tick_dirty)
         return True
 
     def _drain_slots(mut self, slots: List[Int]) raises:
@@ -2240,7 +2280,7 @@ struct QuicListener(Movable):
         var plaintext = List[UInt8](capacity=budget + 64)
         var emitted = False
 
-        var now_us = _monotonic_ms() * UInt64(1000)
+        var now_us = self._now_ms() * UInt64(1000)
         var owe_ack = (
             self.rx_1rtt_ack_pending[slot]
             and len(self.rx_1rtt_ranges[slot]) >= 2
@@ -2454,7 +2494,7 @@ struct QuicListener(Movable):
                         cc_open = False
                         break
                     var wait = self.loss[slot].pace_admit(
-                        _monotonic_ms(), UInt64(budget)
+                        self._now_ms(), UInt64(budget)
                     )
                     if wait > 0:
                         # Paced: resume when the bucket refills.
@@ -2508,7 +2548,7 @@ struct QuicListener(Movable):
         """Send the next path-MTU probe, if one is due (RFC 9000 sec 14.3): a PING padded to the size under test, outside loss
         """
         ref pm = self.connections[slot].pmtu
-        var now = _monotonic_ms()
+        var now = self._now_ms()
         pm.check_lost(now, self.loss[slot].pto_interval_ms())
         var size = pm.want_probe(now)
         if size == 0:
@@ -2646,7 +2686,7 @@ struct QuicListener(Movable):
                 if not self.loss[slot].can_send(UInt64(budget)):
                     break
                 var wait = self.loss[slot].pace_admit(
-                    _monotonic_ms(), UInt64(budget)
+                    self._now_ms(), UInt64(budget)
                 )
                 if wait > 0:
                     self._arm_send_timer(slot, Int(wait))
@@ -3136,9 +3176,7 @@ struct QuicListener(Movable):
         if ack_eliciting and slot < len(self.loss):
             if not keep_frames:
                 frames = List[UInt8]()
-            self.loss[slot].on_sent(
-                pn, frames^, _monotonic_ms(), size=UInt64(n)
-            )
+            self.loss[slot].on_sent(pn, frames^, self._now_ms(), size=UInt64(n))
             # shut for good (RFC 9002 sec 6.2.1: arm on every send).
             if self.connections[slot].pto_timer_id == UInt64(0):
                 self._rearm_pto_timer(slot)
@@ -3289,14 +3327,14 @@ struct QuicListener(Movable):
         # The loss-time timer (RFC 9002 sec 6.1.2) shares this one: a
         # (RFC 8899 sec 4.3): fall back so the re-sends get through.
         if self.loss[slot].pto_count >= 1:
-            self.connections[slot].pmtu.on_black_hole(_monotonic_ms())
+            self.connections[slot].pmtu.on_black_hole(self._now_ms())
         # may be dropped for the mark (RFC 9000 sec 13.4.2.1): stop.
         if (
             self.loss[slot].pto_count >= 2
             and not self.connections[slot].ecn_tx.counted
         ):
             self.connections[slot].ecn_mark = False
-        var lost = self.loss[slot].detect_lost(_monotonic_ms())
+        var lost = self.loss[slot].detect_lost(self._now_ms())
         if len(lost) > 0:
             for i in range(len(lost)):
                 self._resend(slot, lost[i], peer)
@@ -3338,7 +3376,7 @@ struct QuicListener(Movable):
             return
         var prev_largest = self.loss[slot].largest_acked
         var had_largest = self.loss[slot].has_largest_acked
-        var now = _monotonic_ms()
+        var now = self._now_ms()
         _ = self.loss[slot].on_ack_ranges(events.acked_ranges, now, next_pn)
         self.connections[slot].pmtu.on_acked(events.acked_ranges)
         if self.connections[slot].ecn_mark:
@@ -3465,7 +3503,7 @@ struct QuicListener(Movable):
                 deadline = dh
         if deadline == UInt64(0):
             return
-        var now = _monotonic_ms()
+        var now = self._now_ms()
         var after_ms = 1 if deadline <= now else Int(deadline - now)
         var token = encode_timer_token(TIMER_KIND_PTO, slot)
         self.connections[slot].pto_timer_id = self.timer_wheel.schedule(
