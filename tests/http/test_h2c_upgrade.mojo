@@ -30,6 +30,7 @@ from flare.http.handler import FnHandler
 from flare.http.headers import HeaderMap
 from flare.http2 import Http2Connection, Http2Config
 from flare.http2.state import StreamState
+from flare.http._reactor.fd_map import FdMap
 from flare.http._reactor.tagged_dispatch import (
     KIND_H1,
     KIND_H2,
@@ -272,8 +273,8 @@ def test_h2c_upgrade_101_flushed_on_a_writable_edge_migrates() raises:
 
     var reactor = Reactor()
     reactor.register(c_int(fd), UInt64(fd), INTEREST_READ)
-    var conns = Dict[Int, Int]()
-    var timers = Dict[Int, UInt64]()
+    var conns = FdMap[Int]()
+    var timers = FdMap[UInt64]()
     var wheel = TimerWheel(now_ms=UInt64(0))
     conns[fd] = _pack(KIND_H1, _conn_alloc_addr(accepted^))
     var handler = FnHandler(_ok)

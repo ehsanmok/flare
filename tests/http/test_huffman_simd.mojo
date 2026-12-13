@@ -197,9 +197,6 @@ def test_long_code_lookup_matches_length_walk() raises:
     every accumulator width from 8 to 37 bits (so long codes are also seen
     truncated), with junk above the accumulator, plus all-ones runs, gives
     the same result as the per-length walk."""
-    var limits = materialize[_LONG_LIMITS]()
-    var canon = materialize[_CANON_TABLE]()
-    var syms = materialize[_CANON_SYMS]()
     var seed = UInt64(0x9E3779B97F4A7C15)
     var long_hits = 0
     for sym in range(257):
@@ -220,7 +217,7 @@ def test_long_code_lookup_matches_length_walk() raises:
                     bits = code >> UInt64(L - nbits)
                 if rep % 2 == 1:
                     bits = bits | (seed << UInt64(nbits))
-                var got = _long_code_lookup(bits, nbits, limits, canon, syms)
+                var got = _long_code_lookup(bits, nbits)
                 assert_equal(got, _walk_long(bits, nbits))
                 if L >= 9 and nbits >= L:
                     assert_equal(got, (sym << 8) | L)
@@ -228,7 +225,7 @@ def test_long_code_lookup_matches_length_walk() raises:
     for nbits in range(8, 38):
         var ones = (UInt64(1) << UInt64(nbits)) - 1
         assert_equal(
-            _long_code_lookup(ones, nbits, limits, canon, syms),
+            _long_code_lookup(ones, nbits),
             _walk_long(ones, nbits),
         )
     assert_true(long_hits > 0)
