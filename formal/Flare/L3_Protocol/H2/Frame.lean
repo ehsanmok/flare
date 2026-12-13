@@ -42,7 +42,7 @@ inductive ParseRes where
   | error (msg : String)
   deriving Repr, DecidableEq
 
-/-- mirrors flare/http2/frame.mojo#parse_frame sha=a5a8a24afa30 at=59bda50f -/
+/-- mirrors flare/http2/frame.mojo#parse_frame sha=286673d825db at=1cc6d1ff -/
 def parseFrame (buf : Bytes) : ParseRes :=
   match buf with
   | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: b8 :: rest =>
@@ -55,7 +55,7 @@ def parseFrame (buf : Bytes) : ParseRes :=
                payload := rest.take length } (rest.drop length)
   | _ => .needMore
 
-/-- mirrors flare/http2/frame.mojo#encode_frame+encode_frame_into+encode_frame_header_into sha=66a5943a6b1c at=e442682a -/
+/-- mirrors flare/http2/frame.mojo#encode_frame+encode_frame_into+encode_frame_header_into sha=702bfd97ea1e at=1cc6d1ff -/
 def encodeFrame (f : Frame) : Bytes :=
   let n := f.payload.length
   let sid := f.sid &&& 0x7FFFFFFF
@@ -184,7 +184,7 @@ inductive DrainRes where
   | deliver (f : Frame) (rest : Bytes)
   deriving Repr, DecidableEq
 
-/-- mirrors flare/http2/server.mojo#Http2Connection.feed sha=82d74853067b at=eb27a407 -/
+/-- mirrors flare/http2/server.mojo#Http2Connection.feed sha=985da5c0bddc at=1cc6d1ff -/
 def drainOne (localMax : Nat) (inbox : Bytes) : DrainRes :=
   if 9 ≤ inbox.length ∧ declaredLen inbox > localMax then .refuseFrameSize
   else match parseFrame inbox with

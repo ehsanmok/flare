@@ -1,6 +1,7 @@
 """HTTP/2 server glue (RFC 9113)."""
 
 from std.collections import Dict, Optional
+from std.memory import unsafe_memcpy
 
 from flare.http.wire import (
     HeaderMap,
@@ -20,6 +21,7 @@ from .frame import (
     encode_frame_header_into,
     encode_frame_into,
     parse_frame,
+    parse_frame_header,
     patch_frame_length,
 )
 from .hpack import HpackHeader, _bytes_eq
@@ -79,6 +81,7 @@ struct Http2Connection(Defaultable, Movable):
     var pending_pos: Dict[Int, Int]
     var pending_trailers_k: Dict[Int, List[String]]
     var pending_trailers_v: Dict[Int, List[String]]
+    var _hdr_scratch: List[UInt8]
 
     def __init__(out self):
         """Default-construct with :class:`Http2Config` defaults."""
@@ -92,6 +95,7 @@ struct Http2Connection(Defaultable, Movable):
         self.pending_pos = Dict[Int, Int]()
         self.pending_trailers_k = Dict[Int, List[String]]()
         self.pending_trailers_v = Dict[Int, List[String]]()
+        self._hdr_scratch = List[UInt8]()
 
     @staticmethod
     def with_config(var config: Http2Config) raises -> Http2Connection:
@@ -212,79 +216,104 @@ struct Http2Connection(Defaultable, Movable):
 
         return out^
 
-    def feed(mut self, data: Span[UInt8, _]) raises:
-        """Push ``data`` (bytes from the socket) into the driver."""
-        self.inbox.extend(data)
-
-        # Strip the 24-byte preface once.
-        if not self.conn.preface_seen:
-            if len(self.inbox) < 24:
-                return
-            var preface = String(H2_PREFACE)
-            var pp = preface.unsafe_ptr()
-            for i in range(24):
-                if self.inbox[i] != pp[unsafe_offset=i]:
-                    # RFC 9113 sec 3.4: answer a bad preface with
-                    if not self.conn.goaway_sent:
-                        self.conn.goaway_sent = True
-                        var ga = self.conn._goaway_frame(
-                            0, Http2ErrorCode.PROTOCOL_ERROR().value
-                        )
-                        encode_frame_into(ga, self.outbox)
-                    self.inbox = List[UInt8]()
-                    return
-            # Drop the preface from the inbox.
-            var rest = List[UInt8](capacity=len(self.inbox) - 24)
-            rest.extend(Span(self.inbox)[24:])
-            self.inbox = rest^
-            self.conn.preface_seen = True
-            self._emit_initial_settings()
-
+    def _feed_frames(mut self, buf: Span[UInt8, _]) raises -> Int:
+        var n = len(buf)
         var off = 0
         while True:
-            # A connection error ends the connection (RFC 9113 sec
             if self.conn.goaway_sent:
-                self.inbox = List[UInt8]()
-                return
-            var avail = len(self.inbox) - off
-            if avail >= 9:
-                var declared = (
-                    (Int(self.inbox[off]) << 16)
-                    | (Int(self.inbox[off + 1]) << 8)
-                    | Int(self.inbox[off + 2])
+                return n
+            var avail = n - off
+            if avail < 9:
+                break
+            var declared = (
+                (Int(buf[off]) << 16)
+                | (Int(buf[off + 1]) << 8)
+                | Int(buf[off + 2])
+            )
+            if declared > self.conn.local_max_frame_size:
+                var gerr = self.conn._conn_error(
+                    Http2ErrorCode.FRAME_SIZE_ERROR().value
                 )
-                if declared > self.conn.local_max_frame_size:
-                    var gerr = self.conn._conn_error(
-                        Http2ErrorCode.FRAME_SIZE_ERROR().value
-                    )
-                    for gi in range(len(gerr)):
-                        encode_frame_into(gerr[gi], self.outbox)
-                    self.inbox = List[UInt8]()
-                    return
-            var span = Span[UInt8, _](self.inbox)[off:]
-            var got = parse_frame(span)
+                for gi in range(len(gerr)):
+                    encode_frame_into(gerr[gi], self.outbox)
+                return n
+            var span = buf[off:]
+            var got = parse_frame_header(span)
             if not got:
                 break
-            var frame = got.take()
-            off += 9 + frame.header.length
+            var hdr = got.take()
+            var payload = buf[off + 9 : off + 9 + hdr.length]
+            off += 9 + hdr.length
             var reply: List[Frame]
             if not self.peer_settings_seen and not (
-                frame.header.type.value == FrameType.SETTINGS().value
-                and not frame.header.flags.has(FrameFlags.ACK())
+                hdr.type.value == FrameType.SETTINGS().value
+                and not hdr.flags.has(FrameFlags.ACK())
             ):
                 reply = self.conn._conn_error(
                     Http2ErrorCode.PROTOCOL_ERROR().value
                 )
             else:
                 self.peer_settings_seen = True
-                reply = self.conn.handle_frame(frame^)
+                reply = self.conn.handle_frame_span(hdr, payload)
             for i in range(len(reply)):
                 encode_frame_into(reply[i], self.outbox)
-            self.pump_pending()
+            if len(self.pending_body) > 0:
+                self.pump_pending()
+        return off
+
+    def feed(mut self, data: Span[UInt8, _]) raises:
+        """Push ``data`` (bytes from the socket) into the driver."""
+        if len(self.inbox) == 0 and self.conn.preface_seen:
+            var consumed = self._feed_frames(data)
+            if consumed < len(data) and not self.conn.goaway_sent:
+                self.inbox.extend(data[consumed:])
+            if self.conn.withheld_conn_credit > 0 and not self.conn.goaway_sent:
+                var credit = self.conn.release_request_credit(0)
+                for i in range(len(credit)):
+                    encode_frame_into(credit[i], self.outbox)
+            return
+
+        self.inbox.extend(data)
+
+        if not self.conn.preface_seen:
+            if len(self.inbox) < 24:
+                return
+            var pp = H2_PREFACE.unsafe_ptr()
+            for i in range(24):
+                if self.inbox[i] != pp[unsafe_offset=i]:
+                    if not self.conn.goaway_sent:
+                        self.conn.goaway_sent = True
+                        var ga = self.conn._goaway_frame(
+                            0, Http2ErrorCode.PROTOCOL_ERROR().value
+                        )
+                        encode_frame_into(ga, self.outbox)
+                    self.inbox.clear()
+                    return
+            var rem0 = len(self.inbox) - 24
+            for idx in range(rem0):
+                self.inbox[idx] = self.inbox[24 + idx]
+            self.inbox.shrink(rem0)
+            self.conn.preface_seen = True
+            self._emit_initial_settings()
+
+        var inbox_span = Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=self.inbox.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmutAnyOrigin](),
+            length=len(self.inbox),
+        )
+        var off = self._feed_frames(inbox_span)
+        if self.conn.goaway_sent:
+            self.inbox.clear()
+            return
         if off > 0:
-            var rest = List[UInt8](capacity=len(self.inbox) - off)
-            rest.extend(Span[UInt8, _](self.inbox)[off:])
-            self.inbox = rest^
+            var rem = len(self.inbox) - off
+            if rem == 0:
+                self.inbox.clear()
+            else:
+                for idx in range(rem):
+                    self.inbox[idx] = self.inbox[off + idx]
+                self.inbox.shrink(rem)
         if self.conn.withheld_conn_credit > 0 and not self.conn.goaway_sent:
             var credit = self.conn.release_request_credit(0)
             for i in range(len(credit)):
@@ -361,7 +390,7 @@ struct Http2Connection(Defaultable, Movable):
             req.headers.append("cookie", cookie^)
         var credit = self.conn.release_request_credit(len(req.body))
         for i in range(len(credit)):
-            self.outbox.extend(Span(encode_frame(credit[i])))
+            encode_frame_into(credit[i], self.outbox)
         return req^
 
     def emit_response(mut self, sid: Int, var resp: Response) raises:
@@ -488,9 +517,7 @@ struct Http2Connection(Defaultable, Movable):
         if sid not in self.conn.streams:
             raise Error("h2: accept_ws_over_h2 on unknown stream")
         self.begin_stream_response(sid, Response(200))
-        var s = self.conn.streams[sid].copy()
-        s.extended_connect_protocol = String("")
-        self.conn.streams[sid] = s^
+        self.conn.streams.edit(sid).extended_connect_protocol = String("")
 
     def stream_is_open(self, sid: Int) raises -> Bool:
         """True while ``sid`` exists and is still OPEN (bidirectional)."""
@@ -499,14 +526,12 @@ struct Http2Connection(Defaultable, Movable):
         return self.conn.streams[sid].state.value == StreamState.OPEN().value
 
     def drain_stream_data(mut self, sid: Int) raises -> List[UInt8]:
-        """Move any inbound DATA accumulated for ``sid`` out of the stream record (the WS-over-h2 read path pulls client frames from here).
+        """Move any inbound DATA accumulated for ``sid`` out of the stream record.
         """
         if sid not in self.conn.streams:
             return List[UInt8]()
-        var s = self.conn.streams[sid].copy()
-        var out = s.data^
-        s.data = List[UInt8]()
-        self.conn.streams[sid] = s^
+        var out = List[UInt8]()
+        swap(out, self.conn.streams.edit(sid).data)
         return out^
 
     def begin_stream_response(mut self, sid: Int, var resp: Response) raises:
@@ -541,20 +566,34 @@ struct Http2Connection(Defaultable, Movable):
         )
         ref enc = self.conn.hpack_encoder
         if status >= 0:
-            var st = String(status)
-            enc.encode_field_into(
-                StaticString(":status").as_bytes(), st.as_bytes(), self.outbox
-            )
-        var name = List[UInt8]()
+            enc.encode_status_into(status, self.outbox)
         for i in range(len(keys)):
-            name.clear()
-            name.extend(keys[i].as_bytes())
-            for j in range(len(name)):
-                if name[j] >= 65 and name[j] <= 90:
-                    name[j] += 32
-            if drop_hop_by_hop and _is_hop_by_hop(Span(name)):
-                continue
-            enc.encode_field_into(Span(name), values[i].as_bytes(), self.outbox)
+            var kb = keys[i].as_bytes()
+            var has_upper = False
+            var kp = kb.unsafe_ptr()
+            var kn = len(kb)
+            for j in range(kn):
+                var c = kp[unsafe_offset=j]
+                if c >= 65 and c <= 90:
+                    has_upper = True
+                    break
+            if not has_upper:
+                if drop_hop_by_hop and _is_hop_by_hop(kb):
+                    continue
+                enc.encode_field_into(kb, values[i].as_bytes(), self.outbox)
+            else:
+                self._hdr_scratch.clear()
+                self._hdr_scratch.resize(unsafe_uninit_length=kn)
+                var dp = self._hdr_scratch.unsafe_ptr()
+                for j in range(kn):
+                    var c = kp[unsafe_offset=j]
+                    dp[unsafe_offset=j] = (
+                        c | 0x20 if (c >= 65 and c <= 90) else c
+                    )
+                var low = Span[UInt8, _](self._hdr_scratch)
+                if drop_hop_by_hop and _is_hop_by_hop(low):
+                    continue
+                enc.encode_field_into(low, values[i].as_bytes(), self.outbox)
         try:
             patch_frame_length(self.outbox, start, len(self.outbox) - start - 9)
         except e:

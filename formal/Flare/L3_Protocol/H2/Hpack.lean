@@ -150,7 +150,7 @@ def overBudget (budget : Nat) (hs : List Entry) (d : Nat) : Bool :=
 
 /-- The decode loop, shipped (HPACK-02 fixed): each field is accounted right
 after it is decoded.
-mirrors flare/http2/hpack.mojo#HpackDecoder._decode_string+HpackDecoder.decode sha=a4bf5e828d77 at=7ae5abc2 (`decode`; fixed, HPACK-02) -/
+mirrors flare/http2/hpack.mojo#HpackDecoder._decode_string+HpackDecoder.decode sha=7fbb523e9231 at=1cc6d1ff (`decode`; fixed, HPACK-02) -/
 def decodeLoop (C : Codec) (ah : Bool) (budget : Nat) :
     Nat → Table → List Entry → Nat → Bytes → Except DErr (Table × List Entry)
   | _, t, hs, _, [] => .ok (t, hs)
@@ -306,7 +306,7 @@ def findExact (h : Entry) : Nat :=
 
 /-- An exact static match is one indexed field (§6.1), anything else a
 literal without indexing (§6.2.2).
-mirrors flare/http2/hpack.mojo#HpackEncoder.encode+HpackEncoder.encode_into+HpackEncoder.encode_field_into+HpackEncoder._name_index+HpackEncoder._encode_string+_bytes_eq sha=a9854805aa4a at=8b52b2a3 -/
+mirrors flare/http2/hpack.mojo#HpackEncoder.encode+HpackEncoder.encode_into+HpackEncoder.encode_field_into+HpackEncoder._name_index+HpackEncoder._encode_string+_bytes_eq sha=879dea2a5c3f at=1cc6d1ff -/
 def encodeField (C : Codec) (h : Entry) : Bytes :=
   if findExact h ≠ 0 then C.encInt 7 (findExact h) 0x80 else
   let j := findStatic h.name

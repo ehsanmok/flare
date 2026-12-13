@@ -33,7 +33,7 @@ def isCont (b : UInt8) : Bool := 0x80 ≤ b && b ≤ 0xBF
 /-- Classification of the sequence at the head of `l`: `(true, n)` is a
 well-formed `n`-byte sequence, `(false, n)` a maximal ill-formed subpart of
 `n` bytes.
-mirrors flare/http/proto/utf8.mojo#_step sha=1b2fb002f8f6 at=59bda50f -/
+mirrors flare/http/proto/utf8.mojo#_step sha=1b2fb002f8f6 at=1cc6d1ff -/
 def step : Bytes → Bool × Nat
   | [] => (false, 1)
   | b :: r =>
@@ -77,7 +77,7 @@ theorem step_bounds (b : UInt8) (r : Bytes) :
 /-- `utf8_lossy_string` as a single pass (its first phase only locates the
 first bad index; copying well-formed sequences from there is what the
 second phase does, so one pass computes the same bytes).
-mirrors flare/http/proto/utf8.mojo#utf8_lossy_string sha=379ea80da6e6 at=59bda50f -/
+mirrors flare/http/proto/utf8.mojo#utf8_lossy_string sha=379ea80da6e6 at=1cc6d1ff -/
 def utf8Lossy (l : Bytes) : Bytes :=
   match l with
   | [] => []
@@ -123,7 +123,7 @@ theorem utf8Lossy_length_ge (l : Bytes) : l.length ≤ (utf8Lossy l).length := b
             List.length_nil]
           omega
 
-/-- The shipped conversion. mirrors flare/http2/hpack.mojo#_octets_to_string+HPACK_BUDGET_ERROR sha=33038ce5d809 at=12630564 (HPACK-01 fix):
+/-- The shipped conversion. mirrors flare/http2/hpack.mojo#_octets_to_string+HPACK_BUDGET_ERROR sha=68e2ce8957ed at=1cc6d1ff (HPACK-01 fix):
 the octets are copied unchanged into the `String`, so the table
 holds exactly the peer's entry sizes (RFC 7541 §4.1). -/
 def octetsToString (b : Bytes) : Bytes := b

@@ -27,6 +27,7 @@ from flare.http2.hpack import (
     HpackDecoder,
     HpackEncoder,
     HpackHeader,
+    HpackStaticTable,
     decode_integer,
     encode_integer,
 )
@@ -357,7 +358,7 @@ def test_every_static_entry_encodes_to_its_own_index() raises:
         _assert_wire(got, [0x80 | j])
 
 
-def _first_static_name(static: List[HpackHeader], name: String) -> Int:
+def _first_static_name(static: HpackStaticTable, name: String) -> Int:
     for j in range(1, len(static)):
         if static[j].name == name:
             return j

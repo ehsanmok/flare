@@ -40,6 +40,7 @@ from flare.http2 import (
     StreamState,
     encode_frame,
 )
+from flare.http2.hpack import HpackStaticTable
 from flare.testing import H2cTestClient
 
 
@@ -859,9 +860,7 @@ def _int_len(v: Int, prefix: Int) -> Int:
     return n
 
 
-def _literal_bound(
-    headers: List[HpackHeader], static: List[HpackHeader]
-) -> Int:
+def _literal_bound(headers: List[HpackHeader], static: HpackStaticTable) -> Int:
     """Size of the block as literals without indexing, with the name
     taken from the static table when it is there."""
     var total = 0
@@ -880,7 +879,7 @@ def _literal_bound(
     return total
 
 
-def _rand_fields(mut r: _Rng, static: List[HpackHeader]) -> List[HpackHeader]:
+def _rand_fields(mut r: _Rng, static: HpackStaticTable) -> List[HpackHeader]:
     var out = List[HpackHeader]()
     var count = r.next(16)
     for _ in range(count):

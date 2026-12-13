@@ -1,6 +1,7 @@
 """HTTP/2 frame codec (RFC 9113 §4)."""
 
 from std.collections import Optional
+from std.memory import unsafe_memcpy
 
 
 # ── Constants (RFC 9113 §4.2 / §6.5) ─────────────────────────────────────
@@ -148,32 +149,57 @@ struct Frame(Copyable, Defaultable):
         self.payload = List[UInt8]()
 
 
-def parse_frame(buf: Span[UInt8, _]) raises -> Optional[Frame]:
-    """Try to parse one frame from the front of ``buf``."""
-    if len(buf) < 9:
-        return Optional[Frame]()
-    var length = (Int(buf[0]) << 16) | (Int(buf[1]) << 8) | Int(buf[2])
+@always_inline
+def parse_frame_header(buf: Span[UInt8, _]) raises -> Optional[FrameHeader]:
+    """Parse one 9-octet HTTP/2 frame header when the complete frame is in ``buf``.
+    """
+    var n = len(buf)
+    if n < 9:
+        return Optional[FrameHeader]()
+    var p = buf.unsafe_ptr()
+    var length = (
+        (Int(p[unsafe_offset=0]) << 16)
+        | (Int(p[unsafe_offset=1]) << 8)
+        | Int(p[unsafe_offset=2])
+    )
     if length > H2_MAX_FRAME_SIZE:
         raise Error("h2: frame length exceeds 24-bit max")
-    if len(buf) < 9 + length:
+    if n < 9 + length:
+        return Optional[FrameHeader]()
+    var hdr = FrameHeader()
+    hdr.length = length
+    hdr.type = FrameType(p[unsafe_offset=3])
+    hdr.flags = FrameFlags(p[unsafe_offset=4])
+    var sid = (
+        (Int(p[unsafe_offset=5]) << 24)
+        | (Int(p[unsafe_offset=6]) << 16)
+        | (Int(p[unsafe_offset=7]) << 8)
+        | Int(p[unsafe_offset=8])
+    )
+    hdr.stream_id = sid & 0x7FFFFFFF
+    return Optional[FrameHeader](hdr^)
+
+
+def parse_frame(buf: Span[UInt8, _]) raises -> Optional[Frame]:
+    """Try to parse one frame from the front of ``buf``."""
+    var maybe = parse_frame_header(buf)
+    if not maybe:
         return Optional[Frame]()
     var f = Frame()
-    f.header.length = length
-    f.header.type = FrameType(buf[3])
-    f.header.flags = FrameFlags(buf[4])
-    var sid = (
-        (Int(buf[5]) << 24)
-        | (Int(buf[6]) << 16)
-        | (Int(buf[7]) << 8)
-        | Int(buf[8])
-    )
-    f.header.stream_id = sid & 0x7FFFFFFF
-    f.payload = List[UInt8](capacity=length)
-    for i in range(length):
-        f.payload.append(buf[9 + i])
+    f.header = maybe.take()
+    var length = f.header.length
+    if length > 0:
+        f.payload = List[UInt8](capacity=length)
+        f.payload.resize(unsafe_uninit_length=length)
+        unsafe_memcpy(
+            dest=f.payload.unsafe_ptr(),
+            src=buf.unsafe_ptr().unsafe_offset(9),
+            count=length,
+        )
     return Optional[Frame](f^)
 
 
+@always_inline
 def encode_frame_header_into(
     ftype: FrameType,
     flags: FrameFlags,
@@ -181,18 +207,21 @@ def encode_frame_header_into(
     length: Int,
     mut out: List[UInt8],
 ):
-    """Append the 9-octet frame header (RFC 9113 sec 4.1) for a payload of ``length`` bytes; the caller appends the payload itself.
+    """Append the 9-octet frame header (RFC 9113 sec 4.1) for a payload of ``length`` bytes.
     """
-    out.append(UInt8((length >> 16) & 0xFF))
-    out.append(UInt8((length >> 8) & 0xFF))
-    out.append(UInt8(length & 0xFF))
-    out.append(ftype.value)
-    out.append(flags.bits)
+    var old = len(out)
+    out.resize(unsafe_uninit_length=old + 9)
+    var p = out.unsafe_ptr().unsafe_offset(old)
+    p[unsafe_offset=0] = UInt8((length >> 16) & 0xFF)
+    p[unsafe_offset=1] = UInt8((length >> 8) & 0xFF)
+    p[unsafe_offset=2] = UInt8(length & 0xFF)
+    p[unsafe_offset=3] = ftype.value
+    p[unsafe_offset=4] = flags.bits
     var sid = stream_id & 0x7FFFFFFF
-    out.append(UInt8((sid >> 24) & 0xFF))
-    out.append(UInt8((sid >> 16) & 0xFF))
-    out.append(UInt8((sid >> 8) & 0xFF))
-    out.append(UInt8(sid & 0xFF))
+    p[unsafe_offset=5] = UInt8((sid >> 24) & 0xFF)
+    p[unsafe_offset=6] = UInt8((sid >> 16) & 0xFF)
+    p[unsafe_offset=7] = UInt8((sid >> 8) & 0xFF)
+    p[unsafe_offset=8] = UInt8(sid & 0xFF)
 
 
 def patch_frame_length(mut out: List[UInt8], at: Int, length: Int) raises:

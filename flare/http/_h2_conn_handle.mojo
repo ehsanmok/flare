@@ -165,6 +165,22 @@ struct Http2ConnHandle(Movable):
         """Return the underlying fd (fast accessor)."""
         return self._stream._socket.fd
 
+    def _tls_fill_inbound(mut self, mut dst: List[UInt8]) raises -> Int:
+        while True:
+            var got = self.tls.value().recv(dst, 8192)
+            if got > 0:
+                if (
+                    got < 8192 or len(dst) >= _INBOUND_BOUND
+                ) and not self.tls.value().has_pending():
+                    return TLS_FILL_DRAINED
+                continue
+            if got == SSL_IO_WANT_READ:
+                return TLS_FILL_DRAINED
+            if got == SSL_IO_WANT_WRITE:
+                self.tls_cross_interest = True
+                return TLS_FILL_CROSS
+            return TLS_FILL_CLOSED
+
     def _tls_fill_inbound(mut self) raises -> Int:
         while True:
             var got = self.tls.value().recv(self._recv_buf, 8192)

@@ -1,9 +1,10 @@
 """HPACK header compression (RFC 7541)."""
 
+from std.builtin.globals import global_constant
 from std.collections import Optional
+from std.memory import unsafe_memcpy
 
 from flare.http.hpack_huffman_simd import huffman_decode_simd
-from std.memory import unsafe_memcpy
 from flare.http.hpack_huffman import (
     huffman_decode,
     huffman_encode,
@@ -11,21 +12,25 @@ from flare.http.hpack_huffman import (
 )
 
 
-# ── Integer codec (§5.1) ─────────────────────────────────────────────────
-
-
+@always_inline
 def _octets_to_string(b: Span[UInt8, _]) -> String:
-    var s = String(unsafe_uninit_length=len(b))
-    if len(b) > 0:
-        unsafe_memcpy(dest=s.unsafe_ptr_mut(), src=b.unsafe_ptr(), count=len(b))
+    var n = len(b)
+    if n == 0:
+        return String("")
+    var s = String(unsafe_uninit_length=n)
+    unsafe_memcpy(dest=s.unsafe_ptr_mut(), src=b.unsafe_ptr(), count=n)
     return s^
 
 
+@always_inline
 def _bytes_eq(a: Span[UInt8, _], b: Span[UInt8, _]) -> Bool:
-    if len(a) != len(b):
+    var n = len(a)
+    if n != len(b):
         return False
-    for i in range(len(a)):
-        if a[i] != b[i]:
+    var pa = a.unsafe_ptr()
+    var pb = b.unsafe_ptr()
+    for i in range(n):
+        if pa[unsafe_offset=i] != pb[unsafe_offset=i]:
             return False
     return True
 
@@ -127,158 +132,346 @@ struct HpackHeader(Copyable, Defaultable):
         self.value = value^
 
 
-def _static_table() -> List[HpackHeader]:
-    var t = List[HpackHeader](capacity=62)
-    t.append(HpackHeader("", ""))  # 0 — unused; HPACK indices are 1-based
-    t.append(HpackHeader(":authority", ""))
-    t.append(HpackHeader(":method", "GET"))
-    t.append(HpackHeader(":method", "POST"))
-    t.append(HpackHeader(":path", "/"))
-    t.append(HpackHeader(":path", "/index.html"))
-    t.append(HpackHeader(":scheme", "http"))
-    t.append(HpackHeader(":scheme", "https"))
-    t.append(HpackHeader(":status", "200"))
-    t.append(HpackHeader(":status", "204"))
-    t.append(HpackHeader(":status", "206"))
-    t.append(HpackHeader(":status", "304"))
-    t.append(HpackHeader(":status", "400"))
-    t.append(HpackHeader(":status", "404"))
-    t.append(HpackHeader(":status", "500"))
-    t.append(HpackHeader("accept-charset", ""))
-    t.append(HpackHeader("accept-encoding", "gzip, deflate"))
-    t.append(HpackHeader("accept-language", ""))
-    t.append(HpackHeader("accept-ranges", ""))
-    t.append(HpackHeader("accept", ""))
-    t.append(HpackHeader("access-control-allow-origin", ""))
-    t.append(HpackHeader("age", ""))
-    t.append(HpackHeader("allow", ""))
-    t.append(HpackHeader("authorization", ""))
-    t.append(HpackHeader("cache-control", ""))
-    t.append(HpackHeader("content-disposition", ""))
-    t.append(HpackHeader("content-encoding", ""))
-    t.append(HpackHeader("content-language", ""))
-    t.append(HpackHeader("content-length", ""))
-    t.append(HpackHeader("content-location", ""))
-    t.append(HpackHeader("content-range", ""))
-    t.append(HpackHeader("content-type", ""))
-    t.append(HpackHeader("cookie", ""))
-    t.append(HpackHeader("date", ""))
-    t.append(HpackHeader("etag", ""))
-    t.append(HpackHeader("expect", ""))
-    t.append(HpackHeader("expires", ""))
-    t.append(HpackHeader("from", ""))
-    t.append(HpackHeader("host", ""))
-    t.append(HpackHeader("if-match", ""))
-    t.append(HpackHeader("if-modified-since", ""))
-    t.append(HpackHeader("if-none-match", ""))
-    t.append(HpackHeader("if-range", ""))
-    t.append(HpackHeader("if-unmodified-since", ""))
-    t.append(HpackHeader("last-modified", ""))
-    t.append(HpackHeader("link", ""))
-    t.append(HpackHeader("location", ""))
-    t.append(HpackHeader("max-forwards", ""))
-    t.append(HpackHeader("proxy-authenticate", ""))
-    t.append(HpackHeader("proxy-authorization", ""))
-    t.append(HpackHeader("range", ""))
-    t.append(HpackHeader("referer", ""))
-    t.append(HpackHeader("refresh", ""))
-    t.append(HpackHeader("retry-after", ""))
-    t.append(HpackHeader("server", ""))
-    t.append(HpackHeader("set-cookie", ""))
-    t.append(HpackHeader("strict-transport-security", ""))
-    t.append(HpackHeader("transfer-encoding", ""))
-    t.append(HpackHeader("user-agent", ""))
-    t.append(HpackHeader("vary", ""))
-    t.append(HpackHeader("via", ""))
-    t.append(HpackHeader("www-authenticate", ""))
-    return t^
-
-
 comptime STATIC_TABLE_LEN = 61
+
+comptime _STATIC_NAMES: Array[StaticString, 62] = [
+    "",
+    ":authority",
+    ":method",
+    ":method",
+    ":path",
+    ":path",
+    ":scheme",
+    ":scheme",
+    ":status",
+    ":status",
+    ":status",
+    ":status",
+    ":status",
+    ":status",
+    ":status",
+    "accept-charset",
+    "accept-encoding",
+    "accept-language",
+    "accept-ranges",
+    "accept",
+    "access-control-allow-origin",
+    "age",
+    "allow",
+    "authorization",
+    "cache-control",
+    "content-disposition",
+    "content-encoding",
+    "content-language",
+    "content-length",
+    "content-location",
+    "content-range",
+    "content-type",
+    "cookie",
+    "date",
+    "etag",
+    "expect",
+    "expires",
+    "from",
+    "host",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "last-modified",
+    "link",
+    "location",
+    "max-forwards",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "range",
+    "referer",
+    "refresh",
+    "retry-after",
+    "server",
+    "set-cookie",
+    "strict-transport-security",
+    "transfer-encoding",
+    "user-agent",
+    "vary",
+    "via",
+    "www-authenticate",
+]
+
+comptime _STATIC_VALUES: Array[StaticString, 62] = [
+    "",
+    "",
+    "GET",
+    "POST",
+    "/",
+    "/index.html",
+    "http",
+    "https",
+    "200",
+    "204",
+    "206",
+    "304",
+    "400",
+    "404",
+    "500",
+    "",
+    "gzip, deflate",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+]
+
+comptime _MAX_STATIC_NAME_LEN: Int = 27
+
+
+def _build_enc_len_start() -> Array[UInt8, 29]:
+    var names = materialize[_STATIC_NAMES]()
+    var starts = Array[UInt8, 29](fill=0)
+    var cur = 0
+    for n in range(_MAX_STATIC_NAME_LEN + 1):
+        starts[n] = UInt8(cur)
+        for j in range(1, STATIC_TABLE_LEN + 1):
+            if names[j].byte_length() == n and names[j] != names[j - 1]:
+                cur += 1
+    starts[_MAX_STATIC_NAME_LEN + 1] = UInt8(cur)
+    return starts^
+
+
+def _build_enc_by_len() -> Array[UInt8, 52]:
+    var names = materialize[_STATIC_NAMES]()
+    var out = Array[UInt8, 52](fill=0)
+    var cur = 0
+    for n in range(_MAX_STATIC_NAME_LEN + 1):
+        for j in range(1, STATIC_TABLE_LEN + 1):
+            if names[j].byte_length() == n and names[j] != names[j - 1]:
+                out[cur] = UInt8(j)
+                cur += 1
+    return out^
+
+
+comptime _ENC_LEN_START: Array[UInt8, 29] = _build_enc_len_start()
+comptime _ENC_BY_LEN: Array[UInt8, 52] = _build_enc_by_len()
+
+
+struct HpackStaticTable(Copyable, Defaultable, Sized):
+    """Zero-allocation .rodata view of RFC 7541 Appendix A (indices 1..61)."""
+
+    def __init__(out self):
+        pass
+
+    @always_inline
+    def __len__(self) -> Int:
+        return STATIC_TABLE_LEN + 1
+
+    @always_inline
+    def __getitem__(self, idx: Int) -> HpackHeader:
+        return HpackHeader(
+            String(global_constant[_STATIC_NAMES]()[idx]),
+            String(global_constant[_STATIC_VALUES]()[idx]),
+        )
+
+
+struct HpackDynamicRing(Copyable, Defaultable, Sized):
+    """O(1) circular ring buffer for the HPACK dynamic table (newest at logical index 0).
+    """
+
+    var _buf: List[HpackHeader]
+    var _head: Int
+    var _count: Int
+
+    def __init__(out self):
+        self._buf = List[HpackHeader]()
+        self._head = 0
+        self._count = 0
+
+    @always_inline
+    def __len__(self) -> Int:
+        return self._count
+
+    @always_inline
+    def _slot(self, idx: Int) -> Int:
+        var cap = len(self._buf)
+        var s = self._head + idx
+        return s - cap if s >= cap else s
+
+    @always_inline
+    def __getitem__(self, idx: Int) -> ref[self] HpackHeader:
+        return Pointer(to=self._buf[self._slot(idx)]).unsafe_origin_cast[
+            origin_of(self)
+        ]()[]
+
+    def clear(mut self):
+        self._count = 0
+        self._head = 0
+
+    def pop_oldest(mut self) -> Int:
+        var tail = self._slot(self._count - 1)
+        var sz = (
+            self._buf[tail].name.byte_length()
+            + self._buf[tail].value.byte_length()
+            + 32
+        )
+        self._buf[tail] = HpackHeader()
+        self._count -= 1
+        return sz
+
+    def push_front(mut self, var h: HpackHeader):
+        var cap = len(self._buf)
+        if self._count == cap:
+            var new_cap = 16 if cap == 0 else cap * 2
+            var nb = List[HpackHeader](capacity=new_cap)
+            for i in range(self._count):
+                var slot = self._slot(i)
+                var tmp = HpackHeader()
+                swap(tmp, self._buf[slot])
+                nb.append(tmp^)
+            for _ in range(self._count, new_cap):
+                nb.append(HpackHeader())
+            self._buf = nb^
+            self._head = 0
+            cap = new_cap
+        self._head = cap - 1 if self._head == 0 else self._head - 1
+        self._buf[self._head] = h^
+        self._count += 1
 
 
 struct HpackDecoder(Copyable, Defaultable):
-    """Stateful HPACK decoder."""
+    """Stateful HPACK decoder with O(1) ring dynamic table and .rodata static table.
+    """
 
-    var dynamic: List[HpackHeader]
+    var dynamic: HpackDynamicRing
     var dynamic_size: Int
     var max_size: Int
     var settings_max_size: Int
     var allow_huffman: Bool
-    var static: List[HpackHeader]
+    var static: HpackStaticTable
+    var _huff_scratch: List[UInt8]
 
     def __init__(out self):
-        self.dynamic = List[HpackHeader]()
+        self.dynamic = HpackDynamicRing()
         self.dynamic_size = 0
         self.max_size = 4096
         self.settings_max_size = 4096
         self.allow_huffman = True
-        self.static = _static_table()
+        self.static = HpackStaticTable()
+        self._huff_scratch = List[UInt8]()
 
+    @always_inline
     def _entry_size(self, h: HpackHeader) -> Int:
         return h.name.byte_length() + h.value.byte_length() + 32
 
     def _evict_to_fit(mut self, room: Int):
-        while self.dynamic_size + room > self.max_size and (
-            len(self.dynamic) > 0
+        while (
+            self.dynamic_size + room > self.max_size and len(self.dynamic) > 0
         ):
-            var last = self.dynamic[len(self.dynamic) - 1].copy()
-            var sz = self._entry_size(last)
-            self.dynamic_size -= sz
-            self.dynamic.resize(len(self.dynamic) - 1, HpackHeader())
+            self.dynamic_size -= self.dynamic.pop_oldest()
 
     def _insert(mut self, h: HpackHeader):
         var sz = self._entry_size(h)
         if sz > self.max_size:
-            self.dynamic = List[HpackHeader]()
+            self.dynamic.clear()
             self.dynamic_size = 0
             return
         self._evict_to_fit(sz)
-        var ins = h.copy()
-        var n = len(self.dynamic)
-        self.dynamic.append(HpackHeader())
-        var i = n
-        while i > 0:
-            self.dynamic[i] = self.dynamic[i - 1].copy()
-            i -= 1
-        self.dynamic[0] = ins^
+        self.dynamic.push_front(h.copy())
         self.dynamic_size += sz
 
     def _lookup(self, idx: Int) raises -> HpackHeader:
         if idx <= 0:
             raise Error("hpack: index 0")
         if idx <= STATIC_TABLE_LEN:
-            return self.static[idx].copy()
+            return HpackHeader(
+                String(global_constant[_STATIC_NAMES]()[idx]),
+                String(global_constant[_STATIC_VALUES]()[idx]),
+            )
         var d = idx - STATIC_TABLE_LEN - 1
         if d >= len(self.dynamic):
             raise Error("hpack: dynamic index out of range")
         return self.dynamic[d].copy()
 
-    def _decode_string(
-        self, buf: Span[UInt8, _], offset: Int
-    ) raises -> StringPair:
-        if offset >= len(buf):
+    def _lookup_name(self, idx: Int) raises -> String:
+        if idx <= 0:
+            raise Error("hpack: index 0")
+        if idx <= STATIC_TABLE_LEN:
+            return String(global_constant[_STATIC_NAMES]()[idx])
+        var d = idx - STATIC_TABLE_LEN - 1
+        if d >= len(self.dynamic):
+            raise Error("hpack: dynamic index out of range")
+        return self.dynamic[d].name.copy()
+
+    def _decode_str(
+        mut self, buf: Span[UInt8, _], mut off: Int
+    ) raises -> String:
+        if off >= len(buf):
             raise Error("hpack: string header byte missing")
-        var b0 = Int(buf[offset])
+        var b0 = Int(buf[off])
         var huffman = (b0 & 0x80) != 0
-        var lenpair = decode_integer(buf, offset, 7)
+        var lenpair = decode_integer(buf, off, 7)
         var slen = lenpair.value
-        var off = lenpair.offset
-        if off + slen > len(buf):
+        var start = lenpair.offset
+        if start + slen > len(buf):
             raise Error("hpack: literal string truncated")
+        off = start + slen
         if huffman:
             if not self.allow_huffman:
                 raise Error("hpack: Huffman-coded string not supported")
-            var encoded = buf[off : off + slen]
-            var decoded = List[UInt8]()
+            self._huff_scratch.clear()
             try:
-                huffman_decode_simd(encoded, decoded)
+                huffman_decode_simd(buf[start:off], self._huff_scratch)
             except e:
                 raise Error("hpack: Huffman decode failed: " + String(e))
-            return StringPair(
-                _octets_to_string(Span[UInt8, _](decoded)), off + slen
-            )
-        return StringPair(_octets_to_string(buf[off : off + slen]), off + slen)
+            return _octets_to_string(Span[UInt8, _](self._huff_scratch))
+        return _octets_to_string(buf[start:off])
+
+    def _decode_string(
+        mut self, buf: Span[UInt8, _], offset: Int
+    ) raises -> StringPair:
+        var off = offset
+        var s = self._decode_str(buf, off)
+        return StringPair(s^, off)
 
     def decode(
         mut self, buf: Span[UInt8, _], budget: Int = 0
@@ -301,30 +494,24 @@ struct HpackDecoder(Copyable, Defaultable):
                         raise Error(HPACK_BUDGET_ERROR)
             var b0 = Int(buf[off])
             if (b0 & 0x80) != 0:
-                # 6.1 Indexed Header Field
                 var pair = decode_integer(buf, off, 7)
                 off = pair.offset
                 var h = self._lookup(pair.value)
                 headers.append(h^)
             elif (b0 & 0x40) != 0:
-                # 6.2.1 Literal w/ Incremental Indexing
                 var pair = decode_integer(buf, off, 6)
                 off = pair.offset
                 var idx = pair.value
                 var name: String
                 if idx == 0:
-                    var p = self._decode_string(buf, off)
-                    name = p.value.copy()
-                    off = p.offset
+                    name = self._decode_str(buf, off)
                 else:
-                    name = self._lookup(idx).name.copy()
-                var v = self._decode_string(buf, off)
-                off = v.offset
-                var h = HpackHeader(name, v.value.copy())
+                    name = self._lookup_name(idx)
+                var val = self._decode_str(buf, off)
+                var h = HpackHeader(name^, val^)
                 self._insert(h)
                 headers.append(h^)
             elif (b0 & 0x20) != 0:
-                # 6.3 Dynamic Table Size Update
                 var pair = decode_integer(buf, off, 5)
                 off = pair.offset
                 if pair.value > self.settings_max_size:
@@ -334,20 +521,16 @@ struct HpackDecoder(Copyable, Defaultable):
                 self.max_size = pair.value
                 self._evict_to_fit(0)
             else:
-                # 6.2.2 / 6.2.3 Literal w/o or Never Indexing
                 var pair = decode_integer(buf, off, 4)
                 off = pair.offset
                 var idx = pair.value
                 var name: String
                 if idx == 0:
-                    var p = self._decode_string(buf, off)
-                    name = p.value.copy()
-                    off = p.offset
+                    name = self._decode_str(buf, off)
                 else:
-                    name = self._lookup(idx).name.copy()
-                var v = self._decode_string(buf, off)
-                off = v.offset
-                headers.append(HpackHeader(name, v.value.copy()))
+                    name = self._lookup_name(idx)
+                var val = self._decode_str(buf, off)
+                headers.append(HpackHeader(name^, val^))
         if budget > 0:
             while charged < len(headers):
                 decoded += (
@@ -362,50 +545,72 @@ struct HpackDecoder(Copyable, Defaultable):
 
 
 struct HpackEncoder(Copyable, Defaultable):
-    """Stateless HPACK encoder."""
+    """Stateless HPACK encoder backed by .rodata static tables."""
 
     var allow_huffman: Bool
-    var static: List[HpackHeader]
-    var _by_len: List[UInt8]
-    var _len_start: List[UInt8]
+    var static: HpackStaticTable
 
     def __init__(out self):
         self.allow_huffman = False
-        self.static = _static_table()
-        var longest = 0
-        for j in range(1, STATIC_TABLE_LEN + 1):
-            longest = max(longest, self.static[j].name.byte_length())
-        self._by_len = List[UInt8]()
-        self._len_start = List[UInt8](capacity=longest + 2)
-        for n in range(longest + 1):
-            self._len_start.append(UInt8(len(self._by_len)))
-            for j in range(1, STATIC_TABLE_LEN + 1):
-                ref name = self.static[j].name
-                if name.byte_length() == n and name != self.static[j - 1].name:
-                    self._by_len.append(UInt8(j))
-        self._len_start.append(UInt8(len(self._by_len)))
+        self.static = HpackStaticTable()
 
     def _encode_string(self, mut out_buf: List[UInt8], s: Span[UInt8, _]):
         var n = len(s)
         if self.allow_huffman and n > 0:
             var hlen = huffman_encoded_length(s)
             if hlen < n:
-                encode_integer(out_buf, hlen, 7, UInt8(0x80))  # H=1
+                encode_integer(out_buf, hlen, 7, UInt8(0x80))
                 huffman_encode(s, out_buf)
                 return
-        encode_integer(out_buf, n, 7, UInt8(0))  # H=0
+        encode_integer(out_buf, n, 7, UInt8(0))
         out_buf.extend(s)
 
+    @always_inline
     def _name_index(self, name: Span[UInt8, _]) -> Int:
         var n = len(name)
-        if n == 0 or n + 1 >= len(self._len_start):
+        if n == 0 or n > _MAX_STATIC_NAME_LEN:
             return 0
-        for p in range(Int(self._len_start[n]), Int(self._len_start[n + 1])):
-            var j = Int(self._by_len[p])
-            var cand = self.static[j].name.as_bytes()
-            if cand[0] == name[0] and _bytes_eq(cand, name):
+        var start = Int(global_constant[_ENC_LEN_START]()[n])
+        var end = Int(global_constant[_ENC_LEN_START]()[n + 1])
+        var b0 = name.unsafe_ptr()[unsafe_offset=0]
+        for p in range(start, end):
+            var j = Int(global_constant[_ENC_BY_LEN]()[p])
+            var cand = global_constant[_STATIC_NAMES]()[j].as_bytes()
+            if cand.unsafe_ptr()[unsafe_offset=0] == b0 and _bytes_eq(
+                cand, name
+            ):
                 return j
         return 0
+
+    @always_inline
+    def encode_status_into(self, status: Int, mut out: List[UInt8]):
+        """Fast-path encode ``:status`` using RFC 7541 Appendix A indices 8..14.
+        """
+        if status == 200:
+            out.append(UInt8(0x88))
+            return
+        if status == 204:
+            out.append(UInt8(0x89))
+            return
+        if status == 206:
+            out.append(UInt8(0x8A))
+            return
+        if status == 304:
+            out.append(UInt8(0x8B))
+            return
+        if status == 400:
+            out.append(UInt8(0x8C))
+            return
+        if status == 404:
+            out.append(UInt8(0x8D))
+            return
+        if status == 500:
+            out.append(UInt8(0x8E))
+            return
+        var st = String(status)
+        self.encode_field_into(
+            StaticString(":status").as_bytes(), st.as_bytes(), out
+        )
 
     def encode_field_into(
         self,
@@ -414,19 +619,18 @@ struct HpackEncoder(Copyable, Defaultable):
         mut out: List[UInt8],
     ):
         """Append one field to ``out``. ``name`` must already be lowercase."""
-        ref static = self.static
         var j = self._name_index(name)
         if j > 0:
-            # Same-name entries are adjacent in Appendix A.
             var k = j
             while k <= STATIC_TABLE_LEN and _bytes_eq(
-                static[k].name.as_bytes(), name
+                global_constant[_STATIC_NAMES]()[k].as_bytes(), name
             ):
-                if _bytes_eq(static[k].value.as_bytes(), value):
+                if _bytes_eq(
+                    global_constant[_STATIC_VALUES]()[k].as_bytes(), value
+                ):
                     encode_integer(out, k, 7, UInt8(0x80))
                     return
                 k += 1
-        # 6.2.2: ``0000 xxxx`` prefix (4-bit prefix, top bit 0).
         encode_integer(out, j, 4, UInt8(0))
         if j == 0:
             self._encode_string(out, name)
@@ -440,13 +644,7 @@ struct HpackEncoder(Copyable, Defaultable):
             )
 
     def encode(self, headers: Span[HpackHeader, _]) -> List[UInt8]:
-        var need = 0
-        for i in range(len(headers)):
-            need += (
-                headers[i].name.byte_length()
-                + headers[i].value.byte_length()
-                + 4
-            )
-        var out = List[UInt8](capacity=need)
+        """Encode ``headers`` into an HPACK header block."""
+        var out = List[UInt8](capacity=len(headers) * 16)
         self.encode_into(headers, out)
         return out^

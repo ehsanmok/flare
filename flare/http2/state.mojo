@@ -534,15 +534,12 @@ struct Connection(Copyable, Defaultable):
             out.append(self._goaway_frame(self.last_peer_stream_id, code))
         return out^
 
-    def _strip_pad_and_priority(
-        self, f: Frame, has_priority_field: Bool
-    ) raises -> List[UInt8]:
-        """Return the frame's real payload with the RFC 9113 sec 6.1 / sec 6.2 padding and priority prefixes removed.
-        """
-        ref p = f.payload
+    def _strip_pad_and_priority_bounds(
+        self, flags: FrameFlags, p: Span[UInt8, _], has_priority_field: Bool
+    ) raises -> Tuple[Int, Int]:
         var start = 0
         var end = len(p)
-        if f.header.flags.has(FrameFlags.PADDED()):
+        if flags.has(FrameFlags.PADDED()):
             if end < 1:
                 raise Error("h2: PADDED frame with empty payload")
             var pad = Int(p[0])
@@ -550,11 +547,21 @@ struct Connection(Copyable, Defaultable):
             if pad > end - 1:
                 raise Error("h2: pad length exceeds payload")
             end -= pad
-        if has_priority_field and f.header.flags.has(FrameFlags.PRIORITY()):
+        if has_priority_field and flags.has(FrameFlags.PRIORITY()):
             if end - start < 5:
                 raise Error("h2: PRIORITY prefix truncated")
             start += 5
-        return List[UInt8](Span(p)[start:end])
+        return (start, end)
+
+    def _strip_pad_and_priority(
+        self, f: Frame, has_priority_field: Bool
+    ) raises -> List[UInt8]:
+        """Return the frame's real payload with the RFC 9113 sec 6.1 / sec 6.2 padding and priority prefixes removed.
+        """
+        var bounds = self._strip_pad_and_priority_bounds(
+            f.header.flags, Span(f.payload), has_priority_field
+        )
+        return List[UInt8](Span(f.payload)[bounds[0] : bounds[1]])
 
     @staticmethod
     def _is_connection_specific(name: String) -> Bool:
@@ -619,16 +626,21 @@ struct Connection(Copyable, Defaultable):
     def _commit_header_block(mut self, sid: StreamId) raises -> List[Frame]:
         """Decode the accumulated header block for ``sid``, validate it, and apply the resulting stream-state transition.
         """
-        var out = List[Frame]()
         var block = self.header_block^
         self.header_block = List[UInt8]()
+        return self._commit_header_span(sid, Span[UInt8, _](block))
+
+    def _commit_header_span(
+        mut self, sid: StreamId, block: Span[UInt8, _]
+    ) raises -> List[Frame]:
+        var out = List[Frame]()
         var end_stream = self.header_block_end_stream
         self.header_block_end_stream = False
 
         var hdrs: List[HpackHeader]
         try:
             hdrs = self.hpack_decoder.decode(
-                Span[UInt8, _](block), self._header_block_ceiling()
+                block, self._header_block_ceiling()
             )
         except e:
             if HPACK_BUDGET_ERROR in String(e):
@@ -640,12 +652,9 @@ struct Connection(Copyable, Defaultable):
         var refuse = self.header_block_refuse
         self.header_block_refuse = 0
         if refuse != 0:
-            # Decoded only to keep HPACK in step; the fields are dropped.
             out.append(self._rst_stream_frame(sid, refuse))
             if sid in self.streams:
-                var rs = self.streams[sid].copy()
-                rs.state = StreamState.CLOSED()
-                self._put_stream(rs^)
+                self.streams.edit(sid).state = StreamState.CLOSED()
             return out^
 
         if sid not in self.streams:
@@ -833,10 +842,16 @@ struct Connection(Copyable, Defaultable):
 
     def handle_frame(mut self, var f: Frame) raises -> List[Frame]:
         """Apply ``f`` to the connection state, return reply frames."""
+        return self.handle_frame_span(f.header, Span[UInt8, _](f.payload))
+
+    def handle_frame_span(
+        mut self, hdr: FrameHeader, payload: Span[UInt8, _]
+    ) raises -> List[Frame]:
+        """Zero-copy frame dispatch operating directly on ``payload``."""
         var out = List[Frame]()
-        var ft = f.header.type.value
-        var sid = f.header.stream_id
-        var plen = len(f.payload)
+        var ft = hdr.type.value
+        var sid = hdr.stream_id
+        var plen = len(payload)
 
         if self.continuing_stream != 0:
             if ft != FrameType.CONTINUATION().value or sid != (
@@ -845,13 +860,11 @@ struct Connection(Copyable, Defaultable):
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
             self.header_block_continuations += 1
             if self.header_block_continuations > _CONTINUATION_FRAME_CAP:
-                # CONTINUATION flood (CVE-2024-27316).
                 self.continuing_stream = 0
                 self.header_block = List[UInt8]()
                 return self._conn_error(
                     Http2ErrorCode.ENHANCE_YOUR_CALM().value
                 )
-            # CONTINUATION does not have (RFC 9113 sec 6.10).
             if plen > self.local_max_frame_size:
                 self.continuing_stream = 0
                 self.header_block = List[UInt8]()
@@ -862,8 +875,8 @@ struct Connection(Copyable, Defaultable):
                 return self._conn_error(
                     Http2ErrorCode.ENHANCE_YOUR_CALM().value
                 )
-            self.header_block.extend(Span[UInt8, _](f.payload))
-            if not f.header.flags.has(FrameFlags.END_HEADERS()):
+            self.header_block.extend(payload)
+            if not hdr.flags.has(FrameFlags.END_HEADERS()):
                 return out^
             self.continuing_stream = 0
             return self._commit_header_block(sid)
@@ -881,7 +894,7 @@ struct Connection(Copyable, Defaultable):
         elif ft == FrameType.SETTINGS().value:
             if sid != 0:
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
-            if f.header.flags.has(FrameFlags.ACK()) and plen != 0:
+            if hdr.flags.has(FrameFlags.ACK()) and plen != 0:
                 return self._conn_error(Http2ErrorCode.FRAME_SIZE_ERROR().value)
             if (plen % 6) != 0:
                 return self._conn_error(Http2ErrorCode.FRAME_SIZE_ERROR().value)
@@ -890,12 +903,11 @@ struct Connection(Copyable, Defaultable):
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
             if plen != 5:
                 return self._conn_error(Http2ErrorCode.FRAME_SIZE_ERROR().value)
-            # sec 5.3.1: a stream cannot depend on itself.
             var dep = (
-                (Int(f.payload[0]) << 24)
-                | (Int(f.payload[1]) << 16)
-                | (Int(f.payload[2]) << 8)
-                | Int(f.payload[3])
+                (Int(payload[0]) << 24)
+                | (Int(payload[1]) << 16)
+                | (Int(payload[2]) << 8)
+                | Int(payload[3])
             ) & 0x7FFFFFFF
             if dep == sid:
                 if sid not in self.streams and self._idle_id(sid):
@@ -914,7 +926,6 @@ struct Connection(Copyable, Defaultable):
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
             if plen != 4:
                 return self._conn_error(Http2ErrorCode.FRAME_SIZE_ERROR().value)
-            # sec 6.4: RST_STREAM on a stream the peer never opened.
             if sid not in self.streams and self._idle_id(sid):
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
         elif ft == FrameType.WINDOW_UPDATE().value:
@@ -926,7 +937,6 @@ struct Connection(Copyable, Defaultable):
         elif ft == FrameType.PUSH_PROMISE().value:
             return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
 
-        # sec 4.2: any frame larger than the size we advertised.
         if plen > self.local_max_frame_size:
             return self._conn_error(Http2ErrorCode.FRAME_SIZE_ERROR().value)
 
@@ -943,35 +953,31 @@ struct Connection(Copyable, Defaultable):
                 self.last_peer_stream_id = sid
 
         if ft == FrameType.SETTINGS().value:
-            if f.header.flags.has(FrameFlags.ACK()):
+            if hdr.flags.has(FrameFlags.ACK()):
                 self.settings_acked = True
                 return out^
-            # Apply each (id, value) pair.
-            if (f.header.length % 6) != 0:
+            if (hdr.length % 6) != 0:
                 raise Error("h2: SETTINGS payload not a multiple of 6")
             var i = 0
-            while i + 6 <= len(f.payload):
-                var id = (Int(f.payload[i]) << 8) | Int(f.payload[i + 1])
+            while i + 6 <= plen:
+                var id = (Int(payload[i]) << 8) | Int(payload[i + 1])
                 var v = (
-                    (Int(f.payload[i + 2]) << 24)
-                    | (Int(f.payload[i + 3]) << 16)
-                    | (Int(f.payload[i + 4]) << 8)
-                    | Int(f.payload[i + 5])
+                    (Int(payload[i + 2]) << 24)
+                    | (Int(payload[i + 3]) << 16)
+                    | (Int(payload[i + 4]) << 8)
+                    | Int(payload[i + 5])
                 )
-                # RFC 9113 sec 6.5.2 bounds. Out-of-range values are
                 var bad = h2_setting_error(id, v)
                 if bad != 0:
                     return self._conn_error(bad)
 
-                if id == 0x4:  # SETTINGS_INITIAL_WINDOW_SIZE
+                if id == 0x4:
                     var delta = v - self.peer_initial_window_size
                     self.peer_initial_window_size = v
                     if delta != 0:
-                        var ids = List[Int]()
-                        for entry in self.streams.items():
-                            ids.append(entry[0])
+                        var ids = self.streams.ids()
                         for k in range(len(ids)):
-                            var st2 = self.streams[ids[k]].copy()
+                            ref st2 = self.streams.edit(ids[k])
                             if st2.state.value == StreamState.CLOSED().value:
                                 continue
                             if st2.send_window + delta > _MAX_WINDOW:
@@ -979,44 +985,39 @@ struct Connection(Copyable, Defaultable):
                                     Http2ErrorCode.FLOW_CONTROL_ERROR().value
                                 )
                             st2.send_window += delta
-                            self._put_stream(st2^)
-                elif id == 0x5:  # SETTINGS_MAX_FRAME_SIZE
+                elif id == 0x5:
                     self.max_frame_size = v
-                elif id == 0x1:  # SETTINGS_HEADER_TABLE_SIZE
-                    # The *peer's* decoder limit: it bounds what our
-                    # encoder may index (RFC 9113 sec 6.5.2), never our
+                elif id == 0x1:
                     self.peer_header_table_size = v
-                elif id == 0x8:  # SETTINGS_ENABLE_CONNECT_PROTOCOL (RFC 8441)
-                    # is allowed. RFC 8441 §3: on the server side
+                elif id == 0x8:
                     self.peer_enable_connect_protocol = v != 0
                 i += 6
             out.append(self._make_settings(True))
             return out^
 
         if ft == FrameType.PING().value:
-            if f.header.flags.has(FrameFlags.ACK()):
+            if hdr.flags.has(FrameFlags.ACK()):
                 return out^
             var ack = Frame()
             ack.header.type = FrameType.PING()
             ack.header.flags = FrameFlags(FrameFlags.ACK())
             ack.header.stream_id = 0
-            ack.payload = f.payload.copy()
+            ack.payload = List[UInt8](payload)
             out.append(ack^)
             return out^
 
         if ft == FrameType.WINDOW_UPDATE().value:
             var inc = (
-                (Int(f.payload[0]) << 24)
-                | (Int(f.payload[1]) << 16)
-                | (Int(f.payload[2]) << 8)
-                | Int(f.payload[3])
+                (Int(payload[0]) << 24)
+                | (Int(payload[1]) << 16)
+                | (Int(payload[2]) << 8)
+                | Int(payload[3])
             ) & 0x7FFFFFFF
             if inc == 0:
                 if sid == 0:
                     return self._conn_error(
                         Http2ErrorCode.PROTOCOL_ERROR().value
                     )
-                # sec 5.1: no RST_STREAM on an idle stream (H2-16).
                 if sid not in self.streams and self._idle_id(sid):
                     return self._conn_error(
                         Http2ErrorCode.PROTOCOL_ERROR().value
@@ -1029,7 +1030,6 @@ struct Connection(Copyable, Defaultable):
                 self._close_if_known(sid)
                 return out^
             if sid == 0:
-                # sec 6.9.1: a window may not grow past 2^31-1.
                 if self.send_window + inc > _MAX_WINDOW:
                     return self._conn_error(
                         Http2ErrorCode.FLOW_CONTROL_ERROR().value
@@ -1037,13 +1037,12 @@ struct Connection(Copyable, Defaultable):
                 self.send_window += inc
             else:
                 if sid not in self.streams:
-                    # sec 5.1: WINDOW_UPDATE on an idle stream.
                     if self._idle_id(sid):
                         return self._conn_error(
                             Http2ErrorCode.PROTOCOL_ERROR().value
                         )
                     return out^
-                var s = self.streams[sid].copy()
+                ref s = self.streams.edit(sid)
                 if s.send_window + inc > _MAX_WINDOW:
                     out.append(
                         self._rst_stream_frame(
@@ -1051,86 +1050,80 @@ struct Connection(Copyable, Defaultable):
                         )
                     )
                     s.state = StreamState.CLOSED()
-                    self._put_stream(s^)
                     return out^
                 s.send_window += inc
-                self._put_stream(s^)
             return out^
 
         if ft == FrameType.HEADERS().value:
-            if f.header.stream_id == 0:
+            if sid == 0:
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
-            if self.is_client and f.header.stream_id not in self.streams:
+            if self.is_client and sid not in self.streams:
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
             var refuse = 0
-            if f.header.stream_id in self.streams:
-                var st = self.streams[f.header.stream_id].state.value
-                var prev_complete = self.streams[
-                    f.header.stream_id
-                ].headers_complete
-                if st == StreamState.CLOSED().value:
-                    return self._conn_error(
-                        Http2ErrorCode.STREAM_CLOSED().value
-                    )
-                if st == StreamState.HALF_CLOSED_REMOTE().value:
+            if sid in self.streams:
+                ref st_ref = self.streams[sid]
+                var st = st_ref.state.value
+                var prev_complete = st_ref.headers_complete
+                if (
+                    st == StreamState.CLOSED().value
+                    or st == StreamState.HALF_CLOSED_REMOTE().value
+                ):
                     return self._conn_error(
                         Http2ErrorCode.STREAM_CLOSED().value
                     )
                 if (
                     not self.is_client
                     and prev_complete
-                    and not f.header.flags.has(FrameFlags.END_STREAM())
+                    and not hdr.flags.has(FrameFlags.END_STREAM())
                 ):
-                    # sec 8.1: trailers must carry END_STREAM.
                     refuse = Http2ErrorCode.PROTOCOL_ERROR().value
-            # sec 5.1.2: refuse a stream past the concurrency limit we
-            # A limit of 0 is not special (sec 6.5.2): it admits no stream,
             if (
                 refuse == 0
                 and not self.is_client
-                and f.header.stream_id not in self.streams
+                and sid not in self.streams
                 and self._active_stream_count() >= self.max_concurrent_streams
             ):
                 refuse = Http2ErrorCode.REFUSED_STREAM().value
-            # sec 5.3.1: the priority prefix must not name this stream.
-            if f.header.flags.has(FrameFlags.PRIORITY()):
-                var off = 1 if f.header.flags.has(FrameFlags.PADDED()) else 0
-                if len(f.payload) >= off + 4:
+            if hdr.flags.has(FrameFlags.PRIORITY()):
+                var off = 1 if hdr.flags.has(FrameFlags.PADDED()) else 0
+                if plen >= off + 4:
                     var hdep = (
-                        (Int(f.payload[off]) << 24)
-                        | (Int(f.payload[off + 1]) << 16)
-                        | (Int(f.payload[off + 2]) << 8)
-                        | Int(f.payload[off + 3])
+                        (Int(payload[off]) << 24)
+                        | (Int(payload[off + 1]) << 16)
+                        | (Int(payload[off + 2]) << 8)
+                        | Int(payload[off + 3])
                     ) & 0x7FFFFFFF
-                    if hdep == f.header.stream_id:
+                    if hdep == sid:
                         return self._conn_error(
                             Http2ErrorCode.PROTOCOL_ERROR().value
                         )
-            var frag: List[UInt8]
+            var bounds: Tuple[Int, Int]
             try:
-                frag = self._strip_pad_and_priority(f, True)
+                bounds = self._strip_pad_and_priority_bounds(
+                    hdr.flags, payload, True
+                )
             except:
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
-            self.header_block = frag^
-            self.header_block_end_stream = f.header.flags.has(
+            self.header_block_end_stream = hdr.flags.has(
                 FrameFlags.END_STREAM()
             )
             self.header_block_refuse = refuse
             self.header_block_continuations = 0
             if refuse == 0:
-                var s = self._ensure_stream(f.header.stream_id)
-                s.continuation_count = 0
-                self._put_stream(s^)
-            if not f.header.flags.has(FrameFlags.END_HEADERS()):
-                self.continuing_stream = f.header.stream_id
+                if sid not in self.streams:
+                    self._put_stream(self._ensure_stream(sid))
+                self.streams.edit(sid).continuation_count = 0
+            if not hdr.flags.has(FrameFlags.END_HEADERS()):
+                self.header_block.clear()
+                self.header_block.extend(payload[bounds[0] : bounds[1]])
+                self.continuing_stream = sid
                 return out^
-            return self._commit_header_block(f.header.stream_id)
+            return self._commit_header_span(sid, payload[bounds[0] : bounds[1]])
 
         if ft == FrameType.CONTINUATION().value:
             return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
 
         if ft == FrameType.DATA().value:
-            # RFC 9113 sec 6.9.1: DATA that does not fit the connection
             if plen > self.recv_window:
                 return self._conn_error(
                     Http2ErrorCode.FLOW_CONTROL_ERROR().value
@@ -1146,130 +1139,102 @@ struct Connection(Copyable, Defaultable):
                         Http2ErrorCode.PROTOCOL_ERROR().value
                     )
                 return self._conn_error(Http2ErrorCode.STREAM_CLOSED().value)
-            var s = self.streams.pop(sid)
-            var st = s.state.value
+            var bounds: Tuple[Int, Int]
+            var st = self.streams[sid].state.value
             if (
                 st == StreamState.CLOSED().value
                 or st == StreamState.HALF_CLOSED_REMOTE().value
             ):
-                # PROTOCOL_ERROR (RFC 9113 sec 5.1, H2-20).
-                self._put_stream(s^)
                 return self._conn_error(Http2ErrorCode.STREAM_CLOSED().value)
-            if self.is_client and not s.headers_complete:
-                # RFC 9113 sec 8.1 / 8.1.1: a response that starts with DATA
+            if self.is_client and not self.streams[sid].headers_complete:
                 out.append(
                     self._rst_stream_frame(
                         sid, Http2ErrorCode.PROTOCOL_ERROR().value
                     )
                 )
-                s.state = StreamState.CLOSED()
-                s.data = List[UInt8]()
-                s.headers = List[HpackHeader]()
-                self._put_stream(s^)
+                ref s_bad = self.streams.edit(sid)
+                s_bad.state = StreamState.CLOSED()
+                s_bad.data = List[UInt8]()
+                s_bad.headers = List[HpackHeader]()
                 if plen > 0:
                     out.append(self._conn_window_update(plen))
                 return out^
-            var body: List[UInt8]
             try:
-                body = self._strip_pad_and_priority(f, False)
+                bounds = self._strip_pad_and_priority_bounds(
+                    hdr.flags, payload, False
+                )
             except:
-                self._put_stream(s^)
                 return self._conn_error(Http2ErrorCode.PROTOCOL_ERROR().value)
-            s.recv_window -= len(f.payload)
+            var body = payload[bounds[0] : bounds[1]]
+            var blen = len(body)
+            var end_stream = hdr.flags.has(FrameFlags.END_STREAM())
+            var credit = plen
+            var stream_err = 0
+            var clear_body = False
+            var clear_headers = False
+            ref s = self.streams.edit(sid)
+            s.recv_window -= plen
             if s.recv_window < 0:
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.FLOW_CONTROL_ERROR().value
-                    )
-                )
+                stream_err = Http2ErrorCode.FLOW_CONTROL_ERROR().value
                 s.state = StreamState.CLOSED()
-                self._put_stream(s^)
-                # window (RFC 9113 sec 6.9): give its credit back or the
-                if len(f.payload) > 0:
-                    out.append(self._conn_window_update(len(f.payload)))
-                return out^
-            if self.is_client and not s.response_body_allowed and len(body) > 0:
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
-                )
+            elif self.is_client and not s.response_body_allowed and blen > 0:
+                stream_err = Http2ErrorCode.PROTOCOL_ERROR().value
+                clear_body = True
+                clear_headers = True
                 s.state = StreamState.CLOSED()
-                s.data = List[UInt8]()
-                s.headers = List[HpackHeader]()
-                self._put_stream(s^)
-                if len(f.payload) > 0:
-                    out.append(self._conn_window_update(len(f.payload)))
-                return out^
-            if not self.is_client and len(body) > (
+            elif not self.is_client and blen > (
                 self.max_request_body_size - len(s.data)
             ):
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
-                    )
-                )
-                s.data = List[UInt8]()
-                # is not throttled by the concurrency limit either. It
-                s.headers = List[HpackHeader]()
+                stream_err = Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                clear_body = True
+                clear_headers = True
                 s.state = StreamState.CLOSED()
-                self._put_stream(s^)
-                if len(f.payload) > 0:
-                    out.append(self._conn_window_update(len(f.payload)))
-                return out^
-            s.data.extend(Span[UInt8, _](body))
-            s.received_body_bytes += len(body)
-            if (
-                not self.is_client
-                and s.content_length >= 0
-                and s.received_body_bytes > s.content_length
-            ):
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
-                )
-                s.data = List[UInt8]()
-                s.state = StreamState.CLOSED()
-                self._put_stream(s^)
-                if len(f.payload) > 0:
-                    out.append(self._conn_window_update(len(f.payload)))
-                return out^
-            if not self.is_client:
-                self.buffered_request_bytes += len(body)
-            var credit = len(f.payload)
-            if s.defer_body_credit:
-                credit -= len(body)
-                s.pending_body_credit += len(body)
-            s.recv_window += credit
-            if f.header.flags.has(FrameFlags.END_STREAM()):
-                # sec 8.1.2.6: content-length must match what arrived.
+            else:
+                if blen > 0:
+                    s.data.extend(body)
+                s.received_body_bytes += blen
                 if (
-                    s.content_length >= 0
-                    and s.received_body_bytes != s.content_length
+                    not self.is_client
+                    and s.content_length >= 0
+                    and s.received_body_bytes > s.content_length
                 ):
-                    out.append(
-                        self._rst_stream_frame(
-                            sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                        )
-                    )
-                    s.state = StreamState.CLOSED()
-                    self._put_stream(s^)
-                    # Credit for the discarded DATA goes back too (H2-09).
-                    if len(f.payload) > 0:
-                        out.append(self._conn_window_update(len(f.payload)))
-                    return out^
-                s.data_complete = True
-                if (
-                    self.is_client
-                    and s.state.value == StreamState.HALF_CLOSED_LOCAL().value
-                ):
+                    stream_err = Http2ErrorCode.PROTOCOL_ERROR().value
+                    clear_body = True
                     s.state = StreamState.CLOSED()
                 else:
-                    s.state = StreamState.HALF_CLOSED_REMOTE()
-            var end_stream = f.header.flags.has(FrameFlags.END_STREAM())
-            self._put_stream(s^)
-            if len(f.payload) > 0:
+                    if s.defer_body_credit:
+                        credit -= blen
+                        s.pending_body_credit += blen
+                    s.recv_window += credit
+                    if end_stream:
+                        if (
+                            s.content_length >= 0
+                            and s.received_body_bytes != s.content_length
+                        ):
+                            stream_err = Http2ErrorCode.PROTOCOL_ERROR().value
+                            s.state = StreamState.CLOSED()
+                        else:
+                            s.data_complete = True
+                            if (
+                                self.is_client
+                                and s.state.value
+                                == StreamState.HALF_CLOSED_LOCAL().value
+                            ):
+                                s.state = StreamState.CLOSED()
+                            else:
+                                s.state = StreamState.HALF_CLOSED_REMOTE()
+            if clear_body:
+                s.data = List[UInt8]()
+            if clear_headers:
+                s.headers = List[HpackHeader]()
+            if stream_err != 0:
+                out.append(self._rst_stream_frame(sid, stream_err))
+                if plen > 0:
+                    out.append(self._conn_window_update(plen))
+                return out^
+            if not self.is_client:
+                self.buffered_request_bytes += blen
+            if plen > 0:
                 if credit > 0 and not end_stream:
                     out.append(Self._window_update_frame(sid, credit))
                 if not self.is_client:
@@ -1278,11 +1243,11 @@ struct Connection(Copyable, Defaultable):
                         > _MAX_BUFFERED_REQUEST_BYTES
                     ):
                         _ = self._recount_buffered_request_bytes()
-                    self.withheld_conn_credit += len(f.payload)
+                    self.withheld_conn_credit += plen
                 else:
                     out.append(
                         self._conn_window_update(
-                            len(f.payload) + self.withheld_conn_credit
+                            plen + self.withheld_conn_credit
                         )
                     )
                     self.withheld_conn_credit = 0
@@ -1293,11 +1258,9 @@ struct Connection(Copyable, Defaultable):
             return out^
 
         if ft == FrameType.RST_STREAM().value:
-            if f.header.stream_id in self.streams:
-                var s = self.streams[f.header.stream_id].copy()
-                s.state = StreamState.CLOSED()
-                self._put_stream(s^)
-                self.reset_streams.append(f.header.stream_id)
+            if sid in self.streams:
+                self.streams.edit(sid).state = StreamState.CLOSED()
+                self.reset_streams.append(hdr.stream_id)
             # Rapid-reset mitigation (CVE-2023-44487): a flood of
             # concurrency limit. Past the lifetime threshold, GOAWAY
             self.rst_stream_count += 1
@@ -1308,7 +1271,7 @@ struct Connection(Copyable, Defaultable):
                 self.goaway_sent = True
                 out.append(
                     self._goaway_frame(
-                        f.header.stream_id,
+                        hdr.stream_id,
                         Http2ErrorCode.ENHANCE_YOUR_CALM().value,
                     )
                 )
