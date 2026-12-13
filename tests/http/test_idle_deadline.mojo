@@ -13,6 +13,7 @@ from std.collections import Dict
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from flare.http._reactor.conn_handle import ConnHandle
+from flare.http._reactor.fd_map import FdMap
 from flare.http._reactor.idle_deadline import IdleDeadline
 from flare.http._reactor.idle_rearm import (
     _rearm_unexpired,
@@ -164,8 +165,8 @@ struct _Loop(Movable):
     var clients: List[TcpStream]
     var reactor: Reactor
     var wheel: TimerWheel
-    var conns: Dict[Int, Int]
-    var timers: Dict[Int, UInt64]
+    var conns: FdMap[Int]
+    var timers: FdMap[UInt64]
     var fds: List[Int]
     var fired_fds: List[Int]
     var fired_ids: List[UInt64]
@@ -175,8 +176,8 @@ struct _Loop(Movable):
         self.clients = List[TcpStream]()
         self.reactor = Reactor()
         self.wheel = TimerWheel(now_ms=UInt64(1000))
-        self.conns = Dict[Int, Int]()
-        self.timers = Dict[Int, UInt64]()
+        self.conns = FdMap[Int]()
+        self.timers = FdMap[UInt64]()
         self.fds = List[Int]()
         self.fired_fds = List[Int]()
         self.fired_ids = List[UInt64]()
@@ -403,7 +404,7 @@ def test_reaps_match_eager_rearming_on_a_random_trace() raises:
     var seed = UInt64(0xF1A2E)
     var l = _Loop(n=4)
     var eager_wheel = TimerWheel(now_ms=UInt64(1000))
-    var eager_timers = Dict[Int, UInt64]()
+    var eager_timers = FdMap[UInt64]()
     for fd in l.fds:
         eager_timers[fd] = eager_wheel.schedule(500, UInt64(fd))
     var now = 1000
