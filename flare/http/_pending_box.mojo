@@ -3,14 +3,12 @@
 from std.memory import Pointer
 
 comptime _REJECTED: Int = 4
-"""``CancelReason.REJECTED``: what a dropped, never-parked box reports."""
 
 
 struct _PendingHead:
     """The leading field of every box (``deferred._Boxed[P]``)."""
 
     var release_fn: def(Int, Int) thin -> None
-    """(box address, reason): ``release`` the ``Pending``, destroy it and free the box."""
 
 
 def pending_drop(addr: Int, reason: Int):

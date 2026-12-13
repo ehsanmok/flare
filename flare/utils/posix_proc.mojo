@@ -6,16 +6,10 @@ from std.ffi import c_int, external_call
 # ── Signal numbers ──────────────────────────────────────────────────────────
 
 comptime SIGKILL: Int = 9
-"""POSIX ``SIGKILL`` signal number."""
 
 comptime SIGTERM: Int = 15
-"""POSIX ``SIGTERM`` signal number."""
 
 comptime SIGINT: Int = 2
-"""POSIX ``SIGINT`` signal number. Same shape as ``Ctrl-C`` from a terminal; can be caught."""
-
-
-# ── Process control ────────────────────────────────────────────────────────
 
 
 @always_inline

@@ -96,8 +96,6 @@ struct _StreamReasm(Copyable):
                 self.next_offset = end
                 self._drain_pending(reader)
             else:
-                # Gap ahead of the contiguous frontier: stash a copy
-                # (the inbound span is borrowed from the event).
                 var copy = List[UInt8](capacity=len(data))
                 for i in range(len(data)):
                     copy.append(data[i])
@@ -155,25 +153,15 @@ struct Http3ClientConnection(Movable, PoolableConn):
     var streams_opened: Bool
     var max_field_section_size: UInt64
     var _pending: Dict[UInt64, _PendingRequest]
-    """In-flight requests with reader ownership, keyed by stream id (the multiplexed :meth:`request`/:meth:`poll_responses` API)."""
     var _ext_reasms: Dict[UInt64, _StreamReasm]
-    """Per-stream reassemblers for the external-reader :meth:`read_response` API, keyed by stream id."""
     var _cancelled: Dict[UInt64, Bool]
-    """Stream ids already told to stop, so STOP_SENDING is sent once and not once per poll."""
     var _ctrl: List[UInt8]
-    """The server's control stream (RFC 9114 sec 6.2.1), in order, not yet parsed into frames."""
     var _ctrl_off: UInt64
-    """Stream offset of the first byte past :attr:`_ctrl`'s parsed prefix plus its unparsed bytes."""
     var _ctrl_pending: Dict[UInt64, List[UInt8]]
-    """Control-stream chunks that arrived ahead of :attr:`_ctrl_off`."""
     var _ctrl_typed: Bool
-    """Whether the control stream's type byte has been consumed."""
     var goaway_id: UInt64
-    """The server's GOAWAY stream id (RFC 9114 sec 5.2): requests on streams at or above it will not be processed."""
     var peer_settings: Bool
-    """The server's SETTINGS frame has arrived."""
     var peer_connect_protocol: Bool
-    """The server enables extended CONNECT (RFC 9220 sec 3)."""
 
     def __init__(
         out self,
@@ -272,8 +260,6 @@ struct Http3ClientConnection(Movable, PoolableConn):
     ) raises:
         if stream_id not in self._ext_reasms:
             self._ext_reasms[stream_id] = _StreamReasm()
-        # Pop/reinsert so the reassembler and the caller's reader are
-        # both locals while pushing (no Dict-entry aliasing).
         var reasm = self._ext_reasms.pop(stream_id)
         for i in range(len(events.stream_chunks)):
             if events.stream_chunks[i].stream_id != stream_id:
@@ -419,27 +405,12 @@ struct Http3ClientConnection(Movable, PoolableConn):
                 pr.reader.body = List[UInt8]()
                 pr.reader.inbox = List[UInt8]()
                 credits.append(UInt64(0))
-                # Releasing zero credit is right for bytes we are
-                # discarding, but on its own it strands the connection.
-                # The entry stays in _pending, the skip at the top of
-                # the loop means we never read another byte of this
-                # stream, and the peer is never told: its max_recv_data
-                # stops moving while recv_offset keeps climbing, and
-                # once it passes, flare.quic.state raises a
-                # flow-control violation that the client swallows by
-                # dropping the whole packet -- healthy streams' frames
-                # and the ACK with it. With the default 1 MiB
-                # initial_max_data a server mid-body reaches that
-                # quickly, and the isolation this layer is for stops
-                # holding. Tell the peer once, on the first transition.
                 if sid not in self._cancelled:
                     self._cancelled[sid] = True
                     self.quic.cancel_stream(sid)
             else:
                 credits.append(pr.reasm.next_offset - before)
             self._pending[sid] = pr^
-        # Preserve the entire already-ACKed burst before any outbound send
-        # can raise. Otherwise unrelated streams lose their delivered bytes.
         for s in range(len(sids)):
             self.quic.release_stream_credit(sids[s], credits[s])
         var any_done = False
@@ -576,9 +547,6 @@ struct Http3ClientConnection(Movable, PoolableConn):
         var finished_early = False
         for _ in range(max_polls):
             _ = self.poll_responses(timeout_ms)
-            # Resolve early data once the handshake lands: on rejection
-            # this replays the flight at 1-RTT on the same stream, so a
-            # later poll completes the response transparently.
             if not finished_early and self.quic.is_established():
                 _ = self.quic.finish_early_data()
                 finished_early = True

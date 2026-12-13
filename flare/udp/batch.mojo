@@ -17,7 +17,6 @@ from ..net._libc import (
 )
 
 
-# ── Wire struct sizes / offsets (64-bit Linux ABI) ───────────────────────────
 comptime _IOVEC: Int = 16
 comptime _MSGHDR: Int = 56
 comptime _MMSGHDR: Int = 64
@@ -34,10 +33,8 @@ comptime _OFF_FLAGS: Int = 48
 # mmsghdr.msg_len offset (after the embedded msghdr)
 comptime _OFF_MSGLEN: Int = 56
 comptime _CTRL: Int = 64
-"""Control buffer per message: room for the one IP_TOS / IPV6_TCLASS cmsg (``CMSG_SPACE(4)`` = 24) the receive path asks for."""
 comptime _MSG_WAITFORONE: c_int = 0x10000
 
-# ── GSO control message (SOL_UDP / UDP_SEGMENT) ──────────────────────────────
 comptime SOL_UDP: c_int = IPPROTO_UDP  # 17
 comptime UDP_SEGMENT: c_int = 103
 # struct cmsghdr { size_t len; int level; int type; } = 16 B header.
@@ -129,8 +126,6 @@ struct BatchReceiver(Movable):
         self._names = _alloc_zeroed(capacity * _NAME)
         self._data = _alloc_zeroed(capacity * max_payload)
         self._ctrl = _alloc_zeroed(capacity * _CTRL)
-        # Wire the static pointers once: each msghdr points at its own
-        # name slot + a one-cell iovec into its data slot.
         for i in range(capacity):
             var hdr = self._mmsg.unsafe_offset(i * _MMSGHDR)
             var iov = self._iov.unsafe_offset(i * _IOVEC)
@@ -157,9 +152,6 @@ struct BatchReceiver(Movable):
     def recv(mut self, fd: Int, wait: Bool = False) raises -> Int:
         """Drain up to ``capacity`` datagrams with one non-blocking ``recvmmsg``; with ``wait``, block (up to the socket's
         """
-        # Re-arm the kernel-mutated input fields (msg_namelen,
-        # msg_controllen) for every cell; iov_len is read-only to the
-        # kernel so it stays put.
         for i in range(self._capacity):
             var hdr = self._mmsg.unsafe_offset(i * _MMSGHDR)
             _poke_u32(hdr, _OFF_NAMELEN, UInt32(_NAME))
@@ -277,10 +269,6 @@ def send_batch(
         for j in range(len(sas)):
             sas[j].unsafe_free()
         raise e^
-    # The send stays outside the try. Its error branch used to free the
-    # buffers and raise inside it, and the except above then freed all
-    # of them a second time: every sendmmsg failure (EAGAIN on a full
-    # socket buffer, ENETUNREACH) was a double free.
     var ret = _sendmmsg(c_int(fd), mmsg, c_uint(n), c_int(0))
     var e = get_errno()
     mmsg.unsafe_free()
@@ -323,8 +311,6 @@ def send_segmented(
         _poke_u16(ctrl, _CMSG_DATA_OFF, UInt16(seg_size))
         clen = _CMSG_SPACE_GSO
     if ecn != 0:
-        # cmsghdr { len=CMSG_LEN(4); IPPROTO_IP/IP_TOS or
-        # IPPROTO_IPV6/IPV6_TCLASS } + int
         var c = ctrl.unsafe_offset(clen)
         _poke_u64(c, 0, UInt64(_CMSG_HDR + 4))
         _poke_u32(c, 8, UInt32(41) if addr.ip.is_v6() else UInt32(0))

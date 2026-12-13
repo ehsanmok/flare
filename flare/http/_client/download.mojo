@@ -63,8 +63,6 @@ struct HttpDownload[R: Readable](Movable):
         if max_header_bytes <= 0:
             raise Error("HTTP download: header limit must be positive")
 
-        # Keep read-ahead in the same bounded buffer, including between 1xx
-        # heads. Do not mistake an informational response for the final head.
         var total_head_bytes = 0
         while True:
             var hdr_end = _find_crlf2(self._buf)
@@ -93,11 +91,6 @@ struct HttpDownload[R: Readable](Movable):
                 break
             self.headers = HeaderMap()
 
-        # Framing rules are shared with the buffered reader
-        # (``_response_framing``): HEAD / 1xx / 204 / 304 / a 2xx to
-        # CONNECT are bodyless (the last one becomes a tunnel), a
-        # repeated Content-Length is refused, and Transfer-Encoding must
-        # be exactly ``chunked`` and alone.
         var framing = _response_framing(method, self.status, self.headers)
         if framing[0] == _FRAME_NONE:
             self._done = True
@@ -119,7 +112,6 @@ struct HttpDownload[R: Readable](Movable):
         self.headers = parsed.headers.copy()
 
     def _compact(mut self):
-        """Drop consumed prefix so the buffer stays bounded."""
         if self._pos == 0:
             return
         var nb = List[UInt8](capacity=len(self._buf) - self._pos)
@@ -129,7 +121,6 @@ struct HttpDownload[R: Readable](Movable):
         self._pos = 0
 
     def _fill(mut self) raises -> Bool:
-        """Read one socket chunk into the buffer. Returns False on EOF."""
         self._compact()
         var tmp = List[UInt8](capacity=_READ_BUF_SIZE)
         tmp.resize(_READ_BUF_SIZE, 0)
@@ -141,7 +132,6 @@ struct HttpDownload[R: Readable](Movable):
         return True
 
     def _find_crlf_from(self, start: Int) -> Int:
-        """Index of the CRLF at/after ``start`` in the buffer, or -1."""
         var i = start
         while i + 1 < len(self._buf):
             if self._buf[i] == 13 and self._buf[i + 1] == 10:
@@ -150,7 +140,6 @@ struct HttpDownload[R: Readable](Movable):
         return -1
 
     def _take(mut self, max_bytes: Int) -> List[UInt8]:
-        """Move up to ``max_bytes`` buffered bytes out from the cursor."""
         var avail = len(self._buf) - self._pos
         var take = max_bytes if max_bytes < avail else avail
         var out = List[UInt8](capacity=take)
@@ -195,8 +184,6 @@ struct HttpDownload[R: Readable](Movable):
         return self._take(max_bytes)
 
     def _read_chunked(mut self, max_bytes: Int) raises -> List[UInt8]:
-        # Validate a preceding chunk terminator on the NEXT pull, so a
-        # server withholding framing cannot delay delivery of available data.
         if self._need_chunk_crlf:
             while len(self._buf) - self._pos < 2:
                 if not self._fill():
@@ -229,13 +216,7 @@ struct HttpDownload[R: Readable](Movable):
             var size_str = line if semi < 0 else String(
                 unsafe_from_utf8=line.as_bytes()[:semi]
             )
-            # No strip(). Leading or trailing whitespace in a chunk-size
             # line is a request-smuggling primitive: " 3" and "3 " must
-            # not both mean 3. _parse_hex rejects any byte outside
-            # [0-9a-fA-F], which matches scan_chunked_end in
-            # flare.http.proto.chunked -- the repo's other chunked
-            # decoder -- and matches the strict chunk terminator this
-            # layer enforces just above.
             var size = _parse_hex(String(size_str))
             if size == 0:
                 self._read_trailers()
@@ -308,7 +289,6 @@ struct HttpDownload[R: Readable](Movable):
 
 
 def _parse_hex(s: String) raises -> Int:
-    """Parse a lowercase/uppercase hex string to an Int."""
     var acc = 0
     if s.byte_length() == 0:
         raise NetworkError("HTTP download: empty chunk size")

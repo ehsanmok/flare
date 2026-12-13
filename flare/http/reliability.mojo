@@ -14,7 +14,6 @@ from .response import Response
 
 # ── Shared atomic-cell helpers (leaked, process-lifetime) ────────────────
 def _alloc_cell(n: Int) -> Int:
-    """Allocate an ``n``-slot ``Int`` cell zeroed; return its address."""
     var p = unsafe_alloc[Int](n)
     for i in range(n):
         (p.unsafe_offset(i)).unsafe_write(0)
@@ -36,7 +35,6 @@ def _cell_set(addr: Int, i: Int, v: Int64):
 
 
 def _cell_lock(addr: Int, i: Int):
-    """Spin until slot ``i`` flips 0 -> 1."""
     var p = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=addr)
     var slot = (p.unsafe_offset(i)).unsafe_bitcast[Scalar[DType.int64]]()
     while True:
@@ -90,7 +88,6 @@ def _is_idempotent_method(method: String) -> Bool:
 
 
 def _backoff_sleep_ms(policy: RetryPolicy, attempt: Int) -> Int:
-    """Compute the jittered sleep budget for retry ``attempt``."""
     if policy.initial_backoff_ms <= 0 or attempt <= 1:
         return 0
     var capped = policy.initial_backoff_ms
@@ -122,9 +119,6 @@ struct Retry[Inner: Handler & Copyable](Copyable, Handler):
         self.policy = policy^
 
     def serve(self, req: Request) raises -> Response:
-        # Pre-flight: if the request method is non-idempotent and
-        # the policy gates retries on idempotency, fall through to
-        # a single serve() (no retry attempt at all).
         var allow_retry = True
         if self.policy.retry_only_idempotent and not _is_idempotent_method(
             req.method
@@ -141,9 +135,6 @@ struct Retry[Inner: Handler & Copyable](Copyable, Handler):
                 var resp = self.inner.serve(req).lower()
                 if resp.status < 500 or attempt == self.policy.max_attempts:
                     return resp^
-                # 5xx and we still have attempts: jittered sleep
-                # before the next attempt (no-op when backoff is
-                # disabled).
                 var nap = _backoff_sleep_ms(self.policy, attempt + 1)
                 if nap > 0:
                     _ = libc_nanosleep_ms(nap)
@@ -157,8 +148,6 @@ struct Retry[Inner: Handler & Copyable](Copyable, Handler):
                     _ = libc_nanosleep_ms(nap)
         if last_raised:
             raise Error(last_err)
-        # Should be unreachable: the only way out without a
-        # response is via the raise branch above.
         return self.inner.serve(req).lower()
 
 
@@ -173,13 +162,6 @@ struct PostHocDeadline[Inner: Handler & Copyable](Copyable, Handler):
         self.budget_ms = budget_ms
 
     def serve(self, req: Request) raises -> Response:
-        # ``budget_ms <= 0`` means "no time allowed at all": the
-        # request is rejected before invoking the inner handler.
-        # This keeps the contract intuitive for callers that flip
-        # the budget through configuration (a zero budget is the
-        # explicit "disabled" sentinel) and avoids the rounding
-        # artifact where a sub-millisecond handler would otherwise
-        # pass the elapsed > 0 check on a very fast host.
         if self.budget_ms <= 0:
             return Response(status=504, reason=String("Gateway Timeout"))
         var start = perf_counter_ns()
@@ -197,7 +179,6 @@ struct RateLimit[Inner: Handler & Copyable](Copyable, Handler):
     var rate_per_sec: Int
     var burst: Int
     var _cell: Int
-    """Leaked 3-slot cell: [0] = milli-tokens, [1] = last-refill ns, [2] = lock."""
 
     def __init__(
         out self, var inner: Self.Inner, rate_per_sec: Int, burst: Int = 0
@@ -213,10 +194,6 @@ struct RateLimit[Inner: Handler & Copyable](Copyable, Handler):
     def serve(self, req: Request) raises -> Response:
         if self.rate_per_sec <= 0:
             return self.inner.serve(req).lower()
-        # The bucket is shared by every worker copy, and the update is
-        # a read-modify-write of two slots, so it runs under the cell's
-        # lock; separate atomic loads and stores let two workers spend
-        # the same token.
         _cell_lock(self._cell, 2)
         var now = Int64(perf_counter_ns())
         var last = _cell_get(self._cell, 1)
@@ -226,18 +203,10 @@ struct RateLimit[Inner: Handler & Copyable](Copyable, Handler):
             elapsed = 0
         # milli-tokens accrued: elapsed_ns * rate / 1e6 (1 token = 1000 milli).
         var rate = Int64(self.rate_per_sec)
-        # An empty bucket is full after ``burst * 1e9 / rate`` ns, so any
-        # longer idle time credits the same. Clamp before multiplying:
-        # ``elapsed * rate`` wrapped Int64 after 9223 s idle at 1e6/s and
-        # stored a negative token count that never recovered.
         var max_elapsed = (Int64(self.burst) * 1000 * 1_000_000) // rate + 1
         if elapsed > max_elapsed:
             elapsed = max_elapsed
         var refill = (elapsed * rate) // 1_000_000
-        # Advance the clock only by the time those whole milli-tokens
-        # took. Setting it to ``now`` threw away the remainder, so with
-        # requests arriving faster than one milli-token accrues (under
-        # load, at low rates) the bucket never refilled at all.
         if refill > 0:
             last += (refill * 1_000_000) // rate
         var cap = Int64(self.burst) * 1000
@@ -269,7 +238,6 @@ struct CircuitBreaker[Inner: Handler & Copyable](Copyable, Handler):
     var failure_threshold: Int
     var cooldown_ms: Int
     var _cell: Int
-    """Leaked 3-slot cell: [0] = state, [1] = consecutive fails, [2] = opened-at ns."""
 
     def __init__(
         out self,
@@ -305,24 +273,15 @@ struct CircuitBreaker[Inner: Handler & Copyable](Copyable, Handler):
                 return Response(
                     status=503, reason=String("Service Unavailable")
                 )
-            # Cooldown elapsed: let exactly one probe through (half-open).
-            # Claim OPEN -> HALF_OPEN atomically; a worker that loses the
-            # race sees the probe already in flight and fast-fails.
             if not _cell_cas(self._cell, 0, _CB_OPEN, _CB_HALF_OPEN):
                 return Response(
                     status=503, reason=String("Service Unavailable")
                 )
         elif state == _CB_HALF_OPEN:
-            # The probe is in flight: every other call fast-fails until it
-            # closes or re-opens the breaker.
             return Response(status=503, reason=String("Service Unavailable"))
         try:
             var resp = self.inner.serve(req).lower()
             if resp.status >= 500:
-                # Stamp the opening with the time of the failure, not the
-                # request's start: ``now`` is read before the inner call, so
-                # a failure slower than ``cooldown_ms`` opened the breaker
-                # already expired.
                 self._record_failure(Int64(perf_counter_ns()))
             else:
                 self._record_success()

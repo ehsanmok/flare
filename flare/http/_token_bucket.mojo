@@ -1,13 +1,9 @@
 """Token-bucket decision kernel of ``PerClientRateLimit`` (pure, sans-I/O; plain ``Int`` in and out)."""
 
 comptime TABLE_HIT: Int = 0
-"""The key already has a bucket."""
 comptime TABLE_INSERT: Int = 1
-"""New key, free slot: insert a fresh bucket."""
 comptime TABLE_EVICT_INSERT: Int = 2
-"""New key, table full, LRU bucket refilled: replace it."""
 comptime TABLE_REFUSE: Int = 3
-"""New key, table full, LRU bucket not refilled: refuse, store nothing."""
 
 
 @always_inline
@@ -18,19 +14,11 @@ def bucket_refill(
     var elapsed = now - last
     if elapsed < 0:
         elapsed = 0
-    # An empty bucket is full after ``burst * 1e9 / rate`` ns, so any
-    # longer idle time credits the same. Clamp before multiplying:
-    # ``elapsed * rate`` wrapped Int64 after 9223 s idle at 1e6/s and
-    # stored a negative token count that never recovered.
     var max_elapsed = (burst * 1000 * 1_000_000) // rate + 1
     if elapsed > max_elapsed:
         elapsed = max_elapsed
     # milli-tokens accrued: elapsed_ns * rate / 1e6 (1 token = 1000 milli).
     var refill = (elapsed * rate) // 1_000_000
-    # Advance the clock only by the time those whole milli-tokens
-    # took. Setting it to ``now`` threw away the remainder, so with
-    # requests arriving faster than one milli-token accrues (under
-    # load, at low rates) the bucket never refilled at all.
     var new_last = last
     if refill > 0:
         new_last += (refill * 1_000_000) // rate

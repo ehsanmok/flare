@@ -7,25 +7,18 @@ from .frame import PathChallengeFrame, encode_path_challenge
 
 
 comptime _AMPLIFICATION_FACTOR: Int = 3
-"""RFC 9000 sec 8.1: an endpoint must not send more than three times the bytes it has received on an unvalidated path."""
 
 comptime _PATH_CHALLENGE_LEN: Int = 8
-"""RFC 9000 sec 19.17: PATH_CHALLENGE carries exactly 8 bytes."""
 
 
 struct MigrationProbe(Copyable):
     """Per-connection path-validation + anti-amplification state."""
 
     var probing: Bool
-    """True while a candidate path is being validated."""
     var validated: Bool
-    """True once the candidate echoed our PATH_CHALLENGE."""
     var candidate: SocketAddr
-    """The new source address under validation (valid iff probing)."""
     var rx_bytes: UInt64
-    """Bytes received from the candidate since the probe started."""
     var tx_bytes: UInt64
-    """Server-originated bytes sent to the candidate since the probe started (counts against the amplification budget)."""
 
     def __init__(out self):
         self.probing = False

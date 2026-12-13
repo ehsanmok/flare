@@ -7,9 +7,7 @@ struct ExtensionParameter(Copyable, Defaultable):
     """One ``;``-separated parameter inside an :class:`ExtensionOffer`."""
 
     var name: String
-    """Lowercased parameter token (e.g. ``"client_max_window_bits"``)."""
     var value: String
-    """Parameter value; empty string when the parameter is a flag."""
 
     def __init__(out self):
         self.name = ""
@@ -24,9 +22,7 @@ struct ExtensionOffer(Copyable, Defaultable):
     """One comma-separated extension offer + its parameters."""
 
     var name: String
-    """Lowercased extension token (e.g. ``"permessage-deflate"``)."""
     var params: List[ExtensionParameter]
-    """Parsed ``;``-separated parameters in declaration order."""
 
     def __init__(out self):
         self.name = ""
@@ -49,9 +45,6 @@ struct ExtensionOffer(Copyable, Defaultable):
         return Bool(self.get(name))
 
 
-# ── Parsing ──────────────────────────────────────────────────────
-
-
 def _ascii_lower(s: String) -> String:
     """ASCII lowercase a token (fast path; non-ASCII is left alone -- RFC 6455 tokens are ASCII-only anyway).
     """
@@ -66,7 +59,6 @@ def _ascii_lower(s: String) -> String:
 
 
 def _strip(s: StringSlice[_]) raises -> String:
-    """Strip ASCII whitespace from both ends."""
     var bytes = s.as_bytes()
     var n = len(bytes)
     var i = 0
@@ -89,7 +81,6 @@ def _strip(s: StringSlice[_]) raises -> String:
 
 
 def _parse_one_offer(piece: String) raises -> ExtensionOffer:
-    """Parse one comma-delimited offer (``name; key=value; flag``)."""
     var parts = piece.split(";")
     if len(parts) == 0:
         raise Error("Sec-WebSocket-Extensions: empty offer")
@@ -141,9 +132,6 @@ def parse_extensions(header: String) raises -> List[ExtensionOffer]:
             continue
         out.append(_parse_one_offer(p))
     return out^
-
-
-# ── Emit / negotiate ─────────────────────────────────────────────
 
 
 def build_permessage_deflate_offer(cfg: PermessageDeflateConfig) -> String:
@@ -225,7 +213,6 @@ def negotiate_permessage_deflate(
                 seen_smw = True
                 var bits = _parse_window_bits(pval)
                 if bits != 15:
-                    # Compressor uses windowBits=-15; decline < 15 or invalid
                     # per RFC 7692 §7.1.2.1.
                     ok = False
                     break

@@ -17,14 +17,8 @@ from std.sys.info import CompilationTarget
 
 
 comptime SYS_IO_URING_SETUP: Int = 425
-"""``SYS_io_uring_setup`` syscall number on x86_64 + aarch64 Linux. Stable since Linux 5.1."""
 comptime SYS_IO_URING_ENTER: Int = 426
-"""``SYS_io_uring_enter`` syscall number. Stable since 5.1."""
 comptime SYS_IO_URING_REGISTER: Int = 427
-"""``SYS_io_uring_register`` syscall number. Stable since 5.1."""
-
-
-# ── io_uring_params (Mojo mirror of the struct) ─────────────────────────────
 
 
 @fieldwise_init
@@ -41,9 +35,6 @@ struct IoUringParams(Movable):
     var resv0: UInt32
     var resv1: UInt32
     var resv2: UInt32
-    # sq_off (40 bytes): head, tail, ring_mask, ring_entries,
-    # flags, dropped, array, resv1, resv2 (5 fields × 4 bytes
-    # + 5 × 4-byte resv = 40 bytes).
     var sq_off_head: UInt32
     var sq_off_tail: UInt32
     var sq_off_ring_mask: UInt32
@@ -54,9 +45,6 @@ struct IoUringParams(Movable):
     var sq_off_resv1: UInt32
     var sq_off_user_addr_lo: UInt32
     var sq_off_user_addr_hi: UInt32
-    # cq_off (40 bytes): head, tail, ring_mask, ring_entries,
-    # overflow, cqes, flags, resv (8 fields × 4 bytes + 2 × 4
-    # = 40 bytes).
     var cq_off_head: UInt32
     var cq_off_tail: UInt32
     var cq_off_ring_mask: UInt32
@@ -106,19 +94,10 @@ struct IoUringParams(Movable):
         )
 
 
-# ── direct-syscall wrappers ──────────────────────────────────────────────────
-
-
 @always_inline
 def io_uring_setup(entries: Int, params: Pointer[UInt8, _]) -> Int:
     """Wrap ``SYS_io_uring_setup(2)`` via the libc ``syscall(2)`` multiplexer.
     """
-    # Always pass 6 syscall arguments (padding with 0) so all
-    # three io_uring syscall wrappers below share one
-    # external_call signature against the libc ``syscall``
-    # symbol. Mixing arities (3 / 5 / 7) on the same external
-    # symbol triggers a Mojo "existing function with conflicting
-    # signature" error during cross-module compilation.
     var rc = external_call["syscall", c_int](
         c_int(SYS_IO_URING_SETUP),
         c_size_t(entries),
@@ -153,7 +132,6 @@ def io_uring_enter(
 
 
 comptime _IORING_ENTER_EXT_ARG: Int = 0x08
-"""``IORING_ENTER_EXT_ARG`` (Linux 5.11+): the syscall's fifth argument is a ``struct io_uring_getevents_arg`` rather than a signal mask."""
 
 
 def io_uring_enter_timeout(
@@ -201,11 +179,7 @@ def io_uring_register(fd: Int, opcode: Int, arg: Int, nr_args: Int) -> Int:
     return Int(rc)
 
 
-# ── high-level IoUringRing ───────────────────────────────────────────────────
-
-
 comptime _IO_URING_PARAMS_BYTES: Int = 120
-"""Size of the kernel ``struct io_uring_params`` (10 × 4-byte fields + 40-byte sq_off + 40-byte cq_off = 120 bytes)."""
 
 
 @always_inline
@@ -240,10 +214,6 @@ struct IoUringRing(Movable):
         sq_thread_idle: UInt32 = UInt32(0),
     ) raises:
         """Set up an io_uring with ``entries`` SQEs."""
-        # Kernel hard-caps SQ at 32 768 entries (IORING_MAX_ENTRIES);
-        # zero / negative is a programming error caught here so the
-        # debug build aborts with a clear message instead of letting
-        # the kernel return a generic EINVAL.
         debug_assert[assert_mode="safe"](
             entries > 0 and entries <= 32768,
             "IoUringRing: entries must be in 1..=32768; got ",
@@ -258,10 +228,6 @@ struct IoUringRing(Movable):
         ).unsafe_leak()
         for i in range(_IO_URING_PARAMS_BYTES):
             raw.unsafe_offset(i).unsafe_write(UInt8(0))
-        # Write setup_flags (offset 8, u32 LE), sq_thread_cpu
-        # (offset 12, u32 LE), sq_thread_idle (offset 16, u32 LE)
-        # before io_uring_setup. Layout matches the kernel's
-        # struct io_uring_params (see IoUringParams docstring).
         for i in range(4):
             raw.unsafe_offset(8 + i).unsafe_write(
                 UInt8(Int((setup_flags >> UInt32(8 * i)) & 0xFF))
@@ -304,9 +270,6 @@ struct IoUringRing(Movable):
     def features(self) -> Int:
         """Return the kernel-reported ``IORING_FEAT_*`` flags."""
         return _read_u32_le(self._params_buf, 20)
-
-
-# ── feature detection ────────────────────────────────────────────────────────
 
 
 def is_io_uring_available() -> Bool:

@@ -32,29 +32,19 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     """Stream table parametric over the value type ``S``."""
 
     var fast: List[Self.S]
-    """``FAST_CAPACITY`` ring slots, indexed by :meth:`_slot`."""
 
     var fast_sid: List[Int]
-    """Owner id of each slot in :attr:`fast`, ``-1`` exactly when the slot is empty."""
 
     var fast_count: Int
-    """Number of occupied slots in :attr:`fast`. Maintained on every write so :meth:`__len__` is O(1)."""
 
     var overflow: Dict[Int, Self.S]
-    """Ids whose slot was held by another id when they were inserted, plus negative ids."""
 
     var overflow_count: Int
-    """Count of entries in :attr:`overflow`. Lets lookups skip the Dict entirely while it is empty."""
     var active: Int
-    """Entries whose ``slab_active()`` holds, kept exact by every write."""
     var ready: List[Int]
-    """Ids whose ``slab_ready()`` holds, ascending."""
     var edit_sid: Int
-    """Id handed out by the last :meth:`edit` and not yet settled, ``-1`` when none is open."""
     var edit_active: Bool
-    """``slab_active()`` of the edited entry when the edit began."""
     var edit_ready: Bool
-    """``slab_ready()`` of the edited entry when the edit began."""
 
     def __init__(out self):
         comptime assert (
@@ -93,8 +83,6 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
 
     def __getitem__(self, sid: Int) raises -> ref[self] Self.S:
         """Read-only view of the value at ``sid``."""
-        # Both tiers are fields of ``self``, and any write needs ``mut
-        # self``, so tying the view to ``self`` is what keeps it valid.
         if self._in_fast(sid):
             return Pointer(to=self.fast[Self._slot(sid)]).unsafe_origin_cast[
                 origin_of(self)
@@ -106,7 +94,6 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         ]()[]
 
     def _flags(self, sid: Int) -> Tuple[Bool, Bool]:
-        """``(active, ready)`` of the entry at ``sid``, read in place."""
         if self._in_fast(sid):
             ref v = self.fast[Self._slot(sid)]
             return (v.slab_active(), v.slab_ready())
@@ -138,9 +125,6 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
 
     def edit(mut self, sid: Int) raises -> ref[self] Self.S:
         """Mutable reference to the value at ``sid``, edited in place."""
-        # shortcut: the reference's validity is by convention, as for
-        # ``__getitem__``; switch to an update that takes a closure if an
-        # edit ever needs a scope that is not straight-line.
         self._settle()
         if not self.__contains__(sid):
             raise Error("StreamSlab: unknown stream id")
@@ -157,7 +141,6 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         ]()[]
 
     def _settle(mut self):
-        """Fold the open edit's flag change into the tracked summaries."""
         var sid = self.edit_sid
         if sid == -1:
             return
@@ -175,8 +158,6 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         if self._in_fast(sid):
             self.fast[Self._slot(sid)] = value^
             return
-        # An id already in the overflow tier stays there even if its
-        # slot has since freed, so it is never present in both tiers.
         if not self._in_overflow(sid):
             var slot = Self._slot(sid)
             if sid >= 0 and self.fast_sid[slot] == -1:

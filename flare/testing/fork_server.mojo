@@ -20,8 +20,6 @@ def fork_server(
     """
     var pid = fork()
     if pid < 0:
-        # It returned -1 to the caller, whose kill_forked_server(-1) then
-        # sent SIGKILL to every process the user could signal.
         raise Error("fork_server: fork() failed")
     if pid == 0:
         try:
@@ -43,8 +41,6 @@ def fork_server[
     """Fork-and-serve overload for ``Handler``-struct shapes."""
     var pid = fork()
     if pid < 0:
-        # It returned -1 to the caller, whose kill_forked_server(-1) then
-        # sent SIGKILL to every process the user could signal.
         raise Error("fork_server: fork() failed")
     if pid == 0:
         try:

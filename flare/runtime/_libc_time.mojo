@@ -47,16 +47,5 @@ def libc_nanosleep_ms(ms: Int) -> Int:
     """Sleep for at least ``ms`` milliseconds."""
     if ms <= 0:
         return 0
-    # ``std.time.sleep``, not our own ``nanosleep`` extern. The stdlib
-    # already declares ``nanosleep`` with a different signature, and Mojo
-    # declares one extern per signature, so any binary that reaches both
-    # refuses to lower with "existing function with conflicting
-    # signature". Nothing in flare imports ``std.time.sleep`` today, so
-    # flare alone never hit it -- but anything linked alongside flare that
-    # does, directly or through a dependency, could not build at all.
-    #
-    # The remainder was already being discarded here and the stdlib's
-    # sleep is the same ``nanosleep`` underneath, so only the linkage
-    # changes.
     sleep(Float64(ms) / 1000.0)
     return 0

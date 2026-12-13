@@ -65,9 +65,6 @@ def decode_request_messages(
     return msgs^
 
 
-# ── Client-streaming (N requests -> 1 response) ────────────────────────────
-
-
 trait GrpcClientStreaming(Movable):
     """Client-streaming gRPC handler."""
 
@@ -134,9 +131,6 @@ struct GrpcClientStreamingService[
         return _response_from_outcome(
             _outcome_from_reply(reply^, _accept_encoding(headers))
         )
-
-
-# ── Bidirectional (N requests -> N responses) ──────────────────────────────
 
 
 trait GrpcBidiStreaming(Movable):

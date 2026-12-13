@@ -25,7 +25,6 @@ from .static_table import (
 
 
 comptime _ENTRY_OVERHEAD: UInt64 = 32
-"""RFC 9204 section 3.2.1: each entry's size is name + value + 32."""
 
 
 def entry_size(h: QpackHeader) -> UInt64:
@@ -37,16 +36,12 @@ def entry_size(h: QpackHeader) -> UInt64:
     )
 
 
-# -- Dynamic table ------------------------------------------------------------
-
-
 struct QpackDynamicTable(Copyable):
     """Insert-ordered, capacity-bounded dynamic table (RFC 9204 3.2)."""
 
     var entries: List[QpackHeader]
     var capacity: UInt64
     var max_capacity: UInt64
-    """The ceiling :meth:`set_capacity` may raise ``capacity`` to: the SETTINGS_QPACK_MAX_TABLE_CAPACITY this side advertised (RFC 9204"""
     var size: UInt64
     var dropped: UInt64
 
@@ -81,9 +76,6 @@ struct QpackDynamicTable(Copyable):
     def _evict_to(mut self, target: UInt64):
         while self.size > target and len(self.entries) > 0:
             self.size -= entry_size(self.entries[0])
-            # Drop the oldest entry (shift). This is an O(n) shift on a
-            # List; a ring buffer is the upgrade path if eviction shows
-            # up in a profile, but inserts dominate and tables are small.
             var rest = List[QpackHeader](capacity=len(self.entries) - 1)
             for i in range(1, len(self.entries)):
                 rest.append(self.entries[i].copy())
@@ -128,9 +120,6 @@ struct QpackDynamicTable(Copyable):
         return -1
 
 
-# -- Required Insert Count (RFC 9204 section 4.5.1.1) -------------------------
-
-
 def encode_required_insert_count(ric: UInt64, max_entries: UInt64) -> UInt64:
     """Encode the Required Insert Count for the field-section prefix."""
     if ric == 0:
@@ -160,9 +149,6 @@ def decode_required_insert_count(
     if ric == 0:
         raise Error("qpack: required_insert_count resolved to zero")
     return ric
-
-
-# -- Encoder-stream instructions (RFC 9204 section 4.3) -----------------------
 
 
 def encode_set_capacity(mut out: List[UInt8], cap: UInt64):
@@ -224,21 +210,12 @@ def apply_encoder_instructions_partial(
             inserts += step[0]
             consumed = step[1]
         except e:
-            # A real encoder-stream error is a connection error, not a
-            # truncated instruction to retry. It was treated as one, so
-            # a bad instruction stalled the stream while its bytes piled
-            # up in the caller's carry.
             if "QPACK_ENCODER_STREAM_ERROR" in String(e):
                 raise e^
-            # A literal that is not valid UTF-8 is corruption, not
-            # truncation (QPACK-03): more bytes cannot repair it.
             if "literal is not valid UTF-8" in String(e):
                 raise Error(
                     "QPACK_ENCODER_STREAM_ERROR: literal is not valid UTF-8"
                 )
-            # Roll back any partial table mutation is not needed: a single
-            # instruction either fully applies (advancing consumed) or
-            # raises before mutating. Stop at the instruction boundary.
             inserts = before_inserts
             consumed = instr_start
             break
@@ -300,8 +277,6 @@ def _apply_one_encoder_instruction(
         return Tuple[Int, Int](1, ip.offset)
 
 
-# -- Decoder-stream instructions (RFC 9204 section 4.4) -----------------------
-
 comptime DEC_INSTR_SECTION_ACK: Int = 0
 comptime DEC_INSTR_STREAM_CANCEL: Int = 1
 comptime DEC_INSTR_INSERT_COUNT_INCREMENT: Int = 2
@@ -353,9 +328,6 @@ def parse_decoder_instruction(
     return DecoderInstruction(
         DEC_INSTR_INSERT_COUNT_INCREMENT, UInt64(ip.value), ip.offset
     )
-
-
-# -- Field-section dynamic codec (RFC 9204 section 4.5) -----------------------
 
 
 def encode_field_section_dynamic(
@@ -460,9 +432,6 @@ def decode_field_section_dynamic(
     var ric = decode_required_insert_count(
         UInt64(ric_enc.value), table.insert_count(), table.max_entries()
     )
-    # The prefix is two fields. A Required Insert Count that ends the
-    # section (``FF 01``) leaves no Sign / Delta Base byte; reading it
-    # indexed one past the end and aborted the process (QPACK-02).
     if ric_enc.offset >= len(buf):
         raise Error(
             "qpack: QPACK_DECOMPRESSION_FAILED: field section prefix"
@@ -474,7 +443,6 @@ def decode_field_section_dynamic(
     var base: UInt64
     if sign_set:
         # RFC 9204 4.5.1.2: Sign 1 with Required Insert Count <= Delta
-        # Base is invalid. Unchecked, Base wrapped to 2^64 - 1 (QPACK-01).
         if UInt64(delta.value) >= ric:
             raise Error(
                 "qpack: QPACK_DECOMPRESSION_FAILED: Delta Base "
@@ -580,9 +548,6 @@ def decode_field_section_dynamic(
         headers.append(QpackHeader(name, lit[0]))
         pos = lit[1]
     return headers^
-
-
-# -- Owners -------------------------------------------------------------------
 
 
 struct QpackDecoder(Copyable):

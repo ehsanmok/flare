@@ -38,7 +38,6 @@ def session_now_s() -> Int:
 
 
 comptime DEFAULT_SESSION_TTL_S: Int = 86400
-"""Default server-side lifetime of a session, in seconds (one day)."""
 
 
 def _wall_clock_s() -> Int:
@@ -47,11 +46,7 @@ def _wall_clock_s() -> Int:
     return _realtime_seconds()
 
 
-# ── SignedCookie: stateless payload carrier ───────────────────────────────
-
-
 comptime MIN_SESSION_KEY_BYTES: Int = 16
-"""Shortest HMAC key a session store or signed cookie will use, for signing or for verifying."""
 
 
 def _require_session_key(key: List[UInt8], who: String) raises:
@@ -80,10 +75,6 @@ def signed_cookie_decode(
     cookie: String, key: List[UInt8]
 ) raises -> List[UInt8]:
     """Decode + verify a signed cookie under one key."""
-    # Verifying under a short key is how the bypass worked: the stores
-    # kept an empty key as an "invalid" marker, refused to *sign* with
-    # it, and happily *verified* with it. HMAC under an empty key is
-    # computable by anyone.
     if len(key) < MIN_SESSION_KEY_BYTES:
         raise Error("signed_cookie_decode: key shorter than 16 bytes")
     var dot = -1
@@ -121,9 +112,6 @@ def signed_cookie_decode_keys(
     raise Error(last_err)
 
 
-# ── SessionCodec: payload <-> bytes ───────────────────────────────────────
-
-
 trait SessionCodec(Copyable, Defaultable, Deinitable):
     """Encode / decode a typed payload to/from raw bytes."""
 
@@ -156,9 +144,6 @@ struct StringSessionCodec(Copyable, Defaultable, SessionCodec):
         return utf8_lossy_string(Span[UInt8, _](data))
 
 
-# ── Session[T] + SessionStore ─────────────────────────────────────────────
-
-
 trait SessionStore(Copyable):
     """The read surface every cookie-backed session store shares."""
 
@@ -174,10 +159,8 @@ struct Session(Copyable, Defaultable):
     """
 
     var value: String
-    """Opaque session value (typically a JSON blob)."""
 
     var present: Bool
-    """``True`` if the session was loaded from a valid cookie / store entry; ``False`` for anonymous requests."""
 
     def __init__(out self):
         self.value = ""
@@ -193,9 +176,6 @@ struct Session(Copyable, Defaultable):
         s.value = ""
         s.present = False
         return s^
-
-
-# ── CookieSessionStore: encode payload directly into a signed cookie ──────
 
 
 struct CookieSessionStore(Copyable, SessionStore):
@@ -274,9 +254,6 @@ struct CookieSessionStore(Copyable, SessionStore):
         var exp = 0 if self._ttl_s <= 0 else now_s + self._ttl_s
         var payload = String(exp) + "|" + value
         return signed_cookie_encode(List[UInt8](payload.as_bytes()), self._key)
-
-
-# ── InMemorySessionStore: signed cookie carries an opaque id ──────────────
 
 
 struct InMemorySessionStore(Copyable, SessionStore):
@@ -388,9 +365,6 @@ struct InMemorySessionStore(Copyable, SessionStore):
         return len(self._ids)
 
 
-# ── SessionBackend: pluggable server-side storage with TTL ────────────────
-
-
 trait SessionBackend(Copyable, Deinitable):
     """Storage abstraction behind :class:`BackedSessionStore`."""
 
@@ -470,9 +444,6 @@ struct MemorySessionBackend(Copyable, Defaultable, SessionBackend):
 
     def __len__(self) -> Int:
         return len(self._ids)
-
-
-# ── BackedSessionStore: signed-id cookie + pluggable backend + TTL ────────
 
 
 struct BackedSessionStore[B: SessionBackend](Copyable):

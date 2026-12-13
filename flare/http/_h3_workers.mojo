@@ -32,9 +32,6 @@ from .handler import Handler
 from .response import Response
 
 
-# ── Control cell: [0] stop flag, [1] drain window in ms (-1: none) ──────
-
-
 def new_h3_control() -> Int:
     var p = alloc(Layout[Int64](count=2)).unsafe_leak()
     p[unsafe_offset=0] = 0
@@ -70,9 +67,6 @@ def h3_control_get(addr: Int, i: Int) -> Int:
     return Int(Atomic[Int64].load[ordering=Ordering.ACQUIRE](_cell(addr, i)))
 
 
-# ── One request ─────────────────────────────────────────────────────────
-
-
 def _serve_h3_stream[
     H: Handler & Copyable
 ](
@@ -82,7 +76,6 @@ def _serve_h3_stream[
     mut handler: H,
     parks: Int = 0,
 ):
-    """Answer one completed HTTP/3 request stream, whatever happens."""
     var resp: Response
     var expose = False
     var request_id = String("")
@@ -134,10 +127,7 @@ def pump_h3_requests[
     return dispatched
 
 
-# ── Deferred responses ──────────────────────────────────────────────────
-
 comptime _H3_UDP_TOKEN: UInt64 = 1
-"""Reactor token of the listener's UDP socket in the loop's reactor (only its readiness matters; park fds carry ``PARK_TOKEN``)."""
 
 
 def _h3_deliver(mut listener: QuicListener, var done: ParkDone):
@@ -160,9 +150,6 @@ def _h3_park_phase(
     """Release parked requests whose stream or connection is gone, then run every queued park entry once (first polls, polls after readiness
     """
     var t = park_table(parks)
-    # shortcut: one pass over the park slots per loop turn while any
-    # request is parked; have QuicListener report reset streams and
-    # closed slots if a profile shows this scan.
     for slot in range(len(t[]._l()[].live)):
         if (
             t[]._l()[].live[slot]
@@ -204,9 +191,6 @@ def _h3_park_drain(
                 pass
 
 
-# ── The loop ────────────────────────────────────────────────────────────
-
-
 def _serve_loop[
     H: Handler & Copyable
 ](
@@ -231,9 +215,7 @@ def _serve_loop[
     )
     try:
         while not listener._stopping and h3_control_get(ctl, 0) == 0:
-            # Graceful drain: GOAWAY to every connection, then each closes
             # once its requests are answered (RFC 9114 sec 5.2); the loop
-            # ends when none is left.
             var drain_ms = h3_control_get(ctl, 1)
             if drain_ms >= 0:
                 if listener._drain_deadline_ms == 0:
@@ -242,8 +224,6 @@ def _serve_loop[
                     park_table(parks)[].active()
                     and _monotonic_ms() >= listener._drain_deadline_ms
                 ):
-                    # Before drain_step closes the connections, so the
-                    # release reason is SHUTDOWN, not a peer close.
                     _h3_park_drain(listener, parks, reactor)
                 if listener.drain_step():
                     break
@@ -274,8 +254,6 @@ def _serve_loop[
                 _h3_park_phase(listener, parks, reactor)
             if ws:
                 ws_h3_dispatch(ws.value(), listener, tunnels)
-            # Advance in-flight streaming responses by one chunk each so
-            # their DATA rides this turn's drain.
             _ = listener.pump_http3_streams(Cancel.never())
             # Flush what the handler just queued on this turn.
             _ = listener.drain_all_egress()
@@ -290,7 +268,6 @@ struct _WorkerCtx[H: Handler & Copyable](Movable):
     var handler: Self.H
     var ctl: Int
     var ws: Optional[WsH3Hooks]
-    """This worker's own copy of the WebSocket sidecar, if any."""
     var config: ServerConfig
     var park_ctl: Int
 

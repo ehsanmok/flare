@@ -21,9 +21,6 @@ struct ComptimeRoute(Copyable):
     var handler: def(Request) raises thin -> Response
 
 
-# ── Segment classification (pure comptime) ──────────────────────────────────
-
-
 comptime _SLASH: UInt8 = 47
 comptime _QMARK: UInt8 = 63
 comptime _COLON: UInt8 = 58
@@ -32,7 +29,6 @@ comptime _STAR: UInt8 = 42
 
 @always_inline
 def _split_static(path: StaticString) -> List[String]:
-    """Split a ``StaticString`` path on ``/``, dropping empty segments."""
     var s = String(path)
     var out = List[String]()
     var n = s.byte_length()
@@ -56,7 +52,6 @@ def _split_static(path: StaticString) -> List[String]:
 
 @always_inline
 def _path_only(url: String) -> String:
-    """Return the path portion of ``url`` (strip query string)."""
     var n = url.byte_length()
     var p = url.unsafe_ptr()
     for i in range(n):
@@ -67,7 +62,6 @@ def _path_only(url: String) -> String:
 
 @always_inline
 def _split_path(path: String) -> List[String]:
-    """Split a runtime request path on ``/``, dropping empty segments."""
     var out = List[String]()
     var n = path.byte_length()
     if n == 0:
@@ -88,12 +82,8 @@ def _split_path(path: String) -> List[String]:
     return out^
 
 
-# ── Per-segment match primitives ────────────────────────────────────────────
-
-
 @always_inline
 def _seg_is_param(seg: String) -> Bool:
-    """Return True if ``seg`` is a ``:name`` capture."""
     return (
         seg.byte_length() >= 2 and seg.unsafe_ptr()[unsafe_offset=0] == _COLON
     )
@@ -101,17 +91,12 @@ def _seg_is_param(seg: String) -> Bool:
 
 @always_inline
 def _seg_is_wildcard(seg: String) -> Bool:
-    """Return True if ``seg`` is a bare ``*`` wildcard tail."""
     return seg.byte_length() == 1 and seg.unsafe_ptr()[unsafe_offset=0] == _STAR
 
 
 @always_inline
 def _param_name(seg: String) -> String:
-    """Strip the leading ``:`` from a param segment."""
     return ascii_unchecked_string(seg.as_bytes()[1 : seg.byte_length()])
-
-
-# ── ComptimeRouter ──────────────────────────────────────────────────────────
 
 
 struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
@@ -127,9 +112,6 @@ struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
 
         var allowed = List[String]()
 
-        # Walk the comptime route table. ``comptime for`` unrolls the
-        # loop: each iteration's pattern segments, method, and handler
-        # are comptime values the compiler can inline directly.
         comptime n_routes = len(Self.routes)
         comptime for i in range(n_routes):
             comptime r = Self.routes[i]
@@ -155,24 +137,16 @@ struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
         return _not_found(req.url)
 
 
-# ── Match primitive ─────────────────────────────────────────────────────────
-
-
 def _match_one(
     url_segs: List[String],
     pat_segs: List[String],
     mut params: Dict[String, String],
 ) raises -> Bool:
-    """Attempt to match one request against one comptime-compiled pattern."""
     var i = 0
     var j = 0
     while j < len(pat_segs):
         var seg = pat_segs[j]
         if _seg_is_wildcard(seg):
-            # ``*`` captures the rest of the path, so it is only valid as
-            # the final pattern segment (the runtime ``Router`` rejects
-            # anything else at registration). A pattern with a non-final
-            # ``*`` is invalid and matches nothing (APP-10).
             if j != len(pat_segs) - 1:
                 return False
             if i >= len(url_segs):
@@ -195,9 +169,6 @@ def _match_one(
         i += 1
         j += 1
     return i == len(url_segs)
-
-
-# ── Response helpers ────────────────────────────────────────────────────────
 
 
 def _not_found(url: String) raises -> Response:

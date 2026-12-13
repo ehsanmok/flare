@@ -22,7 +22,6 @@ from .keepalive_scan import (
 
 @always_inline
 def _decimal_digits(n: Int) -> Int:
-    """Number of ASCII digits in the non-negative decimal form of ``n``."""
     if n < 10:
         return 1
     var d = 1
@@ -35,7 +34,6 @@ def _decimal_digits(n: Int) -> Int:
 
 @always_inline
 def _put_str(mut buf: List[UInt8], off: Int, s: StringSlice) -> Int:
-    """memcpy ``s`` into ``buf`` at ``off``; return the advanced offset."""
     var n = s.byte_length()
     if n > 0:
         unsafe_memcpy(
@@ -48,7 +46,6 @@ def _put_str(mut buf: List[UInt8], off: Int, s: StringSlice) -> Int:
 
 @always_inline
 def _put_int(mut buf: List[UInt8], off: Int, n: Int) -> Int:
-    """Write the ASCII decimal form of non-negative ``n`` at ``off``."""
     var p = buf.unsafe_ptr()
     if n == 0:
         p[unsafe_offset=off] = 48
@@ -68,7 +65,6 @@ def _put_int(mut buf: List[UInt8], off: Int, n: Int) -> Int:
 def _put_bytes(
     mut buf: List[UInt8], off: Int, src: Pointer[UInt8, _], n: Int
 ) -> Int:
-    """memcpy ``n`` bytes from ``src`` into ``buf`` at ``off``."""
     if n > 0:
         unsafe_memcpy(
             dest=buf.unsafe_ptr().unsafe_offset(off), src=src, count=n
@@ -78,7 +74,6 @@ def _put_bytes(
 
 @always_inline
 def _keep_prefix(mut write_buf: List[UInt8], base: Int) -> Int:
-    """Cut ``write_buf`` to its first ``base`` bytes and return that length."""
     var b = min(max(base, 0), len(write_buf))
     write_buf.resize(b, UInt8(0))
     return b
@@ -113,13 +108,6 @@ def serialize_static_into(
     """
     var off = _keep_prefix(write_buf, base)
     write_pos = 0
-    # Pick the keep-alive or close variant by branch rather than via
-    # a conditional expression. ``List[UInt8]`` is not
-    # ``ImplicitlyCopyable``, so binding the selected variant to a
-    # single ``var`` would force an implicit copy that the compiler
-    # rejects. Splitting the branch
-    # keeps both arms in pure borrow + ``unsafe_ptr()`` form and
-    # avoids any copy at all.
     var n: Int
     if keep_alive:
         n = len(resp.keepalive_bytes)
@@ -129,8 +117,6 @@ def serialize_static_into(
         n = len(resp.close_bytes)
         if head_request:
             n = _head_length(resp.close_bytes)
-    # Grows geometrically, so responses queued one behind the other do
-    # not move the buffer once each; the copy below fills every new byte.
     write_buf.resize(unsafe_uninit_length=off + n)
     if keep_alive:
         unsafe_memcpy(
@@ -147,7 +133,6 @@ def serialize_static_into(
 
 
 def _wire_status(status: Int) -> Int:
-    """A status code fit for the status line: 100-599, else 500."""
     if status < 100 or status > 599:
         return 500
     return status
@@ -206,29 +191,13 @@ def serialize_response_into(
     var emit_body = not no_content and body_len > 0
 
     # Date: RFC 9110 §6.6.1, IMF-fixdate from the per-connection
-    # DateCache, which the caller refreshed.
     var date_bytes = date_cache.current_bytes()
     var date_len = len(date_bytes)
 
-    # Compute the EXACT serialized length up front so the buffer is
-    # sized in a single pass. The previous form issued ~10 separate
-    # ``_append_str`` calls, each doing a ``resize(.,0)`` that
-    # zero-filled its new tail (showing up as ``__memset_avx2`` on the
-    # hot path) before the memcpy overwrote it. Sizing once and writing
-    # through a raw cursor drops both the repeated resize overhead and
     # the redundant zero-fill -- the bytes emitted are identical.
-    #
-    # Fixed segment widths:
-    #   "HTTP/1.1 " = 9, status digits, " " = 1, reason, "\r\n" = 2
-    #   "Content-Length: " = 16, body_len digits, "\r\n" = 2
-    #   "Date: " = 6, date_bytes, "\r\n" = 2
-    #   "Connection: keep-alive\r\n" = 24  /  "Connection: close\r\n" = 19
-    #   "\r\n" = 2 (header terminator), then body
     var total = 9 + _decimal_digits(status) + 1 + reason_len + 2
     for i in range(resp.headers.len()):
         ref k = resp.headers._keys[i]
-        # Case-insensitive skip of Content-Length, Connection, and Date
-        # without allocating a lowercased copy each header. Date is
         # always emitted by us from the per-connection DateCache
         # (RFC 9110 §6.6.1 mandates a single Date field-line).
         if _is_content_length(k) or _is_connection(k) or _is_date(k):
@@ -309,7 +278,6 @@ def serialize_response_headers_chunked_into(
     for i in range(resp.headers.len()):
         ref k = resp.headers._keys[i]
         # Drop caller-supplied framing / hop headers -- we emit the
-        # canonical Transfer-Encoding, Date, and Connection ourselves.
         if (
             _is_content_length(k)
             or _is_connection(k)

@@ -20,8 +20,6 @@ from .frame import (
 )
 
 
-# ── Unidirectional stream type prefixes (RFC 9114 §6.2 + RFC 9204 §4.2) ──
-
 comptime H3_UNI_STREAM_CONTROL: UInt64 = 0x00
 comptime H3_UNI_STREAM_QPACK_ENCODER: UInt64 = 0x02
 comptime H3_UNI_STREAM_QPACK_DECODER: UInt64 = 0x03

@@ -23,20 +23,10 @@ from .frame import (
 )
 
 
-# ── State tags ─────────────────────────────────────────────────────────────
-
-
 comptime H3_REQUEST_STATE_INIT: Int = 0
-"""Awaiting the first HEADERS frame on this request stream."""
 comptime H3_REQUEST_STATE_BODY: Int = 1
-"""HEADERS received; reading DATA + optional trailers."""
 comptime H3_REQUEST_STATE_TRAILERS: Int = 2
-"""Trailers received; the next event must be NEEDS_MORE or end-of-stream signalled by the caller."""
 comptime H3_REQUEST_STATE_DONE: Int = 3
-"""Stream is closed; further calls are no-ops."""
-
-
-# ── Event-handler trait ────────────────────────────────────────────────────
 
 
 trait Http3RequestEventHandler(Deinitable, Movable):
@@ -65,9 +55,6 @@ trait Http3RequestEventHandler(Deinitable, Movable):
         ...
 
 
-# ── Reader ─────────────────────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct Http3RequestReader(Copyable):
     """Per-stream H3 request-side reader."""
@@ -75,11 +62,8 @@ struct Http3RequestReader(Copyable):
     var state: Int
     var max_field_section_bytes: UInt64
     var max_body_bytes: UInt64
-    """Most request-body bytes accepted across all DATA frames."""
     var body_bytes: UInt64
-    """Request-body bytes delivered so far."""
     var qpack_table: ArcPointer[QpackDynamicTable]
-    """RFC 9204 dynamic table shared (by ``ArcPointer``) from the owning :class:`Http3Connection`."""
 
     @staticmethod
     def new(
@@ -131,8 +115,6 @@ def feed_into[
         return 0
 
     # Try to read the frame header without committing to advancing
-    # the reader state -- a truncated input must be NEEDS_MORE,
-    # not PROTOCOL_ERROR.
     var ftype: UInt64
     var flen: UInt64
     var header_size: Int
@@ -144,9 +126,6 @@ def feed_into[
     except:
         return 0
     # Limits are checked from the frame header, before the payload is
-    # waited for. They used to come after the NEEDS_MORE return, so a
-    # HEADERS or DATA frame declaring gigabytes had its bytes buffered
-    # by the caller for as long as the peer cared to send them.
     if ftype == H3_FRAME_TYPE_HEADERS and flen > reader.max_field_section_bytes:
         reader.state = H3_REQUEST_STATE_DONE
         handler.on_protocol_error(
@@ -160,10 +139,6 @@ def feed_into[
         reader.state = H3_REQUEST_STATE_DONE
         handler.on_protocol_error(String("h3 reader: request body above limit"))
         return header_size
-    # Every other type (unknown / grease, and the control types that are
-    # rejected anyway) was NEEDS_MORE until its whole declared payload,
-    # up to 2^62 - 1 bytes, was buffered (H3-01). Its payload would be
-    # discarded, so a frame that large is refused from the header: the
     # most the caller ever holds is bounded (RFC 9114 sec 10.5).
     if (
         ftype != H3_FRAME_TYPE_HEADERS
@@ -201,8 +176,6 @@ def feed_into[
         var headers: List[QpackHeader]
         try:
             # The limit applies to the *decoded* section as well: a HEADERS
-            # frame under it on the wire can expand to thousands of times
-            # its size (indexed lines, dynamic-table references).
             headers = decode_field_section_dynamic(
                 payload, reader.qpack_table[], reader.max_field_section_bytes
             )
@@ -213,9 +186,7 @@ def feed_into[
                     String("h3 reader: HEADERS field section above limit")
                 )
                 return total
-            # An undecodable field section is a connection error of type
             # QPACK_DECOMPRESSION_FAILED (RFC 9204 sec 2.2.3, 4.5.1.1);
-            # the tag lets Http3Connection raise it to the QUIC layer.
             handler.on_protocol_error(
                 String(
                     "h3 reader: QPACK decode failed"
@@ -239,17 +210,13 @@ def feed_into[
                 String("h3 reader: DATA outside body window")
             )
             return total
-        # One copy of the payload; a byte-at-a-time append loop here
-        # was the top cost of an h3 upload.
         var data = List[UInt8](capacity=Int(flen))
         data.extend(buf[header_size:total])
         reader.body_bytes += flen
         handler.on_data(data)
         return total
 
-    # CANCEL_PUSH / SETTINGS / PUSH_PROMISE / GOAWAY / MAX_PUSH_ID
     # are all illegal on a request stream (RFC 9114 §6.2). The
-    # control-frame types belong on the unidirectional control
     # streams; emitting them here is a hard protocol error.
     if (
         ftype == H3_FRAME_TYPE_SETTINGS
@@ -264,11 +231,7 @@ def feed_into[
         )
         return total
 
-    # 0x02 / 0x06 / 0x08 / 0x09 are the HTTP/2 PRIORITY, PING,
     # WINDOW_UPDATE and CONTINUATION frame types, reserved by RFC 9114
-    # §7.2.8 and §11.2.1: "their receipt MUST be treated as a
-    # connection error of type H3_FRAME_UNEXPECTED". They were handed to
-    # ``on_unknown_frame`` and skipped (H3-02).
     if (
         ftype == H3_FRAME_TYPE_H2_PRIORITY
         or ftype == H3_FRAME_TYPE_H2_PING

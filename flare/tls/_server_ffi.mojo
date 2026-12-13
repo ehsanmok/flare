@@ -15,13 +15,6 @@ from ..utils.dylib import dl_sym
 #
 # Every helper takes ``read lib: OwnedDLHandle`` and does both
 # ``get_function`` and the call inside the borrow, so the dylib
-# stays mapped across the entire FFI surface.
-#
-# Path arguments are taken as owned ``var`` and handed to C through
-# ``c_str_addr`` (``flare/net/cstr.mojo``): it refuses an empty path or one
-# holding a NUL, and NUL-terminates the rest in place (a path materialized
-# from a StringSlice is not NUL-terminated under ``unsafe_ptr``). The owned
-# arg outlives the call.
 
 
 def _do_ssl_ctx_new_server(
@@ -33,13 +26,6 @@ def _do_ssl_ctx_new_server(
     var cert_c = c_str_addr(cert_path, EMPTY_REJECT, "TLS certificate path")
     var key_c = c_str_addr(key_path, EMPTY_REJECT, "TLS key path")
     var addr = f(cert_c, key_c)
-    # The C-string pointers escape as raw Int, so the compiler does not
-    # see that the owned path buffers must stay live across the call.
-    # as_c_string_slice may reallocate (a slice-derived, exact-length
-    # path has no spare byte for the NUL), and without anchoring the
-    # owner is ASAP-destroyed before OpenSSL reads the path -- a
-    # heap-use-after-free. Keep both alive until the synchronous call
-    # has consumed them.
     _ = cert_path^
     _ = key_path^
     if addr == 0:
@@ -162,14 +148,11 @@ def _do_ssl_do_handshake(imm lib: OwnedDLHandle, ssl_addr: Int) raises -> Int:
     return Int(f(ssl_addr))
 
 
-# Non-blocking I/O sentinels; mirror the FLARE_SSL_IO_* macros in
-# ``openssl_wrapper.h``. Positive returns are byte counts.
 comptime SSL_IO_WANT_READ: Int = -1
 comptime SSL_IO_WANT_WRITE: Int = -2
 comptime SSL_IO_CLOSED: Int = -3
 comptime SSL_IO_FATAL: Int = -4
 comptime SSL_IO_EOF_UNCLEAN: Int = -5
-"""The peer closed without close_notify (``flare_ssl_read_blocking`` only)."""
 
 
 def _do_ssl_read_ex(
@@ -259,17 +242,12 @@ struct _TlsHotFns(Copyable, Movable):
         self.free = dl_sym[_FnSslFree](lib, "flare_ssl_free")
 
 
-# ── ServerCtx wrapper ─────────────────────────────────────────────────────
-
-
 struct ServerCtx(Movable):
     """Server-side ``SSL_CTX`` wrapper."""
 
     var _addr: Int
-    """Raw ``SSL_CTX*`` as an ``Int``. Zero means uninitialised or already freed."""
 
     var _lib: OwnedDLHandle
-    """Pinned library handle so dlclose doesn't tear the .so out from under any in-flight ``SSL`` we created."""
 
     def __init__(out self, var lib: OwnedDLHandle, addr: Int):
         self._lib = lib^

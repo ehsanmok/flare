@@ -11,22 +11,16 @@ struct CorsConfig(Copyable, Defaultable):
     """Configuration knobs for ``Cors[Inner]``."""
 
     var allowed_origins: List[String]
-    """Origins permitted to send cross-origin requests."""
 
     var allowed_methods: List[String]
-    """Methods echoed in ``Access-Control-Allow-Methods`` on preflight."""
 
     var allowed_headers: List[String]
-    """Headers echoed in ``Access-Control-Allow-Headers`` on preflight."""
 
     var exposed_headers: List[String]
-    """Headers attached to ``Access-Control-Expose-Headers`` on actual responses (so JS can read them)."""
 
     var max_age_seconds: Int
-    """``Access-Control-Max-Age`` (seconds the preflight result is cacheable). Default 600."""
 
     var allow_credentials: Bool
-    """When ``True``, ``Access-Control-Allow-Credentials: true`` is set; the wildcard origin is *not* used (spec requirement)."""
 
     def __init__(out self):
         self.allowed_origins = List[String]()
@@ -58,9 +52,6 @@ def _origin_allowed(origin: String, config: CorsConfig) -> Bool:
     for i in range(len(config.allowed_origins)):
         var entry = config.allowed_origins[i]
         if entry == "*":
-            # A credentialed response may not use ``*``, so under
-            # credentials the entry authorises nothing, but the scan must
-            # go on: the allowlist is a set, not an ordered list (APP-21).
             if not config.allow_credentials:
                 return True
             continue
@@ -70,7 +61,6 @@ def _origin_allowed(origin: String, config: CorsConfig) -> Bool:
 
 
 def _ensure_vary_origin(mut resp: Response) raises:
-    """Make sure ``resp`` carries ``Vary: Origin``."""
     for v in resp.headers.get_all("vary"):
         if v == "Origin":
             return
@@ -105,9 +95,6 @@ struct Cors[Inner: Handler & Copyable](Copyable, Handler):
             allow_value = origin
             resp.headers.set("Access-Control-Allow-Credentials", "true")
         else:
-            # If exactly one origin is configured (not wildcard), echo it.
-            # Otherwise echo the request origin so caches can vary on
-            # ``Origin``.
             if (
                 len(self.config.allowed_origins) == 1
                 and self.config.allowed_origins[0] != "*"
@@ -137,17 +124,12 @@ struct Cors[Inner: Handler & Copyable](Copyable, Handler):
         )
 
         if origin.byte_length() == 0:
-            # Same-origin or non-CORS request; pass through, only adding
-            # ``Vary: Origin`` so caches keep it apart from CORS responses.
             var plain = self.inner.serve(req).lower()
             _ensure_vary_origin(plain)
             return plain^
 
         if not _origin_allowed(origin, self.config):
             if is_preflight:
-                # Spec recommends 403, in practice 204 with no CORS
-                # headers is also accepted; we go with 403 so curl
-                # users see the rejection.
                 var resp = Response(status=403)
                 _ensure_vary_origin(resp)
                 return resp^

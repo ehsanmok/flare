@@ -67,17 +67,9 @@ from ..tls._server_ffi import ServerCtx
 from ..tls.acceptor import TlsAcceptor, TlsServerConfig, TlsSniCert
 
 
-# ── ShutdownReport ───────────────────────────────────────────────────────────
-#
-# The canonical type lives in :mod:`flare.runtime.scheduler` (a runtime
 # primitive: it represents the result of joining N pthread workers).
-# Re-exported here so the public ``flare.http.ShutdownReport`` surface
-# is unchanged for users who imported it from the HTTP module.
 
 from flare.runtime.scheduler import ShutdownReport
-
-
-# ── HttpServer ────────────────────────────────────────────────────────────────
 
 
 struct HttpServer(Movable):
@@ -85,35 +77,22 @@ struct HttpServer(Movable):
 
     var _listener: TcpListener
     var _extra_listener_fds: List[Int]
-    """Raw fds of additional listeners attached via the list overload of :meth:`bind`."""
     var _extra_local_addrs: List[SocketAddr]
-    """Local addresses for the extras in :attr:`_extra_listener_fds`, in the same order."""
     var config: ServerConfig
     var _stopping: Bool
-    """Set by ``close()`` to break the reactor loop. Read from the loop itself each iteration."""
     var _h3_ctl: Int
-    """Control cell the HTTP/3 loop (every worker) reads: stop flag and drain window; 0 while no loop runs."""
     var _h3_drain_ms: Int
-    """Grace window :meth:`drain` asked the HTTP/3 loop for; -1 when no drain was requested."""
     var _park_ctl: Int
-    """Heap block every worker shares: the deferred-response counters (:meth:`park_stats`) and the drain-requested flag."""
     var _http3_listener: Optional[QuicListener]
-    """Optional HTTP/3 UDP listener."""
     var _http3_addr: Optional[SocketAddr]
-    """Where the HTTP/3 listener is bound; fixed at bind, so it stays readable while :meth:`serve_http3` holds the listener."""
     var _tls_ctx: Optional[ServerCtx]
-    """Optional server-side ``SSL_CTX`` for the HTTPS (TLS-terminated) path."""
     var _tls_certs: List[TlsSniCert]
-    """Every certificate pair the TLS context serves (host ``""`` is the default), re-read by :meth:`reload_tls`."""
 
     var _ws_h3_hooks: Optional[WsH3Hooks]
-    """Boxed RFC 9220 WebSocket-over-h3 sidecar, set by :meth:`attach_ws_h3`; freed when :meth:`serve_http3` returns."""
     var _ws_h2_hooks: Optional[WsH2Hooks]
-    """Boxed RFC 8441 WebSocket-over-h2 sidecar, set by :meth:`attach_ws_h2` and consumed by :meth:`serve`."""
 
     @always_inline
     def _tls_ctx_addr(self) -> Int:
-        """Address of the shared ``SSL_CTX``, or 0 when plaintext."""
         if self._tls_ctx:
             return Int(Pointer(to=self._tls_ctx.value()))
         return 0
@@ -142,13 +121,7 @@ struct HttpServer(Movable):
         park_ctl_free(self._park_ctl)
         self._listener.close()
         self._close_extras()
-        # The Optional[QuicListener] field's destructor closes
-        # the UDP fd + tears down the QUIC connection slab + the
-        # timer wheel via QuicListener.__deinit__. No-op when no h3
-        # listener is bound.
         _ = self._http3_listener^
-        # The Optional[ServerCtx] destructor runs flare_ssl_ctx_free
-        # when an HTTPS context was bound; no-op otherwise.
         _ = self._tls_ctx^
 
     def _close_extras(mut self):
@@ -190,20 +163,12 @@ struct HttpServer(Movable):
         if len(addrs) == 0:
             raise Error("HttpServer.bind: addrs must be non-empty")
         var primary = TcpListener.bind(addrs[0])
-        # Bind extras up-front; if any fails, the partially-bound
-        # ``TcpListener`` instances we already moved to ``primary``
-        # / consumed in this loop close themselves via __deinit__.
         var extra_fds = List[Int]()
         var extra_addrs = List[SocketAddr]()
         for i in range(1, len(addrs)):
             var l = TcpListener.bind(addrs[i])
             extra_fds.append(Int(l._socket.fd))
             extra_addrs.append(l._socket.local_addr())
-            # Detach the fd from ``l`` so its __deinit__ doesn't close
-            # what HttpServer now owns. RawSocket lacks an explicit
-            # ``release_fd()``; setting ``fd = INVALID_FD`` is the
-            # equivalent contract used elsewhere (e.g. the move
-            # constructor) so the destructor sees "already closed".
             l._socket.fd = INVALID_FD
         var srv = HttpServer(primary^, config^)
         srv._extra_listener_fds = extra_fds^
@@ -484,14 +449,12 @@ struct HttpServer(Movable):
             self._drop_ws_h2_hooks()
 
     def _drop_ws_h2_hooks(mut self):
-        """Release the boxed WS-over-h2 sidecar, if one was attached."""
         if self._ws_h2_hooks:
             var h = self._ws_h2_hooks.value().copy()
             h.destroy_thunk(h.addr)
             self._ws_h2_hooks = None
 
     def _reject_extra_listeners(self, method: String) raises:
-        """Raise when :meth:`bind` was given several addresses."""
         if len(self._extra_listener_fds) > 0:
             raise Error(
                 "HttpServer."
@@ -617,16 +580,10 @@ struct HttpServer(Movable):
     def _serve_multicore[
         H: Handler & Copyable
     ](mut self, var handler: H, num_workers: Int, pin_cores: Bool) raises:
-        """Internal: run the multicore (N-worker) path."""
         from ..runtime import Scheduler
         from .frontend import HttpFrontend
 
         var addr = self._listener.local_addr()
-        # N x M: each worker binds its own SO_REUSEPORT listener on
-        # every address, so every listener bound by a multi-address bind has to be
-        # closed first -- SO_REUSEPORT only composes with other
-        # SO_REUSEPORT sockets, and the list-bind originals are plain
-        # binds holding the address.
         var extra_addrs = self._extra_local_addrs.copy()
         self._release_listeners()
 
@@ -651,20 +608,7 @@ struct HttpServer(Movable):
             extra_addrs=extra_addrs,
         )
 
-        # Block until the caller flips _stopping via close() or until
-        # all workers exit (an external close() on each listener via
-        # the scheduler's own shutdown path is the normal exit).
-        #
-        # Routes through ``libc_nanosleep_ms`` (50ms) rather than
-        # the inferred-signature ``usleep`` because Mojo mis-passes
-        # the c_uint argument and ends up sleeping ~50 seconds
-        # instead of 50 ms — the rolled-own FFI in
-        # ``flare.runtime._libc_time`` has explicit Int32 /
-        # pointer-to-Int64 signatures.
         while not self._stopping and scheduler.is_running():
-            # Coarse wait: the HttpServer loop on the main thread
-            # doesn't need to be responsive the way the worker reactor
-            # is. Sleep for a short interval, then re-check.
             _ = libc_nanosleep_ms(50)
 
         scheduler.shutdown()
@@ -728,16 +672,6 @@ struct HttpServer(Movable):
         from std.sys.info import CompilationTarget
 
         self._stopping = False
-        # Route the static-response path through
-        # the io_uring reactor when the kernel exposes io_uring AND
-        # the contributor hasn't set ``FLARE_DISABLE_IO_URING=1`` for
-        # an A/B comparison run. The two loops are functional twins:
-        # same on_readable_static / on_writable per-conn state
-        # machine, same StaticResponse memcpy, same keep-alive
-        # framing — only the readiness notifier differs (epoll_wait
-        # / kqueue vs IORING_OP_POLL_ADD multishot). See the long
-        # comment above ``run_uring_reactor_loop_static`` for the
-        # design tradeoffs.
         comptime if CompilationTarget.is_linux():
             if use_uring_backend():
                 run_uring_reactor_loop_static(
@@ -754,7 +688,6 @@ struct HttpServer(Movable):
         num_workers: Int,
         pin_cores: Bool = True,
     ) raises:
-        """Multi-worker twin of :meth:`serve_static`."""
         from ..runtime import Scheduler
         from ..runtime._libc_time import libc_nanosleep_ms
         from .frontend import StaticHttpFrontend
@@ -770,10 +703,6 @@ struct HttpServer(Movable):
             pin_cores=pin_cores,
         )
 
-        # Block until self._stopping flips. Same 50 ms sleep loop the
-        # generic _serve_multicore uses (see the long comment there
-        # for why libc_nanosleep_ms beats the inferred-signature
-        # usleep).
         while not self._stopping and scheduler.is_running():
             _ = libc_nanosleep_ms(50)
 
@@ -795,31 +724,19 @@ struct HttpServer(Movable):
 
     def drain(mut self, timeout_ms: Int) raises -> ShutdownReport:
         """Graceful shutdown."""
-        # Step 1: close the listener so new accepts fail; an HTTP/3 loop
-        # sends GOAWAY and closes each connection once it is idle.
         self._h3_drain_ms = timeout_ms if timeout_ms > 0 else 0
         h3_control_set(self._h3_ctl, 1, self._h3_drain_ms)
         # Parked deferred requests see Cancel.SHUTDOWN from now on.
         park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 1)
         self._listener.close()
 
-        # Step 2: hold the reactor open for the grace window. The wait
-        # is bounded by the monotonic clock, with 1 ms sleeps, so a
-        # misbehaving sleep can only make it poll more often, never
-        # overshoot the deadline by a multiple.
         var wait_ms = timeout_ms
         if wait_ms < 0:
             wait_ms = 0
-        # The clock is truncated to whole milliseconds, so a deadline taken
-        # mid-millisecond arrives up to 1 ms early; one extra millisecond
-        # keeps "at least timeout_ms" true.
         var deadline = monotonic_now_ms() + wait_ms + (1 if wait_ms > 0 else 0)
         while monotonic_now_ms() < deadline:
             _ = libc_nanosleep_ms(1)
 
-        # Step 3: signal the reactor loop to stop on its next poll
-        # iteration, where it flips Cancel.SHUTDOWN on every live
-        # connection before closing it.
         self._stopping = True
         h3_control_set(self._h3_ctl, 0, 1)
         return ShutdownReport(
@@ -827,15 +744,6 @@ struct HttpServer(Movable):
         )
 
 
-# ── Re-exported helpers (moved to flare.http._server.*) ───────────────────────
-# The request parser, response constructors, and response serializer
-# used to trail ``HttpServer`` in this file; they now live in the
-# ``flare.http._server`` sub-package (kept under the size budget so the
-# reactor-size lint can guard them). Re-export every symbol here under
-# its original name so all existing ``from flare.http.server import ...``
-# call sites across flare/http, flare/http2, the reactor, the gRPC
-# adapter, the public ``flare`` / ``flare.prelude`` surfaces, the test
-# suite, and the fuzz corpus keep resolving unchanged.
 from ._server.parse import (
     _parse_http_request,
     _parse_http_request_bytes,

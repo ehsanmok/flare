@@ -5,7 +5,6 @@ from std.collections.span import Span
 
 
 comptime VARINT_MAX: Int = (1 << 62) - 1
-"""Largest representable varint value (``2 ** 62 - 1`` per RFC 9000 §16)."""
 
 
 @fieldwise_init
@@ -86,8 +85,6 @@ def decode_varint(buf: Span[UInt8, _]) raises -> Varint:
         length = 8
     if n < length:
         raise Error("quic varint: truncated; need " + String(length) + " bytes")
-    # The remaining 6 bits of the first byte are the high bits of
-    # the value. Subsequent bytes contribute 8 bits each, big-endian.
     var value = UInt64(first) & UInt64(0x3F)
     for i in range(1, length):
         value = (value << 8) | UInt64(buf[i])

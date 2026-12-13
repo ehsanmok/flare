@@ -19,14 +19,6 @@ from ..net.cstr import EMPTY_REJECT, c_str_addr
 from ..utils.dylib import dl_sym, pinned_flare_lib
 
 
-# ── libflare_fs.so bindings ────────────────────────────────────────────
-# Mojo's stdlib already registers external_call signatures for libc
-# ``open`` / ``close`` / ``read`` / ``lseek`` for its own I/O. Calling
-# them again from user code with a slightly different signature causes
-# LLVM lowering errors. We therefore route through a tiny C wrapper
-# (``flare/http/ffi/fs_wrapper.c``) compiled to ``libflare_fs.so``.
-
-
 comptime _OpenFn = def(Int, Int, Int, Int, Int) thin abi("C") -> c_int
 comptime _PreadFn = def(c_int, Int, Int, Int64) thin abi("C") -> Int64
 comptime _CloseFn = def(c_int) thin abi("C") -> c_int
@@ -140,11 +132,7 @@ def _http_date(unix_secs: Int) -> String:
     return String(unsafe_from_utf8=Span[UInt8, _](buf))
 
 
-# ── Path safety + MIME ──────────────────────────────────────────────────
-
-
 def _safe_join(root: String, url_path: String) -> String:
-    """Combine ``root`` with the request URL path, rejecting traversal."""
     if url_path.byte_length() == 0:
         return ""
     var src = url_path.unsafe_ptr()
@@ -177,7 +165,6 @@ def _safe_join(root: String, url_path: String) -> String:
 
 
 def _ext(path: String) -> String:
-    """Return the lowercase extension (without the dot), or ``""``."""
     var n = path.byte_length()
     var src = path.unsafe_ptr()
     var i = n - 1
@@ -199,7 +186,6 @@ def _ext(path: String) -> String:
 
 
 def _content_type_from_ext(ext: String) -> String:
-    """Return the ``Content-Type`` for ``ext`` (lowercase, no dot)."""
     if ext == "html" or ext == "htm":
         return "text/html; charset=utf-8"
     if ext == "css":
@@ -231,9 +217,6 @@ def _content_type_from_ext(ext: String) -> String:
     return "application/octet-stream"
 
 
-# ── Range parsing ──────────────────────────────────────────────────────
-
-
 struct ByteRange(Copyable, Defaultable):
     """One ``Range: bytes=start-end`` request."""
 
@@ -246,7 +229,6 @@ struct ByteRange(Copyable, Defaultable):
 
 
 def _parse_range_digits(s: String, saturate_at: Int = -1) raises -> Int:
-    """Parse strict RFC 9110 §14.1.2 ``1*DIGIT`` without whitespace or signs."""
     var b = s.as_bytes()
     var n = len(b)
     if n == 0:
@@ -318,21 +300,14 @@ def parse_range(value: String, file_size: Int) raises -> Optional[ByteRange]:
     return Optional[ByteRange](br^)
 
 
-# ── FileServer handler ─────────────────────────────────────────────────
-
-
 struct FileServer(Copyable, Defaultable, Handler):
     """Serve files from ``root`` under the request URL path."""
 
     var root: String
     var index_file: String
     var precompressed: Bool
-    # ``root`` as realpath(3) resolved it in ``new`` (NUL-terminated,
-    # empty if it did not resolve), and the ``root`` value it belongs to.
     var _real_root: List[UInt8]
     var _real_root_of: String
-    # Address of the process-wide fs function table (it lives for the
-    # process), resolved in ``new``; 0 means look it up per request.
     var _fns_addr: Int
 
     def __init__(out self):
@@ -363,13 +338,11 @@ struct FileServer(Copyable, Defaultable, Handler):
         return fs^
 
     def _open(self, fns: _FsFns, path: String) -> Tuple[Int, Int, Int]:
-        """Open ``path`` if it is a regular file under ``root``."""
         if self.root == self._real_root_of:
             return _fs_open_regular(fns, path, self._real_root, self.root)
         return _fs_open_regular(fns, path, List[UInt8](), self.root)
 
     def _resolve(self, url: String) -> String:
-        """Resolve the URL path under ``root``, applying ``index_file``."""
         if self.root.byte_length() == 0:
             return ""
         var cut = url.byte_length()
@@ -391,7 +364,6 @@ struct FileServer(Copyable, Defaultable, Handler):
     def _open_sibling(
         self, fns: _FsFns, path: String, accept: String
     ) raises -> Tuple[Int, Int, Int, String]:
-        """Open the best accepted ``.br``/``.gz`` sibling of ``path``."""
         # The bytes are already encoded, so brotli need not be linkable.
         var w = _accept_encoding_weights(accept)
         var pick = _pick_encoding(w, True)
@@ -405,9 +377,6 @@ struct FileServer(Copyable, Defaultable, Handler):
             var o = self._open(fns, path + ".gz")
             if o[0] >= 0:
                 return (o[0], o[1], o[2], String("gzip"))
-        # shortcut: when gzip wins but only a .br sibling exists, identity
-        # is served even if br is acceptable; try the runner-up coding
-        # when trees with .br-only siblings matter.
         return (-1, 0, 0, String(""))
 
     def serve(self, req: Request) raises -> Response:
@@ -433,8 +402,6 @@ struct FileServer(Copyable, Defaultable, Handler):
             != 0 else _fs_fns()
         )
         ref fns = fns_ptr[]
-        # One open that also checks the file is regular and, after
-        # resolving every symlink, still under root.
         var opened = self._open(fns, path)
         var fd = opened[0]
         if fd < 0:
@@ -476,14 +443,9 @@ struct FileServer(Copyable, Defaultable, Handler):
             partial = True
 
         var slice_len = end - start + 1
-        # HEAD needs the length, not the bytes: allocating (and zeroing)
-        # the whole slice first made ``HEAD /big.iso`` cost its size in
-        # memory.
         var body = List[UInt8]()
         var body_len = slice_len
         if req.method == "GET" and slice_len > 0:
-            # Uninitialised, then cut to what pread returned: no byte the
-            # read did not write is ever part of the body.
             body = List[UInt8](capacity=slice_len)
             body.resize(unsafe_uninit_length=slice_len)
             var got = _fs_pread(
@@ -500,8 +462,6 @@ struct FileServer(Copyable, Defaultable, Handler):
         var resp = Response(status=status)
         var ext = _ext(path)
         resp.headers.set("Content-Type", _content_type_from_ext(ext))
-        # A range always slices the identity file, so an encoded response
-        # must not invite a client to resume it with one.
         if coding.byte_length() == 0:
             resp.headers.set("Accept-Ranges", "bytes")
         resp.headers.set("Content-Length", String(body_len))

@@ -36,8 +36,6 @@ from ..net._libc import (
 )
 
 
-# Maximum safe UDP payload — any datagram larger than this must be rejected
-# before calling sendto() to avoid a silent truncation.
 comptime UDP_MAX_PAYLOAD: Int = 65507
 
 # IPv6 DF (Linux): ``IPV6_PMTUDISC_PROBE`` ignores the kernel PMTU cache.
@@ -82,15 +80,9 @@ struct UdpSocket(Movable):
     def __deinit__(deinit self):
         self._socket.close()
 
-    # ── Factory ───────────────────────────────────────────────────────────────
-
     @staticmethod
     def bind(addr: SocketAddr, reuse_port: Bool = False) raises -> UdpSocket:
         """Create a UDP socket bound to ``addr``."""
-        # The family follows the address: it was always AF_INET, so
-        # binding an IPv6 address failed. And no SO_REUSEADDR: for UDP it
-        # lets a second socket bind the same port and take a share of
-        # its datagrams (all of them, for unicast, on some kernels).
         var family = AF_INET6 if addr.ip.is_v6() else AF_INET
         var sock = RawSocket(family, SOCK_DGRAM)
         if reuse_port:
@@ -121,13 +113,9 @@ struct UdpSocket(Movable):
         var unspec = SA(IpAddr.unspecified(), 0)
         return UdpSocket(sock^, unspec)
 
-    # ── Context manager ───────────────────────────────────────────────────────
-
     def __enter__(var self) -> UdpSocket:
         """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
-
-    # ── I/O ───────────────────────────────────────────────────────────────────
 
     def send_to(self, data: Span[UInt8, _], addr: SocketAddr) raises -> Int:
         """Send a datagram to ``addr``."""
@@ -157,8 +145,6 @@ struct UdpSocket(Movable):
         mut self, buf: Span[UInt8, _]
     ) raises -> Tuple[Int, SocketAddr]:
         """Non-blocking ``recv_from`` via ``MSG_DONTWAIT``."""
-        # Sized for sockaddr_in6: a 16-byte buffer truncates an IPv6
-        # sender and the decoder then reads sin6_addr past its end.
         var peer_buf = stack_allocation[Int(SOCKADDR_IN6_SIZE), UInt8]()
         for i in range(Int(SOCKADDR_IN6_SIZE)):
             peer_buf.unsafe_offset(i).unsafe_write(0)
@@ -187,8 +173,6 @@ struct UdpSocket(Movable):
         mut self, buf: Span[UInt8, _]
     ) raises -> Tuple[Int, SocketAddr]:
         """Receive a datagram, returning the byte count and sender address."""
-        # Sized for sockaddr_in6: a 16-byte buffer truncates an IPv6
-        # sender and the decoder then reads sin6_addr past its end.
         var peer_buf = stack_allocation[Int(SOCKADDR_IN6_SIZE), UInt8]()
         for i in range(Int(SOCKADDR_IN6_SIZE)):
             peer_buf.unsafe_offset(i).unsafe_write(0)
@@ -212,8 +196,6 @@ struct UdpSocket(Movable):
 
         var sender = _sockaddr_to_socket_addr(peer_buf)
         return Tuple(Int(got), sender)
-
-    # ── Options ───────────────────────────────────────────────────────────────
 
     def set_recv_timeout(self, ms: Int) raises:
         """Set a receive timeout via ``SO_RCVTIMEO``."""
@@ -264,7 +246,6 @@ struct UdpSocket(Movable):
         return False
 
     def _try_set_ipv4_dont_fragment(mut self) -> Bool:
-        """Apply the IPv4 don't-fragment control, if the platform has one."""
         comptime if CompilationTarget.is_linux():
             try:
                 self._socket._set_int_opt(

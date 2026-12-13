@@ -28,11 +28,8 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
     var h2_config: Http2Config
     var auto_protocol: Bool
     var tls_ctx_addr: Int
-    """Address of the server's shared ``SSL_CTX``, or 0 for cleartext."""
     var ws_hooks: Optional[WsH2Hooks]
-    """The server's WebSocket-over-h2 sidecar; each worker serves a copy of it (:meth:`WsH2Hooks.clone`)."""
     var park_ctl: Int
-    """The server's deferred-response counter/drain block, or 0."""
 
     def __init__(
         out self,
@@ -80,10 +77,6 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
                     and self.tls_ctx_addr == 0
                     and len(extra_fds) == 0
                 ):
-                    # The buffer-ring loop registers exactly one
-                    # listener, so it is not eligible once this worker
-                    # owns listeners on several addresses; fall through
-                    # to the unified loop, which is.
                     run_uring_bufring_reactor_loop_shared[Self.H](
                         listener_fd,
                         self.config,

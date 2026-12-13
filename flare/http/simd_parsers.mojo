@@ -35,9 +35,6 @@ struct HttpParseError(
             writer.write(")")
 
 
-# ── simd_memmem ──────────────────────────────────────────────────────────────
-
-
 def simd_memmem(haystack: Span[UInt8, _], needle: Span[UInt8, _]) -> Int:
     """Return the byte-offset of the first occurrence of ``needle`` in ``haystack``, or -1 on no match.
     """
@@ -75,9 +72,6 @@ def simd_memmem(haystack: Span[UInt8, _], needle: Span[UInt8, _]) -> Int:
                 return i
         i += 1
     return -1
-
-
-# ── simd_percent_decode ──────────────────────────────────────────────────────
 
 
 @always_inline
@@ -121,9 +115,6 @@ def simd_percent_decode(
         else:
             output.append(b)
             i += 1
-
-
-# ── simd_cookie_scan ─────────────────────────────────────────────────────────
 
 
 def simd_cookie_scan(input: Span[UInt8, _], mut offsets: List[Int]):

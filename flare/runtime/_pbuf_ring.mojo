@@ -21,27 +21,10 @@ def _mmap_anon_rw(size: Int) -> Int:
 
 @always_inline
 def _munmap(addr: Int, size: Int) -> None:
-    """Release memory previously returned by ``_mmap_anon_rw``."""
     if addr == 0:
         return
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr)
     _ = libc_munmap(p, size)
-
-
-# ── PBUF ring helpers (work directly on the registered ring memory) ─────────
-#
-# Layout (struct io_uring_buf, 16 bytes per slot):
-#   offset  0: __u64 addr   (buffer's user-space pointer)
-#   offset  8: __u32 len    (buffer length)
-#   offset 12: __u16 bid    (buffer id)
-#   offset 14: __u16 resv   (reserved -- but for slot index 0 this
-#                            field overlaps with the ring's tail
-#                            pointer in the union layout the kernel
-#                            uses; see io_uring/kbuf.h)
-#
-# The kernel reads the tail field at slot[0].resv with acquire
-# ordering. Userspace writes it with release ordering. Head is
-# kernel-private.
 
 
 @always_inline
@@ -74,8 +57,6 @@ def _pbuf_ring_add(
     # bid (offset 12, u16 LE)
     entry.unsafe_offset(12).unsafe_write(UInt8(Int(bid) & 0xFF))
     entry.unsafe_offset(13).unsafe_write(UInt8((Int(bid) >> 8) & 0xFF))
-    # resv left as-is (overwritten by tail-advance for slot 0;
-    # ignored by kernel for other slots).
 
 
 @always_inline
@@ -92,12 +73,9 @@ def _pbuf_ring_get_tail(ring_addr: Int) -> UInt16:
 
 @always_inline
 def _pbuf_ring_set_tail(ring_addr: Int, new_tail: UInt16) -> None:
-    """Release-store the ring's tail field."""
     var tail_ptr = Pointer[UInt8, MutUntrackedOrigin](
         unsafe_from_address=ring_addr + 14
     )
-    # Use Atomic[u16] release store for cross-platform memory
-    # ordering. On x86 this compiles to a regular mov + compiler
     # barrier; on ARM it emits the proper release-store instruction.
     var typed = tail_ptr.unsafe_bitcast[Scalar[DType.uint16]]()
     Atomic[UInt16].store[ordering=Ordering.RELEASE](typed, new_tail)

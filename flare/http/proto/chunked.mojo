@@ -6,9 +6,7 @@ from flare.http.headers import HeaderMap, trailer_field_allowed
 
 
 comptime CHUNKED_INCOMPLETE: Int = -1
-"""``scan_chunked_end``: more bytes needed."""
 comptime CHUNKED_MALFORMED: Int = -2
-"""``scan_chunked_end``: the framing is invalid; reject with 400."""
 
 
 @always_inline
@@ -21,7 +19,6 @@ def _lower(b: UInt8) -> UInt8:
 def _matches_at(
     buf: Span[UInt8, _], pos: Int, needle: Span[UInt8, _], limit: Int
 ) -> Bool:
-    """Case-insensitive compare of ``needle`` against ``buf[pos:]``."""
     if pos + len(needle) > limit:
         return False
     for k in range(len(needle)):
@@ -31,13 +28,9 @@ def _matches_at(
 
 
 comptime TE_ABSENT: Int = 0
-"""``request_te_framing``: no ``Transfer-Encoding`` field; frame by ``Content-Length`` (or no body)."""
 comptime TE_CHUNKED: Int = 1
-"""``request_te_framing``: exactly ``chunked``; frame by chunk size lines."""
 comptime TE_INVALID: Int = -1
-"""``request_te_framing``: the framing is ambiguous or malformed; 400."""
 comptime TE_UNSUPPORTED: Int = -2
-"""``request_te_framing``: a transfer coding other than ``chunked`` was applied; flare does not decode those, so 501 (RFC 9112 sec 6.1)."""
 
 
 def classify_transfer_coding(value: String) -> Int:
@@ -61,7 +54,6 @@ def classify_transfer_coding(value: String) -> Int:
 
 @always_inline
 def _colon_after_name(buf: Span[UInt8, _], pos: Int, limit: Int) -> Int:
-    """Offset one past the ``:`` that ends a field name, or -1."""
     var p = pos
     while p < limit and (buf[p] == UInt8(32) or buf[p] == UInt8(9)):
         p += 1
@@ -80,11 +72,6 @@ def request_te_framing(
     var joined = String("")
     var saw_te = False
     var saw_cl = False
-    # Skip the request line: header names only start after its line end.
-    # A line ends at LF, with the CR before it dropped, the way the parser
-    # reads it under ``allow_lf_only_line_endings``. Strict mode rejects a
-    # bare LF, so this only widens what the reactor sees, never what the
-    # parser accepts.
     var i = 0
     while i < n and buf[i] != UInt8(10):
         i += 1
@@ -126,7 +113,6 @@ def header_says_chunked(buf: Span[UInt8, _], headers_end: Int) -> Bool:
 
 @always_inline
 def _hex_val(b: UInt8) -> Int:
-    """Hex digit value, or -1 when ``b`` is not a hex digit."""
     if b >= UInt8(48) and b <= UInt8(57):
         return Int(b) - 48
     if b >= UInt8(97) and b <= UInt8(102):
@@ -137,12 +123,10 @@ def _hex_val(b: UInt8) -> Int:
 
 
 comptime CHUNK_LINE_MAX: Int = 4096
-"""Longest chunk-size line (size plus extensions) or trailer line accepted."""
 
 
 @always_inline
 def _has_lf(buf: Span[UInt8, _], lo: Int, hi: Int) -> Bool:
-    """True when ``buf[lo:hi]`` holds an LF byte."""
     for k in range(lo, hi):
         if buf[k] == UInt8(10):
             return True
@@ -172,10 +156,6 @@ def scan_chunked_resume(
                 break
             i += 1
         if line_end < 0:
-            # One byte of slack for a CR that may be the first half of
-            # the CRLF: a line of exactly CHUNK_LINE_MAX bytes cut after
-            # its CR is not over the cap (the complete-line test below
-            # accepts it), so the verdict cannot depend on the cut.
             if n - pos > CHUNK_LINE_MAX + 1:
                 return CHUNKED_MALFORMED
             return CHUNKED_INCOMPLETE

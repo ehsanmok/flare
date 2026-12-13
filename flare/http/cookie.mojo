@@ -139,7 +139,6 @@ def _all_token(s: String) -> Bool:
 
 
 def _is_cookie_value(s: String) -> Bool:
-    """RFC 6265 cookie-value: cookie-octets, optionally in DQUOTEs."""
     var b = s.as_bytes()
     var start = 0
     var end = len(b)
@@ -161,7 +160,6 @@ def _is_cookie_value(s: String) -> Bool:
 
 
 def _is_av_value(s: String) -> Bool:
-    """Attribute value: any CHAR except controls and ';'."""
     for c in s.as_bytes():
         if c < 32 or c == 127 or c == 59:
             return False
@@ -269,9 +267,6 @@ def parse_set_cookie_header(header: String) -> Cookie:
         var attr = String(
             String(unsafe_from_utf8=header.as_bytes()[pos:attr_end]).strip()
         )
-        # Lowercase byte-for-byte (not via chr(), which re-encodes bytes
-        # >= 128 as multi-byte UTF-8 and desyncs attr_lower's byte length
-        # from attr's -- attr_eq below must stay a valid index into attr).
         var attr_lower_bytes = List[UInt8](capacity=attr.byte_length())
         for i in range(attr.byte_length()):
             var c = attr.unsafe_ptr()[unsafe_offset=i]
@@ -304,9 +299,6 @@ def parse_set_cookie_header(header: String) -> Cookie:
                 cookie.path = aval
             elif akey == "max-age":
                 # RFC 6265 sec 5.2.2: an optional '-' then digits, else
-                # the attribute is ignored; zero or negative means
-                # "expire now". The old loop skipped the sign, so
-                # ``Max-Age=-5`` (a delete) was stored as 5 seconds.
                 var age = _parse_max_age(aval)
                 if age != _MAX_AGE_IGNORED:
                     cookie.max_age = age if age > 0 else 0

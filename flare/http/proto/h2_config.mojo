@@ -4,19 +4,14 @@
 
 
 comptime _H2_DEFAULT_MAX_CONCURRENT_STREAMS: Int = 100
-"""RFC 9113 §5.1.2 has no protocol default; flare ships 100 to bound per-connection memory under adversarial peers without breaking"""
 
 comptime _H2_DEFAULT_INITIAL_WINDOW_SIZE: Int = 65535
-"""RFC 9113 §6.5.2 mandates 65535 as the default for new streams until SETTINGS negotiates a different value."""
 
 comptime _H2_DEFAULT_MAX_FRAME_SIZE: Int = 16384
-"""RFC 9113 §6.5.2 mandates 16384 (2^14) as both the protocol default and the minimum any peer must accept."""
 
 comptime _H2_DEFAULT_MAX_HEADER_LIST_SIZE: Int = 16384
-"""RFC 9113 §6.5.2 default is unbounded; flare caps it because every production proxy / origin we'd reasonably ship behind caps the header"""
 
 comptime _H2_DEFAULT_HEADER_TABLE_SIZE: Int = 4096
-"""RFC 7541 §4.2 default for the HPACK dynamic table size."""
 
 
 @fieldwise_init
@@ -25,7 +20,6 @@ struct Http2Config(Copyable, Defaultable):
 
     var max_concurrent_streams: Int
     var max_body_size: Int
-    """Maximum buffered request bytes per stream (default 10 MiB)."""
     var initial_window_size: Int
     var max_frame_size: Int
     var max_header_list_size: Int
@@ -33,13 +27,7 @@ struct Http2Config(Copyable, Defaultable):
     var allow_huffman_decode: Bool
     var allow_huffman_encode: Bool
     var enable_connect_protocol: Bool
-    # ``enable_connect_protocol``: when True, the server advertises
     # SETTINGS_ENABLE_CONNECT_PROTOCOL=1 (RFC 8441) in its initial
-    # SETTINGS frame, allowing peers to issue Extended CONNECT
-    # requests (the WebSocket-over-HTTP/2 bootstrap). Default
-    # False -- the unified flare.http.HttpServer flips this on
-    # automatically when the WebSocket-over-HTTP/2 bridge is
-    # wired in (Phase 6).
 
     def __init__(out self):
         """Default to the production-shape SETTINGS pinned in the design doc: 100 concurrent streams, 64 KiB-1 initial

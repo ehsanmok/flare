@@ -25,9 +25,6 @@ struct ProxyParseError(Copyable, Writable):
         writer.write("): ", self.what)
 
 
-# ── ProxyHeader ─────────────────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct ProxyHeader(Copyable):
     """A parsed PROXY protocol header."""
@@ -38,23 +35,13 @@ struct ProxyHeader(Copyable):
     var is_local: Bool
 
 
-# ── Constants ───────────────────────────────────────────────────────────────
-
-
 comptime _V1_PREFIX: StaticString = "PROXY "
-"""HAProxy v1 (text) wire prefix. ASCII; 6 bytes."""
 
 comptime _V1_MAX_LEN: Int = 107
-"""HAProxy spec §2.1: v1 header must be <= 107 bytes including CRLF."""
 
 comptime _V2_SIGNATURE_LEN: Int = 12
-"""HAProxy v2 (binary) wire signature length: ``\\r\\n\\r\\n\\x00 \\r\\nQUIT\\n``."""
 
 comptime _V2_HEADER_LEN: Int = 16
-"""HAProxy v2 fixed-prefix length: 12-byte signature + 1-byte version+command + 1-byte family+protocol + 2-byte length."""
-
-
-# ── v1 (text) parser ────────────────────────────────────────────────────────
 
 
 def parse_proxy_v1(
@@ -159,7 +146,6 @@ def parse_proxy_v1(
 def _parse_addr_port(
     ip: String, port: String, want_v6: Bool
 ) raises ProxyParseError -> SocketAddr:
-    """Parse a (ip, port) pair into a :class:`SocketAddr`."""
     var addr: IpAddr
     try:
         addr = IpAddr.parse(ip)
@@ -201,12 +187,8 @@ def _parse_addr_port(
     return SocketAddr(addr, UInt16(pn))
 
 
-# ── v2 (binary) parser ──────────────────────────────────────────────────────
-
-
 @always_inline
 def _v2_sig_byte(i: Int) -> UInt8:
-    """The fixed 12-byte HAProxy v2 signature, accessed by index."""
     if i == 0:
         return UInt8(0x0D)
     if i == 1:
@@ -409,9 +391,6 @@ def _v6_to_ipaddr(
             position=offset,
             what=String("invalid v6 address bytes"),
         )
-
-
-# ── Version-detecting wrapper ───────────────────────────────────────────────
 
 
 def parse_proxy_protocol(

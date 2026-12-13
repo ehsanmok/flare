@@ -213,7 +213,6 @@ comptime _VALUES: Array[StaticString, 99] = [
 
 
 comptime QPACK_STATIC_TABLE_SIZE: Int = 99
-"""Number of entries in the RFC 9204 Appendix A static table."""
 
 
 def static_name(index: Int) -> StaticString:
@@ -249,7 +248,6 @@ def static_table_lookup(index: Int) raises -> QpackHeader:
 
 
 def _first_index_of_name(i: Int) -> Int:
-    """Lowest index whose name equals entry ``i``'s (comptime only)."""
     var names = materialize[_NAMES]()
     for j in range(i):
         if names[j] == names[i]:
@@ -258,7 +256,6 @@ def _first_index_of_name(i: Int) -> Int:
 
 
 def _longest_name() -> Int:
-    """Length of the longest static name (comptime only)."""
     var names = materialize[_NAMES]()
     var m = 0
     for i in range(QPACK_STATIC_TABLE_SIZE):

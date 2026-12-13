@@ -24,7 +24,6 @@ from .keepalive_scan import StepResult, _monotonic_ms
 
 @always_inline
 def _poll_timeout_ms(imm wheel: TimerWheel, cap_ms: Int = 100) -> Int:
-    """Reactor poll timeout: time until the next timer fires, capped."""
     var nf = wheel.next_fire_ms()
     var now = UInt64(_monotonic_ms())
     if nf <= now:
@@ -56,7 +55,6 @@ def _expired_idle_conns(
     conns: Dict[Int, Int],
     timers: Dict[Int, UInt64],
 ) raises -> List[Int]:
-    """The fired connections that should now be closed."""
     var out = List[Int]()
     for i in range(len(fired_fds)):
         var fd = fired_fds[i]
@@ -75,7 +73,6 @@ def _h1_addr(addr: Int) -> Int:
 
 
 def _h1_reading(addr: Int) -> Bool:
-    """Whether the ``ConnHandle`` at ``addr`` is registered for reads."""
     return (_conn_ptr_from_int(addr)[].last_interest & INTEREST_READ) != 0
 
 
@@ -89,7 +86,6 @@ def _spare_waiting_requests[
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) raises:
-    """Take back out of ``expired`` the connections with a request waiting."""
     if polled < _DEFAULT_MAX_EVENTS or idle_timeout_ms <= 0:
         return
     var reap = List[Int](capacity=len(expired))
@@ -120,7 +116,6 @@ def _conn_free_addr(addr: Int):
 def _conn_ptr_from_int(
     addr: Int,
 ) -> Pointer[ConnHandle, MutUntrackedOrigin]:
-    """Reverse of ``_conn_alloc_addr``: reconstruct a typed pointer."""
     return Pointer[UInt8, MutUntrackedOrigin](
         unsafe_from_address=addr
     ).unsafe_bitcast[ConnHandle]()
@@ -134,7 +129,6 @@ def _apply_step(
     mut timers: Dict[Int, UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Translate a ``StepResult`` into reactor + timer-wheel operations."""
     var interest: Int = 0
     if step.want_read:
         interest |= INTEREST_READ
@@ -162,11 +156,6 @@ def _cleanup_conn(
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ):
-    """Unregister, cancel timers, and free the ConnHandle for ``fd``."""
-    # Cancel, not just forget. A timer left in the wheel fires later
-    # with this fd number as its payload; if the kernel has handed the
-    # number to a new connection by then, the expiry closed *that*
-    # connection mid-request.
     if fd in timers:
         var tid = UInt64(0)
         try:
@@ -189,14 +178,6 @@ def _cleanup_conn(
             pass
 
 
-# errno values consulted on the accept path. EAGAIN / EWOULDBLOCK mean
-# the backlog is drained (normal stop); ECONNABORTED means one pending
-# connection was aborted before we accepted it (skip it, keep draining);
-# EMFILE / ENFILE mean the process / system fd table is exhausted (stop
-# and let a later poll retry once fds free). Linux and macOS disagree on
-# the numeric values for EAGAIN / EWOULDBLOCK / ECONNABORTED, so both
-# sets are matched; a misread just degrades to the old "break on any
-# error" behaviour, which is safe.
 comptime _EAGAIN_LINUX: Int = 11
 comptime _EAGAIN_MACOS: Int = 35
 comptime _ECONNABORTED_LINUX: Int = 103
@@ -205,7 +186,6 @@ comptime _ECONNABORTED_MACOS: Int = 53
 
 @always_inline
 def _accept_errno_is_retry(ev: Int) -> Bool:
-    """True when the accept errno is ECONNABORTED (skip + keep draining)."""
     return ev == _ECONNABORTED_LINUX or ev == _ECONNABORTED_MACOS
 
 
@@ -215,7 +195,6 @@ def _arm_accept_timer(
     mut timers: Dict[Int, UInt64],
     idle_timeout_ms: Int,
 ):
-    """Arm the idle timer for a connection that has just been accepted."""
     if idle_timeout_ms <= 0:
         return
     try:
@@ -233,7 +212,6 @@ def _accept_loop(
     idle_timeout_ms: Int,
     max_connections: Int = 0,
 ):
-    """Accept every connection available on ``listener`` (until EAGAIN)."""
     while True:
         if max_connections > 0 and len(conns) >= max_connections:
             break
@@ -277,7 +255,6 @@ def _accept_loop_fd(
     max_connections: Int = 0,
     bal: Balancer = Balancer(),
 ):
-    """Accept every available connection on a *borrowed* listener fd."""
     while True:
         if max_connections > 0 and len(conns) >= max_connections:
             break
@@ -322,7 +299,6 @@ def _accept_loop_fd(
 def _hand_off_stream(
     var stream: TcpStream, target: Int, bal: Balancer
 ) -> Optional[TcpStream]:
-    """Give ``stream`` to worker ``target`` through its inbox."""
     var addr: Int
     try:
         addr = Pool[TcpStream].alloc_move(stream^)

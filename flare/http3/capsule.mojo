@@ -4,7 +4,6 @@ from flare.quic.varint import decode_varint, encode_varint
 
 
 comptime CAPSULE_TYPE_DATAGRAM: UInt64 = 0x00
-"""RFC 9297 sec 3.5: an HTTP Datagram carried on the stream."""
 
 
 @fieldwise_init

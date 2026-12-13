@@ -21,10 +21,8 @@ struct Logger[Inner: Handler & Copyable](Copyable, Handler):
     """Log method, url, status, and latency around the inner handler."""
 
     var inner: Self.Inner
-    """The wrapped handler."""
 
     var prefix: String
-    """Prefix prepended to every log line; defaults to ``"[flare]"``."""
 
     def __init__(out self, var inner: Self.Inner, prefix: String = "[flare]"):
         self.inner = inner^
@@ -58,9 +56,6 @@ struct Logger[Inner: Handler & Copyable](Copyable, Handler):
         return resp^
 
 
-# ── RequestId ──────────────────────────────────────────────────────────────
-
-
 struct RequestId[Inner: Handler & Copyable](Copyable, Handler):
     """Echo the inbound ``X-Request-Id`` header back on the response."""
 
@@ -84,7 +79,6 @@ struct AltSvc[Inner: Handler & Copyable](Copyable, Handler):
 
     var inner: Self.Inner
     var value: String
-    """``h3=":<port>"; ma=<max_age>``, built once."""
 
     def __init__(
         out self, var inner: Self.Inner, h3_port: Int, max_age_s: Int = 86400
@@ -101,17 +95,12 @@ struct AltSvc[Inner: Handler & Copyable](Copyable, Handler):
         return resp^
 
 
-# ── Compress ───────────────────────────────────────────────────────────────
-
-
 struct _AcceptEncodingPick(Copyable, Defaultable):
     """Result of parsing an ``Accept-Encoding`` header."""
 
     var encoding: String
-    """Selected encoding token: ``"gzip"``, ``"br"``, or ``"identity"``."""
 
     var quality: Int
-    """Quality value of the chosen entry (out of 1000)."""
 
     def __init__(out self):
         self.encoding = "identity"
@@ -178,7 +167,6 @@ def _is_strip_ws(c: UInt8) -> Bool:
 def _is_coding(
     src: Span[UInt8, _], a: Int, b: Int, coding: StaticString
 ) -> Bool:
-    """Whether ``src[a:b]`` is the lowercase ``coding``, ignoring ASCII case."""
     var t = coding.as_bytes()
     if b - a != len(t):
         return False
@@ -192,7 +180,6 @@ def _is_coding(
 
 
 def _accept_encoding_weights(accept: String) -> _AcceptWeights:
-    """Parse ``accept`` once, in place, into the per-coding weights."""
     var w = _AcceptWeights(br=-1, gzip=-1, identity=-1, star=-1)
     var src = accept.as_bytes()
     var n = len(src)
@@ -241,7 +228,6 @@ def _accept_encoding_weights(accept: String) -> _AcceptWeights:
 
 
 def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
-    """The coding ``w`` prefers."""
     var pick = _AcceptEncodingPick()
     var star_w = max(w.star, 0)
     var w_br = 0
@@ -266,7 +252,6 @@ def _pick_encoding(w: _AcceptWeights, brotli_ok: Bool) -> _AcceptEncodingPick:
 
 
 def _brotli_available() -> Bool:
-    """Whether ``libflare_brotli.so`` loads."""
     try:
         _ = pinned_flare_lib["brotli"]()
         return True
@@ -307,15 +292,9 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
             # Already encoded upstream; don't double-compress.
             return resp^
         if resp.status == 206 or resp.headers.contains("content-range"):
-            # Partial content: the offsets in Content-Range refer to the
             # selected representation (RFC 9110 §14.4, §8.4). Encoding the
-            # already-cut range would leave a Content-Range that no longer
-            # matches the body, so pass it through untouched.
             return resp^
-        # From here the representation depends on Accept-Encoding, whether
-        # we encode it or send it as identity (no header, identity
         # preferred, every coding refused): RFC 9110 §12.5.5 says to name
-        # the field so a shared cache keeps the variants apart.
         resp.headers.append("Vary", "Accept-Encoding")
         if pick.quality == 0:
             return resp^
@@ -335,9 +314,6 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
             return resp^
         resp.headers.set("Content-Length", String(len(resp.body)))
         return resp^
-
-
-# ── CatchPanic ─────────────────────────────────────────────────────────────
 
 
 struct CatchPanic[Inner: Handler & Copyable](Copyable, Handler):

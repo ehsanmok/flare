@@ -29,9 +29,6 @@ trait Body(Deinitable, Movable):
         ...
 
 
-# ── InlineBody ─────────────────────────────────────────────────────────────
-
-
 struct InlineBody(Body, Movable):
     """Single-shot body — the prior ``List[UInt8]`` shape packaged as a ``Body`` impl.
     """
@@ -54,9 +51,6 @@ struct InlineBody(Body, Movable):
         return Optional[List[UInt8]](out^)
 
 
-# ── ChunkedBody ────────────────────────────────────────────────────────────
-
-
 struct ChunkedBody[Source: ChunkSource](Body, Movable):
     """Adapts a ``ChunkSource`` to the ``Body`` trait."""
 
@@ -70,9 +64,6 @@ struct ChunkedBody[Source: ChunkSource](Body, Movable):
 
     def next_chunk(mut self, cancel: Cancel) raises -> Optional[List[UInt8]]:
         return self.source.next(cancel)
-
-
-# ── Iteration helper ───────────────────────────────────────────────────────
 
 
 def drain_body[B: Body](mut body: B, cancel: Cancel) raises -> List[UInt8]:

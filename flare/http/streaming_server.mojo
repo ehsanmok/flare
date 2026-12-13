@@ -14,52 +14,30 @@ from flare.tcp import TcpStream
 
 
 comptime DEFAULT_HI_WATERMARK: Int = 256 * 1024
-"""Default high watermark for the per-connection relay buffer."""
 
 comptime DEFAULT_LO_WATERMARK: Int = 64 * 1024
-"""Default low watermark."""
-
-
-# ── StreamConn ─────────────────────────────────────────────────────────────
 
 
 struct StreamConn(Movable):
     """Framework-owned per-connection handle."""
 
     var client: TcpStream
-    """The accepted client connection. Sole owner; closed on drop."""
     var _id: Int
-    """Stable per-connection id assigned by the framework."""
     var _cancel_cell: CancelCell
-    """Per-connection cancel cell."""
     var _close_requested: Bool
-    """Set by the front via ``request_close()`` once it has finished with the connection; the driver / reactor tears the connection down"""
     var out_buf: List[UInt8]
-    """Pending outbound bytes."""
     var out_pos: Int
-    """Bytes of ``out_buf`` already written to the socket."""
     var _upstream_fd: Int
-    """Upstream fd the front wants the reactor to watch, or ``-1`` for none."""
     var _reg_upstream_fd: Int
-    """Reactor bookkeeping: the upstream fd currently registered (or ``-1``)."""
     var _hi_watermark: Int
-    """Relay-buffer high watermark: at this occupancy upstream read interest is dropped."""
     var _lo_watermark: Int
-    """Relay-buffer low watermark: below this, upstream read interest is re-armed."""
     var _upstream_paused: Bool
-    """Backpressure state: True while upstream reads are gated off because the client write buffer is above the high watermark."""
     var _reg_upstream_interest: Int
-    """Reactor bookkeeping: interest bits currently registered for the upstream fd (``-1`` unknown)."""
     var _pause_count: Int
-    """Number of high-watermark crossings (upstream paused)."""
     var _resume_count: Int
-    """Number of low-watermark crossings (upstream resumed)."""
     var _inbound_enabled: Bool
-    """Inbound opt-in: when True the front consumes the inbound request body itself via ``read_body`` and the reactor stops draining-and-discarding"""
     var _write_syscalls: Int
-    """Count of ``send(2)`` calls issued by ``drain_nonblocking`` / ``flush_blocking``."""
     var _upstream: Optional[UpstreamChunkSource]
-    """Framework-owned upstream source, set by the source-taking ``attach_upstream`` overload."""
 
     def __init__(out self, var client: TcpStream, id: Int = 0) raises:
         """Adopt ``client`` into a fresh per-connection handle."""
@@ -111,8 +89,6 @@ struct StreamConn(Movable):
     def is_closing(self) -> Bool:
         """True once ``request_close`` has been called."""
         return self._close_requested
-
-    # ── Upstream attachment ────────────────────────────────────────
 
     def attach_upstream(mut self, var src: UpstreamChunkSource):
         """Attach an upstream source and let the framework run it."""
@@ -199,8 +175,6 @@ struct StreamConn(Movable):
         """Framework-internal: record the reactor's registered upstream fd after a reconcile.
         """
         self._reg_upstream_fd = fd
-
-    # ── Backpressure watermarks ────────────────────────────────────
 
     def set_watermarks(mut self, hi: Int, lo: Int):
         """Tune the relay-buffer hi/lo watermarks for this connection."""
@@ -301,9 +275,6 @@ struct StreamConn(Movable):
         """
         var head = List[UInt8]()
         if resp.is_deferred():
-            # The streaming loop cannot park a deferred response: 500 and
-            # close. The caller still owns the placeholder; dropping it
-            # releases its ``Pending`` with ``REJECTED``.
             frame_h1_stream_head_into(
                 head,
                 Response(status=500, reason="Internal Server Error"),
@@ -338,7 +309,6 @@ struct StreamConn(Movable):
 
     @always_inline
     def _reset_out(mut self):
-        """Drop the outbound buffer (fully flushed)."""
         self.out_buf.clear()
         self.out_pos = 0
 
@@ -410,8 +380,6 @@ struct StreamConn(Movable):
         buf.resize(old + n, UInt8(0))
         return n
 
-    # ── Incremental inbound body ───────────────────────────────────
-
     @always_inline
     def enable_inbound(mut self, enabled: Bool = True):
         """Opt into front-owned inbound body consumption."""
@@ -449,9 +417,6 @@ struct StreamConn(Movable):
             )
 
 
-# ── StreamHandler ──────────────────────────────────────────────────────────
-
-
 trait StreamHandler(Deinitable, Movable):
     """Lifecycle callbacks for one logical stream."""
 
@@ -471,9 +436,6 @@ trait StreamHandler(Deinitable, Movable):
         """Called once as the connection is torn down (front FIN, deadline, or ``request_close``).
         """
         pass
-
-
-# ── Single-connection blocking driver ──────────────────────────────────────
 
 
 def run_stream_connection[

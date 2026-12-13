@@ -18,7 +18,6 @@ comptime _NUM_BUCKETS: Int = 13
 
 
 def _method_index(method: String) -> Int:
-    """Map an HTTP method to a slot in the per-method counter table."""
     if method == "GET":
         return 0
     if method == "HEAD":
@@ -65,7 +64,6 @@ def _method_label(idx: Int) -> String:
 
 
 def _status_index(status: Int) -> Int:
-    """Map an HTTP status code to a slot in the per-status counter table."""
     if status == 200:
         return 0
     if status == 201:
@@ -135,9 +133,6 @@ def _status_label(idx: Int) -> String:
     return String("other")
 
 
-# ── Histogram buckets ───────────────────────────────────────────────────────
-
-
 def _bucket_index(seconds_micro: Int) -> Int:
     """Return the smallest bucket index whose ``le`` (less-or- equal) bound covers ``seconds_micro`` microseconds.
     """
@@ -194,29 +189,20 @@ def _bucket_le_label(idx: Int) -> String:
     return String("+Inf")
 
 
-# ── MetricsRegistry ─────────────────────────────────────────────────────────
-
-
 struct MetricsRegistry(Copyable, Defaultable):
     """Counter / gauge / histogram aggregate."""
 
     var requests_total: List[UInt64]
-    """Flat ``[method × status]`` table; index = ``method_idx * _STATUS_COUNT + status_idx``."""
 
     var duration_buckets: List[UInt64]
-    """Histogram bucket counts; flat over the 13-bucket layout."""
 
     var duration_sum_micros: UInt64
-    """Cumulative latency in microseconds. Renders as seconds in the exposition output."""
 
     var duration_count: UInt64
-    """Cumulative request count for the histogram (= the value of the ``+Inf`` bucket)."""
 
     var in_flight: UInt64
-    """Gauge of currently-serving requests."""
 
     var errors_total: UInt64
-    """Counter of errors raised by the inner handler."""
 
     def __init__(out self):
         self.requests_total = List[UInt64]()
@@ -240,9 +226,6 @@ struct MetricsRegistry(Copyable, Defaultable):
         var slot = method_idx * _STATUS_COUNT + status_idx
         self.requests_total[slot] += UInt64(1)
         var b = _bucket_index(Int(latency_micros))
-        # Histogram bucket counts in Prometheus are CUMULATIVE:
-        # bucket k counts everything ≤ le[k]. Walk forward and
-        # bump every bucket from the chosen one through +Inf.
         for i in range(b, _NUM_BUCKETS):
             self.duration_buckets[i] += UInt64(1)
         self.duration_sum_micros += latency_micros
@@ -270,7 +253,6 @@ struct MetricsRegistry(Copyable, Defaultable):
         """Snapshot the registry as a Prometheus text-format exposition body."""
         var out = String(capacity_bytes=4096)
 
-        # ── flare_http_requests_total ──
         out += (
             "# HELP flare_http_requests_total Total number of HTTP requests"
             " served, partitioned by method and status.\n"
@@ -290,7 +272,6 @@ struct MetricsRegistry(Copyable, Defaultable):
                 out += String(v)
                 out += "\n"
 
-        # ── flare_http_request_duration_seconds histogram ──
         out += (
             "# HELP flare_http_request_duration_seconds Histogram of HTTP"
             " request latency in seconds.\n"
@@ -309,7 +290,6 @@ struct MetricsRegistry(Copyable, Defaultable):
         out += String(self.duration_count)
         out += "\n"
 
-        # ── flare_http_requests_in_flight ──
         out += (
             "# HELP flare_http_requests_in_flight Gauge of in-flight HTTP"
             " requests.\n"
@@ -319,7 +299,6 @@ struct MetricsRegistry(Copyable, Defaultable):
         out += String(self.in_flight)
         out += "\n"
 
-        # ── flare_http_request_errors_total ──
         out += (
             "# HELP flare_http_request_errors_total Total number of HTTP"
             " requests that raised from the inner handler.\n"
@@ -356,16 +335,12 @@ def _format_seconds(micros: UInt64) -> String:
     return out^
 
 
-# ── Metrics middleware ─────────────────────────────────────────────────────
-
-
 struct Metrics[Inner: Handler & Copyable](Copyable, Handler):
     """Prometheus-text-exposition middleware around an inner handler."""
 
     var inner: Self.Inner
 
     var registry_addr: Int
-    """Heap address of the shared :class:`MetricsRegistry` cell."""
 
     def __init__(out self, var inner: Self.Inner):
         self.inner = inner^

@@ -100,9 +100,6 @@ def _wipe(mut b: List[UInt8]):
     b.clear()
 
 
-# ── Configuration & stats ───────────────────────────────────────────────────
-
-
 def _check_text(what: String, s: String, line: Bool) raises:
     var b = s.as_bytes()
     if len(b) > MAX_TEXT_BYTES:
@@ -237,8 +234,6 @@ struct RedisReply(Movable):
         return self._deleted
 
 
-# ── One connection ──────────────────────────────────────────────────────────
-
 comptime _C_CLOSED = 0
 comptime _C_DIAL = 1
 comptime _C_DIALED = 2
@@ -313,9 +308,6 @@ struct _RedisConn(Movable):
         return self.stage == _C_READY and self.io.is_idle_ready()
 
 
-# ── One worker's sub-pool ───────────────────────────────────────────────────
-
-
 struct _SubPool(Movable):
     var ledger: PgPoolLedger
     var conns: List[_RedisConn]
@@ -377,9 +369,6 @@ def _abandon(sub: Int, state: Int, slot: Int, call: Int):
     else:
         _ = sp[].ledger.leave(call)
     sp[].waiters.forget(call)
-
-
-# ── Public handle ───────────────────────────────────────────────────────────
 
 
 struct RedisPool(Copyable):
@@ -527,8 +516,6 @@ struct RedisPool(Copyable):
         st.broken = l[].broken
         return st
 
-
-# ── One command ─────────────────────────────────────────────────────────────
 
 comptime _S_NEW = 0
 comptime _S_QUEUED = 1

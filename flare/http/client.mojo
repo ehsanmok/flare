@@ -100,7 +100,6 @@ def _chunk_frame_prefix(n: Int) -> String:
 
 
 comptime _H3_SENT_ERROR: String = "HTTP/3 request failed after sending: "
-"""Prefix marking an h3 failure after the request reached a connection: the caller must not fall back to another wire and send it again."""
 
 
 def _same_origin(a: String, b: String) -> Bool:
@@ -156,20 +155,14 @@ struct PoolStats(Copyable):
     """A point-in-time view of an ``HttpClient``'s connection pools."""
 
     var h1_idle: Int
-    """Idle cleartext HTTP/1.1 connections."""
     var tls_idle: Int
-    """Idle HTTPS HTTP/1.1 connections."""
     var quic_idle: Int
-    """Idle QUIC connections available for HTTP/3."""
     var quic_dials: Int
-    """QUIC connections dialled over this client's lifetime."""
 
 
 comptime FLARE_VERSION: String = "0.13.1"
-"""The library version, as reported in the default ``User-Agent``."""
 
 comptime DEFAULT_USER_AGENT: String = "flare/" + FLARE_VERSION
-"""Default ``User-Agent`` sent when the caller does not set one."""
 
 
 struct HttpClient(Movable):
@@ -182,37 +175,21 @@ struct HttpClient(Movable):
     var _base_url: String
     var _auth_header: String  # "" = no auth; "Basic ..." or "Bearer ..."
     var _prefer_h2c: Bool
-    """When ``True``, ``http://`` requests speak HTTP/2 cleartext via prior knowledge (RFC 9113 §3.4 connection preface"""
     var _h2c_upgrade: Bool
-    """When ``True``, ``http://`` requests negotiate HTTP/2 over cleartext via the RFC 7540 §3.2 Upgrade dance: send the"""
     var _pool: ClientPool
-    """Idle HTTP/1.1 connection pool keyed on ``(scheme, host, port)``."""
     var _prefer_http3: Bool
-    """When ``True`` the client prefers HTTP/3 over QUIC for ``https://`` requests (RFC 9114)."""
     var _alt_svc: AltSvcStore
-    """Per-origin ``Alt-Svc`` (RFC 7838) discovery cache, behind a pointer-backed interior-mutable handle so a read-``self`` request"""
     var _h2_pool: IdleConnPool[H2Link]
-    """Idle HTTP/2 connections (h2 over TLS, and h2c prior knowledge) keyed by ``scheme://host:port``."""
     var _quic_pool: QuicConnectionPool
-    """Idle HTTP/3 (QUIC) connection pool keyed on ``host:port``, behind a pointer-backed interior-mutable handle so the read-``self``"""
     var _tls_pool: TlsConnectionPool
-    """Idle HTTPS (TLS HTTP/1.1) connection pool keyed on ``scheme://host:port``, behind a pointer-backed interior-mutable"""
     var _redirect_policy: RedirectPolicy
-    """Redirect-following policy (RFC 9110 sec 15.4)."""
     var _auto_decompress: Bool
-    """When ``True`` (default), the client advertises ``Accept-Encoding: gzip, deflate, br`` (unless the caller set one)"""
     var _max_decompressed_bytes: Int
-    """Decompressed-size ceiling for auto-decompressed response bodies (zip-bomb guard). Defaults to"""
     var _retry: RetryPolicy
-    """Client request-level retry policy (distinct from the server-side :class:`flare.http.reliability.Retry` middleware)."""
     var _retry_enabled: Bool
-    """Whether :meth:`with_retry` opted this client into request retries."""
     var _proxy: String
-    """Explicit proxy URL (``http://host:port``) set via :meth:`with_proxy`."""
     var _cookies: CookieStore
-    """Per-client cookie jar behind a pointer-backed interior-mutable handle (mirrors :attr:`_alt_svc`)."""
     var _read_timeout_ms: Int
-    """Opt-in read timeout applied to every TCP and TLS connection this client dials, via ``SO_RCVTIMEO`` on the underlying socket."""
 
     def __init__(
         out self,
@@ -526,9 +503,6 @@ struct HttpClient(Movable):
         var addrs = resolve(dial_host)
         var alpn = List[String]()
         alpn.append("h3")
-        # Empty ca_bundle parity with the OpenSSL h1/h2 path: fall back
-        # to the OS trust store (rustls-native-certs) instead of
-        # requiring a concrete PEM. An explicit ca_bundle still wins.
         var connector: RustlsQuicConnector
         if self._config.ca_bundle.byte_length() > 0:
             connector = RustlsQuicConnector(self._resolve_quic_ca_pem(), alpn^)
@@ -538,9 +512,7 @@ struct HttpClient(Movable):
         for i in range(len(addrs)):
             var peer = SocketAddr(addrs[i], dial_port)
             try:
-                # SNI and certificate checks stay on the *origin* host:
                 # RFC 7838 sec 2.1 requires the alternative to be
-                # authoritative for the origin, not for itself.
                 var quic = QuicClientConnection.connect(
                     peer,
                     connector,
@@ -677,15 +649,11 @@ struct HttpClient(Movable):
                     h3.close()
                 return resp^
             h3.close()
-            # The request went out on an established connection and may
-            # have been processed; only an idempotent one is re-sent.
             if not idempotent:
                 raise Error(_H3_SENT_ERROR + err)
 
         var fresh = self._dial_http3(u)
         if not idempotent:
-            # From here on the request reaches the server: a failure must
-            # not fall back to h2/h1 and send it a second time.
             var resp_ni = Response(0, "", List[UInt8]())
             var err_ni = String("")
             try:
@@ -723,9 +691,6 @@ struct HttpClient(Movable):
         """The proven TLS path: ALPN-negotiate ``["h2", "http/1.1"]`` and drive the request over HTTP/2 (via the internal
         """
         var proxy = self._resolve_proxy(u)
-        # A proxy tunnel dials a fresh CONNECT each time; pooled direct
-        # connections would bypass the proxy, so pooling is off when one
-        # is active.
         var pool_on = self._tls_pool.enabled() and proxy.byte_length() == 0
         var key = TlsConnectionPool.build_key(u.scheme, u.host, Int(u.port))
 
@@ -737,9 +702,6 @@ struct HttpClient(Movable):
             if reused_h2:
                 return reused_h2.take()
 
-        # 1. Reuse a pooled http/1.1-over-TLS connection if available.
-        #    The helper owns the moved-in stream so a stale connection
-        #    is closed there and signalled back as a miss (None).
         if pool_on:
             var pooled = self._tls_pool.acquire(key)
             if pooled:
@@ -851,7 +813,6 @@ struct HttpClient(Movable):
         wire: String,
         body: List[UInt8],
     ) raises -> Optional[Response]:
-        """Drive one HTTP/1.1 request over a pooled ``TlsStream``."""
         var io_failed = False
         try:
             var wb = wire.as_bytes()
@@ -879,13 +840,9 @@ struct HttpClient(Movable):
                     st.close()
                 return Optional(resp^)
         st.close()
-        # Signal a pool miss (the caller dials fresh and re-sends) only
-        # when re-sending cannot repeat the request's effect.
         if not _may_replay(_wire_method(wire), io_failed, read_err):
             raise NetworkError("HTTPS/1.1 request failed: " + read_err)
         return None
-
-    # ── Streaming request body ────────────────────────────────────────────────
 
     def send_chunked[
         B: ChunkSource
@@ -914,8 +871,6 @@ struct HttpClient(Movable):
         wire += "Accept: */*\r\n"
         wire += "Content-Type: " + content_type + "\r\n"
         if body_size >= 0:
-            # Known length: Content-Length is cheaper on the wire than
-            # chunk framing and lets the origin size its buffer up front.
             wire += "Content-Length: " + String(body_size) + "\r\n"
         else:
             wire += "Transfer-Encoding: chunked\r\n"
@@ -960,11 +915,6 @@ struct HttpClient(Movable):
                 var cb = crlf.as_bytes()
                 stream.write_all(Span[UInt8, _](cb))
         if body_size < 0:
-            # Chunked only: a Content-Length body ends at its length.
-            # Reaching here means the source completed, so the
-            # terminator is owed. A source that raised never gets here,
-            # which is deliberate -- a truncated body must not be framed
-            # as a complete one.
             var last = String("0\r\n\r\n")
             var lb = last.as_bytes()
             stream.write_all(Span[UInt8, _](lb))
@@ -1010,11 +960,6 @@ struct HttpClient(Movable):
                 var cb = crlf.as_bytes()
                 stream.write_all(Span[UInt8, _](cb))
         if body_size < 0:
-            # Chunked only: a Content-Length body ends at its length.
-            # Reaching here means the source completed, so the
-            # terminator is owed. A source that raised never gets here,
-            # which is deliberate -- a truncated body must not be framed
-            # as a complete one.
             var last = String("0\r\n\r\n")
             var lb = last.as_bytes()
             stream.write_all(Span[UInt8, _](lb))
@@ -1022,30 +967,21 @@ struct HttpClient(Movable):
         stream.close()
         return resp^
 
-    # ── Context manager ───────────────────────────────────────────────────────
-
     def __enter__(var self) -> HttpClient:
         """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
-
-    # ── Factory ───────────────────────────────────────────────────────────────
 
     @staticmethod
     def default() -> HttpClient:
         """Return a client with secure defaults (TLS verification enabled)."""
         return HttpClient()
 
-    # ── URL resolution ────────────────────────────────────────────────────────
-
     def _resolve_url(self, url: String) -> String:
-        """Prepend ``_base_url`` if ``url`` is a relative path."""
         if self._base_url.byte_length() == 0:
             return url
         if url.startswith("http://") or url.startswith("https://"):
             return url
         return self._base_url + url
-
-    # ── Proxy (CONNECT tunnel + env policy) ────────────────────────────────────
 
     def _resolve_proxy(self, u: Url) raises -> String:
         """Return the proxy URL to use for ``u`` per the standard env policy, or ``""`` for a direct connection.
@@ -1121,8 +1057,6 @@ struct HttpClient(Movable):
             raise NetworkError("proxy CONNECT: non-2xx from proxy")
         return tcp^
 
-    # ── High-level helpers ────────────────────────────────────────────────────
-
     def get(self, url: String) raises -> Response:
         """Perform a GET request."""
         var req = Request(method=Method.GET, url=self._resolve_url(url))
@@ -1168,7 +1102,6 @@ struct HttpClient(Movable):
     def _stream_head_wire(
         self, method: String, u: Url, headers: HeaderMap, default_port: Int
     ) -> String:
-        """Serialise an HTTP/1.1 request head for a streaming request."""
         var host_header = u.host
         if Int(u.port) != default_port:
             host_header += ":" + String(u.port)
@@ -1187,7 +1120,6 @@ struct HttpClient(Movable):
         var headers: HeaderMap,
         body: List[UInt8],
     ) raises -> HttpStreamResponse:
-        """Open a cleartext streaming response, h2c or HTTP/1.1."""
         var wire = self._stream_head_wire(method, u, headers, 80)
         var proxy = self._resolve_proxy(u)
         var tcp: TcpStream
@@ -1198,9 +1130,6 @@ struct HttpClient(Movable):
         self._arm_read_timeout(tcp)
         if self._prefer_h2c:
             # Prior knowledge (RFC 9113 sec 3.4): the preface goes out
-            # first and the whole exchange is h2 from byte one. The
-            # ``Upgrade: h2c`` dance is deliberately not taken here --
-            # see the note on :meth:`with_h2c`.
             return self._stream_h2(
                 _H2Transport.from_tcp(tcp^),
                 u,
@@ -1224,7 +1153,6 @@ struct HttpClient(Movable):
         var headers: HeaderMap,
         body: List[UInt8],
     ) raises -> HttpStreamResponse:
-        """Open a streaming response over TLS, h2 or HTTP/1.1 by ALPN."""
         var wire = self._stream_head_wire(method, u, headers, 443)
         var tls_cfg = self._config.copy()
         tls_cfg.alpn = List[String]()
@@ -1261,7 +1189,6 @@ struct HttpClient(Movable):
     def _wrap_h1(
         self, var dl: HttpDownload[_H2Transport], var wire: String
     ) raises -> HttpStreamResponse:
-        """Move a finished HTTP/1.1 head into an HttpStreamResponse."""
         var status = dl.status
         var reason = dl.reason
         var headers = dl.headers.copy()
@@ -1277,7 +1204,6 @@ struct HttpClient(Movable):
         scheme: String,
         body: List[UInt8],
     ) raises -> HttpStreamResponse:
-        """Open an h2 stream and read its head, leaving the body unread."""
         var conn = Http2ClientConnection()
         var preface = conn.drain()
         if len(preface) > 0:
@@ -1303,8 +1229,6 @@ struct HttpClient(Movable):
         if len(out) > 0:
             t.write_all(Span[UInt8, _](out))
 
-        # Read until the response head lands, leaving the body for the
-        # reader to pull.
         var buf = List[UInt8](capacity=16384)
         buf.resize(16384, 0)
         while not conn.headers_received(sid):
@@ -1405,8 +1329,6 @@ struct HttpClient(Movable):
         """PATCH with raw bytes."""
         return self._send_bytes(Method.PATCH, url, body)
 
-    # ── Core ──────────────────────────────────────────────────────────────────
-
     def send(self, req: Request) raises -> Response:
         """Send an HTTP request and return the response."""
         if self._retry_enabled:
@@ -1414,7 +1336,6 @@ struct HttpClient(Movable):
         return self._send_once(req)
 
     def _send_with_retry(self, req: Request) raises -> Response:
-        """Run :meth:`_send_once` under the client retry policy."""
         var attempts = self._retry.max_attempts
         if attempts < 1:
             attempts = 1
@@ -1438,7 +1359,6 @@ struct HttpClient(Movable):
             attempt += 1
 
     def _send_once(self, req: Request) raises -> Response:
-        """One redirect-following exchange (no retry wrapper)."""
         var current_url = req.url
         var hops = 0
         var method = req.method
@@ -1449,8 +1369,6 @@ struct HttpClient(Movable):
             headers.set("Accept-Encoding", "gzip, deflate, br")
 
         while True:
-            # Attach session cookies for this hop (jar wins over a stale
-            # caller-supplied Cookie since it carries the live session).
             var cookie_hdr = self._cookies.request_header(
                 self._resolve_url(current_url)
             )
@@ -1488,11 +1406,6 @@ struct HttpClient(Movable):
             )
 
             if decision.action == RedirectAction.FOLLOW:
-                # Credentials the *caller* attached were meant for the
-                # origin they asked for. Authorization is handled by the
-                # policy below; Cookie and Proxy-Authorization used to
-                # ride along to any origin a 3xx pointed at. Jar cookies
-                # are re-selected per hop by URL, so they stay scoped.
                 if not _same_origin(
                     self._resolve_url(current_url),
                     self._resolve_url(decision.next_url),
@@ -1517,8 +1430,6 @@ struct HttpClient(Movable):
                     + String("' refused (same_origin_only)")
                 )
 
-            # STOP: empty Location or DENY -> surface the 3xx unchanged;
-            # otherwise the hop cap was hit -> raise (legacy behaviour).
             if (
                 location.byte_length() == 0
                 or self._redirect_policy.mode == RedirectMode.DENY
@@ -1558,21 +1469,14 @@ struct HttpClient(Movable):
         body: List[UInt8],
         auth_header: String,
     ) raises -> Response:
-        """Perform a single HTTP/1.1 request (no redirect handling)."""
         var u = Url.parse(url)
 
-        # Pooling is enabled only for cleartext h1. The TLS path
-        # always full-handshakes (TLS resumption keeps that cheap;
-        # pool key-with-ALPN lands in a follow-up).
         var pool_enabled = (
             self._pool._addr != 0
             and not u.is_tls()
             and not self._prefer_h2c
             and not self._h2c_upgrade
         )
-        # The HTTPS pool keeps the http/1.1-over-TLS connection alive;
-        # the wire below must then advertise keep-alive (an h2 dial
-        # ignores the h1 wire entirely, so this is harmless there).
         var tls_pool_enabled = (
             self._tls_pool._addr != 0
             and u.is_tls()
@@ -1580,7 +1484,6 @@ struct HttpClient(Movable):
             and not self._h2c_upgrade
         )
 
-        # ── Build wire request ─────────────────────────────────────────────
         var wire = method + " " + u.request_target() + " HTTP/1.1\r\n"
         # Host header (RFC 7230 §5.4 — required)
         var host_header = u.host
@@ -1604,8 +1507,6 @@ struct HttpClient(Movable):
         for i in range(extra_headers.len()):
             var k = extra_headers._keys[i]
             if k.lower() != "host":
-                # Only skip caller's Authorization when the effective auth
-                # is set, matching the h2/h2c paths (_build_h2_request_headers).
                 if (
                     k.lower() == "authorization"
                     and auth_header.byte_length() > 0
@@ -1618,26 +1519,12 @@ struct HttpClient(Movable):
 
         wire += "\r\n"  # end of headers
 
-        # ── Connect and send ───────────────────────────────────────────────
         if u.is_tls():
-            # HTTP/3 when the policy says so (prefer_http3 or a fresh
-            # cached Alt-Svc advert). For idempotent methods we race h3
-            # against the h2/h1 TLS path concurrently (happy-eyeballs):
-            # whichever establishes + completes first wins, and a dead
-            # h3 path never stalls the request. For non-idempotent
-            # methods we must not duplicate the request, so we try h3
-            # then fall back sequentially. Any QUIC/h3 failure falls
-            # through transparently to the proven h2/h1 path.
             if (
                 self.http3_wire_choice("https", u.host, u.port)
                 == Http3WireChoice.HTTP_3
             ):
                 if _is_idempotent(method):
-                    # Happy-eyeballs: race only the *connection*
-                    # establishment, then send the request once on the
-                    # winner (h3 preferred). Racing connects -- not whole
-                    # requests -- means the idempotent request is never
-                    # duplicated on the wire.
                     var winner = race_http3_h2_connect(
                         _race_connect_leg,
                         Int(Pointer(to=self)),
@@ -1650,10 +1537,6 @@ struct HttpClient(Movable):
                             )
                         except:
                             pass  # h3 dropped post-connect: fall back
-                    # RACE_H2 or RACE_NONE (or an h3 post-connect drop):
-                    # use the proven TLS path. On RACE_NONE both connects
-                    # failed; _send_h2_or_h1_tls re-dials and surfaces the
-                    # real error.
                     return self._send_h2_or_h1_tls(
                         u, method, extra_headers, body, wire, auth_header
                     )
@@ -1662,9 +1545,6 @@ struct HttpClient(Movable):
                         u, method, extra_headers, body, auth_header
                     )
                 except e:
-                    # Fall back to h2/h1 only when the request never
-                    # reached an h3 connection; otherwise that would send
-                    # a non-idempotent request twice.
                     if _H3_SENT_ERROR in String(e):
                         raise e^
             return self._send_h2_or_h1_tls(
@@ -1678,13 +1558,7 @@ struct HttpClient(Movable):
                 and not self._prefer_h2c
                 and not self._h2c_upgrade
             ):
-                # Pooled keep-alive path with one stale-conn retry
                 # (RFC 9112 sec 9.3.1; see _may_replay). Decided before
-                # dialing: this branch used to open a fresh connection
-                # first and close it unused, so every pooled request
-                # paid a TCP handshake and the server saw twice the
-                # connections. Skipped when a proxy tunnel is active
-                # (pooled direct connections would bypass the proxy).
                 var key = ClientPool.build_key(u.scheme, u.host, Int(u.port))
                 return self._send_h1_pooled(key, u.host, u.port, wire, body)
             var h2c_key = ClientPool.build_key(u.scheme, u.host, Int(u.port))
@@ -1704,10 +1578,6 @@ struct HttpClient(Movable):
             self._arm_read_timeout(stream)
             if self._prefer_h2c:
                 # h2c via prior knowledge (RFC 9113 §3.4):
-                # send the connection preface immediately and
-                # drive the request through Http2ClientConnection
-                # over the cleartext TCP stream. The response
-                # comes back lowered to a regular Response.
                 var link = H2Link(stream^)
                 var resp_h2c = h2_roundtrip(
                     link,
@@ -1722,10 +1592,6 @@ struct HttpClient(Movable):
                 return resp_h2c^
             if self._h2c_upgrade:
                 # h2c via the RFC 7540 §3.2 Upgrade dance: send the
-                # request as h1 with ``Upgrade: h2c`` +
-                # ``HTTP2-Settings``; if the server replies 101 the
-                # response arrives over h2 on stream id 1, otherwise
-                # the helper returns the plain h1 response.
                 var resp_upg = _send_h2c_via_upgrade(
                     stream^,
                     method,
@@ -1752,7 +1618,6 @@ struct HttpClient(Movable):
         wire: String,
         body: List[UInt8],
     ) raises -> Response:
-        """Send one HTTP/1.1 request through the connection pool."""
         # First try a pooled fd.
         var pooled_fd = self._pool.acquire(key)
         var attempted_pooled = pooled_fd >= 0
@@ -1783,9 +1648,6 @@ struct HttpClient(Movable):
                     stream, can_reuse, _wire_method(wire)
                 )
                 if can_reuse:
-                    # Release fd to pool: capture fd, neutralise the
-                    # RawSocket so its destructor is a no-op, then
-                    # push.
                     var fd = Int(stream._socket.fd)
                     stream._socket.fd = INVALID_FD
                     self._pool.release(key, fd)
@@ -1795,11 +1657,6 @@ struct HttpClient(Movable):
             except e:
                 read_err = String(e)
 
-        # A failure on a *pooled* fd may be a stale keep-alive, and the
-        # request is re-sent on a fresh connection only when that cannot
-        # repeat its effect (see _may_replay). A read timeout after a
-        # POST was processed used to be replayed like any other error.
-        # Failure on a *fresh* fd is a real error.
         stream.close()
         if not attempted_pooled:
             raise NetworkError("HTTP/1.1 pooled request failed: " + read_err)

@@ -45,13 +45,9 @@ struct WsOverH2Stream(Movable):
     """Stream-keyed adapter that turns an h2 stream into a WS tunnel."""
 
     var stream_id: Int
-    """The h2 stream id (must match the id used in :func:`bootstrap_ws_over_h2`)."""
     var read_buffer: List[UInt8]
-    """Accumulated, undecoded receive bytes from :attr:`Stream.data`."""
     var closed: Bool
-    """Set to ``True`` after a CLOSE frame is sent or received. Subsequent send/recv attempts raise."""
     var max_frame_size: Int
-    """Largest frame payload :meth:`try_pull_frame` accepts."""
 
     def __init__(out self, stream_id: Int):
         """Create an adapter bound to ``stream_id``."""
@@ -59,8 +55,6 @@ struct WsOverH2Stream(Movable):
         self.read_buffer = List[UInt8]()
         self.closed = False
         self.max_frame_size = DEFAULT_MAX_FRAME_BYTES
-
-    # ── Send path ────────────────────────────────────────────────
 
     def send_frame(
         mut self, mut conn: Http2ClientConnection, frame: WsFrame
@@ -77,8 +71,6 @@ struct WsOverH2Stream(Movable):
         conn.send_data(self.stream_id, Span[UInt8, _](wire), end)
         if end:
             self.closed = True
-
-    # ── Receive path ─────────────────────────────────────────────
 
     def _drain_stream_data(
         mut self, mut conn: Http2ClientConnection
@@ -109,8 +101,6 @@ struct WsOverH2Stream(Movable):
         try:
             dr = WsFrame.decode_one(slice, max_payload=self.max_frame_size)
         except e:
-            # Distinguish "short read" (need more bytes -- bail and
-            # wait) from "protocol violation" (re-raise).
             var msg = String(e)
             if msg.find("decode_one: need") >= 0 or msg.find("truncated") >= 0:
                 return None

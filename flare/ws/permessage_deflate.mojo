@@ -7,15 +7,12 @@ from ..utils.dylib import find_flare_lib, dl_sym
 
 
 def _find_flare_zlib_lib() -> String:
-    """Return the path to ``libflare_zlib.so``."""
     return find_flare_lib("zlib")
 
 
 comptime DEFAULT_DEFLATE_LEVEL: Int = 6
-"""``zlib``'s default compression level (1..9, where 9 is slowest / densest)."""
 
 comptime DEFAULT_MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024
-"""Per-message decompressed-size cap (16 MiB)."""
 
 comptime _SYNC_FLUSH_TRAILER: List[UInt8] = [
     UInt8(0x00),
@@ -30,25 +27,18 @@ struct PermessageDeflateConfig(Copyable, Defaultable):
     """Per-side knobs for the permessage-deflate extension."""
 
     var enabled: Bool
-    """Master switch."""
 
     var server_no_context_takeover: Bool
-    """Whether the server MUST reset its LZ77 context at the end of each message."""
 
     var client_no_context_takeover: Bool
-    """Whether the client MUST reset its LZ77 context at the end of each message."""
 
     var server_max_window_bits: Int
-    """Max bits in the LZ77 sliding window the server is willing to use."""
 
     var client_max_window_bits: Int
-    """Same as :attr:`server_max_window_bits` for the client side."""
 
     var compression_level: Int
-    """``zlib`` compression level for outgoing messages (1..9, 0 = no compression, -1 = zlib default)."""
 
     var max_decompressed_bytes: Int
-    """Per-message decompressed-size cap (bytes)."""
 
     def __init__(out self):
         self.enabled = False
@@ -58,9 +48,6 @@ struct PermessageDeflateConfig(Copyable, Defaultable):
         self.client_max_window_bits = 15
         self.compression_level = DEFAULT_DEFLATE_LEVEL
         self.max_decompressed_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES
-
-
-# ── Compression (raw DEFLATE + strip sync trailer) ───────────────
 
 
 def _do_compress_raw_deflate(
@@ -74,9 +61,6 @@ def _do_compress_raw_deflate(
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
     ](lib, "flare_compress_raw_deflate")
 
-    # zlib's worst-case bound: srclen + (srclen >> 12) + (srclen >> 14)
-    # + (srclen >> 25) + 13. We add a constant slack for the empty
-    # block trailer and short inputs.
     var n = len(data)
     var cap = n + (n >> 11) + 16 + 64
     while True:
@@ -104,18 +88,13 @@ def compress_message(
     if len(data) == 0:
         # RFC 7692 §7.2.3.6: an empty payload compresses to a single
         # 0x00 byte; the strip-trailer rule still applies. Emit
-        # exactly one zero byte to match Chrome / Firefox behaviour.
         var out = List[UInt8]()
         out.append(UInt8(0x00))
         return out^
     var lib = OwnedDLHandle(_find_flare_zlib_lib())
     var raw = _do_compress_raw_deflate(lib, data, c_int(level))
     # Strip the trailing 4-byte sync marker. RFC 7692 §7.2.1: the
-    # encoder MUST remove the empty deflate block. If the trailer
     # isn't present (zlib emitted Z_FINISH before flush) we leave
-    # the bytes untouched -- the decoder side will append the
-    # marker unconditionally and inflate will tolerate the trailing
-    # 0x00 0x00 0xff 0xff sync block.
     var n = len(raw)
     if (
         n >= 4
@@ -129,9 +108,6 @@ def compress_message(
             trimmed.append(raw[i])
         return trimmed^
     return raw^
-
-
-# ── Decompression (re-append sync trailer + raw INFLATE + cap) ───
 
 
 def _do_decompress_raw_inflate_capped(
@@ -163,9 +139,7 @@ def _do_decompress_raw_inflate_capped(
         if Int(written) < cap:
             out.resize(Int(written), 0)
             return out^
-        # Output buffer was completely filled -- might be truncated.
         # Try doubling, but never above ``max_out`` (RFC 7692
-        # zip-bomb cap).
         if cap >= max_out:
             raise Error(
                 "permessage-deflate: decompressed output exceeded"
@@ -202,13 +176,9 @@ def decompress_message(
     )
 
 
-# ── Context-takeover (persistent z_streams; RFC 7692 §7.1) ────────
-
-
 def _do_pmd_compressor_new(
     imm lib: OwnedDLHandle, level: c_int, window_bits: c_int
 ) raises -> Int:
-    """Allocate a persistent deflate z_stream via FFI."""
     var fn_new = dl_sym[def(c_int, c_int) thin abi("C") -> Int](
         lib, "flare_pmd_compressor_new"
     )
@@ -223,7 +193,6 @@ def _do_pmd_compress_chunk(
     out_buf: Int,
     out_cap: c_int,
 ) raises -> c_int:
-    """Compress one chunk through a persistent deflate context."""
     var fn_chunk = dl_sym[
         def(Int, Int, c_int, Int, c_int) thin abi("C") -> c_int
     ](lib, "flare_pmd_compress_chunk")
@@ -283,7 +252,6 @@ def _pmd_run_all(
 
 
 def _do_pmd_compressor_free(imm lib: OwnedDLHandle, handle: Int) raises -> None:
-    """Release a persistent deflate context."""
     var fn_free = dl_sym[def(Int) thin abi("C") -> None](
         lib, "flare_pmd_compressor_free"
     )
@@ -293,7 +261,6 @@ def _do_pmd_compressor_free(imm lib: OwnedDLHandle, handle: Int) raises -> None:
 def _do_pmd_decompressor_new(
     imm lib: OwnedDLHandle, window_bits: c_int
 ) raises -> Int:
-    """Allocate a persistent inflate z_stream via FFI."""
     var fn_new = dl_sym[def(c_int) thin abi("C") -> Int](
         lib, "flare_pmd_decompressor_new"
     )
@@ -328,22 +295,16 @@ struct PermessageDeflateContext(Movable):
     """
 
     var _comp_handle: Int
-    """Opaque ``z_stream*`` for the encoder."""
 
     var _decomp_handle: Int
-    """Opaque ``z_stream*`` for the decoder."""
 
     var max_decompressed_bytes: Int
-    """Per-message decompressed-size cap."""
 
     var _level: Int
-    """zlib compression level."""
 
     var _window_bits: Int
-    """Negative window-bits value used for raw deflate."""
 
     var _lib: OwnedDLHandle
-    """Cached handle to ``libflare_zlib.so``, opened once for the context's lifetime instead of per ``compress`` / ``decompress``"""
 
     def __init__(
         out self,
@@ -361,10 +322,6 @@ struct PermessageDeflateContext(Movable):
                 "permessage-deflate: flare_pmd_compressor_new"
                 " returned 0 (heap allocation failed)"
             )
-        # Negative values are zlib error codes returned through
-        # the same channel as the success-handle. zlib error
-        # codes are in [-6, -2]; any negative value is treated
-        # as an init failure.
         if c < 0:
             raise Error(
                 "permessage-deflate: deflateInit2 returned zlib error "
@@ -405,7 +362,6 @@ struct PermessageDeflateContext(Movable):
         if self._comp_handle == 0 and self._decomp_handle == 0:
             return
         # Best-effort cleanup; surfaces of failures are limited
-        # to log lines (Error in __deinit__ would propagate badly).
         try:
             if self._comp_handle != 0:
                 _do_pmd_compressor_free(self._lib, self._comp_handle)
@@ -421,13 +377,9 @@ struct PermessageDeflateContext(Movable):
         if len(data) == 0:
             # RFC 7692 §7.2.3.6: empty payload encodes to a single
             # 0x00 byte. Don't touch zlib; emit directly so the
-            # persistent z_stream's accumulated state survives.
             var out = List[UInt8]()
             out.append(UInt8(0x00))
             return out^
-        # One pass over the persistent stream (see _pmd_run_all): the
-        # output buffer grows in C instead of the input being re-fed to
-        # a stream that had already consumed it.
         var out = _pmd_run_all(self._lib, self._comp_handle, data, False, 0)
         # Strip the sync marker (RFC 7692 sec 7.2.1).
         var w = len(out)
@@ -459,10 +411,6 @@ struct PermessageDeflateContext(Movable):
         with_trailer.append(UInt8(0x00))
         with_trailer.append(UInt8(0xFF))
         with_trailer.append(UInt8(0xFF))
-        # One pass: when a message expanded past the first output guess,
-        # the old loop re-fed the same input to an inflate stream that had
-        # already consumed it, which with context takeover corrupted every
-        # later message too.
         return _pmd_run_all(
             self._lib,
             self._decomp_handle,

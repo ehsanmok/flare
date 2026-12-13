@@ -50,9 +50,6 @@ from ._state_types import (
 )
 
 
-# ── Connection state machine (RFC 9000 §10) ────────────────────────────────
-
-
 comptime CONN_STATE_HANDSHAKE: Int = 0
 comptime CONN_STATE_ESTABLISHED: Int = 1
 comptime CONN_STATE_CLOSING: Int = 2
@@ -60,7 +57,6 @@ comptime CONN_STATE_DRAINING: Int = 3
 comptime CONN_STATE_CLOSED: Int = 4
 
 
-# ── Connection migration limits (RFC 9000 §19.15-§19.18) ──────────────────
 comptime _CID_MIN_LEN: Int = 1
 comptime _CID_MAX_LEN: Int = 20
 comptime _RESET_TOKEN_LEN: Int = 16
@@ -94,47 +90,29 @@ struct Connection(Copyable):
     var close_error_code: UInt64
     var close_reason: List[UInt8]
     var peer_cids: Dict[UInt64, _PeerConnId]
-    """Peer-issued Source CIDs (RFC 9000 §5.1.1) keyed by sequence number, learned from NEW_CONNECTION_ID."""
     var active_dcid_seq: UInt64
-    """Sequence number of the peer CID currently used as the active Destination CID."""
     var peer_retire_prior_to: UInt64
-    """Highest ``retire_prior_to`` the peer has sent; every sequence number below it is retired for good."""
     var outgoing_path_challenge: List[UInt8]
-    """The 8-byte PATH_CHALLENGE payload we last sent while probing a new path; an inbound PATH_RESPONSE must echo it to validate"""
     var path_validated: Bool
-    """True once the outstanding path probe was confirmed by a matching PATH_RESPONSE."""
     var is_server: Bool
-    """True for the server role (set by :class:`QuicConnection`)."""
     var adv_max_streams_bidi: UInt64
-    """Peer-initiated bidirectional streams we have allowed (``initial_max_streams_bidi`` plus any MAX_STREAMS raise); a stream"""
     var adv_max_streams_uni: UInt64
-    """The same for peer-initiated unidirectional streams."""
     var check_stream_ids: Bool
-    """Whether :func:`check_stream_frame_id` runs on received stream frames."""
     var next_local_bidi: UInt64
-    """The next locally initiated bidirectional stream id that has not been opened (client 0, 4, ...; server 1, 5, ...)."""
     var next_local_uni: UInt64
-    """The same for unidirectional streams (client 2, 6, ...; server 3, ...)."""
     var peer_initial_max_stream_data: UInt64
-    """Send limit a peer-initiated stream starts with: the peer's ``initial_max_stream_data_bidi_local`` (RFC 9000 sec 18.2)."""
     var new_token: List[UInt8]
-    """The latest NEW_TOKEN token the server sent (client side, RFC 9000 sec 8.1.3), for the Initial of a later connection to it."""
     var ack_freq_set: Bool
-    """The peer sent ACK_FREQUENCY (draft-ietf-quic-ack-frequency): ACKs follow its threshold and delay instead of going out with every"""
     var ack_freq_seq: UInt64
-    """The lowest ACK_FREQUENCY sequence number still applied."""
     var ack_threshold: UInt64
     var ack_max_delay_us: UInt64
     var ack_immediate: Bool
     var ack_unacked: Int
-    """Ack-eliciting packets received since the last ACK was sent."""
     var ack_first_us: UInt64
     var max_datagram_recv: UInt64
-    """The ``max_datagram_frame_size`` we advertised (RFC 9221 sec 3); 0 when we did not, and then any DATAGRAM frame is a PROTOCOL_VIOLATION,"""
 
 
 comptime MIN_ACK_DELAY_US: UInt64 = 1000
-"""The ``min_ack_delay`` both ends advertise (draft-ietf-quic-ack- frequency): a requested ACK delay below it is refused."""
 
 
 def note_ack_eliciting(mut conn: Connection, now_us: UInt64):
@@ -161,7 +139,6 @@ def note_ack_sent(mut conn: Connection):
 
 
 comptime MAX_QUEUED_DATAGRAM_BYTES: Int = 64 * 1024
-"""Most DATAGRAM payload bytes a connection queues in either direction (RFC 9221 sec 5: unreliable, so past it a datagram is dropped rather"""
 
 
 def new_connection(
@@ -212,11 +189,8 @@ def new_connection(
 
 
 comptime STREAM_FRAME_RECV_HALF: Int = 0
-"""RESET_STREAM / STREAM_DATA_BLOCKED: the frame concerns the sender's half, our receiving half."""
 comptime STREAM_FRAME_SEND_HALF: Int = 1
-"""STOP_SENDING / MAX_STREAM_DATA: the frame concerns our sending half."""
 comptime STREAM_FRAME_DATA: Int = 2
-"""STREAM: data for our receiving half."""
 
 
 def mark_local_stream_opened(mut conn: Connection, sid: UInt64):
@@ -267,12 +241,8 @@ def check_stream_frame_id(mut conn: Connection, sid: UInt64, kind: Int) raises:
         )
 
 
-# ── Per-typed-payload state transitions ────────────────────────────────────
-
-
 @always_inline
 def _arrive(mut conn: Connection, now_us: UInt64, ack_eliciting: Bool):
-    """Per-frame bookkeeping: update activity time + ack-pending."""
     conn.last_activity_us = now_us
     if ack_eliciting:
         conn.ack_pending = True
@@ -408,7 +378,6 @@ def apply_new_connection_id(
     var seq = ncid.sequence_number
     if seq in conn.peer_cids:
         # A retransmit repeats the frame exactly. Anything else reuses
-        # a sequence number, which used to overwrite the stored CID.
         ref have = conn.peer_cids[seq]
         if (
             have.cid != ncid.connection_id
@@ -422,8 +391,6 @@ def apply_new_connection_id(
             raise Error("quic state: NEW_CONNECTION_ID sequence reused")
         return
     if seq < conn.peer_retire_prior_to:
-        # Already retired by an earlier retire_prior_to (a late
-        # frame): retire it again instead of storing it.
         events.retire_connection_ids.append(seq)
         return
     conn.peer_cids[seq] = _PeerConnId(
@@ -443,7 +410,6 @@ def apply_new_connection_id(
         if conn.active_dcid_seq < ncid.retire_prior_to:
             conn.active_dcid_seq = ncid.sequence_number
     # RFC 9000 sec 5.1.1: more active CIDs than we allow (the
-    # handshake CID counts until it is retired) is a
     # CONNECTION_ID_LIMIT_ERROR. They were stored without limit.
     var active = len(conn.peer_cids)
     if UInt64(0) not in conn.peer_cids and conn.peer_retire_prior_to == 0:
@@ -496,9 +462,6 @@ def apply_path_response(
     conn.path_validated = True
     conn.outgoing_path_challenge = List[UInt8]()
     events.path_validated = True
-
-
-# ── Frame-dispatch adapter ────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -561,14 +524,6 @@ struct _ConnFrameHandler(FrameHandler):
 
     def on_crypto(mut self, c: CryptoFrame) raises:
         _arrive(self._conn()[], self.now_us, ack_eliciting=True)
-        # CRYPTO frames carry TLS-handshake bytes that the sans-I/O
-        # state machine deliberately does not interpret. Surface the
-        # raw frame on :class:`ConnectionEvents` so the reactor
-        # can forward the bytes to the rustls QUIC
-        # session at the matching encryption level after this
-        # :func:`handle_frame_buf` call returns. Handshake completion
-        # is still signalled separately via
-        # :func:`mark_handshake_complete`.
         self._events()[].crypto_frames.append(c.copy())
 
     def on_new_token(mut self, t: NewTokenFrame) raises:
@@ -676,10 +631,7 @@ struct _ConnFrameHandler(FrameHandler):
 
     def on_datagram(mut self, dg: DatagramFrame) raises:
         # RFC 9221 §5: DATAGRAM frames are ack-eliciting; the payload
-        # is surfaced for the reactor/application to drain. The
         # sans-I/O layer keeps no per-datagram ordering or retransmit
-        # state -- they are unreliable by contract. One we did not
-        # advertise, or larger than we advertised, is a PROTOCOL_VIOLATION
         # (RFC 9221 sec 3); they used to be accepted from any peer.
         var n = len(dg.data)
         var size = 1 + n
@@ -696,9 +648,6 @@ struct _ConnFrameHandler(FrameHandler):
         self._events()[].datagrams.append(dg.data.copy())
 
 
-# ── Top-level frame ingestion ─────────────────────────────────────────────
-
-
 def handle_frame_buf(
     mut conn: Connection,
     buf: Span[UInt8, _],
@@ -708,8 +657,6 @@ def handle_frame_buf(
     """Apply one wire frame from the start of ``buf`` to the connection state machines.
     """
     if conn.state == CONN_STATE_CLOSED:
-        # Drop bytes silently — caller will advance past closed
-        # connections in its packet drain.
         return len(buf)
     var conn_addr = Int(Pointer[Connection, _](to=conn))
     var events_addr = Int(Pointer[ConnectionEvents, _](to=events))
@@ -720,13 +667,11 @@ def handle_frame_buf(
 
 
 comptime QUIC_PROTOCOL_VIOLATION: UInt64 = 0x0A
-"""RFC 9000 sec 20.1 transport error code."""
 comptime QUIC_CONNECTION_ID_LIMIT_ERROR: UInt64 = 0x09
 comptime QUIC_FLOW_CONTROL_ERROR: UInt64 = 0x03
 comptime QUIC_STREAM_LIMIT_ERROR: UInt64 = 0x04
 comptime QUIC_STREAM_STATE_ERROR: UInt64 = 0x05
 comptime LOCAL_ACTIVE_CONNECTION_ID_LIMIT: Int = 2
-"""The ``active_connection_id_limit`` both flare endpoints advertise."""
 
 
 def dispatch_frames(

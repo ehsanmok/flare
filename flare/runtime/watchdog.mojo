@@ -9,7 +9,6 @@ from ._thread import ThreadHandle, _OpaquePtr
 
 
 comptime WATCHDOG_MAX_SLOTS: Int = 256
-"""Deadline slots (one per worker; matches the scheduler worker cap)."""
 
 # Control-block layout (a flat Int64 array):
 #   [0]           running flag (1 = run, 0 = stop)
@@ -21,14 +20,12 @@ comptime _IDX_POLL_MS: Int = 1
 comptime _BLOCK_LEN: Int = 2 + 2 * WATCHDOG_MAX_SLOTS
 comptime _TIMEOUT_REASON: Int64 = 2  # CancelReason.TIMEOUT
 comptime _FIRING: Int64 = -1
-"""Deadline-slot value while the poller is writing the cancel cell."""
 
 
 comptime _I64_MAX: Int64 = 9223372036854775807
 
 
 def _deadline_after(now_ms: Int, budget_ms: Int) -> Int64:
-    """The slot deadline ``budget_ms`` after ``now_ms``, in ``1..Int64.MAX``."""
     var now = Int64(now_ms)
     var budget = Int64(budget_ms)
     var deadline: Int64
@@ -71,7 +68,6 @@ def _atomic_cas(block: Int, idx: Int, expected: Int64, desired: Int64) -> Bool:
 
 
 def _settle(block: Int, slot: Int) -> Int64:
-    """Wait out a fire in progress on ``slot`` and return its value."""
     while True:
         var v = _atomic_load(block, _slot_deadline_idx(slot))
         if v != _FIRING:
@@ -92,10 +88,6 @@ def watchdog_arm(block: Int, slot: Int, budget_ms: Int, cancel_addr: Int):
     """
     if block == 0 or slot < 0 or slot >= WATCHDOG_MAX_SLOTS:
         return
-    # Release whatever the slot still holds *before* the address changes:
-    # CAS the current deadline to 0, waiting out a fire in progress. Without
-    # this the poller could claim the previous, expired deadline after the
-    # address store below and write TIMEOUT into the new request's cell.
     while True:
         var held = _settle(block, slot)
         if held == 0 or _atomic_cas(
@@ -127,21 +119,15 @@ def spawn_leaked_watchdog(poll_ms: Int = 1) raises -> Int:
     """
     var wd = DeadlineWatchdog(poll_ms)
     var block = wd._block
-    # Drop ``wd`` without ``stop()``: no __deinit__ joins/frees, so the
-    # thread keeps running and the block stays live for the process.
     return block
 
 
 def _watchdog_main(arg: _OpaquePtr) -> _OpaquePtr:
-    """Background-thread entry: poll the deadline table until stopped."""
     var block = Int(arg)
     while _atomic_load(block, _IDX_RUNNING) != 0:
         var now = Int64(monotonic_now_ms())
         for slot in range(WATCHDOG_MAX_SLOTS):
             var d = _atomic_load(block, _slot_deadline_idx(slot))
-            # Claim the slot before touching the cell. If a disarm or a
-            # re-arm got there first the CAS fails and nothing is
-            # written.
             if (
                 d > 0
                 and now >= d
@@ -183,9 +169,6 @@ struct DeadlineWatchdog(Movable):
         )
         _atomic_store(self._block, _IDX_RUNNING, Int64(1))
         var arg = _OpaquePtr(unsafe_from_address=self._block)
-        # A dedicated OS thread, not a pool task: callers leak the
-        # watchdog for the process lifetime, and a task that never
-        # returns would hang the AsyncRT pool shutdown at exit.
         self._thread = ThreadHandle.spawn_os[_watchdog_main](arg)
 
     def arm(self, slot: Int, budget_ms: Int, cancel_addr: Int):

@@ -7,7 +7,6 @@ from ..utils.dylib import find_flare_lib, dl_sym
 
 
 def _find_rustls_quic_lib() -> String:
-    """Resolve the canonical path to ``libflare_rustls_quic.so``."""
     return find_flare_lib("rustls_quic")
 
 
@@ -27,8 +26,6 @@ def _encode_alpn_wire(protos: List[String]) raises -> List[UInt8]:
             out.append(b)
     return out^
 
-
-# ── Per-packet entry points, resolved once ─────────────────────────────────
 
 comptime _PacketEncryptFn = def(
     Int, c_int, UInt64, Int, Int, Int, Int, Int, Int, Int
@@ -81,9 +78,6 @@ def _need(addr: Int, name: StaticString) raises:
         raise Error(String("flare: FFI symbol not found: ") + name)
 
 
-# ── Acceptor lifecycle ───────────────────────────────────────────────────────
-
-
 def _do_acceptor_new(
     imm lib: OwnedDLHandle,
     imm cert_pem: List[UInt8],
@@ -108,16 +102,12 @@ def _do_acceptor_new(
 
 
 def _do_acceptor_free(imm lib: OwnedDLHandle, handle: Int) raises:
-    """Free an acceptor allocated by :func:`_do_acceptor_new`."""
     if handle == 0:
         return
     var f = dl_sym[def(Int) thin abi("C") -> None](
         lib, "flare_rustls_quic_acceptor_free"
     )
     f(handle)
-
-
-# ── Session lifecycle ────────────────────────────────────────────────────────
 
 
 def _do_accept(
@@ -136,16 +126,12 @@ def _do_accept(
 
 
 def _do_session_free(imm lib: OwnedDLHandle, handle: Int) raises:
-    """Free a session allocated by :func:`_do_accept`. NULL is a no-op."""
     if handle == 0:
         return
     var f = dl_sym[def(Int) thin abi("C") -> None](
         lib, "flare_rustls_quic_session_free"
     )
     f(handle)
-
-
-# ── Connector lifecycle (client role) ────────────────────────────────────────
 
 
 def _do_connector_new(
@@ -212,9 +198,6 @@ def _do_connect(
     )
 
 
-# ── Handshake driving ────────────────────────────────────────────────────────
-
-
 def _do_feed_crypto(
     imm lib: OwnedDLHandle, session: Int, level: Int, imm data: List[UInt8]
 ) raises -> Int:
@@ -229,7 +212,6 @@ def _do_feed_crypto(
 def _do_take_crypto(
     imm lib: OwnedDLHandle, session: Int, level: Int
 ) raises -> List[UInt8]:
-    """Drain pending outbound CRYPTO frame bytes at ``level``."""
     var cap = 4096
     var out = List[UInt8](length=cap, fill=0)
     var written: Int = 0
@@ -239,9 +221,6 @@ def _do_take_crypto(
         raise Error(
             String("flare_rustls_quic_take_crypto failed: rc=") + String(rc)
         )
-    # If the buffer was fully consumed, the next chunk may still be
-    # waiting (rustls splits at our cap). Loop until the FFI reports
-    # written < cap, meaning nothing further is pending at this level.
     var collected = List[UInt8](capacity=written)
     collected.extend(Span[UInt8, _](out)[:written])
     while written == cap:
@@ -293,7 +272,6 @@ def _do_is_handshake_complete(
 
 
 def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
-    """Return the negotiated ALPN identifier (empty if none)."""
     if session == 0:
         raise Error(
             "flare_rustls_quic_alpn: NULL session (the rustls"
@@ -308,24 +286,12 @@ def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
         buf.append(UInt8(0))
     var written: Int = 0
     var written_addr = Int(Pointer(to=written))
-    # The FFI returns the ALPN byte count as its return value (and
-    # also writes it through ``written``). Use the return value as
-    # the length: the ``written`` out-parameter readback is folded to
-    # its initial 0 by the optimizer across the opaque FFI call (the
-    # same hazard documented on ``_do_packet_encrypt`` / ``_decrypt``),
-    # which would truncate a real ALPN id to an empty string.
     var rc = Int(f(session, Int(buf.unsafe_ptr()), 256, written_addr))
     if rc < 0:
         raise Error(String("flare_rustls_quic_alpn returned ") + String(rc))
     if rc == 0:
         return String("")
-    # Build the ALPN identifier as a String from the bytes the
-    # FFI just wrote. The identifiers we care about are ASCII
     # (RFC 7301 §3.1 -- "Protocols are named by IANA-registered
-    # byte strings, with no embedded NUL bytes"); the
-    # ``unsafe_from_utf8 = Span(buf[:n])`` shape is the
-    # canonical path used by ``flare.tls._server_ffi`` for the
-    # OpenSSL alpn-selected helper.
     return String(unsafe_from_utf8=Span[UInt8, _](buf[:rc]))
 
 
@@ -355,9 +321,6 @@ def _do_peer_transport_params(
     for i in range(rc):
         out.append(buf[i])
     return out^
-
-
-# ── Per-level AEAD + header protection ─────────────────────────────────────
 
 
 def _do_have_keys(
@@ -469,11 +432,6 @@ def _do_packet_decrypt(
     _need(fns.packet_decrypt, "flare_rustls_quic_packet_decrypt")
     var f = _as_fn[_PacketDecryptFn](fns.packet_decrypt)
     var plaintext_len: Int = 0
-    # Keep the pointer in a named variable across the FFI call:
-    # a throwaway ``Int(Pointer(to=...))`` temporary lets the
-    # optimizer treat ``plaintext_len`` as non-escaping and fold the
-    # write-back to the initial 0. Dereferencing the live pointer
-    # forces a reload of the value rustls actually wrote.
     var len_ptr = Pointer(to=plaintext_len)
     var rc = Int(
         f(
@@ -601,7 +559,6 @@ def _do_header_decrypt(
 
 
 def _do_last_error(imm lib: OwnedDLHandle) raises -> String:
-    """Read the thread-local last-error message set by the rustls FFI."""
     var f = dl_sym[def() thin abi("C") -> Pointer[UInt8, MutUntrackedOrigin]](
         lib, "flare_rustls_quic_last_error"
     )

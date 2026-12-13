@@ -28,23 +28,15 @@ struct Http2Response(Movable):
         self.body = body^
 
 
-# ── Http2ClientConfig ─────────────────────────────────────────────────────
-
-
 comptime _DEFAULT_CLIENT_INITIAL_WINDOW_SIZE: Int = 4 << 20
-"""The stream and connection receive window a client connection starts with; both grow with the measured bandwidth-delay product up to"""
 
 comptime BDP_WINDOW_MAX: Int = 16 << 20
-"""Largest stream and connection receive window the BDP estimator grows to."""
 
 comptime _DEFAULT_CLIENT_MAX_FRAME_SIZE: Int = 16384
-"""RFC 9113 §6.5.2 default + minimum."""
 
 comptime _DEFAULT_CLIENT_HEADER_TABLE_SIZE: Int = 4096
-"""RFC 7541 §4.2 default for the HPACK dynamic table size."""
 
 comptime _DEFAULT_CLIENT_MAX_HEADER_LIST_SIZE: Int = 8192
-"""Same 8 KiB cap the server uses (see ``flare.http2.server._H2_DEFAULT_MAX_HEADER_LIST_SIZE``)."""
 
 
 @fieldwise_init
@@ -58,7 +50,6 @@ struct Http2ClientConfig(Copyable, Defaultable):
     var allow_huffman_decode: Bool
     var allow_huffman_encode: Bool
     var enable_connect_protocol: Bool
-    """RFC 8441 ``SETTINGS_ENABLE_CONNECT_PROTOCOL`` (id=0x8)."""
 
     def __init__(out self):
         self.initial_window_size = _DEFAULT_CLIENT_INITIAL_WINDOW_SIZE
@@ -94,9 +85,6 @@ struct Http2ClientConfig(Copyable, Defaultable):
             raise Error("Http2ClientConfig: max_header_list_size must be >= 0")
 
 
-# ── h2c upgrade SETTINGS payload helper ──────────────────────────────────
-
-
 def build_h2c_settings_payload(config: Http2ClientConfig) -> List[UInt8]:
     """Serialise ``config``'s non-default SETTINGS pairs as a raw SETTINGS frame *body* (no 9-byte frame header) suitable for the
     """
@@ -126,21 +114,11 @@ def _append_setting_pair(mut buf: List[UInt8], id: Int, value: Int):
     buf.append(UInt8(value & 0xFF))
 
 
-# ── Http2Response -> flare.http.Response lowering ────────────────────────
-
-
 def _h2_response_to_http(var h2: Http2Response) raises -> Response:
     """Lower an :class:`Http2Response` (the low-level ``status + HpackHeader[] + body`` triple) into a
     """
-    # Mojo's borrow checker rejects "move ``h2.body`` out + read
-    # ``h2.status`` and ``h2.headers``" in the same scope (once a
-    # field is moved, the rest of the value is partially-uninit
-    # and Mojo refuses to destroy it). The work-around: copy the
-    # body bytes once -- one-time per response, in the noise.
     var body_copy = h2.body.copy()
     var resp = Response(status=h2.status, body=body_copy^)
-    # Appended: a response carries one set-cookie field per cookie, and
-    # ``set`` kept only the last.
     for i in range(len(h2.headers)):
         try:
             resp.headers.append(h2.headers[i].name, h2.headers[i].value)

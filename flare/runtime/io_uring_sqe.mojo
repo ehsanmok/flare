@@ -107,7 +107,6 @@ struct IoUringSqe(Movable):
     """A 64-byte ``io_uring_sqe`` wrapper."""
 
     var _buf: Pointer[UInt8, MutUntrackedOrigin]
-    """Owning pointer to the 64-byte SQE buffer."""
 
     def __init__(out self) raises:
         """Allocate a 64-byte SQE buffer, zero-initialised."""
@@ -183,12 +182,6 @@ struct IoUringSqe(Movable):
         _store_u64_le(self._buf, _SQE_OFF_USER_DATA, tag)
 
 
-# ── prep helpers (in-place encoders) ─────────────────────────────────────────
-# Each writes a fully-formed SQE at ``buf`` (a 64-byte byte
-# pointer). ``buf`` MUST be zeroed before the first prep call;
-# the prep helpers only write the fields they care about.
-
-
 @always_inline
 def encode_sqe_zero(buf: Pointer[UInt8, MutUntrackedOrigin]) -> None:
     """Zero the 64-byte SQE buffer at ``buf`` in preparation for a ``prep_*`` helper.
@@ -244,9 +237,6 @@ def prep_multishot_accept(
     """Write a multishot ``IORING_OP_ACCEPT`` SQE at ``buf`` (kernels ≥ 5.19).
     """
     prep_accept(buf, fd, addr, addrlen_ptr, accept_flags, user_data)
-    # ioprio is a u16 at offset 2 in the SQE. liburing folds the
-    # IORING_ACCEPT_MULTISHOT bit in here so the ``accept_flags``
-    # union slot stays a clean SOCK_* mask.
     _store_u16_le(buf, _SQE_OFF_IOPRIO, UInt16(Int(IORING_ACCEPT_MULTISHOT)))
 
 
@@ -271,11 +261,6 @@ def prep_recv(
     _store_u32_le(buf, _SQE_OFF_FD, UInt32(fd))
     _store_u64_le(buf, _SQE_OFF_ADDR, rx_buf)
     _store_u32_le(buf, _SQE_OFF_LEN, UInt32(rx_len))
-    # Split recv_flags: MULTISHOT + POLL_FIRST go in sqe->ioprio
-    # (kernel reads them there); plain MSG_* flags stay in
-    # msg_flags. The kernel's io_recv_prep:
-    #   sr->flags = READ_ONCE(sqe->ioprio);  // MULTISHOT etc
-    #   sr->msg_flags = READ_ONCE(sqe->msg_flags) | MSG_NOSIGNAL;
     var ioprio_bits: UInt16 = UInt16(
         Int(recv_flags & (IORING_RECV_MULTISHOT | IORING_RECVSEND_POLL_FIRST))
     )
@@ -308,12 +293,6 @@ def prep_provide_buffers(
     )
     encode_sqe_zero(buf)
     _store_u8(buf, _SQE_OFF_OPCODE, UInt8(IORING_OP_PROVIDE_BUFFERS))
-    # PROVIDE_BUFFERS layout (kernel io_uring/kbuf.c):
-    #   sqe->fd       = nbufs
-    #   sqe->addr     = first buffer ptr
-    #   sqe->len      = bytes per buffer
-    #   sqe->off      = starting buffer id
-    #   sqe->buf_index = buffer group id
     _store_u32_le(buf, _SQE_OFF_FD, UInt32(nbufs))
     _store_u64_le(buf, _SQE_OFF_ADDR, addr)
     _store_u32_le(buf, _SQE_OFF_LEN, UInt32(nbytes_per_buf))
@@ -339,17 +318,8 @@ def prep_recv_buffer_select(
     )
     encode_sqe_zero(buf)
     _store_u8(buf, _SQE_OFF_OPCODE, UInt8(IORING_OP_RECV))
-    # IOSQE_BUFFER_SELECT in sqe.flags tells the kernel to pick
-    # the buffer at submission time rather than reading
-    # sqe.addr / sqe.len. The buffer group id goes in
-    # sqe.buf_index (offset 40, u16).
     _store_u8(buf, _SQE_OFF_FLAGS, IOSQE_BUFFER_SELECT)
     _store_u32_le(buf, _SQE_OFF_FD, UInt32(fd))
-    # Same MULTISHOT/POLL_FIRST -> ioprio split as prep_recv:
-    # the kernel reads MULTISHOT from sqe->ioprio, NOT msg_flags.
-    # Putting it in msg_flags silently degrades multishot recv to
-    # one-shot, which under high recv-CQE rate causes per-CQE re-
-    # arm pressure that destabilises the dispatch.
     var ioprio_bits: UInt16 = UInt16(
         Int(recv_flags & (IORING_RECV_MULTISHOT | IORING_RECVSEND_POLL_FIRST))
     )
@@ -402,12 +372,7 @@ def prep_poll_add(
     encode_sqe_zero(buf)
     _store_u8(buf, _SQE_OFF_OPCODE, UInt8(IORING_OP_POLL_ADD))
     _store_u32_le(buf, _SQE_OFF_FD, UInt32(fd))
-    # poll32_events overlays op_flags at offset 28; this is where
-    # the kernel reads the requested poll bitmask. Matches
-    # liburing's ``io_uring_prep_poll_add`` exactly.
     _store_u32_le(buf, _SQE_OFF_OP_FLAGS, poll_mask)
-    # IORING_POLL_ADD_MULTI sits in the ``len`` slot for POLL_ADD;
-    # liburing folds it in via ``io_uring_prep_poll_multishot``.
     if multishot:
         _store_u32_le(buf, _SQE_OFF_LEN, IORING_POLL_ADD_MULTI)
     _store_u64_le(buf, _SQE_OFF_USER_DATA, user_data)
@@ -422,9 +387,6 @@ def prep_poll_remove(
     """Write an ``IORING_OP_POLL_REMOVE`` SQE at ``buf``."""
     encode_sqe_zero(buf)
     _store_u8(buf, _SQE_OFF_OPCODE, UInt8(IORING_OP_POLL_REMOVE))
-    # poll_remove identifies the target poll by user_data, written
-    # into the ADDR slot. Matches the kernel's ``poll_remove_one``
-    # path in fs/io_uring.c.
     _store_u64_le(buf, _SQE_OFF_ADDR, target_user_data)
     _store_u64_le(buf, _SQE_OFF_USER_DATA, user_data)
 
@@ -506,9 +468,6 @@ def prep_async_cancel(
     _store_u8(buf, _SQE_OFF_OPCODE, UInt8(IORING_OP_ASYNC_CANCEL))
     _store_u64_le(buf, _SQE_OFF_ADDR, target_user_data)
     _store_u64_le(buf, _SQE_OFF_USER_DATA, user_data)
-
-
-# ── CQE wrapper + decoder ────────────────────────────────────────────────────
 
 
 struct IoUringCqe(Copyable, ImplicitlyCopyable):

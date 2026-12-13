@@ -8,29 +8,22 @@ from ..headers import HeaderMap
 
 
 comptime _H3_POLL_MS: Int = 100
-"""Per-poll timeout handed to ``poll_body``."""
 
 comptime _H3_DEFAULT_IDLE_MS: Int = 30_000
-"""Default ceiling on a single stalled read, when the client carries no read timeout of its own."""
 
 
 struct Http3Download(Movable):
     """Reads one HTTP/3 response body incrementally."""
 
     var _conn: Http3ClientConnection
-    """The HTTP/3 connection driver (ownership transferred)."""
 
     var _sid: UInt64
-    """Stream id of the request being read."""
 
     var trailers: HeaderMap
-    """Trailing headers."""
 
     var _eos: Bool
-    """Set once the stream has ended."""
 
     var _idle_ms: Int
-    """Ceiling on a single stalled read, in milliseconds."""
 
     def __init__(
         out self,

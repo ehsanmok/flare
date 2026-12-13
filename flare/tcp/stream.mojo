@@ -87,8 +87,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     def __deinit__(deinit self):
         self._socket.close()
 
-    # ── Factory ───────────────────────────────────────────────────────────────
-
     @staticmethod
     def connect(addr: SocketAddr) raises -> TcpStream:
         """Open a blocking TCP connection to ``addr``."""
@@ -121,11 +119,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         var sa = _build_sockaddr_in(addr)
 
         comptime if CompilationTarget.is_macos():
-            # macOS/arm64: use C helper to avoid Mojo variadic fcntl ABI bug.
-            # Route through ``_do_flare_connect_timeout`` so ``lib`` is held as
-            # a borrow across both ``get_function`` and the call (see
-            # OwnedDLHandle / ASAP-destruction discipline in
-            # flare/tls/stream.mojo).
             var lib = OwnedDLHandle(_find_flare_lib())
             var rc = _do_flare_connect_timeout(
                 lib, sock.fd, Int(sa[0]), sa[1], c_int(timeout_ms)
@@ -151,8 +144,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
                     _strerror(rc) + " (connect " + s + ")", rc_int
                 )
         else:
-            # Linux: implement directly — OwnedDLHandle.get_function crashes
-            # on Linux when calling into a freshly dlopen'd shared library.
             var s = String(addr)
 
             # 1. Save current socket flags and enable non-blocking mode.
@@ -246,13 +237,9 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         """Resolve ``host`` via DNS (dual-stack) and connect with a timeout."""
         return _connect_with_fallback(host, port, timeout_ms)
 
-    # ── Context manager ───────────────────────────────────────────────────────
-
     def __enter__(var self) -> TcpStream:
         """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
-
-    # ── I/O ───────────────────────────────────────────────────────────────────
 
     def read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
         """Read up to ``size`` bytes from the stream into ``buf``."""
@@ -316,10 +303,7 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         write_all_chunks(self, data)
 
     def _write_chunk(self, data: Span[UInt8, _]) raises -> Int:
-        """One ``write`` call; the ``_ChunkWriter`` hook for ``write_all``."""
         return self.write(data)
-
-    # ── Non-blocking client I/O ───────────────────────────────────────────────
 
     @staticmethod
     def connect_nonblocking(addr: SocketAddr) raises -> TcpStream:
@@ -428,8 +412,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
                 continue
             return e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK
 
-    # ── Introspection ─────────────────────────────────────────────────────────
-
     def fd(self) -> c_int:
         """The underlying file descriptor, borrowed: the stream still owns and closes it.
         """
@@ -442,8 +424,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
     def local_addr(self) raises -> SocketAddr:
         """Return the local socket address assigned by the OS."""
         return self._socket.local_addr()
-
-    # ── Control ───────────────────────────────────────────────────────────────
 
     def shutdown_read(self) raises:
         """Shut down the read half of the connection."""
@@ -467,8 +447,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
         """Close the connection explicitly. Idempotent."""
         self._socket.close()
 
-    # ── Options ───────────────────────────────────────────────────────────────
-
     def set_nodelay(self, enabled: Bool) raises:
         """Toggle ``TCP_NODELAY`` (Nagle's algorithm)."""
         self._socket.set_tcp_nodelay(enabled)
@@ -489,7 +467,6 @@ struct TcpStream(Movable, Readable, _ChunkWriter):
 def _connect_with_fallback(
     host: String, port: UInt16, timeout_ms: Int
 ) raises -> TcpStream:
-    """Resolve ``host`` and try each resolved address until one connects."""
     from ..dns import resolve
 
     var addrs = resolve(host)

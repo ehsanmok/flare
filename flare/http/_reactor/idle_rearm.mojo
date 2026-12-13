@@ -16,7 +16,6 @@ def _set_idle_timer(
     mut timers: Dict[Int, UInt64],
     conn_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Give the connection ``timeout_ms`` (> 0) from now before it is idle."""
     if not conn_ptr[].idle.extend(wheel.now_ms(), timeout_ms):
         return
     if fd in timers:
@@ -52,8 +51,6 @@ def _rearm_unexpired[
                     timers[fd] = wheel.schedule(left, UInt64(fd))
                     continue
                 except:
-                    # No timer could be armed: the connection stays a
-                    # candidate for the reap instead of living unbounded.
                     ch[].idle.clear()
         fired_fds[kept] = fd
         fired_ids[kept] = fired_ids[i]

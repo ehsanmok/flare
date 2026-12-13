@@ -24,9 +24,7 @@ struct DnsCache(Movable):
     var _by_host: Dict[String, _CachedAddrs]
     var _ttl_ms: Int
     var _resolves: Int
-    """Count of underlying ``resolve`` syscalls performed (cache misses + expiries)."""
     var _hits: Int
-    """Count of lookups served from a fresh cache entry."""
     var _max_entries: Int
 
     def __init__(out self, ttl_ms: Int = 30_000, max_entries: Int = 1024):
@@ -40,7 +38,6 @@ struct DnsCache(Movable):
 
     @staticmethod
     def _key(host: String) -> String:
-        """``Example.COM.`` and ``example.com`` are one name."""
         var b = host.as_bytes()
         var n = len(b)
         if n > 1 and b[n - 1] == UInt8(ord(".")):
@@ -62,8 +59,6 @@ struct DnsCache(Movable):
                 if kv.value.expires_at_ms <= now:
                     expired.append(kv.key)
                 elif kv.value.expires_at_ms <= oldest_at:
-                    # ``<=``: a saturated expiry equals the ``Int.MAX``
-                    # seed and must still be a candidate victim.
                     oldest_at = kv.value.expires_at_ms
                     oldest = kv.key
             for i in range(len(expired)):
@@ -76,9 +71,6 @@ struct DnsCache(Movable):
                     _ = self._by_host.pop(oldest)
                 except:
                     pass
-        # Saturate: ``now + ttl_ms`` wraps negative for a "cache forever"
-        # TTL (``Int.MAX``) and the entry would be born expired. ``now`` is
-        # a monotonic reading (>= 0), so ``Int.MAX - now`` cannot overflow.
         var expires_at = (
             Int.MAX if self._ttl_ms > Int.MAX - now else now + self._ttl_ms
         )

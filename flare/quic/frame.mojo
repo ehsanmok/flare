@@ -13,7 +13,6 @@ from .varint import (
 
 
 comptime _MAX_STREAM_COUNT: UInt64 = UInt64(1) << 60
-"""RFC 9000 sec 4.6: the largest valid MAX_STREAMS / STREAMS_BLOCKED value."""
 
 
 from ._frame_types import (
@@ -72,9 +71,6 @@ from ._frame_types import (
     ConnectionCloseFrame,
     HandshakeDoneFrame,
 )
-
-
-# ── Frame dispatch trait ─────────────────────────────────────────────────────
 
 
 trait FrameHandler(Deinitable, Movable):
@@ -174,18 +170,12 @@ trait FrameHandler(Deinitable, Movable):
         ...
 
 
-# ── Encoding helpers (varint append) ─────────────────────────────────────────
-
-
 def _push_varint(mut out: List[UInt8], value: UInt64) raises:
     encode_varint_into(value, out)
 
 
 def _push_bytes(mut out: List[UInt8], data: List[UInt8]):
     out.extend(Span(data))
-
-
-# ── Per-type encoders ────────────────────────────────────────────────────────
 
 
 def encode_datagram(frame: DatagramFrame, mut out: List[UInt8]) raises:
@@ -400,11 +390,7 @@ def encode_immediate_ack(mut out: List[UInt8]):
     out.append(UInt8(FRAME_TYPE_IMMEDIATE_ACK))
 
 
-# ── Per-type parsers ─────────────────────────────────────────────────────────
-
-
 def _read_varint(buf: Span[UInt8, _], mut pos: Int) raises -> UInt64:
-    """Decode a varint starting at ``pos`` and advance the cursor."""
     var v = decode_varint(buf[pos:])
     pos += v.consumed
     return v.value
@@ -413,7 +399,6 @@ def _read_varint(buf: Span[UInt8, _], mut pos: Int) raises -> UInt64:
 def _read_bytes(
     buf: Span[UInt8, _], mut pos: Int, n: Int
 ) raises -> List[UInt8]:
-    """Copy ``n`` bytes starting at ``pos`` into a fresh list."""
     if n < 0:
         raise Error("quic frame: negative byte count")
     if pos + n > len(buf):
@@ -422,9 +407,6 @@ def _read_bytes(
     out.extend(buf[pos : pos + n])
     pos += n
     return out^
-
-
-# ── Top-level parse + dispatch ───────────────────────────────────────────────
 
 
 def parse_frame_into[
@@ -440,12 +422,6 @@ def parse_frame_into[
     var raw_type = type_var.value
     var t = Int(raw_type)
     if t == FRAME_TYPE_PADDING:
-        # Per §19.1, PADDING is one byte. The caller can collapse
-        # runs by repeatedly invoking the dispatcher; we surface a
-        # single-frame view here so the caller attributes byte
-        # counts cleanly. A small-batch optimisation could fuse
-        # consecutive 0x00s but that lives in the connection
-        # state-machine layer above.
         handler.on_padding(1)
         return pos
     if t == FRAME_TYPE_PING:
@@ -470,7 +446,6 @@ def parse_frame_into[
             var ce = _read_varint(buf, pos)
             ecn.append(EcnCounts(ect0=ect0, ect1=ect1, ce=ce))
         # RFC 9000 sec 19.3.1: every computed packet number must be >= 0.
-        # Varints are below 2^62, so the Int arithmetic cannot overflow.
         var smallest = Int(largest) - Int(first)
         if smallest < 0:
             raise Error("FRAME_ENCODING_ERROR: negative ack range")
@@ -552,7 +527,6 @@ def parse_frame_into[
     if t == FRAME_TYPE_MAX_STREAMS_BIDI or t == FRAME_TYPE_MAX_STREAMS_UNI:
         var v = _read_varint(buf, pos)
         # RFC 9000 sec 4.6 / 19.11: a count above 2^60 cannot be a stream
-        # count (stream ids are below 2^62).
         if v > _MAX_STREAM_COUNT:
             raise Error("FRAME_ENCODING_ERROR: MAX_STREAMS > 2^60")
         handler.on_max_streams(
@@ -650,7 +624,6 @@ def parse_frame_into[
         return pos
     if t == FRAME_TYPE_DATAGRAM_NOLEN or t == FRAME_TYPE_DATAGRAM_LEN:
         # RFC 9221 §4: 0x30 runs to the end of the packet; 0x31 has an
-        # explicit length varint and may be followed by more frames.
         var has_len = t == FRAME_TYPE_DATAGRAM_LEN
         var dlen: Int
         if has_len:

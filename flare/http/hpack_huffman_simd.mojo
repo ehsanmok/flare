@@ -13,12 +13,10 @@ from .hpack_huffman import (
 
 
 comptime SIMD_HUFFMAN_THRESHOLD_BYTES: Int = 32
-"""Below this byte count, :func:`huffman_decode_dispatch` uses the scalar codec."""
 
 
 @always_inline
 def _build_fast_table() -> List[UInt16]:
-    """Construct the 256-entry 8-bit fast lookup."""
     var table = List[UInt16](capacity=256)
     for _ in range(256):
         table.append(UInt16(0))
@@ -35,7 +33,6 @@ def _build_fast_table() -> List[UInt16]:
 
 
 def _make_root_table() -> Array[UInt16, 256]:
-    """Comptime-foldable twin of :func:`_build_fast_table`."""
     var table = Array[UInt16, 256](fill=UInt16(0))
     for sym in range(256):
         var clen = _hpack_table_length(sym)
@@ -50,7 +47,6 @@ def _make_root_table() -> Array[UInt16, 256]:
 
 
 comptime _ROOT_TABLE = _make_root_table()
-"""The 256-entry 8-bit fast lookup, built once at compile time."""
 
 
 def _make_long_limits() -> Array[Int32, 31]:
@@ -68,7 +64,6 @@ def _make_long_limits() -> Array[Int32, 31]:
 
 
 comptime _LONG_LIMITS = _make_long_limits()
-"""Per-length code limits for :func:`_long_code_lookup`."""
 
 
 @always_inline
@@ -104,11 +99,7 @@ def huffman_decode_simd(
     var n = len(input)
     if n == 0:
         return
-    # Pre-size the output buffer with the same upper bound the
-    # scalar codec uses (one output byte costs >=5 input bits).
     output.reserve(len(output) + ((n * 8) + 4) // 5)
-    # Materialize each table once per call: inside the loops every
-    # read would copy the whole table.
     var root = materialize[_ROOT_TABLE]()
     var canon = materialize[_CANON_TABLE]()
     var syms = materialize[_CANON_SYMS]()
@@ -121,7 +112,6 @@ def huffman_decode_simd(
         i += 1
         nbits += 8
         # Inner emit loop -- pull as many symbols as the
-        # accumulator currently holds.
         while nbits >= 8:
             var top = Int((bits >> UInt64(nbits - 8)) & UInt64(0xFF))
             var entry = Int(root[top])
@@ -149,14 +139,7 @@ def huffman_decode_simd(
                 bits = bits & ((UInt64(1) << UInt64(nbits)) - UInt64(1))
             else:
                 bits = UInt64(0)
-    # Tail bit-walker: drain any trailing short codes that the
-    # fast-table inner loop couldn't see because it required
-    # ``nbits >= 8``. The HPACK Huffman table has codes as short
-    # as 5 bits, so up to 7 trailing bits after the final byte
-    # load can still encode a valid symbol that the scalar codec
     # would emit. We walk in the same MSB-first order, trying
-    # successively longer codes -- ``_build_decode_lookup``
-    # returns the unique canonical-prefix match per (code, clen).
     while True:
         var matched = False
         for clen in range(5, 31):

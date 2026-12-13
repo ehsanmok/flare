@@ -30,8 +30,6 @@ def ok(body: String = "") -> Response:
     var resp = Response(
         status=Status.OK, reason="OK", body=_string_to_bytes(body)
     )
-    # The map is new and empty and the field is a constant without CR/LF,
-    # so the checked ``set`` would scan and search for nothing.
     if body.byte_length() > 0:
         resp.headers._append_validated(
             "Content-Type", "text/plain; charset=utf-8"

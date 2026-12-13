@@ -6,35 +6,23 @@ from std.collections import List
 # -- Shared RFC 9002 constants ------------------------------------------------
 
 comptime MAX_DATAGRAM_SIZE: UInt64 = 1200
-"""Assumed max UDP payload (RFC 9002 kMaxDatagramSize); the window is an integer multiple of this in spirit, tracked in bytes."""
 
 comptime INITIAL_WINDOW: UInt64 = 10 * MAX_DATAGRAM_SIZE
-"""RFC 9002 section 7.2 recommended initial window: ``min(10*MDS, max(2*MDS, 14720))`` == ``10*1200 == 12000`` here."""
 
 comptime MINIMUM_WINDOW: UInt64 = 2 * MAX_DATAGRAM_SIZE
-"""Floor the window never drops below (RFC 9002 kMinimumWindow)."""
 
 comptime _RENO_LOSS_REDUCTION_NUM: UInt64 = 1
 comptime _RENO_LOSS_REDUCTION_DEN: UInt64 = 2
-"""Reno multiplicative decrease: ssthresh = cwnd * 1/2."""
 
 comptime _CUBIC_BETA_NUM: UInt64 = 7
 comptime _CUBIC_BETA_DEN: UInt64 = 10
-"""CUBIC multiplicative decrease factor beta == 0.7 (RFC 9438)."""
 
 comptime _CUBIC_C: Float64 = 0.4
-"""CUBIC scaling constant C (RFC 9438 section 4.2)."""
 
-
-# -- HyStart++ constants (RFC 9406) -------------------------------------------
 
 comptime _HS_MIN_RTT_THRESH_MS: UInt64 = 4
 comptime _HS_MAX_RTT_THRESH_MS: UInt64 = 16
 comptime _HS_N_RTT_SAMPLE: Int = 8
-"""HyStart++ needs at least this many RTT samples in a round before it will conclude the delay has risen and exit slow start early."""
-
-
-# -- Choice tag ---------------------------------------------------------------
 
 
 @fieldwise_init
@@ -61,9 +49,6 @@ struct CcChoice(Copyable):
         return self.kind != other.kind
 
 
-# -- Controller contract ------------------------------------------------------
-
-
 trait CongestionController(Copyable):
     """The window-management contract the QUIC send path consults."""
 
@@ -85,9 +70,6 @@ trait CongestionController(Copyable):
         """React to loss of a packet sent at ``sent_time_ms`` (one window reduction per round-trip).
         """
         ...
-
-
-# -- Reno ---------------------------------------------------------------------
 
 
 struct RenoController(CongestionController, Copyable):
@@ -132,9 +114,6 @@ struct RenoController(CongestionController, Copyable):
         if self.ssthresh < MINIMUM_WINDOW:
             self.ssthresh = MINIMUM_WINDOW
         self.cwnd = self.ssthresh
-
-
-# -- CUBIC (HyStart++) --------------------------------------------------------
 
 
 struct CubicController(CongestionController, Copyable):

@@ -38,10 +38,7 @@ struct BufReader[S: Readable](Movable):
         self._pos = 0
         self._len = 0
 
-    # ── Internal helpers ──────────────────────────────────────────────────────
-
     def _fill(mut self) raises -> Bool:
-        """Refill the internal buffer from the stream."""
         self._pos = 0
         self._len = 0
         var cap = len(self._buf)
@@ -58,7 +55,6 @@ struct BufReader[S: Readable](Movable):
         return Optional[UInt8](self._buf[self._pos])
 
     def _consume_byte(mut self) raises -> Optional[UInt8]:
-        """Read and return the next byte, filling buffer as needed."""
         if self._len == 0:
             if not self._fill():
                 return None
@@ -66,8 +62,6 @@ struct BufReader[S: Readable](Movable):
         self._pos += 1
         self._len -= 1
         return Optional[UInt8](b)
-
-    # ── Public API ────────────────────────────────────────────────────────────
 
     def readline(mut self) raises -> String:
         """Read one line terminated by ``\\n`` (LF) from the stream."""

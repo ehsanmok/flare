@@ -21,7 +21,6 @@ from ...runtime.pool import Pool
 
 @always_inline
 def _now_ms() -> UInt64:
-    """Wall-clock ``ms`` since an arbitrary monotonic epoch."""
     return UInt64(perf_counter_ns() // 1_000_000)
 
 
@@ -98,7 +97,6 @@ def _extract_vary_pairs(
 
 
 def _request_authority(req: Request) -> String:
-    """Best-effort authority extraction."""
     var host = req.headers.get(String("Host"))
     if host.byte_length() > 0:
         return host
@@ -140,10 +138,8 @@ struct Cache[
     """RFC 9111 HTTP cache middleware."""
 
     var inner: Self.Inner
-    """The wrapped handler."""
 
     var store_addr: Int
-    """Heap address of the shared :class:`CacheStore` cell."""
 
     def __init__(out self, var inner: Self.Inner, var store: Self.S):
         self.inner = inner^
@@ -153,7 +149,6 @@ struct Cache[
         return Pool[Self.S].get_ptr(self.store_addr)
 
     def _build_key(self, req: Request) raises -> CacheKey:
-        """Compute the primary cache key for ``req``."""
         return derive_cache_key(
             req.method,
             String("http"),
@@ -189,21 +184,14 @@ struct Cache[
             return response^
         if _has_set_cookie(response.headers):
             return response^
-        # This store is shared by every client of the process, so the
         # shared-cache rules of RFC 9111 apply. Before them, Alice's
-        # ``GET /me`` (Authorization, ``private, max-age=60``) was stored
-        # under ``GET host/me`` and served to Bob as a HIT.
         if cc.private:
             return response^
         var vary_value = _response_vary(response.headers)
-        # sec 3.5: a response to a request with Authorization is stored
-        # only when the response explicitly allows a shared cache to.
         if req.headers.contains("authorization") and not (
             cc.public or Bool(cc.s_maxage) or cc.must_revalidate
         ):
             return response^
-        # A Cookie-bearing request is personalised unless the response
-        # says otherwise: ``public``, or a ``Vary`` that keys on Cookie.
         if (
             req.headers.contains("cookie")
             and not cc.public
@@ -270,7 +258,6 @@ struct Cache[
         return keep^
 
     def _build_hit_response(self, entry: CacheEntry) raises -> Response:
-        """Materialise a :class:`Response` from a cached entry."""
         var resp = Response(entry.status)
         for i in range(len(entry.headers)):
             var pair = entry.headers[i]
@@ -284,11 +271,6 @@ struct Cache[
             var resp = self.inner.serve(req).lower()
             if resp.status >= 200 and resp.status < 400:
                 # RFC 9111 §4.4: invalidate the URI's cached entry
-                # on a successful unsafe response. Cache keys are
-                # method-qualified (§2 primary key), but
-                # invalidation targets the URI regardless of
-                # method, so we rebuild keys for the cacheable
-                # methods (GET / HEAD) and remove each.
                 var get_key = derive_cache_key(
                     String("GET"),
                     String("http"),
@@ -311,8 +293,6 @@ struct Cache[
         if base_hit:
             var base_entry = base_hit.value().copy()
             if base_entry.vary.byte_length() == 0:
-                # No-Vary entry: the base entry is the cached
-                # response. Check freshness and return.
                 if is_fresh(
                     base_entry.cache_control,
                     base_entry.inserted_at_ms,
@@ -322,9 +302,6 @@ struct Cache[
                 ):
                     return self._build_hit_response(base_entry)
             else:
-                # Vary marker: re-derive the full key from the
-                # stored Vary, then look up the bucket-specific
-                # entry. ``Vary: *`` always misses.
                 var fields = parse_vary_header(base_entry.vary)
                 var has_star = False
                 for i in range(len(fields)):

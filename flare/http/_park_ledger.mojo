@@ -1,14 +1,12 @@
 """Park ledger: the accounting kernel for deferred responses."""
 
 comptime PARK_REJECT: Int = -1
-"""``admit`` result when a limit refuses the request."""
 
 comptime PARK_END_COMPLETED: Int = 0
 comptime PARK_END_PEER: Int = 1
 comptime PARK_END_TIMEOUT: Int = 2
 comptime PARK_END_SHUTDOWN: Int = 3
 comptime PARK_END_ERROR: Int = 4
-"""Terminal reasons; the values of ``CancelReason`` (``NONE`` .. ``REJECTED``)."""
 
 
 struct ParkLedger(Movable):
@@ -17,16 +15,12 @@ struct ParkLedger(Movable):
     var max_per_worker: Int
     var max_per_conn: Int
     var owner: Int
-    """Thread id of the owning worker (data only; ``Waker`` checks it)."""
     var ctl: Int
-    """Address of the server's shared counter block (data only; a ``Waker`` reports a stale wake there), or 0."""
 
     var live: List[Bool]
     var gen: List[Int]
-    """Bumped on every admit, so a handle from an earlier tenant of the slot never matches."""
     var conn: List[Int]
     var queued: List[Bool]
-    """The slot is on ``ready`` for its current generation (wakes coalesce)."""
     var free: List[Int]
     var per_conn: Dict[Int, Int]
     var ready: List[Int]
@@ -172,9 +166,6 @@ struct ParkLedger(Movable):
         var out = List[Int]()
         if conn not in self.per_conn:
             return out^
-        # shortcut: scans every slot once per closing connection that
-        # still holds parked requests; keep a per-connection slot list if
-        # a profile shows this scan.
         for slot in range(len(self.live)):
             if self.live[slot] and self.conn[slot] == conn:
                 self._end(slot, PARK_END_PEER)

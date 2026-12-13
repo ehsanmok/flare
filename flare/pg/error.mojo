@@ -3,17 +3,11 @@
 
 struct PgErrorKind:
     comptime SERVER: Int = 1
-    """ErrorResponse for this statement; the connection is reused."""
     comptime UNAVAILABLE: Int = 2
-    """Connect refused, TLS refused or failed, EOF/RST, FATAL from server."""
     comptime AUTH: Int = 3
-    """Auth failed, or the server asked for a refused method."""
     comptime PROTOCOL: Int = 4
-    """Malformed, truncated or unexpected server message."""
     comptime LIMIT: Int = 5
-    """Over ``max_result_bytes``, or another protocol cap."""
     comptime INTERNAL: Int = 6
-    """Misuse or a local failure, not caused by the server: a call polled off its thread or after it failed, too many threads on one"""
 
 
 comptime _MAX_MESSAGE = 256
@@ -40,7 +34,6 @@ def _sanitize(b: Span[UInt8, _]) -> String:
 struct PgError(Copyable, Writable):
     var kind: Int
     var sqlstate: String
-    """5 chars ``[0-9A-Z]`` for SERVER (validated), else empty."""
     var message: String
 
     def __init__(out self, kind: Int, message: String, sqlstate: String = ""):

@@ -3,9 +3,7 @@
 from .error import PgError, PgErrorKind, _limit, _protocol
 
 comptime MAX_COLUMNS = 1664
-"""PostgreSQL's own column cap (MaxTupleAttributeNumber)."""
 comptime MAX_PARAMS = 65_535
-"""Bind's parameter count is an Int16."""
 comptime PROTOCOL_3_0 = 196608
 
 
@@ -70,9 +68,6 @@ def find_nul(b: Span[UInt8, _], start: Int, end: Int) -> Int:
     return -1
 
 
-# ── Parameters ──────────────────────────────────────────────────────────────
-
-
 struct PgParams(Movable):
     """Positional parameters ``$1..$n`` in Bind's text format."""
 
@@ -100,9 +95,6 @@ struct PgParams(Movable):
     def add_null(mut self):
         _put32(self.buf, -1)
         self.count += 1
-
-
-# ── Frontend encoders ───────────────────────────────────────────────────────
 
 
 def encode_ssl_request(mut out: List[UInt8]):
@@ -206,9 +198,6 @@ def encode_terminate(mut out: List[UInt8]):
     _end_msg(out, at)
 
 
-# ── Backend frame splitter ──────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct PgFrame(Copyable, ImplicitlyCopyable):
     """One backend message in a buffer: ``tag``, and the body as ``[body_start, body_end)``.
@@ -235,9 +224,6 @@ def split_message(
     if end > len(buf):
         return PgFrame(buf[pos], pos + 5, end, False)
     return PgFrame(buf[pos], pos + 5, end, True)
-
-
-# ── Backend decoders ────────────────────────────────────────────────────────
 
 
 def decode_row_description(
@@ -374,7 +360,6 @@ comptime _MAX_COUNT_DIGITS = 18
 
 
 def _digits(b: Span[UInt8, _]) raises PgError -> Int:
-    """Strict decimal: 1..18 digits, no sign, no leading space."""
     if len(b) == 0 or len(b) > _MAX_COUNT_DIGITS:
         raise _protocol("bad count in command tag")
     var v = 0

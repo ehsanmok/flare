@@ -53,9 +53,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
     var version: String
     var trailers: HeaderMap
     var body_stream: Optional[ChunkSourceBox]
-    """Optional streaming body source (K1)."""
     var deferred: PendingBox
-    """Empty unless :func:`flare.http.deferred.defer` built this response as the placeholder of a deferred request (see"""
 
     def __init__(
         out self,
@@ -79,15 +77,8 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self.status = status
         self.reason = reason^
         self.body.clear()
-        # Drop any attached streaming source so a recycled Response
-        # never carries a stale chunk source into the next request.
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
-        # ``HeaderMap`` does not currently expose a public
-        # ``clear()`` so we drop in-place by length-truncate.
-        # The backing ``List[String]`` storage retains capacity
-        # (``List.clear`` is O(n) destructors + zero capacity
-        # change in the Mojo stdlib).
         self.headers._keys.clear()
         self.headers._values.clear()
         self.trailers._keys.clear()
@@ -156,7 +147,6 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
 
 
 comptime Response = ResponseImpl[InlineBody]
-"""The concrete, body-type-erased HTTP response every wire driver consumes."""
 
 
 def stream_response[
@@ -168,17 +158,6 @@ def stream_response[
         ChunkSourceBox.create[S](source^)
     )
     return resp^
-
-
-# ── Parametric-body bridge (Response[B: Body] ergonomics) ─────────────────────
-#
-# The concrete ``Response`` (``ResponseImpl[InlineBody]``) stays byte-buffered
-# on the hot path. ``ResponseImpl[B]`` carries the authored ``Body`` type as a
-# phantom parameter (see the struct docstring); this helper builds one from ANY
-# ``Body`` impl and lowers it to the erased carrier the wire drivers consume. A
-# body that knows its length is buffered (``Content-Length`` framing, identical
-# to today); an open-ended body is lowered onto the K1 ``body_stream`` path
-# (``Transfer-Encoding: chunked``).
 
 
 struct _BodyChunkSource[B: Body](ChunkSource, Movable):
@@ -200,9 +179,6 @@ def response_from_body[
     """Build a concrete ``Response`` from any ``Body`` impl (opt-in ``Response[B]`` ergonomics).
     """
     if body.content_length():
-        # A known-length body buffers into the ordinary Response.body
-        # (Content-Length framing). Use the never-cancel sentinel: this is
-        # a synchronous drain at handler-return time, not a reactor edge.
         var cancel = Cancel.never()
         var bytes = List[UInt8]()
         while True:

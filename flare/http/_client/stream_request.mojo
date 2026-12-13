@@ -5,7 +5,6 @@ from ..url import Url
 
 
 def _is_stripped(name: String) -> Bool:
-    """Whether ``name`` is a field the caller does not get to set."""
     return (
         name == "content-length"
         or name == "transfer-encoding"
@@ -20,7 +19,6 @@ def _is_stripped(name: String) -> Bool:
 
 
 def _is_token(name: String) -> Bool:
-    """Whether ``name`` is an RFC 9110 sec 5.6.2 token."""
     if name.byte_length() == 0:
         return False
     for b in name.as_bytes():
@@ -49,7 +47,6 @@ def _is_token(name: String) -> Bool:
 
 
 def _is_safe_value(value: String) -> Bool:
-    """Whether ``value`` is free of CR, LF and NUL."""
     for b in value.as_bytes():
         var c = Int(b)
         if c == 13 or c == 10 or c == 0:
@@ -103,9 +100,6 @@ def prepare_stream_headers(
     if not saw_ua and user_agent != "":
         out.set("user-agent", user_agent)
     if not saw_accept_encoding:
-        # A streamed body arrives decoded, chunk by chunk. Negotiating a
-        # content coding would mean buffering the whole thing to inflate
-        # it, which is the opposite of what the caller asked for.
         out.set("accept-encoding", "identity")
     if body_size >= 0:
         out.set("content-length", String(body_size))

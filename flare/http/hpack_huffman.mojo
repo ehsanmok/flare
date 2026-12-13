@@ -37,14 +37,8 @@ struct HuffmanError(
             writer.write(")")
 
 
-# ── RFC 7541 Appendix B table ────────────────────────────────────────────────
-# Each (symbol, code, length) row is taken verbatim from the
-# normative table in the spec. Symbol 256 is EOS (length 30).
-
-
 @always_inline
 def _hpack_table_code(symbol: Int) -> Int:
-    """Return the Huffman code for a symbol in [0, 256]."""
     if symbol == 0:
         return 0x1FF8
     if symbol == 1:
@@ -565,9 +559,6 @@ def _hpack_table_length(symbol: Int) -> Int:
     """Return the Huffman code length (in bits) for a symbol in [0, 256]. EOS is 30 bits.
     """
     # Lengths derived directly from the RFC 7541 Appendix B
-    # table. Stored as a comptime ASCII string of two-hex-digit
-    # length values (00..1e for 0..30 bits) so the table is
-    # immediately auditable against the spec.
     comptime _LEN_TABLE: StaticString = "0d171c1c1c1c1c1c1c181e1c1c1e1c1c1c1c1c1c1c1c1e1c1c1c1c1c1c1c1c1c060a0a0c0d06080b0a0a080b080606060505050606060606060607080f060c0a0d06070707070707070707070707070707070707070707070807080d130d0e060f05060506050606060507070606060506070605050607070707070f0b0e0d1c141614141616161716171717171718171818161718171717171516171617171816151416161717151716161815161717151516151716171714161616171616171a1a1413161716191a1a1a1b1b1a181913151a1b1b1a1b1815151a1a1c1b1b1b14181415161515171616191918181a171a1b1a1a1b1b1b1b1b1c1b1b1b1b1b1a1e"
     if symbol < 0 or symbol > 256:
         return 30
@@ -579,7 +570,6 @@ def _hpack_table_length(symbol: Int) -> Int:
 
 @always_inline
 def _hex_digit_value(c: Int) -> Int:
-    """Convert an ASCII hex digit byte to its 0..15 value."""
     if c >= 48 and c <= 57:
         return c - 48
     if c >= 97 and c <= 102:
@@ -587,9 +577,6 @@ def _hex_digit_value(c: Int) -> Int:
     if c >= 65 and c <= 70:
         return c - 65 + 10
     return 0
-
-
-# ── Encoder ──────────────────────────────────────────────────────────────────
 
 
 def huffman_encoded_length(input: Span[UInt8, _]) -> Int:
@@ -632,9 +619,6 @@ def huffman_encode(input: Span[UInt8, _], mut output: List[UInt8]):
             )
         )
         output.append(b)
-
-
-# ── Decoder ──────────────────────────────────────────────────────────────────
 
 
 @always_inline
@@ -716,8 +700,6 @@ def huffman_decode(
         bits = (bits << UInt64(8)) | UInt64(Int(input[i]))
         i += 1
         nbits += 8
-        # Try to decode as many symbols as possible from the
-        # accumulator.
         while True:
             var matched = False
             for clen in range(5, 31):
@@ -739,8 +721,6 @@ def huffman_decode(
                     break
             if not matched:
                 break
-    # Padding check: nbits MUST be in [0, 7], and the remaining
-    # bits MUST all be 1.
     if nbits > 7:
         raise HuffmanError(HuffmanError.PADDING_TOO_LONG)
     if nbits > 0:

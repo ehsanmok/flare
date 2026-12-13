@@ -65,12 +65,8 @@ def _default_reason(status: Int) -> String:
     return "Server Error"
 
 
-# ── Hex helper ─────────────────────────────────────────────────────────────
-
-
 @always_inline
 def _hex_digit(d: Int) -> String:
-    """Single lowercase hex digit for ``d`` in ``0..15``."""
     if d < 10:
         return chr(ord("0") + d)
     return chr(ord("a") + (d - 10))
@@ -91,16 +87,12 @@ def _hex_lower(n: Int) -> String:
     return out^
 
 
-# ── Header writer ──────────────────────────────────────────────────────────
-
-
 def _write_status_line(
     mut wire: List[UInt8],
     version: String,
     status: Int,
     reason: String,
 ):
-    """Emit ``HTTP/1.1 <status> <reason>\\r\\n`` into ``wire``."""
     var ver = version if version.byte_length() > 0 else "HTTP/1.1"
     var reason_str = reason if reason.byte_length() > 0 else _default_reason(
         status
@@ -111,13 +103,9 @@ def _write_status_line(
 
 
 def _write_header_line(mut wire: List[UInt8], name: String, value: String):
-    """Emit ``Name: Value\\r\\n`` into ``wire``."""
     var line = name + ": " + value + "\r\n"
     for b in line.as_bytes():
         wire.append(b)
-
-
-# ── Public entry: serialize a streaming response ──────────────────────────
 
 
 def serialize_streaming_response[
@@ -134,15 +122,9 @@ def serialize_streaming_response[
     # Status line.
     _write_status_line(wire, resp.version, resp.status, resp.reason)
 
-    # Body framing decision: known length -> Content-Length;
-    # unknown -> Transfer-Encoding: chunked.
     var content_length_opt = resp.body.content_length()
     var is_chunked = not content_length_opt
 
-    # User-supplied headers (skip Content-Length, Transfer-
-    # Encoding, and any caller-supplied Trailer header -- we set
-    # all three ourselves). HeaderMap stores keys / values as
-    # parallel Lists; iterate by index.
     for i in range(len(resp.headers._keys)):
         var k = resp.headers._keys[i]
         if (
@@ -161,7 +143,6 @@ def serialize_streaming_response[
         _write_header_line(wire, "Transfer-Encoding", "chunked")
         # Auto-emit a ``Trailer:`` header listing the declared
         # trailer field names per RFC 7230 §4.4 so peers know
-        # what to expect after the zero chunk.
         if len(resp.trailers._keys) > 0:
             var names = String("")
             for i in range(len(resp.trailers._keys)):
@@ -184,7 +165,6 @@ def serialize_streaming_response[
     wire.append(UInt8(13))  # CR
     wire.append(UInt8(10))  # LF
 
-    # Body — pull chunks until ``next_chunk`` returns None or
     # cancel flips. Chunk framing per RFC 7230 §4.1.
     while True:
         if cancel.cancelled():
@@ -194,9 +174,6 @@ def serialize_streaming_response[
             break
         var chunk = chunk_opt.value().copy()
         if len(chunk) == 0:
-            # A zero-length chunk is the terminator's size line, so
-            # framing one here would end the body early. Sources use it
-            # to mean "nothing right now"; skip it.
             continue
         if is_chunked:
             # ``hex_length\r\n``
@@ -214,8 +191,6 @@ def serialize_streaming_response[
             for b in chunk:
                 wire.append(b)
 
-    # Chunked terminator. With trailers: ``0\r\n<trailer
-    # lines>\r\n``. Without trailers: ``0\r\n\r\n``.
     if is_chunked:
         wire.append(UInt8(ord("0")))
         wire.append(UInt8(13))

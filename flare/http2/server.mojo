@@ -52,9 +52,6 @@ def _is_hop_by_hop(name: Span[UInt8, _]) -> Bool:
     )
 
 
-# ── ALPN / h2c detection ────────────────────────────────────────────────
-
-
 def is_h2_alpn(alpn: String) -> Bool:
     """Return True when the negotiated ALPN protocol is HTTP/2."""
     return alpn == "h2"
@@ -69,9 +66,6 @@ def detect_h2c_upgrade(headers: HeaderMap) -> Bool:
     return _proto_detect_h2c_upgrade(headers)
 
 
-# ── Http2Connection driver ─────────────────────────────────────────────────
-
-
 struct Http2Connection(Defaultable, Movable):
     """Synchronous HTTP/2 driver with separate I/O sides."""
 
@@ -80,17 +74,11 @@ struct Http2Connection(Defaultable, Movable):
     var outbox: List[UInt8]
     var greeted: Bool
     var peer_settings_seen: Bool
-    """True once the peer's first frame, a non-ACK SETTINGS, has arrived."""
     var config: Http2Config
-    """The :class:`Http2Config` the driver was constructed with."""
     var pending_body: Dict[Int, List[UInt8]]
-    """Response bytes for a stream that the send window would not take."""
     var pending_pos: Dict[Int, Int]
-    """Offset already flushed out of the matching ``pending_body``."""
     var pending_trailers_k: Dict[Int, List[String]]
-    """Trailer names to send once the matching ``pending_body`` drains."""
     var pending_trailers_v: Dict[Int, List[String]]
-    """Trailer values, parallel to ``pending_trailers_k``."""
 
     def __init__(out self):
         """Default-construct with :class:`Http2Config` defaults."""
@@ -116,36 +104,20 @@ struct Http2Connection(Defaultable, Movable):
         out.conn.max_request_body_size = out.config.max_body_size
         out.conn.initial_window_size = out.config.initial_window_size
         # RFC 9113 sec 6.9.2: the connection-level windows start at
-        # 65535 whatever SETTINGS say; only WINDOW_UPDATE on stream 0
-        # moves them. Seeding the send window from *our* setting let us
-        # overrun a peer that advertised the default.
         out.conn.send_window = 65535
         out.conn.recv_window = 65535
-        # What we advertise is the largest frame we accept. The largest we
         # send is the peer's to set (RFC 9113 sec 4.2): it stays at 16384
-        # until the peer's SETTINGS_MAX_FRAME_SIZE raises it.
         out.conn.local_max_frame_size = out.config.max_frame_size
         out.conn.max_header_list_size = out.config.max_header_list_size
-        # What we advertise is the ceiling for a peer size update
         # (RFC 7541 sec 6.3). The decoder's *current* size stays at the
-        # 4096 default: the peer's encoder keeps that table until it has
-        # received our SETTINGS and sent a size update (sec 4.2), so
-        # shrinking now would drop entries it still indexes (HPACK-03).
         out.conn.hpack_decoder.settings_max_size = out.config.header_table_size
         out.conn.hpack_decoder.allow_huffman = out.config.allow_huffman_decode
         out.conn.hpack_encoder.allow_huffman = out.config.allow_huffman_encode
         out.conn.enable_connect_protocol = out.config.enable_connect_protocol
-        # The ``HpackEncoder`` does not maintain a dynamic table
         # (always Literal-without-Indexing per RFC 7541 §6.2.2);
-        # the ``header_table_size`` field on ``Http2Config`` is
-        # consumed by the decoder side only until the encoder
-        # grows a dynamic table. The peer's announced
-        # HEADER_TABLE_SIZE is still honoured on inbound
-        # SETTINGS via ``Connection.handle_frame``.
         return out^
 
     def _emit_initial_settings(mut self):
-        """Server-side handshake: send our SETTINGS once."""
         if self.greeted:
             return
         var f = self.conn.initial_settings()
@@ -161,11 +133,8 @@ struct Http2Connection(Defaultable, Movable):
         """Build a server-side :class:`Http2Connection` seeded for an h2c upgrade.
         """
         var out = Http2Connection.with_config(config^)
-        # Apply the upgrade-time SETTINGS payload manually so the
         # subsequent ``handle_frame`` loop doesn't auto-emit a
         # SETTINGS_ACK for these (RFC 7540 §3.2.1: the client expects
-        # an ACK only for the SETTINGS frame in its connection
-        # preface, not for the ``HTTP2-Settings`` header).
         if (len(settings_payload) % 6) != 0:
             raise Error("h2c upgrade: HTTP2-Settings payload not multiple of 6")
         var i = 0
@@ -179,10 +148,7 @@ struct Http2Connection(Defaultable, Movable):
                 | (Int(settings_payload[i + 4]) << 8)
                 | Int(settings_payload[i + 5])
             )
-            # Same bounds as a SETTINGS frame. This path applied the
-            # header's values unchecked, and MAX_FRAME_SIZE=0 then made
             # every response body loop forever emitting empty DATA
-            # frames.
             if h2_setting_error(id, v) != 0:
                 raise Error(
                     "h2c upgrade: invalid HTTP2-Settings value for setting "
@@ -198,9 +164,7 @@ struct Http2Connection(Defaultable, Movable):
                 out.conn.peer_enable_connect_protocol = v != 0
             i += 6
 
-        # Pre-create stream 1 with the original request, half-closed
         # from the client side (RFC 7540 §3.2: the upgrade request is
-        # implicitly END_STREAM-ed on stream 1).
         var s = Stream()
         s.id = 1
         s.state = StreamState.HALF_CLOSED_REMOTE()
@@ -215,7 +179,6 @@ struct Http2Connection(Defaultable, Movable):
             host = req.headers.get("Host")
         if host.byte_length() > 0:
             s.headers.append(HpackHeader(":authority", host))
-        # Carry over the user headers, skipping the connection-level
         # ones that don't apply on h2 (RFC 9113 §8.2.2).
         for j in range(len(req.headers._keys)):
             var k = req.headers._keys[j]
@@ -244,8 +207,6 @@ struct Http2Connection(Defaultable, Movable):
         out.conn.streams[1] = s^
 
         # Emit the server's initial SETTINGS frame as the server
-        # connection preface so the client sees it before its own
-        # connection preface arrives. ``greeted = True`` afterwards
         # means a subsequent ``feed`` won't double-emit.
         out._emit_initial_settings()
 
@@ -264,9 +225,6 @@ struct Http2Connection(Defaultable, Movable):
             for i in range(24):
                 if self.inbox[i] != pp[unsafe_offset=i]:
                     # RFC 9113 sec 3.4: answer a bad preface with
-                    # GOAWAY(PROTOCOL_ERROR) and close. Raising instead
-                    # dropped the connection with no frame, leaving the
-                    # peer to time out rather than learn why.
                     if not self.conn.goaway_sent:
                         self.conn.goaway_sent = True
                         var ga = self.conn._goaway_frame(
@@ -282,24 +240,13 @@ struct Http2Connection(Defaultable, Movable):
             self.conn.preface_seen = True
             self._emit_initial_settings()
 
-        # Drain frames until we run out of complete ones. Frames are
-        # read from a cursor and the inbox is compacted once at the end:
-        # copying the rest of the inbox after every frame made a burst of
-        # small frames quadratic (1 MiB of 9-byte frames is ~60 GiB of
-        # copying).
         var off = 0
         while True:
             # A connection error ends the connection (RFC 9113 sec
-            # 5.4.1). Frames after the GOAWAY used to keep being applied,
-            # so streams above its last-stream-id were still dispatched
-            # -- work the peer will retry elsewhere -- and a flood the
-            # GOAWAY answered was still being processed.
             if self.conn.goaway_sent:
                 self.inbox = List[UInt8]()
                 return
             var avail = len(self.inbox) - off
-            # sec 4.2: refuse an oversized frame from its header, before
-            # buffering up to 16 MiB of payload we will reject anyway.
             if avail >= 9:
                 var declared = (
                     (Int(self.inbox[off]) << 16)
@@ -325,9 +272,6 @@ struct Http2Connection(Defaultable, Movable):
                 frame.header.type.value == FrameType.SETTINGS().value
                 and not frame.header.flags.has(FrameFlags.ACK())
             ):
-                # sec 3.4: the preface must be followed by a SETTINGS
-                # frame (an ACK answers ours, which the peer cannot have
-                # seen yet); anything else first is an invalid preface.
                 reply = self.conn._conn_error(
                     Http2ErrorCode.PROTOCOL_ERROR().value
                 )
@@ -336,18 +280,11 @@ struct Http2Connection(Defaultable, Movable):
                 reply = self.conn.handle_frame(frame^)
             for i in range(len(reply)):
                 encode_frame_into(reply[i], self.outbox)
-            # A WINDOW_UPDATE in that frame may have unparked response
-            # bytes; nothing else re-drives them.
             self.pump_pending()
         if off > 0:
             var rest = List[UInt8](capacity=len(self.inbox) - off)
             rest.extend(Span[UInt8, _](self.inbox)[off:])
             self.inbox = rest^
-        # Connection credit for this read's DATA goes back in one
-        # WINDOW_UPDATE(0) rather than one per frame. The peer sent all of
-        # it against the window it held before the read, so deferring to
-        # here never makes it overrun; over the buffered-body cap the
-        # credit stays withheld until a handler takes a body.
         if self.conn.withheld_conn_credit > 0 and not self.conn.goaway_sent:
             var credit = self.conn.release_request_credit(0)
             for i in range(len(credit)):
@@ -360,7 +297,6 @@ struct Http2Connection(Defaultable, Movable):
         return out^
 
     def _mark_response_started(mut self, sid: Int) raises:
-        """Record that ``sid`` has had a response scheduled."""
         if sid not in self.conn.streams:
             return
         self.conn.streams.edit(sid).response_started = True
@@ -384,8 +320,6 @@ struct Http2Connection(Defaultable, Movable):
         """Convert stream ``sid`` into a :class:`flare.http.Request`."""
         if sid not in self.conn.streams:
             raise Error("h2: take_request on unknown stream")
-        # The request takes the stream's header list and body, which the
-        # stream no longer needs once dispatched.
         var fields = List[HpackHeader]()
         var req = Request(method="GET", url="/", version="HTTP/2")
         ref s = self.conn.streams.edit(sid)
@@ -393,12 +327,7 @@ struct Http2Connection(Defaultable, Movable):
         swap(req.body, s.data)
         var initial = s.initial_header_count
         req.headers.reserve(initial)
-        # Fields are appended, not set: a repeated field keeps every
-        # value, as on HTTP/1.1. ``set`` kept only the last, and browsers
         # send cookies as one field per crumb (RFC 9113 sec 8.2.3), so a
-        # handler behind h2 saw only the last cookie.
-        # ``fields`` is owned here, so each name and value is moved out
-        # rather than copied.
         var cookie = String("")
         for i in range(initial, len(fields)):
             if trailer_field_allowed(fields[i].name):
@@ -421,8 +350,6 @@ struct Http2Connection(Defaultable, Movable):
             elif n == ":scheme":
                 pass  # the reactor knows the scheme already
             elif n == "cookie":
-                # sec 8.2.3: concatenate crumbs with "; " before handing
-                # them to an HTTP/1.1-shaped consumer.
                 if cookie.byte_length() > 0:
                     cookie += "; "
                 cookie += v
@@ -432,8 +359,6 @@ struct Http2Connection(Defaultable, Movable):
                 req.headers.append(n^, v^)
         if cookie.byte_length() > 0:
             req.headers.append("cookie", cookie^)
-        # The body counted against the connection's buffered-request
-        # budget.
         var credit = self.conn.release_request_credit(len(req.body))
         for i in range(len(credit)):
             self.outbox.extend(Span(encode_frame(credit[i])))
@@ -445,19 +370,6 @@ struct Http2Connection(Defaultable, Movable):
             raise Error("h2: emit_response on unknown stream")
         self._mark_response_started(sid)
         # Window-aware buffered response (RFC 9113 sec 6.9 / sec 4.2): a
-        # peer that advertised a 1-byte window gets 1 byte now and the
-        # rest on its WINDOW_UPDATE, and a body past max_frame_size is
-        # split rather than sent as one oversized frame.
-        #
-        # Only taken when the body does not fit; the common case keeps
-        # the one-shot framing below, END_STREAM riding the single DATA
-        # frame, so the wire shape is unchanged for ordinary responses.
-        #
-        # Trailers ride the same path, sent once the body has drained.
-        # They used to force the one-shot framing whatever the body size,
-        # and every gRPC response has trailers, so a gRPC body over 16 KiB
-        # went out as one oversized DATA frame (FRAME_SIZE_ERROR) and
-        # ignored the peer's window (FLOW_CONTROL_ERROR).
         if len(resp.body) > 0:
             ref st = self.conn.streams[sid]
             var budget = (
@@ -484,10 +396,6 @@ struct Http2Connection(Defaultable, Movable):
                     return  # open until the remainder drains
                 self.end_stream_response(sid, tk, tv)
                 return
-        # The frames `Connection.make_response_with_trailers` describes,
-        # encoded straight into the outbox: HEADERS [+ DATA] [+ trailing
-        # HEADERS], END_STREAM on the last of them. The body is copied
-        # once.
         var has_trailers = len(resp.trailers._keys) > 0
         self._queue_header_block(
             sid,
@@ -506,10 +414,6 @@ struct Http2Connection(Defaultable, Movable):
             )
             self.outbox.extend(Span(resp.body))
         if has_trailers:
-            # Trailing HEADERS (e.g. gRPC ``grpc-status``): only regular
-            # field names are legal after the leading block, and the
-            # forbidden-connection-header filter is unnecessary because
-            # trailers never carry hop-by-hop fields in practice.
             self._queue_header_block(
                 sid,
                 -1,
@@ -518,11 +422,6 @@ struct Http2Connection(Defaultable, Movable):
                 drop_hop_by_hop=False,
                 end_stream=True,
             )
-        # The body fit the window, and it still spends it: without this
-        # the windows never shrank, so concurrent small responses each
-        # passed the check against the same stale budget, and after ~2
-        # GiB the peer's WINDOW_UPDATEs pushed the counter past 2^31-1
-        # and we sent GOAWAY to a healthy peer.
         self.conn.send_window -= len(resp.body)
         ref s = self.conn.streams.edit(sid)
         s.state = StreamState.CLOSED()
@@ -545,10 +444,6 @@ struct Http2Connection(Defaultable, Movable):
         for i in range(len(sids)):
             var sid = sids[i]
             if not self._stream_still_sendable(sid):
-                # The peer reset it (or it closed some other way): the
-                # parked bytes can never be sent. Holding them kept the
-                # whole body in memory for the life of the connection,
-                # and closed streams do not count against the
                 # concurrency limit, so a client could pile them up.
                 _ = self.pending_body.pop(sid)
                 _ = self.pending_pos.pop(sid)
@@ -557,9 +452,6 @@ struct Http2Connection(Defaultable, Movable):
                     _ = self.pending_trailers_v.pop(sid)
                 continue
             var pos = self.pending_pos[sid]
-            # Moved out and back rather than borrowed: the body lives in
-            # `self` and the call below takes `self` mutably. A `List` move is
-            # a pointer transfer, so this costs nothing per pump.
             var body = self.pending_body.pop(sid)
             var total = len(body)
             var n = self.queue_parked_body(sid, Span(body), pos)
@@ -574,8 +466,6 @@ struct Http2Connection(Defaultable, Movable):
             else:
                 self.pending_body[sid] = body^
                 self.pending_pos[sid] = pos + n
-
-    # ── WebSocket-over-HTTP/2 bridge (RFC 8441) ────────────────────────────
 
     def take_extended_connect_streams(self) raises -> List[Int]:
         """Return stream ids of open Extended CONNECT tunnels awaiting acceptance: ``:method=CONNECT`` + ``:protocol=websocket``, headers
@@ -642,7 +532,6 @@ struct Http2Connection(Defaultable, Movable):
         drop_hop_by_hop: Bool,
         end_stream: Bool,
     ) raises:
-        """Encode one HEADERS frame for ``sid`` straight into the outbox."""
         var start = len(self.outbox)
         var flags = FrameFlags.END_HEADERS()
         if end_stream:
@@ -673,7 +562,6 @@ struct Http2Connection(Defaultable, Movable):
             raise e^
 
     def _send_budget(self, sid: Int) raises -> Int:
-        """How many body bytes may go out on `sid` right now."""
         if sid not in self.conn.streams:
             return 0
         ref s = self.conn.streams[sid]
@@ -694,10 +582,6 @@ struct Http2Connection(Defaultable, Movable):
             take = budget
         if take <= 0:
             return 0
-        # A subspan, not a copy: both callers hold the parked body outside
-        # `self` (`pump_pending` pops it into a local, `Http2ConnHandle`
-        # keeps it in a pool slot), so `queue_stream_data` copies it once,
-        # into the outbox.
         return self.queue_stream_data(sid, body[pos : pos + take])
 
     def queue_stream_data(
@@ -711,8 +595,6 @@ struct Http2Connection(Defaultable, Movable):
             return 0
         var mfs = self.conn.max_frame_size
         if mfs < H2_DEFAULT_FRAME_SIZE:
-            # Settings are validated on the way in; this only keeps a
-            # bad value from turning the loop below into a spin.
             mfs = H2_DEFAULT_FRAME_SIZE
         var total = len(data)
         var sent = 0

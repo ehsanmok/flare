@@ -34,12 +34,7 @@ struct Stream(Copyable, ImplicitlyCopyable):
     var max_recv_data: UInt64
     var fin_sent: Bool
     var fin_received: Bool
-    # The two halves of a bidirectional stream reset independently
     # (RFC 9000 sec 3.1, 3.2), which the single ``state`` cannot show:
-    # RESET_STREAM and STOP_SENDING / our own reset overwrote each other.
-    # ``peer_reset``: the peer reset its send half (RESET_STREAM received).
-    # ``send_reset``: our send half is reset (STOP_SENDING received, or we
-    # reset it); no STREAM frames may follow.
     var peer_reset: Bool
     var send_reset: Bool
 
@@ -73,21 +68,13 @@ struct ConnectionEvents(Copyable):
     var stream_chunks: List[StreamFrame]
     var next_deadline_us: UInt64
     var path_responses: List[List[UInt8]]
-    """PATH_RESPONSE payloads (§19.18) the driver must echo back on the path a PATH_CHALLENGE arrived on, to prove reachability."""
     var retire_connection_ids: List[UInt64]
-    """Peer-CID sequence numbers the driver must RETIRE_CONNECTION_ID (§19.16), queued when a NEW_CONNECTION_ID's ``retire_prior_to``"""
     var retired_local_cids: List[UInt64]
-    """Sequence numbers of connection IDs we issued that the peer retired with RETIRE_CONNECTION_ID (§19.16); the driver stops routing"""
     var path_validated: Bool
-    """Set when an inbound PATH_RESPONSE matched our outstanding PATH_CHALLENGE: the new path is confirmed reachable (§8.2)."""
     var acked_ranges: List[UInt64]
-    """Packet-number ranges inbound ACK frames acknowledged this tick (§19.3.1), as flat ``[lo, hi]`` pairs in descending order."""
     var datagrams: List[List[UInt8]]
-    """RFC 9221 DATAGRAM payloads received this tick."""
     var stop_sending_resets: List[StopSendingFrame]
-    """STOP_SENDING frames (§19.5) received for a stream whose send half was not yet reset."""
     var ack_ecn: List[EcnCounts]
-    """ECN counts (sec 19.3.2) of the ACK_ECN frames received this tick, in order; an ACK without counts adds nothing."""
 
 
 def empty_events() -> ConnectionEvents:

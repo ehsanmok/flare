@@ -45,8 +45,6 @@ from flare.runtime.io_uring_sqe import (
 )
 
 
-# Provided-buffer-ring memory helpers live in ``_pbuf_ring.mojo`` (split out
-# for file size); re-exported here so existing call sites resolve unchanged.
 from ._pbuf_ring import (
     _mmap_anon_rw,
     _munmap,
@@ -55,8 +53,6 @@ from ._pbuf_ring import (
     _pbuf_ring_set_tail,
 )
 
-# Op-tag encoding + completion record live in ``_uring_optag.mojo`` (split out
-# for file size); re-exported here so existing call sites resolve unchanged.
 from ._uring_optag import (
     URING_OP_ACCEPT,
     URING_OP_RECV,
@@ -75,25 +71,16 @@ from ._uring_optag import (
 )
 
 
-# ── UringReactor ─────────────────────────────────────────────────────────────
-
-
 struct UringReactor(Movable):
     """One io_uring ring + a wakeup eventfd, exposed as the submit/reap surface flare's per-worker server reactor uses
     """
 
     var _driver: IoUringDriver
     var _wake_fd: c_int
-    # Owning pointer to the 8-byte eventfd recv buffer; pinned for
-    # the reactor's lifetime so the multishot recv arming SQE
-    # stays valid. Stored under ``MutUntrackedOrigin`` to match
-    # the ``prep_recv`` buf-pointer convention used everywhere
-    # in :mod:`flare.runtime.io_uring_sqe`.
     var _wake_buf: Pointer[UInt8, MutUntrackedOrigin]
     var _io: FlareRawIO
     var _wake_armed: Bool
     var _cross_thread_wakeup: Bool
-    """If True, ``poll`` lazy-arms the wakeup ``IORING_OP_READ`` SQE and ``wakeup()`` writes the eventfd to nudge the"""
 
     def __init__(
         out self,
@@ -117,14 +104,6 @@ struct UringReactor(Movable):
         )
         self._cross_thread_wakeup = enable_wakeup
         if enable_wakeup:
-            # NOTE: deliberately *blocking* eventfd (no EFD_NONBLOCK).
-            # io_uring's IORING_OP_RECV against a non-blocking eventfd
-            # with no pending data immediately posts a -EAGAIN CQE,
-            # which spins ``poll(1, ...)`` into a 100 % CPU loop on
-            # idle. With the blocking flag clear the kernel actually
-            # waits on the eventfd, the CQE only fires when ``wakeup``
-            # writes a token, and ``wakeup()`` itself is safe from any
-            # thread (the write(2) on the eventfd is atomic + small).
             var efd = _eventfd(c_uint(0), EFD_CLOEXEC)
             if efd < c_int(0):
                 raise Error(
@@ -132,9 +111,6 @@ struct UringReactor(Movable):
                     + String(get_errno().value)
                 )
             self._wake_fd = efd
-            # 8 bytes is the eventfd read width; we keep the buffer
-            # pinned for the reactor's lifetime so the multishot recv
-            # arming SQE keeps a stable pointer.
             var raw = alloc(Layout[UInt8](count=8)).unsafe_leak()
             for i in range(8):
                 raw.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -142,11 +118,6 @@ struct UringReactor(Movable):
                 unsafe_from_address=Int(raw)
             )
         else:
-            # No-wakeup mode: skip the eventfd + buffer alloc
-            # entirely. _wake_fd = INVALID_FD and _wake_buf =
-            # NULL match the __deinit__ guards (skip close() /
-            # free() when these are sentinel) so the no-wakeup
-            # mode is fully no-op on shutdown too.
             self._wake_fd = INVALID_FD
             # Pointer is non-nullable; C NULL from a runtime 0.
             var null_addr = 0
@@ -163,8 +134,6 @@ struct UringReactor(Movable):
         if self._wake_fd != INVALID_FD:
             _ = _close(self._wake_fd)
 
-    # ── Introspection ────────────────────────────────────────────────────────
-
     def fd(self) -> Int:
         """Return the underlying io_uring ring fd."""
         return self._driver.fd()
@@ -177,8 +146,6 @@ struct UringReactor(Movable):
         """Kernel-allocated CQ size."""
         return self._driver.cq_entries()
 
-    # ── Submit API ───────────────────────────────────────────────────────────
-
     def arm_listener_multishot(
         mut self, listener_fd: Int, conn_id: UInt64 = 0
     ) raises -> None:
@@ -188,8 +155,6 @@ struct UringReactor(Movable):
         if Int(slot) == 0:
             raise Error("UringReactor.arm_listener_multishot: SQ is full")
         var ud = pack_user_data(URING_OP_ACCEPT, conn_id)
-        # SOCK_CLOEXEC (0o2000000): accepted fds are close-on-exec, the
-        # same as the accept4 path.
         prep_multishot_accept(
             slot, listener_fd, UInt64(0), UInt64(0), UInt32(0o2000000), ud
         )
@@ -207,8 +172,6 @@ struct UringReactor(Movable):
         if Int(slot) == 0:
             raise Error("UringReactor.arm_recv_multishot: SQ is full")
         var ud = pack_user_data(URING_OP_RECV, conn_id)
-        # No MULTISHOT flag (kernel rejects without
-        # IOSQE_BUFFER_SELECT). recv_flags=0 -> plain oneshot.
         prep_recv(
             slot,
             fd,
@@ -253,15 +216,10 @@ struct UringReactor(Movable):
             "register_pbuf_ring: ring_entries must be <= 2^15; got ",
             ring_entries,
         )
-        # Allocate ring memory page-aligned via mmap. Each entry
-        # is 16 bytes (struct io_uring_buf {addr, len, bid, resv}).
         var size = ring_entries * 16
         var ring_addr = _mmap_anon_rw(size)
         if ring_addr == 0:
             raise Error("register_pbuf_ring: mmap failed")
-        # Build the io_uring_buf_reg struct on the stack:
-        # u64 ring_addr; u32 ring_entries; u16 bgid; u16 pad;
-        # u64 resv[3];  --> 40 bytes total.
         var reg = stack_allocation[40, UInt8]()
         for i in range(40):
             reg.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -358,10 +316,6 @@ struct UringReactor(Movable):
             raise Error("UringReactor.submit_close: SQ is full")
         var ud = pack_user_data(URING_OP_CLOSE, conn_id)
         prep_close(slot, fd, ud)
-        # Set IOSQE_CQE_SKIP_SUCCESS in the flags byte at offset 1.
-        # The IoUringSqe wrapper exposes set_flags but we're
-        # writing a raw slot here; use the helper directly.
-        # Offset 1 is _SQE_OFF_FLAGS; we OR in the skip-success bit.
         var flag_byte = slot.unsafe_offset(1).unsafe_load()
         slot.unsafe_offset(1).unsafe_write(
             flag_byte | UInt8(Int(IOSQE_CQE_SKIP_SUCCESS))
@@ -399,16 +353,10 @@ struct UringReactor(Movable):
         var slot = self._driver.next_sqe()
         if Int(slot) == 0:
             raise Error("UringReactor.cancel_conn: SQ is full")
-        # The cancel SQE itself uses URING_OP_CANCEL as its
-        # op_kind. The recv it's targeting is conn_id with
-        # URING_OP_RECV — we cancel by matching the recv's
-        # full user_data tag.
         var target = pack_user_data(URING_OP_RECV, conn_id)
         var ud = pack_user_data(URING_OP_CANCEL, conn_id)
         prep_async_cancel(slot, target, ud)
         self._driver.commit_sqe()
-
-    # ── Reap API ─────────────────────────────────────────────────────────────
 
     def poll(
         mut self,
@@ -420,46 +368,22 @@ struct UringReactor(Movable):
         """Submit any pending SQEs, drain ready CQEs, then optionally block for more.
         """
         out.clear()
-        # Lazy-arm the wakeup read on first poll so the eventfd
-        # surfaces wakeups via the same drain loop. Skipped entirely
-        # when ``enable_wakeup=False`` was passed at construction
-        # (single-issuer bufring rings opt out -- they don't need
-        # cross-thread wakeup). If the SQ is full the arm fails; it
-        # is retried after phase 1 has flushed the SQ (RT-03).
         self._try_arm_wakeup()
 
         # Phase 1: non-blocking submit + collect already-ready
         # CQEs. submit_and_wait(0) flushes the SQ tail to the
-        # kernel; on COOP_TASKRUN/DEFER_TASKRUN kernels it also
-        # runs deferred task work, which often produces the CQEs
-        # we drain in phase 2.
         var rc0 = self._driver.submit_and_wait(0)
         if rc0 < 0 and rc0 != -4:  # -EINTR
             raise Error(
                 "UringReactor.poll: io_uring_enter(0) failed; rc=" + String(rc0)
             )
 
-        # Phase 1 emptied the SQ: retry a failed arm now so phase 3 never
-        # blocks with no read on the eventfd (RT-03).
         self._try_arm_wakeup()
 
-        # Phase 2: drain everything ready into ``out``. No
-        # syscall. Tracks both the surfaced count (``n``) and
-        # the raw consumed count (``raw``, includes filtered-out
-        # wakeup CQEs). The wakeup-absorbed bit informs the
-        # block decision below: a wakeup that arrived between
-        # phases 1 and 2 means the caller has been signalled to
-        # wake up, so phase 3 must skip the block to honour the
-        # wakeup contract even though no CQE surfaces.
         var raw_consumed: Int = 0
         var n = self._drain_into_tracking(out, max_completions, raw_consumed)
 
-        # Phase 3: only block if the caller asked for >= 1 CQE
-        # AND we haven't satisfied that request yet AND no
-        # wakeup-CQE absorbed (a wakeup signals "release any
-        # blocked poll" -- honoured here by skipping the block).
         # ``need`` is the residual; submit_and_wait(need) blocks
-        # until at least ``need`` more CQEs land.
         var need = min_complete - n
         if need > 0 and n < max_completions and raw_consumed == 0:
             var rc1: Int
@@ -484,7 +408,6 @@ struct UringReactor(Movable):
         mut out: List[UringCompletion],
         max_completions: Int,
     ) raises -> Int:
-        """Drain every available CQE into ``out``, up to ``max_completions``."""
         var raw: Int = 0
         return self._drain_into_tracking(out, max_completions, raw)
 
@@ -523,8 +446,6 @@ struct UringReactor(Movable):
             one.unsafe_offset(k).unsafe_write(UInt8(0))
         _ = self._io.write(self._wake_fd, one, c_size_t(8))
 
-    # ── Private helpers ──────────────────────────────────────────────────────
-
     def _try_arm_wakeup(mut self):
         """Arm the wakeup read when cross-thread wakeup is enabled and no read is in flight.
         """
@@ -553,19 +474,12 @@ struct UringReactor(Movable):
         self._driver.commit_sqe()
 
 
-# ── Comptime backend selector ────────────────────────────────────────────────
-
-
 @always_inline
 def use_uring_backend() -> Bool:
     """Comptime+runtime predicate: True iff the host kernel exposes io_uring **and** the build target is Linux.
     """
     comptime if not CompilationTarget.is_linux():
         return False
-    # Respect the documented A/B-bench escape hatch. We treat any
-    # non-empty value other than "0" / "false" / "no" as "disable"
-    # so contributors can ``FLARE_DISABLE_IO_URING=1`` (the
-    # documented form) without having to remember the exact spelling.
     var disabled = getenv("FLARE_DISABLE_IO_URING")
     if disabled.byte_length() > 0:
         var d = disabled

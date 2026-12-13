@@ -15,13 +15,6 @@ from ..utils.dylib import dl_sym
 # considers ``lib`` dead. The destructor calls ``dlclose``, the dylib gets
 # unmapped, and the cached pointer dangles into freed memory by the time we
 # call it.  See the long discussion in ``flare/http/encoding.mojo`` and the
-# brotli / ``_flare_fs_access`` ports for the same idiom.
-#
-# The fix is to anchor ``lib``'s lifetime to a scope that the runtime can
-# see is still live during the FFI call: open the handle in the public
-# function and pass it through to a ``read lib`` (borrowed) helper that
-# does the ``get_function`` + invocation. The borrow keeps the outer
-# ``OwnedDLHandle`` alive across the call.
 
 
 def _do_hmac_sha256(
@@ -80,16 +73,10 @@ def hmac_sha256_verify(
     """Verify an HMAC-SHA256 tag in constant time."""
     if len(mac) != 32:
         return False
-    # An empty key makes the tag a public function of the message:
-    # anyone can compute it. A caller whose key failed to load passed
-    # ``[]`` and every forged tag verified.
     if len(key) == 0:
         return False
     var lib = OwnedDLHandle(_find_flare_lib())
     return _do_hmac_sha256_verify(lib, key, msg, mac)
-
-
-# ── URL-safe base64 (RFC 4648 paragraph 5, no padding) ─────────────────────
 
 
 def _b64_alphabet() -> StaticString:
@@ -131,7 +118,6 @@ def base64url_encode(data: List[UInt8]) -> String:
 
 @always_inline
 def _b64_decode_byte(c: UInt8) raises -> Int:
-    """Return the alphabet index of ``c``, or raise on invalid input."""
     if c >= 65 and c <= 90:
         return Int(c) - 65
     if c >= 97 and c <= 122:
@@ -149,9 +135,6 @@ def base64url_decode(s: String) raises -> List[UInt8]:
     """Decode URL-safe base64 (with or without trailing ``=``)."""
     var n = s.byte_length()
     var src = s.unsafe_ptr()
-    # Padding is optional, but when present it is one or two '=' that
-    # complete the last quantum. Any run of '=' used to be stripped, so
-    # "QQ=====" decoded like "QQ==".
     var total = n
     while n > 0 and src[unsafe_offset=n - 1] == 61:
         n -= 1
@@ -177,8 +160,6 @@ def base64url_decode(s: String) raises -> List[UInt8]:
         i += 4
     var rem = n - i
     # The bits past the last whole byte must be zero (RFC 4648 sec 3.5).
-    # They were ignored, so "QR==" and "QQ==" both decoded to "A": two
-    # spellings of one value, which a signed token must not have.
     if rem == 2:
         var b0 = _b64_decode_byte(src[unsafe_offset=i])
         var b1 = _b64_decode_byte(src[unsafe_offset=i + 1])

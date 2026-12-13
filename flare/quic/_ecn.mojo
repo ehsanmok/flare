@@ -6,7 +6,6 @@ from .frame import EcnCounts
 struct EcnValidator(Copyable, Defaultable):
     var ok: Bool
     var counted: Bool
-    """An ACK carrying counts has validated."""
     var ect0: UInt64
     var ce: UInt64
 

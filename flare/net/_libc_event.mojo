@@ -15,14 +15,7 @@ from std.sys.info import CompilationTarget
 # 1. ``struct epoll_event`` on Linux is PACKED on x86_64 (12 bytes, data at
 # offset 4) but NATURALLY ALIGNED on aarch64 (16 bytes, data at offset 8).
 # See glibc's ``EPOLL_PACKED`` macro. ``EPOLL_EVENT_SIZE`` and
-# ``EPOLL_DATA_OFFSET`` below handle both.
-#
-# 2. ``struct kevent`` on macOS is 32 bytes (ident=8, filter=2, flags=2,
-# fflags=4, data=8, udata=8). Same on both arm64 and x86_64 macOS.
 
-# ── Epoll constants (Linux) ──────────────────────────────────────────────────
-# Event bits (ORed into ``epoll_event.events``).
-# Same numeric values on all Linux archs.
 comptime EPOLLIN: UInt32 = 0x001
 comptime EPOLLPRI: UInt32 = 0x002
 comptime EPOLLOUT: UInt32 = 0x004
@@ -40,21 +33,14 @@ comptime EPOLL_CTL_MOD: c_int = 3
 # epoll_create1() flags. EPOLL_CLOEXEC closes epfd on exec().
 comptime EPOLL_CLOEXEC: c_int = 0o2000000  # 0x80000
 
-# ``struct epoll_event`` size and the offset of the ``data.u64`` field.
-# On x86_64 the struct is packed (12 bytes, data @ offset 4).
-# On aarch64 it has natural alignment (16 bytes, data @ offset 8).
 comptime EPOLL_EVENT_SIZE: Int = 12 if CompilationTarget.is_x86() else 16
 comptime EPOLL_EVENT_DATA_OFF: Int = 4 if CompilationTarget.is_x86() else 8
 
-# ── Eventfd constants (Linux) ────────────────────────────────────────────────
-# eventfd(2) creates a lightweight counter-backed fd used as a cross-thread
 # wakeup primitive. Write any 8-byte uint64 to increment the counter; read to
-# drain. We use it to wake the reactor from another thread (Stage 2+).
 comptime EFD_CLOEXEC: c_int = 0o2000000  # same as O_CLOEXEC
 comptime EFD_NONBLOCK: c_int = 0o4000  # 2048
 comptime EFD_SEMAPHORE: c_int = 0o1  # not used
 
-# ── Kqueue constants (macOS) ─────────────────────────────────────────────────
 # Filter values. Negative integers (passed as Int16).
 comptime EVFILT_READ: Int16 = -1
 comptime EVFILT_WRITE: Int16 = -2
@@ -71,7 +57,6 @@ comptime EV_CLEAR: UInt16 = 0x0020
 comptime EV_EOF: UInt16 = 0x8000
 comptime EV_ERROR: UInt16 = 0x4000
 comptime EV_RECEIPT: UInt16 = 0x0040
-"""Report every change back as an EV_ERROR entry whose ``data`` is its errno (0 for success), and return no pending events from that call."""
 
 # ``fflags`` bits for EVFILT_USER (cross-thread wakeup).
 comptime NOTE_TRIGGER: UInt32 = 0x01000000
@@ -94,7 +79,6 @@ comptime KEVENT_UDATA_OFF: Int = 24  # void*, 8 bytes
 def _epoll_event_set(
     buf: Pointer[UInt8, _], events: UInt32, data_u64: UInt64
 ) where type_of(buf).mut:
-    """Populate one ``struct epoll_event`` in-place."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_epoll_event_set: null epoll_event buffer"
     )
@@ -104,8 +88,6 @@ def _epoll_event_set(
     buf.unsafe_offset(2).unsafe_write(UInt8((events >> 16) & 0xFF))
     buf.unsafe_offset(3).unsafe_write(UInt8((events >> 24) & 0xFF))
 
-    # x86_64 packs the struct: data starts at offset 4. aarch64 keeps natural
-    # alignment: 4 bytes of padding then data at offset 8.
     comptime if not CompilationTarget.is_x86():
         buf.unsafe_offset(4).unsafe_write(UInt8(0))
         buf.unsafe_offset(5).unsafe_write(UInt8(0))
@@ -122,7 +104,6 @@ def _epoll_event_set(
 
 @always_inline
 def _epoll_event_read_events(buf: Pointer[UInt8, _]) -> UInt32:
-    """Read the ``events`` field from an ``epoll_event`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_epoll_event_read_events: null epoll_event buffer"
     )
@@ -136,7 +117,6 @@ def _epoll_event_read_events(buf: Pointer[UInt8, _]) -> UInt32:
 
 @always_inline
 def _epoll_event_read_data(buf: Pointer[UInt8, _]) -> UInt64:
-    """Read ``data.u64`` from an ``epoll_event`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_epoll_event_read_data: null epoll_event buffer"
     )
@@ -160,7 +140,6 @@ def _kevent_set(
     data: Int64,
     udata: UInt64,
 ) where type_of(buf).mut:
-    """Populate one ``struct kevent`` in-place."""
     # ident: 8 bytes LE
     for i in range(8):
         buf.unsafe_offset(KEVENT_IDENT_OFF + i).unsafe_write(
@@ -184,8 +163,6 @@ def _kevent_set(
         buf.unsafe_offset(KEVENT_FFLAGS_OFF + i).unsafe_write(
             UInt8((fflags >> UInt32(8 * i)) & 0xFF)
         )
-    # data: 8 bytes LE (treat as bit pattern; caller supplies non-negative
-    # values for our use-cases)
     var d64 = UInt64(data) if data >= 0 else UInt64(Int(data))
     for i in range(8):
         buf.unsafe_offset(KEVENT_DATA_OFF + i).unsafe_write(
@@ -200,7 +177,6 @@ def _kevent_set(
 
 @always_inline
 def _kevent_read_ident(buf: Pointer[UInt8, _]) -> UInt64:
-    """Read the ``ident`` field from a ``kevent`` buffer."""
     var v: UInt64 = 0
     for i in range(8):
         v |= UInt64(
@@ -211,7 +187,6 @@ def _kevent_read_ident(buf: Pointer[UInt8, _]) -> UInt64:
 
 @always_inline
 def _kevent_read_filter(buf: Pointer[UInt8, _]) -> Int16:
-    """Read the ``filter`` field from a ``kevent`` buffer."""
     var lo = UInt16(buf.unsafe_offset(KEVENT_FILTER_OFF + 0).unsafe_load())
     var hi = UInt16(buf.unsafe_offset(KEVENT_FILTER_OFF + 1).unsafe_load())
     var v = lo | (hi << 8)
@@ -220,7 +195,6 @@ def _kevent_read_filter(buf: Pointer[UInt8, _]) -> Int16:
 
 @always_inline
 def _kevent_read_flags(buf: Pointer[UInt8, _]) -> UInt16:
-    """Read the ``flags`` field from a ``kevent`` buffer."""
     return UInt16(buf.unsafe_offset(KEVENT_FLAGS_OFF + 0).unsafe_load()) | (
         UInt16(buf.unsafe_offset(KEVENT_FLAGS_OFF + 1).unsafe_load()) << 8
     )
@@ -228,7 +202,6 @@ def _kevent_read_flags(buf: Pointer[UInt8, _]) -> UInt16:
 
 @always_inline
 def _kevent_read_fflags(buf: Pointer[UInt8, _]) -> UInt32:
-    """Read the ``fflags`` field from a ``kevent`` buffer."""
     var v: UInt32 = 0
     for i in range(4):
         v |= UInt32(
@@ -251,7 +224,6 @@ def _kevent_read_data(buf: Pointer[UInt8, _]) -> Int64:
 
 @always_inline
 def _kevent_read_udata(buf: Pointer[UInt8, _]) -> UInt64:
-    """Read the ``udata`` field from a ``kevent`` buffer."""
     var v: UInt64 = 0
     for i in range(8):
         v |= UInt64(
@@ -265,7 +237,6 @@ def _kevent_read_udata(buf: Pointer[UInt8, _]) -> UInt64:
 
 @always_inline
 def _epoll_create1(flags: c_int) -> c_int:
-    """Wrapper around ``epoll_create1(2)``."""
     return external_call["epoll_create1", c_int](flags)
 
 
@@ -273,7 +244,6 @@ def _epoll_create1(flags: c_int) -> c_int:
 def _epoll_ctl(
     epfd: c_int, op: c_int, fd: c_int, event: Pointer[UInt8, _]
 ) -> c_int:
-    """Wrapper around ``epoll_ctl(2)``."""
     return external_call["epoll_ctl", c_int](
         epfd, op, fd, event.unsafe_bitcast[NoneType]()
     )
@@ -286,7 +256,6 @@ def _epoll_wait(
     maxevents: c_int,
     timeout_ms: c_int,
 ) -> c_int:
-    """Wrapper around ``epoll_wait(2)``."""
     return external_call["epoll_wait", c_int](
         epfd, events.unsafe_bitcast[NoneType](), maxevents, timeout_ms
     )
@@ -297,7 +266,6 @@ def _epoll_wait(
 
 @always_inline
 def _kqueue() -> c_int:
-    """Wrapper around ``kqueue(2)``."""
     comptime if CompilationTarget.is_macos():
         return external_call["kqueue", c_int]()
     else:
@@ -313,7 +281,6 @@ def _kevent(
     nevents: c_int,
     timeout: Pointer[UInt8, _],
 ) -> c_int:
-    """Wrapper around ``kevent(2)``."""
     comptime if CompilationTarget.is_macos():
         return external_call["kevent", c_int](
             kq,
@@ -332,11 +299,9 @@ def _kevent(
 
 @always_inline
 def _eventfd(initval: c_uint, flags: c_int) -> c_int:
-    """Wrapper around ``eventfd(2)`` (Linux only)."""
     return external_call["eventfd", c_int](initval, flags)
 
 
 @always_inline
 def _pipe(fds: Pointer[c_int, _]) -> c_int:
-    """Wrapper around ``pipe(2)``."""
     return external_call["pipe", c_int](fds.unsafe_bitcast[NoneType]())

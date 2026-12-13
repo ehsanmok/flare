@@ -8,7 +8,6 @@ from .cancel import Cancel
 from .response import Response, stream_response
 
 comptime SSE_HEARTBEAT_MS: Int = 15_000
-"""Minimum gap between ``: keep-alive`` comments on an idle channel."""
 
 
 # ── SseEvent ────────────────────────────────────────────────────────────────
@@ -36,7 +35,6 @@ struct SseEvent(Copyable):
 
 
 def _single_line(s: String, drop_nul: Bool) -> String:
-    """``s`` without CR, LF (and optionally NUL). Byte-exact otherwise."""
     var bytes = List[UInt8](capacity=s.byte_length())
     var p = s.unsafe_ptr()
     for i in range(s.byte_length()):
@@ -51,9 +49,6 @@ def format_sse_event(event: SseEvent) -> List[UInt8]:
     """Serialise ``event`` to its on-wire byte representation."""
     var out = String(capacity_bytes=event.data.byte_length() + 64)
 
-    # ``id`` and ``event`` are single-line fields: a CR or LF in either
-    # ends the line early and starts a field of the sender's choosing,
-    # so both are dropped (and NUL from ``id``, which WHATWG ignores).
     var id = _single_line(event.id, True)
     if id.byte_length() > 0:
         out += "id: "
@@ -71,12 +66,6 @@ def format_sse_event(event: SseEvent) -> List[UInt8]:
         out += String(event.retry_ms)
         out += "\n"
 
-    # Split data into lines the way the WHATWG parser does -- at CRLF,
-    # LF, *and a lone CR* -- and give each its own "data:" prefix.
-    # Splitting on LF only left a lone CR in the output, which the
-    # client treats as a line break: "hi\revent: admin" injected an
-    # event field. Lines are cut at ASCII bytes, so each slice is
-    # whole UTF-8.
     var n = event.data.byte_length()
     var p = event.data.unsafe_ptr()
     var line_start = 0
@@ -105,20 +94,15 @@ def format_sse_event(event: SseEvent) -> List[UInt8]:
     return bytes^
 
 
-# ── SseChannel ──────────────────────────────────────────────────────────────
-
-
 struct SseChannel(ChunkSource, Copyable):
     """An in-memory FIFO of :class:`SseEvent` values + a closed flag."""
 
     var _events: List[SseEvent]
     var _next_idx: Int
-    """Index of the next event to yield. Drains in FIFO order."""
 
     var _closed: Bool
 
     var _last_beat_ms: Int
-    """Monotonic ms of the last heartbeat; ``-1`` before the first."""
 
     def __init__(out self):
         self._events = List[SseEvent]()
@@ -165,9 +149,6 @@ struct SseChannel(ChunkSource, Copyable):
 
         var event = self._events[self._next_idx].copy()
         self._next_idx += 1
-        # Drop what has been sent. The list used to keep every event
-        # for the life of the channel, so a long-lived stream grew
-        # without bound.
         if self._next_idx == len(self._events):
             self._events.clear()
             self._next_idx = 0
@@ -182,11 +163,7 @@ struct SseChannel(ChunkSource, Copyable):
         return Optional[List[UInt8]](format_sse_event(event))
 
 
-# ── Response helpers ────────────────────────────────────────────────────────
-
-
 def _set_sse_headers(mut resp: Response) raises:
-    """Apply the spec-correct SSE response headers in place."""
     resp.headers.set("Content-Type", "text/event-stream")
     resp.headers.set("Cache-Control", "no-cache")
     resp.headers.set("Connection", "keep-alive")
@@ -208,15 +185,7 @@ def sse_response(channel: SseChannel) raises -> Response:
         var chunk = maybe.value().copy()
         for i in range(len(chunk)):
             body.append(chunk[i])
-        # Bounded by the channel's own end-of-stream signal: an
-        # open (un-closed) channel will heartbeat forever, so we
-        # only iterate this path when the channel is closed —
-        # see assertion below.
         if not snapshot.is_closed() and snapshot.pending() == 0:
-            # Caller passed an open-ended channel into the
-            # synchronous helper — we'd loop forever on heartbeats.
-            # Bail with a clear diagnostic; they want
-            # SseStreamingResponse instead.
             raise Error(
                 "sse_response: open-ended SseChannel; close the channel"
                 " before calling sse_response, or use SseStreamingResponse"

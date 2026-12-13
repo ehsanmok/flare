@@ -257,12 +257,8 @@ def standard_header_name(index: Int) -> StaticString:
     return ""
 
 
-# ── Lookup primitive ─────────────────────────────────────────────────────────
-
-
 @always_inline
 def _ascii_lower(b: UInt8) -> UInt8:
-    """Fold an ASCII byte to lowercase (no-op for non [A-Z])."""
     if b >= UInt8(65) and b <= UInt8(90):
         return b | UInt8(0x20)
     return b

@@ -34,7 +34,6 @@ comptime _STAR: UInt8 = 42
 
 @always_inline
 def _segs_to_openapi_template(segs: List[_Segment]) -> String:
-    """Render compiled segments as an OpenAPI path template."""
     if len(segs) == 0:
         return "/"
     var out = String("")
@@ -50,7 +49,6 @@ def _segs_to_openapi_template(segs: List[_Segment]) -> String:
 
 
 def _split_path(path: String) -> List[String]:
-    """Split a path on ``/``."""
     var out = List[String]()
     var n = path.byte_length()
     if n == 0:
@@ -93,14 +91,9 @@ def _compile_segments(path: String) raises -> List[_Segment]:
     return segs^
 
 
-# ── Route entries ────────────────────────────────────────────────────────────
-
-
 comptime _ROUTE_KIND_FN: Int = 0
-"""Route handler is a plain ``def(Request) raises -> Response`` wrapped in ``FnHandler``."""
 
 comptime _ROUTE_KIND_STRUCT: Int = 1
-"""Route handler is an arbitrary ``H: Handler`` struct (). ``handler_idx`` indexes into"""
 
 
 struct _Route(Copyable):
@@ -110,7 +103,6 @@ struct _Route(Copyable):
     var method: String
     var segs: List[_Segment]
     var handler_kind: Int
-    """One of ``_ROUTE_KIND_FN`` / ``_ROUTE_KIND_STRUCT``."""
     var handler_idx: Int
 
     def __init__(
@@ -138,25 +130,6 @@ struct _Mount(Copyable):
         self.handler_idx = handler_idx
 
 
-# ── Struct-handler boxing ───────────────────────
-
-# Mojo can't yet store heterogeneous ``H: Handler`` structs in a
-# single ``List``, so we type-erase via a heap-allocated opaque
-# pointer paired with two monomorphised function pointers: a serve
-# thunk that bitcasts the pointer back to the concrete ``H`` and
-# calls ``H.serve``, and a destroy thunk that does the same for
-# ``H``'s destructor + ``free``. Both thunks are monomorphised at
-# the registration site (``Router.get[H](...)``) so the call
-# inside ``Router.serve`` is a direct call through a function
-# pointer with no runtime trait dispatch.
-#
-# This is the same opaque-pointer + typed-thunk idiom the multicore
-# ``Scheduler`` uses for ``_WorkerCtx[H]``. The Router's lifecycle
-# differs only in that the destroy thunk runs on the Router's
-# destructor (when the server stops) rather than after a pthread
-# join.
-
-
 def _struct_serve_thunk[
     H: Handler & Copyable
 ](addr: Int, req: Request) raises -> Response:
@@ -167,55 +140,15 @@ def _struct_serve_thunk[
 
 
 def _struct_destroy_thunk[H: Handler & Copyable](addr: Int) -> None:
-    """Thunk that destroys + frees the heap-allocated ``H`` at ``addr``."""
     Pool[H].free(addr)
-
-
-# ``_StructHandler`` is represented as three parallel lists on
-# ``Router`` rather than a single ``List[_StructHandler]`` because
-# Mojo's ``List`` requires ``T: Copyable`` and a Copyable wrapper
-# around an owning heap pointer would double-free on copy. The
-# parallel-lists trick stores only ``Int`` and function-pointer
-# values (all Copyable) and Router's destructor walks the
-# ``destroy_thunks`` list once to free every owned allocation.
-
-
-# ── Shared registry for boxed Handler-struct addresses ─────────
-#
-# Router shares the boxed Handler-struct addresses across copies
-# via ``ArcPointer``: the struct-handler addresses + monomorphised
-# serve / destroy thunks live inside a single
-# ``_StructHandlerRegistry`` value that every Router copy shares
-# through ``ArcPointer[_StructHandlerRegistry]``. The Arc bumps
-# the refcount on Router copy and, on the last drop, runs the
-# registry's destructor -- which walks the destroy thunks once and
-# frees every boxed Handler struct.
-#
-# This shape replaces an earlier hand-rolled refcount cell. The
-# important invariants are preserved: ``_routes`` and ``_handlers``
-# are still per-Router value-typed lists (so each worker carries
-# its own deep-copy and read-side dispatch is allocation-free), the
-# heap-allocated boxed handlers are shared, and Mojo's auto-derived
-# ``Copyable`` does the right thing memberwise (``ArcPointer``'s
-# own ``__copyinit__`` bumps; ``List`` clones value-by-value).
-#
-# Lifetime invariant: at most one mutating "owner" exists at a
-# time (the call site that does the ``r.get(...)`` registration
-# before the first ``serve``); copies that exist only to be moved
-# into worker threads are read-only post-copy. ``ArcPointer``'s
-# shared-mutable handle makes all copies see the same registry,
-# which is exactly the desired multi-worker semantics.
 
 
 struct _StructHandlerRegistry(Movable):
     """Shared registry of boxed Handler-struct addresses + thunks."""
 
     var addrs: List[Int]
-    """Heap addresses of boxed ``H: Handler`` structs."""
     var serve_thunks: List[def(Int, Request) raises thin -> Response]
-    """Monomorphised serve thunks; ``serve_thunks[i]`` is the thunk for ``addrs[i]``."""
     var destroy_thunks: List[def(Int) thin -> None]
-    """Monomorphised destroy thunks; ``destroy_thunks[i]`` is the thunk for ``addrs[i]``."""
 
     def __init__(out self):
         self.addrs = List[Int]()
@@ -230,22 +163,14 @@ struct _StructHandlerRegistry(Movable):
                 self.destroy_thunks[i](addr)
 
 
-# ── Router ───────────────────────────────────────────────────────────────────
-
-
 struct Router(Copyable, Defaultable, Handler):
     """HTTP router with method dispatch, path parameters, and nesting."""
 
     var _routes: List[_Route]
-    """Per-Router routing table; deep-copied on each Router clone."""
     var _handlers: List[FnHandler]
-    """Per-Router function-handler list; deep-copied on each clone."""
     var _mounts: List[_Mount]
-    """Per-Router mounted-subtree table; deep-copied on each clone."""
     var _struct_registry: ArcPointer[_StructHandlerRegistry]
-    """Shared registry of boxed Handler-struct addresses + thunks."""
     var _fallback: Optional[FnHandler]
-    """Optional custom fallback invoked when no route matched and no mount claimed the path."""
 
     def __init__(out self):
         """Create an empty router (no routes)."""
@@ -256,8 +181,6 @@ struct Router(Copyable, Defaultable, Handler):
             _StructHandlerRegistry()
         )
         self._fallback = Optional[FnHandler]()
-
-    # ── Registration per method (def-function overloads) ────────────────────
 
     def get(
         mut self,
@@ -350,8 +273,6 @@ struct Router(Copyable, Defaultable, Handler):
             _Route(method, segs^, _ROUTE_KIND_FN, len(self._handlers) - 1)
         )
 
-    # ── Registration per method (Handler-struct overloads, ) ──
-
     def get[
         H: Handler & Copyable
     ](mut self, path: String, var handler: H) raises:
@@ -426,8 +347,6 @@ struct Router(Copyable, Defaultable, Handler):
             )
         )
 
-    # ── Sub-router mounting ─────────────────────────────────────────────────
-
     def mount(mut self, prefix: String, var sub: Router) raises:
         """Mount ``sub`` under the literal path ``prefix``."""
         var psegs = _compile_segments(prefix)
@@ -446,8 +365,6 @@ struct Router(Copyable, Defaultable, Handler):
         reg.serve_thunks.append(_struct_serve_thunk[_MountedRouter])
         reg.destroy_thunks.append(_struct_destroy_thunk[_MountedRouter])
         self._mounts.append(_Mount(psegs^, len(reg.addrs) - 1))
-
-    # ── Route introspection (OpenAPI derivation) ───────────────────────────────
 
     def route_count(self) -> Int:
         """Number of registered top-level routes (excludes mounts)."""
@@ -469,8 +386,6 @@ struct Router(Copyable, Defaultable, Handler):
             if self._routes[i].segs[j].kind == 1:
                 out.append(self._routes[i].segs[j].text)
         return out^
-
-    # ── Handler impl ─────────────────────────────────────────────────────────
 
     def _call_route(self, i: Int, req: Request) raises -> Response:
         """Run route ``i``'s handler: a ``_ROUTE_KIND_FN`` handler directly, a struct handler through the serve thunk captured at registration.
@@ -502,12 +417,6 @@ struct Router(Copyable, Defaultable, Handler):
                 _capture(req.url, end, segs, child)
             return self._call_route(i, child)
 
-        # No direct route handled the request. A mounted sub-router
-        # owns its whole subtree, so delegate to the first mount whose
-        # literal prefix the path starts with. The wrapper strips the
-        # prefix and the sub-router runs its own dispatch (including its
-        # own 404/405), which is why this runs even when ``allowed`` was
-        # populated by an unrelated direct route on the parent.
         if len(self._mounts) > 0:
             var segs_in = _split_path(_path_only(req.url))
             for i in range(len(self._mounts)):
@@ -529,9 +438,6 @@ struct Router(Copyable, Defaultable, Handler):
             var child = _child_request(req, req.url)
             return self._fallback.value().serve(child)
         return not_found(req.url)
-
-
-# ── Mounted sub-router wrapper ───────────────────────────────────────────────
 
 
 struct _MountedRouter(Copyable, Handler):
@@ -560,9 +466,6 @@ struct _MountedRouter(Copyable, Handler):
         return self.sub.serve(child)
 
 
-# ── Internals ────────────────────────────────────────────────────────────────
-
-
 @always_inline
 def _seg_start(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
     """First byte of the next path segment at or after ``pos`` (skipping ``/``), or ``end`` when none is left.
@@ -575,7 +478,6 @@ def _seg_start(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
 
 @always_inline
 def _seg_end(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
-    """One past the last byte of the segment starting at ``pos``."""
     var i = pos
     while i < end and p[unsafe_offset=i] != _SLASH:
         i += 1
@@ -583,7 +485,6 @@ def _seg_end(p: Pointer[UInt8, _], pos: Int, end: Int) -> Int:
 
 
 def _match(url: String, end: Int, pattern: List[_Segment]) -> Bool:
-    """Whether the path ``url[0:end]`` matches ``pattern``."""
     var p = url.unsafe_ptr()
     var pos = 0
     for j in range(len(pattern)):
@@ -634,7 +535,6 @@ def _capture(url: String, end: Int, pattern: List[_Segment], mut req: Request):
 
 @always_inline
 def _has_captures(pattern: List[_Segment]) -> Bool:
-    """True if ``pattern`` has a ``:name`` or ``*`` segment."""
     for j in range(len(pattern)):
         if pattern[j].kind != 0:
             return True
@@ -676,7 +576,6 @@ def _prefix_match(url_segs: List[String], prefix: List[_Segment]) -> Bool:
 
 @always_inline
 def _query_of(url: String) -> String:
-    """Return the query portion of ``url`` (after ``?``), or empty."""
     var n = url.byte_length()
     var p = url.unsafe_ptr()
     for i in range(n):
@@ -699,7 +598,6 @@ def _path_end(url: String) -> Int:
 
 @always_inline
 def _path_only(url: String) -> String:
-    """Return the path portion of ``url`` (strip query string)."""
     var n = url.byte_length()
     var p = url.unsafe_ptr()
     for i in range(n):

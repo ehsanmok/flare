@@ -16,14 +16,9 @@ from flare.runtime.scheduler_stats import (
 # ── Layout of the group block (all slots are Int64) ─────────────────────────
 
 comptime _HEADER_SLOTS: Int = 8
-"""Slot 0 of the group holds the worker count; the rest pads the header to one cache line."""
 
 comptime _INBOX_CAP: Int = 64
-"""Streams that can wait in one worker's inbox."""
 
-# Slot offsets inside one worker's cell. LOAD sits alone on the first
-# cache line: its owner stores it every loop iteration and every peer
-# reads it, while the fields below are written by peers.
 comptime _W_LOAD: Int = 0
 comptime _W_PENDING: Int = 8
 comptime _W_WAKE_FD: Int = 9
@@ -33,11 +28,6 @@ comptime _W_HEAD: Int = 12
 comptime _W_RING: Int = 16
 comptime _W_STRIDE: Int = _W_RING + _INBOX_CAP
 
-# Policy. A worker keeps a new connection unless it holds at least
-# ``_FLOOR`` connections and more than one above the least-loaded peer:
-# below the floor the counts cannot saturate a core, and a difference of
-# one is the best a worker can do (it would only move the surplus
-# around).
 comptime _FLOOR: Int = 4
 
 
@@ -82,12 +72,8 @@ def _unlock(cell: Int):
 
 
 def _wake(fd: Int):
-    """Make a sleeping ``Reactor.poll`` on the eventfd ``fd`` return."""
     if fd <= 0:
         return
-    # Linux only, like the group: ``eventfd_write`` does not exist on macOS,
-    # and an unguarded call leaves it undefined at link time even though no
-    # balancer is ever enabled there.
     comptime if CompilationTarget.is_linux():
         _ = external_call["eventfd_write", c_int](c_int(fd), UInt64(1))
 
@@ -148,8 +134,6 @@ struct Balancer(Copyable, ImplicitlyCopyable):
             return -1
         var best = -1
         var best_load = mine
-        # Scan from the next worker so equal loads do not all point
-        # every accepting worker at worker 0.
         for k in range(1, self.n):
             var w = (self.idx + k) % self.n
             var c = _cell(self.group, w)

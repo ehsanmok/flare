@@ -5,7 +5,6 @@ from std.bit import count_trailing_zeros
 
 
 comptime SIMD_SCAN_WIDTH: Int = 32
-"""Default SIMD stride for the HTTP header scanner."""
 
 
 # ── CR scan helpers ─────────────────────────────────────────────────────────
@@ -13,7 +12,6 @@ comptime SIMD_SCAN_WIDTH: Int = 32
 
 @always_inline
 def _check_crlfcrlf(p: Pointer[UInt8, _], pos: Int, n: Int) -> Bool:
-    """Check whether ``p[pos:pos+4]`` is CRLFCRLF, bounds-safe against ``n``."""
     if pos + 3 >= n:
         return False
     return (
@@ -94,14 +92,10 @@ def _scalar_find_crlfcrlf(data: List[UInt8], start: Int) -> Int:
     return -1
 
 
-# ── Content-Length scan ─────────────────────────────────────────────────────
-
-
 @always_inline
 def _match_content_length_prefix(
     p: Pointer[UInt8, _], pos: Int, header_end: Int
 ) -> Int:
-    """Match ``"content-length"`` + optional SP/HTAB + ``":"`` at ``pos``."""
     if pos == 0 or p[unsafe_offset=pos - 1] != 10:
         return -1
     var needle = "content-length"
@@ -132,11 +126,6 @@ def scan_content_length[
     var p = data.unsafe_ptr()
     var i = 0
     var end = header_end - needle_len + 1
-
-    # We SIMD-scan for 'c' / 'C' bytes as candidate start positions.
-    # Every match is followed by the full 15-byte case-insensitive
-    # compare — same cost profile as the legacy byte-by-byte scalar
-    # scan but with W-wide rejection when no 'c' / 'C' is in the chunk.
 
     comptime if W == 32:
         while i + W <= end:
@@ -186,10 +175,8 @@ def scan_content_length[
 
 
 comptime CONTENT_LENGTH_INVALID: Int = -1
-"""Returned by the ``Content-Length`` parsers for a value that is not 1-18 ASCII digits surrounded by optional whitespace."""
 
 comptime _CONTENT_LENGTH_MAX_DIGITS: Int = 18
-"""18 decimal digits always fit in a signed 64-bit Int; 19 may not."""
 
 
 @always_inline
@@ -232,5 +219,4 @@ def parse_content_length(value: String) -> Int:
 
 @always_inline
 def _parse_decimal(p: Pointer[UInt8, _], start: Int, end: Int) -> Int:
-    """Strict ``Content-Length`` value; see ``parse_content_length_bytes``."""
     return parse_content_length_bytes(p, start, end)

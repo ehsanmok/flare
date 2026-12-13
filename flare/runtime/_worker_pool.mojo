@@ -19,9 +19,6 @@ comptime POOL_WANT_READ = -1
 comptime POOL_WANT_WRITE = -2
 
 
-# ── Shared cell-block helpers ───────────────────────────────────────────────
-
-
 @always_inline
 def pool_cells(addr: Int) -> Pointer[Int, MutUntrackedOrigin]:
     return Pointer[Int, MutUntrackedOrigin](unsafe_from_address=addr)
@@ -120,9 +117,6 @@ def pool_retain_buf(mut buf: List[UInt8]):
         buf.clear()
 
 
-# ── Shared waiter + TimerFd core ────────────────────────────────────────────
-
-
 struct WaiterCore(Movable):
     """Waker registry and single deadline ``TimerFd`` for one worker sub-pool.
     """
@@ -173,9 +167,6 @@ struct WaiterCore(Movable):
                 self.forget(me)
             else:
                 self.wake(expired[i])
-
-
-# ── Shared non-blocking TCP / TLS transport ─────────────────────────────────
 
 
 struct NbConnIo(Movable):

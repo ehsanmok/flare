@@ -18,8 +18,6 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
         self._addr = addr
         self._is_v6 = is_v6
 
-    # ── Factories ─────────────────────────────────────────────────────────────
-
     @staticmethod
     def parse(s: String) raises -> IpAddr:
         """Parse and validate an IP address string."""
@@ -28,10 +26,6 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
         if s == "":
             raise AddressParseError(s)
 
-        # Security: reject any string containing bytes that are invalid in a
-        # hostname — null bytes, CR, LF, or '@'. Without this check a caller
-        # could pass "127.0.0.1\x00evil" and inet_pton would silently parse only
-        # the part before the null, resolving a different address than requested.
         var s_bytes = s.as_bytes()
         for b in s_bytes:
             if (
@@ -118,8 +112,6 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
         """Return the IPv6 wildcard address ``::`` (all interfaces)."""
         return IpAddr("::", True)
 
-    # ── Predicates ───────────────────────────────────────────────────────────
-
     def is_v4(self) -> Bool:
         """Return ``True`` if this is an IPv4 address."""
         return not self._is_v6
@@ -167,8 +159,6 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
             octet = octet * 10 + Int(bytes[i]) - Int(UInt8(ord("0")))
         return octet >= 224 and octet <= 239
 
-    # ── Equality ──────────────────────────────────────────────────────────────
-
     def __eq__(self, other: IpAddr) -> Bool:
         """Return ``True`` if both addresses have the same family and string."""
         return self._is_v6 == other._is_v6 and self._addr == other._addr
@@ -177,18 +167,12 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
         """Return ``True`` if the addresses differ."""
         return not self.__eq__(other)
 
-    # ── Display ───────────────────────────────────────────────────────────────
-
     def write_to[W: Writer](self, mut writer: W):
         """Write the canonical address string to ``writer``."""
         writer.write(self._addr)
 
 
-# ── Module-private helpers ────────────────────────────────────────────────────
-
-
 def _is_172_private(addr: String) -> Bool:
-    """Return ``True`` for ``172.16`` – ``172.31``."""
     var start = 4  # skip "172."
     var dot = _find_char_from(addr, UInt8(ord(".")), start)
     if dot < 0:
@@ -250,9 +234,6 @@ struct SocketAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
         if s == "":
             raise AddressParseError(s)
 
-        # Security: reject injection characters before any parsing.
-        # CRLF in a socket address string can corrupt log output or HTTP headers
-        # that embed the address (e.g. "Location: http://HOST/").
         var s_bytes = s.as_bytes()
         for b in s_bytes:
             if b == 0 or b == 0x0A or b == 0x0D:
@@ -277,8 +258,6 @@ struct SocketAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
             var ip = IpAddr.parse(String(unsafe_from_utf8=sbytes[:colon]))
             return SocketAddr(ip, _parse_port_strict(s, sbytes[colon + 1 :]))
 
-    # ── Equality ──────────────────────────────────────────────────────────────
-
     def __eq__(self, other: SocketAddr) -> Bool:
         """Return ``True`` if IP and port both match."""
         return self.ip == other.ip and self.port == other.port
@@ -286,8 +265,6 @@ struct SocketAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
     def __ne__(self, other: SocketAddr) -> Bool:
         """Return ``True`` if IP or port differ."""
         return not self.__eq__(other)
-
-    # ── Display ───────────────────────────────────────────────────────────────
 
     def write_to[W: Writer](self, mut writer: W):
         """Write ``"ip:port"`` or ``"[ip]:port"`` to ``writer``."""
@@ -298,7 +275,6 @@ struct SocketAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
 
 
 def _parse_port_strict(whole: String, digits: Span[UInt8, _]) raises -> UInt16:
-    """Parse a port: one to five ASCII digits, at most 65535."""
     from .error import AddressParseError
 
     if len(digits) == 0 or len(digits) > 5:

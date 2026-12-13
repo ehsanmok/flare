@@ -7,36 +7,26 @@ from flare.uds.stream import UnixStream
 
 
 comptime HEADER_LEN: Int = 13
-"""Fixed frame header size: u32 len + u64 request_id + u8 kind."""
 
 comptime MAX_FRAME_PAYLOAD: Int = 64 * 1024 * 1024
-"""Reject any frame claiming a payload larger than this (protocol-error guard against a corrupt/hostile 4-byte length blowing up allocation)."""
 
 
 struct FrameKind:
     """The five frame kinds. Plain ``UInt8`` tags (no enum in b2)."""
 
     comptime OPEN = UInt8(0)
-    """Begin a logical stream for ``request_id``."""
     comptime CHUNK = UInt8(1)
-    """A payload chunk for an open stream."""
     comptime DONE = UInt8(2)
-    """Stream completed normally; no more frames for this id."""
     comptime ERROR = UInt8(3)
-    """Stream failed; payload may carry a diagnostic. Isolated to this id."""
     comptime CANCEL = UInt8(4)
-    """Caller abandoned the stream; peer should stop producing."""
 
 
 struct Frame(Copyable):
     """One decoded frame: ``request_id`` + ``kind`` + owned ``payload``."""
 
     var request_id: UInt64
-    """The logical stream this frame belongs to."""
     var kind: UInt8
-    """One of ``FrameKind.*``."""
     var payload: List[UInt8]
-    """Owned payload bytes (empty for OPEN/DONE/CANCEL typically)."""
 
     def __init__(
         out self, request_id: UInt64, kind: UInt8, var payload: List[UInt8]
@@ -44,9 +34,6 @@ struct Frame(Copyable):
         self.request_id = request_id
         self.kind = kind
         self.payload = payload^
-
-
-# ── Pure codec ──────────────────────────────────────────────────────────────
 
 
 def encode_frame(
@@ -75,16 +62,11 @@ def decode_frame(mut r: ByteReader) raises -> Frame:
     return Frame(rid, kind, payload^)
 
 
-# ── Reassembly + demux ───────────────────────────────────────────────────────
-
-
 struct FrameDemux(Movable):
     """Sans-I/O frame reassembler with per-stream inboxes."""
 
     var buf: List[UInt8]
-    """Bytes received but not yet forming a complete frame's worth past the parse cursor."""
     var inbox: Dict[UInt64, List[Frame]]
-    """Per-stream FIFO of decoded frames awaiting consumption."""
 
     def __init__(out self):
         self.buf = List[UInt8]()
@@ -124,10 +106,6 @@ struct FrameDemux(Movable):
                 break
             var plen = self._peek_len(consumed)
             if plen > MAX_FRAME_PAYLOAD:
-                # Drop the frames already routed before raising: left in
-                # ``buf`` they would be decoded and routed a second time by
-                # the next ``feed``. The bad header stays at the front, so
-                # every later ``feed`` raises again without routing anything.
                 if consumed > 0:
                     self._compact(consumed)
                 raise Error(
@@ -147,7 +125,6 @@ struct FrameDemux(Movable):
             self._compact(consumed)
 
     def _compact(mut self, consumed: Int):
-        """Drop the first ``consumed`` already-decoded bytes of ``buf``."""
         var rem = len(self.buf) - consumed
         if rem <= 0:
             self.buf.clear()
@@ -185,20 +162,13 @@ struct FrameDemux(Movable):
             _ = self.inbox.pop(request_id)
 
 
-# ── Connection-backed mux ────────────────────────────────────────────────────
-
-
 struct FrameMux(Movable):
     """Multiplexes many logical streams over one owned ``UnixStream``."""
 
     var stream: UnixStream
-    """The single owned backend connection."""
     var demux: FrameDemux
-    """Inbound reassembly + per-stream inboxes."""
     var out: ByteWriter
-    """Queued outbound frame bytes (flushed by ``flush``)."""
     var _next_id: UInt64
-    """Monotonic id allocator for ``open_auto`` (caller may also pass explicit ids to ``open``)."""
 
     def __init__(out self, var stream: UnixStream):
         self.stream = stream^

@@ -11,7 +11,6 @@ struct StaticResponse(Copyable):
     var keepalive_bytes: List[UInt8]
     var close_bytes: List[UInt8]
     var body_length: Int
-    """Exposed so the config-gate logic (e.g."""
 
     def __init__(
         out self,
@@ -33,7 +32,6 @@ struct StaticResponse(Copyable):
 
 @always_inline
 def _append_str(mut buf: List[UInt8], s: String):
-    """Append all bytes of ``s`` to ``buf`` via bulk memcpy."""
     var n = s.byte_length()
     if n == 0:
         return
@@ -45,7 +43,6 @@ def _append_str(mut buf: List[UInt8], s: String):
 
 
 def _status_reason(code: Int) -> String:
-    """Canonical reason phrase for well-known codes; empty string fallback."""
     if code == 200:
         return "OK"
     if code == 201:

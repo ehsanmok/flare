@@ -122,10 +122,6 @@ struct H2cTestClient[H: Handler](Deinitable, Movable):
             extra,
             Span[UInt8, _](body),
         )
-        # Exchange frames until the response is ready. Two rounds suffice
-        # for a single unmultiplexed request (round 1: request -> handler
-        # -> response; round 2 drains any trailing SETTINGS ACK), but the
-        # bounded loop tolerates an extra control-frame round.
         var ready = False
         for _ in range(8):
             server.feed(Span[UInt8, _](client.drain()))
@@ -135,8 +131,6 @@ struct H2cTestClient[H: Handler](Deinitable, Movable):
                 var req = server.take_request(rid)
                 var resp = self.handler.serve(req).lower()
                 if resp.is_deferred():
-                    # No loop here to park on: the wire answer is the
-                    # same 500 a non-parking server loop gives.
                     resp = Response(status=500, reason="Internal Server Error")
                 server.emit_response(rid, resp^)
             client.feed(Span[UInt8, _](server.drain()))

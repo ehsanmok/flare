@@ -12,38 +12,28 @@ from .h3_download import Http3Download
 
 
 comptime _DEFAULT_READ_ALL_LIMIT: Int = 16 * 1024 * 1024
-"""Default ceiling for :meth:`HttpStreamResponse.read_all`."""
 
 
 struct HttpStreamResponse(Movable):
     """A response whose body is pulled incrementally, on any wire."""
 
     var status: Int
-    """HTTP status code from the response head."""
 
     var reason: String
-    """Reason phrase. Empty on HTTP/2 and HTTP/3, which do not send one."""
 
     var headers: HeaderMap
-    """Response headers, lowercased."""
 
     var trailers: HeaderMap
-    """Trailing headers."""
 
     var _wire: String
-    """``"http/1.1"``, ``"h2"`` or ``"h3"`` -- the wire this was served on, after negotiation."""
 
     var _h1_addr: Int
-    """Pool cell holding the HTTP/1.1 reader, or 0."""
 
     var _h2_addr: Int
-    """Pool cell holding the HTTP/2 reader, or 0."""
 
     var _h3_addr: Int
-    """Pool cell holding the HTTP/3 reader, or 0."""
 
     var _done: Bool
-    """Set once a read has reported end of stream."""
 
     def __init__(
         out self,

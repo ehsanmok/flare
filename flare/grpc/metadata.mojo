@@ -16,7 +16,6 @@ struct GrpcMetadataEntry(Copyable):
 
 
 def _ends_with_bin(key: String) -> Bool:
-    """Return True if ``key`` ends in ``-bin`` (gRPC binary metadata suffix)."""
     var n = key.byte_length()
     if n < 4:
         return False
@@ -39,7 +38,6 @@ def _ends_with_bin(key: String) -> Bool:
 
 
 def _is_reserved(key: String) -> Bool:
-    """Reserved gRPC framework keys start with ``grpc-``."""
     if key.byte_length() < 5:
         return False
     var p = key.unsafe_ptr()

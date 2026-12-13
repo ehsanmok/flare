@@ -15,22 +15,16 @@ struct _PoolState(Movable):
     """Mutable state behind a :class:`QuicConnectionPool` handle."""
 
     var entries: Dict[String, List[Int]]
-    """``host:port -> [cell_addr, ...]`` LIFO idle deque of ``Http3ClientConnection`` heap-cell addresses."""
 
     var ts_ms: Dict[Int, Int]
-    """``cell_addr -> insertion monotonic-ms``, for idle-timeout eviction."""
 
     var max_idle_per_host: Int
-    """Per-origin idle cap. Releases above this close the connection."""
 
     var idle_timeout_ms: Int
-    """Max wallclock age before an idle connection is evicted on the next :meth:`acquire`."""
 
     var dials: Int
-    """Count of pool-miss dials the owner reported via :meth:`note_dial` -- observability + reuse assertions."""
 
     var tokens: Dict[String, List[UInt8]]
-    """``host:port -> `` the server's latest NEW_TOKEN token, presented on the next dial to skip a Retry (RFC 9000 sec 8.1.3)."""
 
 
 struct IdleConnPool[T: PoolableConn](Copyable):
@@ -38,7 +32,6 @@ struct IdleConnPool[T: PoolableConn](Copyable):
     """
 
     var _addr: Int
-    """Heap address of the ``_PoolState``; ``0`` = pooling off."""
 
     @staticmethod
     def disabled() -> Self:
@@ -197,4 +190,3 @@ struct IdleConnPool[T: PoolableConn](Copyable):
 
 
 comptime QuicConnectionPool = IdleConnPool[Http3ClientConnection]
-"""The HTTP/3 client pool."""

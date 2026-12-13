@@ -15,11 +15,9 @@ comptime WS_EVENT_MESSAGE: Int = 1
 comptime WS_EVENT_CLOSED: Int = 2
 
 comptime DEFAULT_MAX_OUTBOX_BYTES: Int = 4 * 1024 * 1024
-"""Bytes a connection may hold for a peer that is not reading."""
 
 
 def _valid_close_code(code: Int) -> Bool:
-    """Whether ``code`` may appear in a received CLOSE frame."""
     return (
         (code >= 1000 and code <= 1003)
         or (code >= 1007 and code <= 1014)
@@ -28,7 +26,6 @@ def _valid_close_code(code: Int) -> Bool:
 
 
 def _close_reply_payload(body: List[UInt8]) -> List[UInt8]:
-    """The body of the CLOSE that answers a received CLOSE with ``body``."""
     var out = List[UInt8]()
     if len(body) == 0:
         return out^
@@ -54,13 +51,9 @@ struct WsEvent(Copyable, Movable):
     """A complete message, or the end of the session."""
 
     var kind: Int
-    """``WS_EVENT_MESSAGE`` or ``WS_EVENT_CLOSED``."""
     var is_text: Bool
-    """For a message: TEXT (validated UTF-8) rather than BINARY."""
     var payload: List[UInt8]
-    """For a message: the reassembled payload."""
     var code: Int
-    """For a close: the code the session ended with (1005 when the peer sent none)."""
 
     def __init__(
         out self, kind: Int, is_text: Bool, var payload: List[UInt8], code: Int
@@ -75,14 +68,10 @@ struct WsProtocol(Copyable, Movable):
     """One server-side WebSocket session, without I/O."""
 
     var inbox: List[UInt8]
-    """Received bytes; those from ``_in_pos`` on are not decoded yet. Carriers append to it."""
     var _in_pos: Int
     var outbox: List[UInt8]
-    """Encoded frames waiting to be sent. Carriers send from the front and call ``consumed``."""
     var max_message: Int
-    """Largest frame payload, and largest reassembled message."""
     var max_outbox: Int
-    """Largest ``outbox`` before the session fails with 1008."""
     var close_sent: Bool
     var close_received: Bool
     var failed: Bool
@@ -179,7 +168,6 @@ struct WsProtocol(Copyable, Movable):
             raise Error("WebSocket: peer is not reading; closed with 1008")
 
     def _send_payload(mut self, opcode: UInt8, payload: Span[UInt8, _]) raises:
-        """Queue one unmasked data frame without building a ``WsFrame``."""
         if self.close_sent:
             raise Error(
                 "WebSocket: CLOSE already sent; no more frames may be sent"
@@ -294,7 +282,6 @@ struct WsProtocol(Copyable, Movable):
         return WsEvent(WS_EVENT_MESSAGE, is_text, payload^, 0)
 
     def _drop_inbox(mut self, n: Int):
-        """Mark ``n`` more bytes decoded."""
         self._in_pos += n
         if self._in_pos >= len(self.inbox):
             self.inbox.clear()

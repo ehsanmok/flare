@@ -20,9 +20,6 @@ struct MethodIntern:
     comptime TRACE: StaticString = "TRACE"
 
 
-# ── Common value intern table ─────────────────────────────────────────────────
-
-
 struct ValueIntern:
     """Interned ``StaticString`` constants for header values that show up on virtually every HTTP response.
     """
@@ -44,12 +41,8 @@ struct ValueIntern:
     comptime VERSION_1_1: StaticString = "HTTP/1.1"
 
 
-# ── Internal helpers ─────────────────────────────────────────────────────────
-
-
 @always_inline
 def _bytes_equal_static(slice: Span[UInt8, _], s: StaticString) -> Bool:
-    """Return ``True`` iff ``slice`` is byte-identical to ``s``."""
     var n = s.byte_length()
     if len(slice) != n:
         return False
@@ -66,9 +59,6 @@ def _string_from_static(s: StaticString) -> String:
     """Return a fresh ``String`` whose backing copies from a ``StaticString``.
     """
     return String(s)
-
-
-# ── Public lookup API ────────────────────────────────────────────────────────
 
 
 def intern_method_bytes(slice: Span[UInt8, _]) -> Optional[String]:

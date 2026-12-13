@@ -6,20 +6,12 @@ from flare.runtime._thread import ThreadHandle, _OpaquePtr, _null_ptr
 
 
 comptime RACE_NONE: Int = -1
-"""Neither leg established a connection."""
 comptime RACE_H2: Int = 0
-"""The h2/h1 TLS leg connected (h3 did not, or lost)."""
 comptime RACE_H3: Int = 1
-"""The h3/QUIC leg connected (preferred winner)."""
 
 
 # A connect leg establishes (and, for h3, pools) the connection for one
 # protocol. Args: ``(client_addr, is_h3, url) -> Bool`` (True on a
-# successful establish). The URL is passed as a String (re-parsed in the
-# leg) because Url is move-only and each leg needs its own copy. ``thin``
-# (non-capturing) so it can be stored in a struct field and passed as a
-# value; supplied by the client module so this file needs no HttpClient
-# import (avoids an import cycle).
 comptime _ConnectFn = def(Int, Bool, String) raises thin -> Bool
 
 
@@ -100,9 +92,6 @@ def race_http3_h2_connect(
     var h3_thread = ThreadHandle.spawn[_race_worker](h3_ptr)
     var h2_thread = ThreadHandle.spawn[_race_worker](h2_ptr)
 
-    # Join is a happens-before barrier: after both return, the result
-    # cells are safe to read without atomics, and no worker outlives
-    # its handle.
     h3_thread.join()
     h2_thread.join()
 

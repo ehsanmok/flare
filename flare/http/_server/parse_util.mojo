@@ -7,7 +7,6 @@ from ..proto.ascii import ascii_unchecked_string
 
 @always_inline
 def _ascii_unchecked_string(span: Span[UInt8, _]) -> String:
-    """Construct a ``String`` from ASCII bytes without UTF-8 validation."""
     return ascii_unchecked_string(span)
 
 
@@ -53,20 +52,15 @@ def _ascii_strip_slice(span: Span[UInt8, _]) -> String:
 
 @always_inline
 def _find_crlfcrlf(data: List[UInt8], start: Int) -> Int:
-    """Find \\r\\n\\r\\n in data starting at ``start``."""
     from .._scan import find_crlfcrlf as _sc_find
 
     return _sc_find(data, start)
 
 
 def _scan_content_length(data: Span[UInt8, _], header_end: Int) -> Int:
-    """Scan for ``Content-Length:`` in the header block and parse it."""
     from .._scan import scan_content_length as _sc_len
 
     return _sc_len(data, header_end)
-
-
-# ── RFC 7230 token validation ─────────────────────────────────────────────────
 
 
 @always_inline
@@ -101,22 +95,14 @@ def _is_field_value_char(c: UInt8) -> Bool:
     return False
 
 
-# ── Head byte classes ─────────────────────────────────────────────────────────
-
 comptime _C_TCHAR: UInt8 = 1
-"""tchar (RFC 9110 sec 5.6.2): ``_is_token_char``."""
 comptime _C_VALUE: UInt8 = 2
-"""VCHAR, SP or HTAB: an ASCII byte a field value may hold."""
 comptime _C_OBS: UInt8 = 4
-"""obs-text (0x80-0xFF)."""
 comptime _C_VISIBLE: UInt8 = 8
-"""Visible ASCII (0x21-0x7E): a request-target byte."""
 comptime _C_LOWER: UInt8 = 16
-"""ASCII lowercase letter."""
 
 
 def _make_byte_class_table() -> Array[UInt8, 256]:
-    """Build the class bits of every byte from the per-byte predicates."""
     var t = Array[UInt8, 256](fill=UInt8(0))
     for i in range(256):
         var c = UInt8(i)
@@ -134,7 +120,6 @@ def _make_byte_class_table() -> Array[UInt8, 256]:
 
 
 comptime _BYTE_CLASS = _make_byte_class_table()
-"""Class bits of every byte, built once at compile time."""
 
 
 @always_inline
@@ -147,7 +132,6 @@ def _byte_class(c: UInt8) -> UInt8:
 def _read_line_buf_lenient(
     data: Span[UInt8, _], mut pos: Int, allow_lf_only: Bool
 ) raises -> Int:
-    """Find one line, enforcing CRLF in strict mode."""
     var n = len(data)
     var start = pos
     var end = -1
@@ -164,10 +148,6 @@ def _read_line_buf_lenient(
     if end < 0:
         end = n
 
-    # ``end == start`` is the empty line that ends the header block.
-    # It needs the same CRLF as any other line: a lone LF there made
-    # this parser end the headers while the reactor, which frames on
-    # CRLFCRLF, kept reading them.
     if not allow_lf_only and end < n and end >= start and not saw_cr_before_lf:
         raise Error("bare LF line terminator (RFC 9112 §2.2 requires CRLF)")
 
@@ -180,7 +160,6 @@ def _read_line_buf_lenient(
 
 
 def _read_line_buf(data: Span[UInt8, _], mut pos: Int) -> String:
-    """Read one CRLF/LF-terminated line from a byte span, advancing ``pos``."""
     var n = len(data)
     var start = pos
     var end = -1
@@ -211,9 +190,6 @@ def _read_line_buf(data: Span[UInt8, _], mut pos: Int) -> String:
         return String("")
 
     if not has_bad:
-        # Fast path — pure ASCII, one-shot construction without
-        # UTF-8 validation (the byte-scan above already proved
-        # every byte is < 0x80).
         return _ascii_unchecked_string(data[start:stop])
 
     # Slow path: copy bytes, replacing bad ones with '?'.
@@ -228,7 +204,6 @@ def _read_line_buf(data: Span[UInt8, _], mut pos: Int) -> String:
 
 
 def _parse_int_str(s: String) -> Int:
-    """Parse a non-negative decimal integer string; returns 0 on failure."""
     var result = 0
     var trimmed = s.strip()
     for i in range(trimmed.byte_length()):
@@ -240,7 +215,6 @@ def _parse_int_str(s: String) -> Int:
 
 
 def _is_valid_http_version(v: String) raises -> Bool:
-    """RFC 9112 sec 2.3: ``HTTP/<DIGIT>.<DIGIT>`` and nothing else."""
     if v.byte_length() != 8:
         return False
     var p = v.unsafe_ptr()

@@ -31,7 +31,6 @@ from .stream import UnixStream
 
 
 def _socket_path_is_stale(path: String) raises -> Bool:
-    """Probe the socket file at ``path`` with a throwaway ``connect(2)``."""
     var sock = RawSocket(AF_UNIX, SOCK_STREAM)
     var sa = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
     for i in range(Int(SOCKADDR_UN_SIZE)):
@@ -39,8 +38,6 @@ def _socket_path_is_stale(path: String) raises -> Bool:
     var used = fill_sockaddr_un(sa, path)
     var rc = _connect(sock.fd, sa, used)
     var e = get_errno()
-    # Close explicitly: without a later use Mojo may destroy ``sock`` before
-    # the connect runs, and the probe would see EBADF.
     sock.close()
     if rc >= 0:
         return False  # connected: a live server
@@ -55,7 +52,6 @@ struct UnixListener(Movable):
     var _cleanup_path: Bool
     var _dev: UInt64
     var _ino: UInt64
-    """Device and inode of the socket file this listener created, so the destructor removes that file and not one that replaced it."""
 
     def __init__(
         out self,
@@ -81,9 +77,6 @@ struct UnixListener(Movable):
         """Close the socket."""
         self._socket.close()
         if self._cleanup_path and self._path.byte_length() > 0:
-            # Only the file this listener made. It was unlinked by
-            # path, so a server that had since taken the path over lost
-            # its socket file when an old listener went away.
             try:
                 var k = lstat_kind(self._path)
                 if (
@@ -95,8 +88,6 @@ struct UnixListener(Movable):
                     _ = unlink_path(self._path)
             except:
                 pass
-
-    # ── Factory ───────────────────────────────────────────────────────────
 
     @staticmethod
     def bind(path: String) raises -> UnixListener:
@@ -113,19 +104,12 @@ struct UnixListener(Movable):
         """Bind with explicit backlog + path-cleanup control."""
         var sock = RawSocket(AF_UNIX, SOCK_STREAM)
         if unlink_existing:
-            # Remove only a stale socket. The path used to be unlinked
-            # whatever it was: a regular file was deleted, and a live
-            # server's socket vanished from under it, so the new bind
-            # "succeeded" and the old server stopped getting clients.
             var k = lstat_kind(path)
             if k[0] == PATH_OTHER:
                 raise NetworkError(
                     "bind " + path + ": path exists and is not a socket"
                 )
             if k[0] == PATH_SOCKET:
-                # Only a refused probe proves the socket stale: any other
-                # failure (EACCES, ...) says nothing about liveness and
-                # used to be swallowed, unlinking a live server's socket.
                 if not _socket_path_is_stale(path):
                     raise AddressInUse(path, Int(ErrNo.EADDRINUSE.value))
                 _ = unlink_path(path)
@@ -152,8 +136,6 @@ struct UnixListener(Movable):
 
         return UnixListener(sock^, path, cleanup_path)
 
-    # ── Accept ────────────────────────────────────────────────────────────
-
     def accept(self) raises -> UnixStream:
         """Block until an incoming connection arrives and return it."""
         var peer_buf = stack_allocation[Int(SOCKADDR_UN_SIZE), UInt8]()
@@ -170,8 +152,6 @@ struct UnixListener(Movable):
         var client_sock = RawSocket(client_fd, AF_UNIX, SOCK_STREAM, True)
         # Anonymous client (typical) — empty path.
         return UnixStream(client_sock^, String(""))
-
-    # ── Introspection ────────────────────────────────────────────────────
 
     def local_path(self) -> String:
         """Return the path the listener was bound to."""

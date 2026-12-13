@@ -7,7 +7,6 @@ from .proto.ascii import ascii_unchecked_string
 
 @always_inline
 def _eq_icase(a: String, b: String) -> Bool:
-    """Case-insensitive ASCII string comparison without allocation."""
     if a.byte_length() != b.byte_length():
         return False
     var ap = a.unsafe_ptr()
@@ -26,7 +25,6 @@ def _eq_icase(a: String, b: String) -> Bool:
 
 @always_inline
 def _lower(s: String) -> String:
-    """Return ASCII-lowercase copy of ``s``."""
     var n = s.byte_length()
     if n == 0:
         return String("")
@@ -65,7 +63,6 @@ struct HeaderInjectionError(Copyable, Writable):
 
 @always_inline
 def _check_injection(key: String, value: String) raises:
-    """Raise ``HeaderInjectionError`` if key or value contain CR/LF."""
     for i in range(key.byte_length()):
         var c = key.unsafe_ptr()[unsafe_offset=i]
         if c == 13 or c == 10:
@@ -149,7 +146,6 @@ struct HeaderMap(Movable, Writable):
         self._values.append(value^)
 
     def _append_validated(mut self, var key: String, var value: String):
-        """Append a field that is already known to be well formed."""
         self._keys.append(key^)
         self._values.append(value^)
 

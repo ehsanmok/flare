@@ -38,18 +38,12 @@ comptime FRAME_TYPE_CONNECTION_CLOSE_APPLICATION: Int = 0x1D
 comptime FRAME_TYPE_HANDSHAKE_DONE: Int = 0x1E
 
 # RFC 9221 unreliable DATAGRAM frames. The low bit is the LEN flag:
-# 0x30 carries the payload to the end of the QUIC packet, 0x31 prefixes
-# the payload with an explicit length varint so it can be followed by
-# more frames in the same packet.
 comptime FRAME_TYPE_DATAGRAM_NOLEN: Int = 0x30
 comptime FRAME_TYPE_DATAGRAM_LEN: Int = 0x31
 
 # draft-ietf-quic-ack-frequency: how often the peer acknowledges.
 comptime FRAME_TYPE_ACK_FREQUENCY: Int = 0xAF
 comptime FRAME_TYPE_IMMEDIATE_ACK: Int = 0x1F
-
-
-# ── Typed frame payload structs ──────────────────────────────────────────────
 
 
 @fieldwise_init

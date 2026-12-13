@@ -12,10 +12,8 @@ struct _H2Transport(Movable, Readable):
     """
 
     var _tcp_addr: Int
-    """Heap cell holding the ``TcpStream``, or 0 when this is a TLS transport."""
 
     var _tls_addr: Int
-    """Heap cell holding the ``TlsStream``, or 0 when this is a cleartext transport."""
 
     def __init__(out self, tcp_addr: Int, tls_addr: Int):
         """Take ownership of whichever cell address is non-zero."""

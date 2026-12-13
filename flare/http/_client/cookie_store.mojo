@@ -12,7 +12,6 @@ struct _StoredCookie(Copyable):
     var name: String
     var value: String
     var domain: String
-    """Lowercase, no leading dot."""
     var host_only: Bool
     var path: String
     var secure: Bool
@@ -26,7 +25,6 @@ struct _CookieState(Movable):
 
 
 def _domain_match(host: String, domain: String) -> Bool:
-    """RFC 6265 sec 5.1.3: ``host`` is ``domain`` or a subdomain of it."""
     if host == domain:
         return True
     return host.endswith("." + domain)
@@ -44,7 +42,6 @@ def _default_path(path: String) -> String:
 
 
 def _path_match(request_path: String, cookie_path: String) -> Bool:
-    """RFC 6265 sec 5.1.4 path-match."""
     var rp = request_path if request_path.byte_length() > 0 else "/"
     if rp == cookie_path:
         return True
@@ -59,7 +56,6 @@ struct CookieStore(Copyable):
     """Pointer-backed, interior-mutable client cookie jar handle."""
 
     var _addr: Int
-    """Heap address of the :class:`_CookieState`. ``0`` == empty/no-op."""
 
     @staticmethod
     def disabled() -> CookieStore:

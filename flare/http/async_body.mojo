@@ -24,11 +24,8 @@ struct ChunkPoll(Movable):
     """The result of one ``AsyncChunkSource.poll`` -- a total tri-state."""
 
     var _state: Int
-    """One of ``_READY`` / ``_PENDING`` / ``_EOF``."""
     var _chunk: List[UInt8]
-    """The ready chunk (empty unless ``_state == _READY``)."""
     var _fd: c_int
-    """The fd to wait on (``-1`` unless ``_state == _PENDING``)."""
 
     @staticmethod
     def ready(var chunk: List[UInt8]) -> ChunkPoll:
@@ -88,9 +85,6 @@ struct ChunkPoll(Movable):
         return Optional(self.take_chunk())
 
 
-# ── AsyncChunkSource ─────────────────────────────────────────────────────────
-
-
 trait AsyncChunkSource(Deinitable, Movable):
     """A byte-chunk source whose chunks may arrive on a registered fd."""
 
@@ -99,22 +93,14 @@ trait AsyncChunkSource(Deinitable, Movable):
         ...
 
 
-# ── UpstreamChunkSource ──────────────────────────────────────────────────────
-
-
 struct UpstreamChunkSource(AsyncChunkSource, Movable):
     """One framed logical stream over a non-blocking connection."""
 
     var conn: UnixStream
-    """The owned framed upstream connection (set non-blocking at init)."""
     var demux: FrameDemux
-    """Frame reassembly for the inbound byte stream."""
     var request_id: UInt64
-    """The single logical stream this source reads."""
     var _eof: Bool
-    """Latched once DONE / connection-EOF is seen; further polls are EOF."""
     var _cancel_sent: Bool
-    """Latched once a CANCEL frame has been emitted, so a teardown that both polls (cancel observed) and calls ``send_cancel`` sends it once."""
 
     def __init__(out self, var conn: UnixStream, request_id: UInt64 = 1) raises:
         """Adopt ``conn`` (switched to non-blocking) for ``request_id``."""

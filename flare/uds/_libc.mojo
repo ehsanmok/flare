@@ -8,7 +8,6 @@ from ..net.cstr import CSTR_PASS, EMPTY_REJECT, c_str_verdict
 
 
 comptime AF_UNIX: c_int = 1
-"""POSIX-defined constant for the AF_UNIX / AF_LOCAL address family."""
 
 comptime SOCKADDR_UN_SIZE: c_uint = c_uint(
     110
@@ -16,7 +15,6 @@ comptime SOCKADDR_UN_SIZE: c_uint = c_uint(
 """Total ``struct sockaddr_un`` size (in bytes)."""
 
 comptime SUN_PATH_MAX: Int = 108 if not CompilationTarget.is_macos() else 104
-"""Maximum path length flare's :class:`UnixListener.bind` accepts."""
 
 
 def fill_sockaddr_un(
@@ -34,8 +32,6 @@ def fill_sockaddr_un(
             + String(SUN_PATH_MAX - 1)
             + ")"
         )
-    # Reject embedded NUL (would terminate the C string early and
-    # bind to a shorter prefix path silently).
     var pp = path.unsafe_ptr()
     for i in range(path_bytes):
         if pp[unsafe_offset=i] == 0:
@@ -74,9 +70,6 @@ def read_path_from_sockaddr_un(
         return String("")
     if max_len > SUN_PATH_MAX:
         max_len = SUN_PATH_MAX
-    # Collect the raw bytes and build the String from them as UTF-8, the
-    # encoding ``fill_sockaddr_un`` wrote (``chr(b)`` per byte would decode
-    # Latin-1 and re-encode every byte >= 0x80 as two bytes).
     var out = List[UInt8](capacity=max_len)
     for i in range(max_len):
         var b = buf.unsafe_offset(path_offset + i).unsafe_load()
@@ -119,8 +112,6 @@ def lstat_kind(path: String) raises -> Tuple[Int, UInt64, UInt64]:
             Int(out.unsafe_ptr().unsafe_offset(1)),
         )
     )
-    # Both held past the call: an OwnedDLHandle dropped after its last
-    # use closes the library before f runs.
     _ = cpath^
     _ = lib^
     if rc < 0:

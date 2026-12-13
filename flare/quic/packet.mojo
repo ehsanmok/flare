@@ -7,19 +7,15 @@ from .varint import decode_varint
 
 
 comptime QUIC_VERSION_1: UInt32 = 0x00000001
-"""RFC 9000's "version 1" wire constant."""
 
 comptime QUIC_VERSION_NEGOTIATION: UInt32 = 0x00000000
-"""Version negotiation packets (RFC 9000 §17.2.1) carry version=0 in the long header."""
 
 comptime PACKET_TYPE_INITIAL: Int = 0
 comptime PACKET_TYPE_ZERO_RTT: Int = 1
 comptime PACKET_TYPE_HANDSHAKE: Int = 2
 comptime PACKET_TYPE_RETRY: Int = 3
-"""Long-header packet types (§17.2)."""
 
 comptime MAX_CID_LENGTH: Int = 20
-"""Maximum Connection ID length (§5.1.1)."""
 
 
 @fieldwise_init
@@ -47,7 +43,6 @@ struct _CidRead(Copyable):
 
 
 def _read_cid(buf: Span[UInt8, _], offset: Int) raises -> _CidRead:
-    """Read a length-prefixed CID at ``offset``."""
     if offset >= len(buf):
         raise Error("quic packet: CID length byte beyond buffer")
     var n = Int(buf[offset])
@@ -99,8 +94,6 @@ def parse_long_header(buf: Span[UInt8, _]) raises -> LongHeader:
     offset += dcid_pair.consumed
     var scid_pair = _read_cid(buf, offset)
     offset += scid_pair.consumed
-    # Copy the CIDs out of the pair wrappers; transferring out
-    # of an inner field would leave the wrapper undeinit-able.
     return LongHeader(
         packet_type=packet_type,
         version=version,

@@ -2,18 +2,12 @@
 
 
 comptime CSTR_PASS: Int = 0
-"""Pass the string's NUL-terminated bytes."""
 comptime CSTR_NULL: Int = 1
-"""Pass NULL: the string is empty and the C side reads NULL as a default."""
 comptime CSTR_REJECT: Int = 2
-"""Refuse: the string holds a NUL, or is empty where C needs a value."""
 
 comptime EMPTY_REJECT: Int = 0
-"""An empty value is invalid for this parameter."""
 comptime EMPTY_NULL: Int = 1
-"""An empty value is passed as NULL ("use the default")."""
 comptime EMPTY_PASS: Int = 2
-"""An empty value is passed as ``""`` (a meaningful empty key)."""
 
 
 def c_str_verdict(s: Span[UInt8, _], empty: Int) -> Int:

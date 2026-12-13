@@ -7,7 +7,6 @@ from .frame import AckFrame
 
 
 comptime _ACK_EXPAND_CAP: Int = 256
-"""Cap how many individual packet numbers one ACK is expanded into."""
 
 
 def expand_ack_ranges(ack: AckFrame) -> List[UInt64]:

@@ -13,7 +13,6 @@ struct WsSession(Movable):
     var proto: WsProtocol
     var peer: SocketAddr
     var origin: String
-    """The handshake's ``Origin`` (the last one if repeated), or ``""``."""
 
     def __init__(
         out self,

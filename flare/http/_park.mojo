@@ -36,7 +36,6 @@ from ._pending_box import pending_drop
 from .response import Response
 
 comptime PARK_TOKEN: UInt64 = 0x200_0000_0000
-"""Reactor token bit of a parked request's wait fd (``PARK_TOKEN | fd``): above every fd and ``LISTENER_TOKEN``, so a loop can tell it from a"""
 
 
 struct ParkDone(Movable):
@@ -46,9 +45,7 @@ struct ParkDone(Movable):
     var sid: Int
     var serial: UInt64
     var resp: Optional[Response]
-    """The response to write; ``None`` when the peer is gone."""
     var close: Bool
-    """The connection should not be kept alive (h1)."""
 
     def __init__(
         out self,
@@ -88,9 +85,7 @@ def park_deadline_ms(route_ms: Int, server_ms: Int) -> Int:
 
 struct ParkTable(Movable):
     var ledger: Int
-    """``Pool[ParkLedger]`` address (``Waker`` handles point at it)."""
     var ctl: Int
-    """The server's shared counter/drain block, or 0."""
     var timeout_ms: Int
     var draining: Bool
     var warned: Bool
@@ -101,17 +96,14 @@ struct ParkTable(Movable):
     var sid: List[Int]
     var serial: List[UInt64]
     var wait_fd: List[Int]
-    """The fd the slot waits on, or -1."""
     var wait_w: List[Bool]
     var kill: List[Int]
-    """A release reason queued for the park phase (0: poll instead)."""
     var timer: List[UInt64]
     var expose: List[Bool]
     var rid: List[String]
     var headers: List[HeaderMap]
 
     var waiters: Dict[Int, List[Int]]
-    """fd -> the slots waiting on it, oldest first."""
     var interest: Dict[Int, Int]
     var wheel: TimerWheel
     var published: List[Int]
@@ -158,7 +150,6 @@ struct ParkTable(Movable):
         return self._l()[].parked > 0
 
     def _publish(mut self):
-        """Add what changed since the last call to the shared counters."""
         if self.ctl == 0:
             return
         var l = self._l()
@@ -172,9 +163,6 @@ struct ParkTable(Movable):
             l[].released_error,
             l[].rejected,
         ]
-        # ``stale_wakes`` (the last cell) is added by ``Waker.wake``
-        # itself: a stale wake touches no park state to publish from.
-        # Terminal counters before the gauge, admissions after it: a
         # reader never sees more parked than admitted.
         for i in range(PARK_CTL_STATS - 2, -1, -1):
             if now[i] != self.published[i]:
@@ -218,7 +206,6 @@ struct ParkTable(Movable):
             return -500  # a wrapper wrote into the placeholder
         self._sync_clock()
         var l = self._l()
-        # Room for a new slot before the ledger hands one out, so nothing
         # between the admit and the bookkeeping below can raise.
         while len(self.box) <= len(l[].live):
             self.box.append(0)
@@ -244,8 +231,6 @@ struct ParkTable(Movable):
                 UInt64(slot),
             )
         except:
-            # No deadline could be armed: not parked (the caller's drop
-            # of ``resp`` releases the Pending).
             _ = l[].finish(slot, l[].gen[slot], CancelReason.REJECTED)
             self._publish()
             return -500
@@ -355,7 +340,6 @@ struct ParkTable(Movable):
     def _attach(
         mut self, slot: Int, fd: Int, writable: Bool, mut reactor: Reactor
     ) raises:
-        """Wait on ``fd``."""
         if fd < 0:
             raise Error("invalid wait fd")
         var want = INTEREST_WRITE if writable else INTEREST_READ
@@ -392,8 +376,6 @@ struct ParkTable(Movable):
         var placeholder = HeaderMap()
         swap(placeholder, self.headers[slot])
         if resp:
-            # Headers middleware put on the placeholder, unless the final
-            # response names the field itself.
             for i in range(placeholder.len()):
                 try:
                     if not resp.value().headers.contains(placeholder._keys[i]):

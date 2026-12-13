@@ -51,18 +51,12 @@ from flare.qpack.dynamic import (
 from flare.quic.varint import Varint, decode_varint, encode_varint
 
 
-# ── Unidirectional stream type codepoints (RFC 9114 §6.2) ───────────────
-
-
 comptime _MAX_CONTROL_FRAME_BYTES: Int = 16384
-"""Largest frame accepted on the peer's control stream."""
 
 
 comptime H3_SERVER_CONTROL_STREAM_ID: Int = 3
-"""QUIC stream id of the server's control stream: the first server-initiated unidirectional stream (RFC 9000 section 2.1, ``0b11``)."""
 
 comptime H3_GENERAL_PROTOCOL_ERROR: UInt64 = 0x101
-"""RFC 9114 section 8.1: the default code for an error with no more specific H3 code."""
 comptime H3_STREAM_CREATION_ERROR: UInt64 = 0x103
 comptime H3_CLOSED_CRITICAL_STREAM: UInt64 = 0x104
 comptime H3_FRAME_UNEXPECTED: UInt64 = 0x105
@@ -71,9 +65,7 @@ comptime H3_EXCESSIVE_LOAD: UInt64 = 0x107
 comptime H3_SETTINGS_ERROR: UInt64 = 0x109
 comptime H3_MISSING_SETTINGS: UInt64 = 0x10A
 comptime H3_DATAGRAM_ERROR: UInt64 = 0x33
-"""RFC 9297 sec 2.1: a malformed HTTP Datagram."""
 comptime QPACK_DECOMPRESSION_FAILED: UInt64 = 0x200
-"""RFC 9204 section 6."""
 comptime QPACK_ENCODER_STREAM_ERROR: UInt64 = 0x201
 comptime QPACK_DECODER_STREAM_ERROR: UInt64 = 0x202
 
@@ -110,47 +102,32 @@ struct Http3StreamType:
     """RFC 9114 §6.2 unidirectional stream types."""
 
     comptime CONTROL: Int = 0x00
-    """RFC 9114 §6.2.1 -- control stream."""
 
     comptime PUSH: Int = 0x01
-    """RFC 9114 §6.2.2 -- push stream."""
 
     comptime QPACK_ENCODER: Int = 0x02
-    """RFC 9204 §4.2 -- QPACK encoder stream. Carries dynamic- table insert instructions."""
 
     comptime QPACK_DECODER: Int = 0x03
-    """RFC 9204 §4.2 -- QPACK decoder stream."""
-
-
-# ── Configuration carrier ──────────────────────────────────────────────
 
 
 struct Http3Config(Copyable, Defaultable):
     """Per-connection HTTP/3 settings."""
 
     var max_field_section_size: UInt64
-    """RFC 9114 §7.2.4.2 -- maximum total size (in bytes) the server will accept for a single field section."""
 
     var qpack_max_table_capacity: UInt64
-    """RFC 9204 §3.2.2 -- maximum bytes the server is willing to spend on the QPACK dynamic table."""
 
     var qpack_blocked_streams: UInt64
-    """RFC 9204 §3.2.3 -- maximum streams the server is willing to leave blocked on QPACK dynamic-table insertions."""
 
     var enable_connect_protocol: Bool
-    """RFC 9220 §3 -- whether to advertise SETTINGS_ENABLE_CONNECT_PROTOCOL and accept extended CONNECT (``:protocol``) requests."""
 
     var max_body_size: UInt64
-    """Largest request body buffered for a handler."""
 
     var stream_request_bodies: Bool
-    """Hand a request with a body to the handler on its HEADERS, the body to follow through ``Request.body_stream()`` as it arrives, instead of"""
 
     var h3_datagram: Bool
-    """RFC 9297 -- advertise SETTINGS_H3_DATAGRAM and carry HTTP Datagrams on extended CONNECT tunnels."""
 
     var goaway_threshold_streams: UInt64
-    """Local soft cap on the stream count above which the server emits GOAWAY and refuses new request streams."""
 
     def __init__(out self):
         self.max_field_section_size = UInt64(65536)
@@ -163,57 +140,39 @@ struct Http3Config(Copyable, Defaultable):
         self.goaway_threshold_streams = UInt64((1 << 63) - 1)
 
 
-# ── Per-stream accumulator + event collector ──────────────────────────
-
-
 struct _Http3StreamState(Copyable, Defaultable):
     """Per-bidirectional-stream H3 server state."""
 
     var reader: Http3RequestReader
-    """Sans-I/O frame reader. ``feed_stream_chunk`` advances this one frame at a time."""
 
     var inbox: List[UInt8]
-    """Inbound bytes accumulated across stream-chunk arrivals."""
 
     var headers: List[QpackHeader]
-    """Decoded request HEADERS. Populated by the first ``on_headers`` callback."""
 
     var body: List[UInt8]
-    """Reassembled request body across one or more ``on_data`` callbacks."""
 
     var trailers: List[QpackHeader]
-    """Decoded trailing HEADERS (empty if the client didn't send trailers)."""
 
     var headers_complete: Bool
-    """Set after the first ``on_headers`` callback fires."""
 
     var fin_received: Bool
-    """Set when the QUIC stream signals end-of-stream (the FIN bit on the last STREAM frame)."""
 
     var protocol_error: String
-    """Empty when the reader hasn't hit a protocol error; the error message on ``on_protocol_error``."""
 
     var unknown_frames: List[UInt64]
-    """List of unknown frame-type identifiers the reader saw (RFC 9114 §7.2.8 says receivers MUST ignore unknown frames;"""
 
     var outbox: List[UInt8]
-    """Pending outbound response bytes produced by :meth:`Http3Connection.emit_response`. Drained by"""
 
     var response_emitted: Bool
-    """Set when ``emit_response`` has been called for this stream."""
 
     var request_taken: Bool
-    """Set when the reactor has called :meth:`take_request`."""
 
     var too_large: Bool
-    """The body went over ``Http3Config.max_body_size``: the request is answered 413 instead of being served."""
 
     var streaming: Bool
-    """``Http3Config.stream_request_bodies``: the request is handed over on its HEADERS and its body flows through :attr:`pipe`."""
     var pipe: Optional[ArcPointer[BodyPipe]]
 
     var tunnel: Bool
-    """The HEADERS carry ``:protocol`` and extended CONNECT is enabled (RFC 9220): the request is ready without a FIN, and the body that"""
 
     def __init__(out self):
         self.reader = Http3RequestReader.new()
@@ -245,34 +204,24 @@ struct _Http3EventCollector(Http3RequestEventHandler, Movable):
     """Internal handler the H3 server passes to ``feed_into``."""
 
     var headers: List[QpackHeader]
-    """Buffered headers from the most-recent ``on_headers`` callback."""
 
     var headers_fired: Bool
-    """True iff the current ``feed_into`` fired ``on_headers``."""
 
     var data: List[UInt8]
-    """Buffered body bytes from the most-recent ``on_data`` callback."""
 
     var data_fired: Bool
-    """True iff the current ``feed_into`` fired ``on_data``."""
 
     var trailers: List[QpackHeader]
-    """Buffered trailers from the most-recent ``on_trailers`` callback."""
 
     var trailers_fired: Bool
-    """True iff the current ``feed_into`` fired ``on_trailers``."""
 
     var unknown_frame_type: UInt64
-    """Most-recent unknown-frame type id from ``on_unknown_frame``."""
 
     var unknown_fired: Bool
-    """True iff the current ``feed_into`` fired ``on_unknown_frame``."""
 
     var error_message: String
-    """Protocol-error message from ``on_protocol_error``."""
 
     var error_fired: Bool
-    """True iff the current ``feed_into`` fired ``on_protocol_error``."""
 
     @staticmethod
     def new() -> Self:
@@ -310,11 +259,7 @@ struct _Http3EventCollector(Http3RequestEventHandler, Movable):
         self.error_fired = True
 
 
-# ── Per-connection driver ──────────────────────────────────────────────
-
-
 comptime _MAX_OUT_OF_ORDER_BYTES: Int = 1 << 24
-"""Most stream bytes held ahead of a gap, per stream (16 MiB): the largest receive window the QUIC server grants a stream, so a peer within"""
 
 
 struct _StreamReassembly(Copyable, Defaultable):
@@ -397,85 +342,57 @@ struct Http3Connection(Copyable, Defaultable):
     """Per-connection HTTP/3 server driver."""
 
     var config: Http3Config
-    """Local configuration -- the values the server advertises via SETTINGS."""
 
     var peer_settings_received: Bool
-    """Whether the peer's SETTINGS frame has arrived on the control stream yet."""
 
     var goaway_emitted: Bool
-    """Whether the server has emitted GOAWAY."""
     var goaway_id: UInt64
-    """The stream id the GOAWAY named: requests below it are still served (RFC 9114 sec 5.2), so one reordered behind the GOAWAY is not"""
 
     var streams: Dict[Int, _Http3StreamState]
-    """Per-stream state carriers."""
 
     var control_stream_id: Int
-    """QUIC stream ID of the locally-opened control stream."""
 
     var qpack_encoder_stream_id: Int
-    """QUIC stream ID of the locally-opened QPACK encoder stream. -1 in static-only mode."""
 
     var qpack_decoder_stream_id: Int
-    """QUIC stream ID of the locally-opened QPACK decoder stream. -1 in static-only mode."""
 
     var peer_control_stream_id: Int
-    """QUIC stream ID of the peer's control stream once observed."""
 
     var peer_qpack_encoder_stream_id: Int
-    """RFC 9204 §4.2 -- peer's QPACK encoder uni-stream. -1 until the type prefix (0x02) arrives."""
 
     var peer_qpack_decoder_stream_id: Int
-    """RFC 9204 §4.2 -- peer's QPACK decoder uni-stream. -1 until the type prefix (0x03) arrives."""
 
     var peer_settings_max_field_section_size: UInt64
-    """RFC 9114 §7.2.4.2 -- peer-advertised maximum field section size."""
 
     var peer_settings_qpack_max_table_capacity: UInt64
-    """RFC 9204 §3.2.2 -- peer-advertised QPACK dynamic-table capacity."""
 
     var peer_settings_qpack_blocked_streams: UInt64
-    """RFC 9204 §3.2.3 -- peer-advertised blocked-streams budget."""
 
     var peer_settings_enable_connect_protocol: Bool
-    """RFC 9220 §3 -- whether the peer advertises CONNECT- Protocol support."""
     var peer_settings_h3_datagram: Bool
-    """RFC 9297 -- the peer sent SETTINGS_H3_DATAGRAM = 1."""
     var peer_quic_datagram: Bool
-    """Set by the QUIC layer: the peer advertised a non-zero ``max_datagram_frame_size``."""
 
     var peer_goaway_max_stream_id: UInt64
-    """RFC 9114 §5.2 -- peer-emitted GOAWAY identifier."""
 
     var reassembly: Dict[Int, _StreamReassembly]
-    """Per-stream offset reassembly in front of the readers; see :meth:`feed_stream_frame`."""
 
     var closed_request_streams: Dict[Int, Bool]
-    """Client request streams answered and closed above :attr:`closed_request_floor`."""
 
     var closed_request_floor: Int
-    """Every client bidi stream id below this is closed."""
 
     var peer_uni_buffers: Dict[Int, List[UInt8]]
-    """Per-uni-stream inbound buffer."""
 
     var peer_uni_kinds: Dict[Int, Int]
-    """Per-uni-stream resolved type: 0 (control), 1 (push), 2 (qpack-enc), 3 (qpack-dec), -1 (unknown grease /"""
 
     var qpack_table: ArcPointer[QpackDynamicTable]
-    """RFC 9204 QPACK dynamic table mirroring the peer encoder's insert log."""
 
     var pending_qpack_increment: Int
-    """Count of peer inserts applied since the last Insert Count Increment we emitted on our QPACK decoder stream (RFC 9204"""
 
     var control_stream_sent: Bool
-    """Whether :meth:`take_control_stream_start` has handed the reactor the server's control-stream prefix (H3-07)."""
 
     var connection_error_code: UInt64
-    """Non-zero once the driver has hit an error that RFC 9114 / 9204 make a *connection* error (so far an undecodable field section,"""
 
     var connection_error_reason: String
-    """Human-readable cause of :attr:`connection_error_code`."""
 
     def __init__(out self):
         self.config = Http3Config()
@@ -630,9 +547,6 @@ struct Http3Connection(Copyable, Defaultable):
         """Feed a reassembled stream-data chunk into the per- stream reader."""
         if stream_id not in self.streams:
             self.open_request_stream(stream_id)
-        # Mutate the stream state in place; deep-copying the whole
-        # _Http3StreamState (inbox + headers + body) on every inbound
-        # chunk is the dominant per-request cost under concurrency.
         ref state = self.streams[stream_id]
         if state.reader.state == H3_REQUEST_STATE_DONE:
             return  # nothing more is read; it used to pile up in the inbox
@@ -643,8 +557,6 @@ struct Http3Connection(Copyable, Defaultable):
         var cursor = 0
         while cursor < len(state.inbox):
             var collector = _Http3EventCollector.new()
-            # A span, not a slice: slicing the List copied the rest of
-            # the inbox for every frame, quadratic in frames per chunk.
             var consumed = feed_into(
                 state.reader, Span[UInt8, _](state.inbox)[cursor:], collector
             )
@@ -653,12 +565,6 @@ struct Http3Connection(Copyable, Defaultable):
             cursor += consumed
             if collector.headers_fired:
                 if state.headers_complete:
-                    # A second HEADERS frame is the trailers
-                    # frame; the reader fires on_trailers for
-                    # that path. Anything else means we somehow
-                    # got two on_headers callbacks; treat as a
-                    # protocol error so the reactor can clean
-                    # the stream up.
                     state.protocol_error = String(
                         "h3 server: unexpected duplicate HEADERS"
                     )
@@ -681,9 +587,6 @@ struct Http3Connection(Copyable, Defaultable):
             if collector.error_fired:
                 state.protocol_error = String(collector.error_message)
                 state.too_large = "body above limit" in state.protocol_error
-                # The server advertises no blocked streams, so a field
-                # section that cannot be decoded now is a connection
-                # error, not a stream-local one that left the request
                 # unanswered (QPACK-05, RFC 9204 sec 2.1.2, 2.2.3).
                 if (
                     "QPACK_DECOMPRESSION_FAILED" in state.protocol_error
@@ -691,9 +594,7 @@ struct Http3Connection(Copyable, Defaultable):
                 ):
                     self.connection_error_code = QPACK_DECOMPRESSION_FAILED
                     self.connection_error_reason = String(state.protocol_error)
-                # An HTTP/2-reserved frame type is a connection error of
                 # type H3_FRAME_UNEXPECTED (RFC 9114 sec 7.2.8, 11.2.1;
-                # H3-02).
                 elif (
                     "H3_FRAME_UNEXPECTED" in state.protocol_error
                     and self.connection_error_code == 0
@@ -703,8 +604,6 @@ struct Http3Connection(Copyable, Defaultable):
                 break
             if state.reader.state == H3_REQUEST_STATE_DONE:
                 break
-        # Drop the consumed prefix from the inbox so the next
-        # chunk doesn't re-parse old bytes.
         if cursor > 0:
             var rest = List[UInt8](capacity=len(state.inbox) - cursor)
             rest.extend(Span[UInt8, _](state.inbox)[cursor:])
@@ -731,9 +630,6 @@ struct Http3Connection(Copyable, Defaultable):
         """
         var ready = List[Int]()
         for entry in self.streams.items():
-            # Read fields through the dict ref; copying each
-            # _Http3StreamState here just to test four flags would be
-            # O(open streams) deep copies every tick.
             if entry.value.request_taken:
                 continue
             if not entry.value.headers_complete:
@@ -778,11 +674,6 @@ struct Http3Connection(Copyable, Defaultable):
                 + String(stream_id)
             )
         # RFC 9114 sec 4.3.1: exactly one :method, :scheme and :path
-        # (CONNECT aside), pseudo-headers first, no connection-specific
-        # fields, clean values -- the rules h2 applies, shared through
-        # validate_request_fields. A request with no pseudo-headers used
-        # to be served as GET /. Malformed raises; the dispatcher
-        # answers 400.
         var method_at = -1
         var path_at = -1
         var trailer_method_at = -1
@@ -812,10 +703,7 @@ struct Http3Connection(Copyable, Defaultable):
             swap(body, req.body)
             req.body_pipe = ArcPointer(BodyPipe(body^, False))
             state.pipe = req.body_pipe
-        # Same rules as h2's take_request: repeated fields are appended,
         # cookie crumbs are joined (RFC 9114 sec 4.2.1), and :authority
-        # becomes Host -- it used to be dropped, leaving Host-based
-        # routing blind on h3.
         var cookie = String("")
         for i in range(len(state.headers)):
             ref name = state.headers[i].name
@@ -896,9 +784,6 @@ struct Http3Connection(Copyable, Defaultable):
                 + String(stream_id)
             )
         # Trailers follow the body as a final HEADERS frame (RFC 9114
-        # sec 4.1); a buffered response used to drop them, which breaks
-        # gRPC status over h3. Encoded first so a bad one raises before
-        # anything is queued.
         var trailers = List[UInt8]()
         if len(response.trailers._keys) > 0:
             var tr = List[QpackHeader]()
@@ -919,8 +804,6 @@ struct Http3Connection(Copyable, Defaultable):
         state.response_emitted = True
         return rest^
 
-    # -- Unidirectional stream type dispatch (RFC 9114 §6.2) ----------
-
     def feed_uni_stream_chunk(
         mut self, stream_id: Int, var chunk: List[UInt8]
     ) raises:
@@ -936,9 +819,6 @@ struct Http3Connection(Copyable, Defaultable):
         if stream_id in self.peer_uni_kinds:
             kind = self.peer_uni_kinds[stream_id]
         else:
-            # Try to decode the type varint. NEEDS_MORE buffers
-            # for the next chunk; structural errors (duplicate
-            # control stream) propagate to the reactor.
             var type_consumed: Int
             var type_value: UInt64
             try:
@@ -982,8 +862,6 @@ struct Http3Connection(Copyable, Defaultable):
             return Http3StreamType.CONTROL
         if type_code == UInt64(Http3StreamType.PUSH):
             # Only a server pushes (RFC 9114 sec 6.2.2): a client-initiated
-            # push stream is a connection error. It was recorded and its
-            # bytes dropped (H3-05).
             raise Error(
                 "h3 server: client opened a push stream "
                 "(RFC 9114 6.2.2 H3_STREAM_CREATION_ERROR)"
@@ -1012,10 +890,6 @@ struct Http3Connection(Copyable, Defaultable):
         var cursor = 0
         while cursor < len(bytes):
             var view = Span[UInt8, _](bytes[cursor:])
-            # A varint split across chunks is "need more", not an
-            # error. decode_varint raises on a short buffer, which
-            # propagated out and tore the connection down whenever a
-            # frame header straddled two QUIC packets.
             var type_var: Varint
             try:
                 type_var = decode_varint(view)
@@ -1031,9 +905,6 @@ struct Http3Connection(Copyable, Defaultable):
                 break
             var header_size = type_var.consumed + len_var.consumed
             var payload_size = Int(len_var.value)
-            # Checked from the header, before any payload is held: the
-            # carry below grew for as long as the peer kept a declared
-            # frame length unmet.
             if len_var.value > UInt64(_MAX_CONTROL_FRAME_BYTES):
                 raise Error(
                     "H3_EXCESSIVE_LOAD: control frame of "
@@ -1063,9 +934,6 @@ struct Http3Connection(Copyable, Defaultable):
         )
         self.pending_qpack_increment += result[0]
         var consumed = result[1]
-        # An unfinished instruction is at most one insert, which cannot
-        # exceed the table capacity. More than that waiting is not a
-        # partial instruction.
         if len(bytes) - consumed > Int(self.qpack_table[].max_capacity) + 64:
             raise Error(
                 "QPACK_ENCODER_STREAM_ERROR: unparsed encoder-stream bytes"
@@ -1122,8 +990,6 @@ struct Http3Connection(Copyable, Defaultable):
                     "(RFC 9114 7.2.6 H3_FRAME_ERROR)"
                 )
             # The payload is exactly one varint (RFC 9114 sec 7.2.6);
-            # bytes after it are H3_FRAME_ERROR (sec 7.1). They were
-            # ignored (H3-06).
             if goaway_id.consumed != len(payload):
                 raise Error(
                     "h3 server: GOAWAY payload has bytes after the stream "
@@ -1139,12 +1005,7 @@ struct Http3Connection(Copyable, Defaultable):
                 )
             self.peer_goaway_max_stream_id = goaway_id.value
             return
-        # DATA, HEADERS and PUSH_PROMISE are request-stream frames, and
-        # the HTTP/2 PRIORITY / PING / WINDOW_UPDATE / CONTINUATION types
-        # are reserved: each is a connection error of type
         # H3_FRAME_UNEXPECTED on a control stream (RFC 9114 sec 7.2.1,
-        # 7.2.2, 7.2.5, 7.2.8, 11.2.1). They were silently dropped (H3-03).
-        # CANCEL_PUSH, MAX_PUSH_ID and unknown types stay accepted.
         if (
             frame_type == H3_FRAME_TYPE_DATA
             or frame_type == H3_FRAME_TYPE_HEADERS
@@ -1162,7 +1023,6 @@ struct Http3Connection(Copyable, Defaultable):
             )
 
     def _apply_peer_settings(mut self, var settings: List[Http3Setting]) raises:
-        """Update the connection's view of the peer's announced SETTINGS."""
         for i in range(len(settings)):
             var reserved = settings[i].identifier
             if reserved >= UInt64(0x02) and reserved <= UInt64(0x05):
@@ -1261,9 +1121,6 @@ struct Http3Connection(Copyable, Defaultable):
                 + String(stream_id)
             )
         ref state = self.streams[stream_id]
-        # Swap the outbox out through the ref (a transfer-move out of
-        # a ref-bound field isn't allowed); leaves an empty list in
-        # the stream state and hands the bytes to the caller.
         var drained = List[UInt8]()
         swap(drained, state.outbox)
         return drained^

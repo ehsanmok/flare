@@ -8,11 +8,8 @@ from .cancel import Cancel
 
 struct BodyPipe(Movable):
     var data: List[UInt8]
-    """Body bytes received and not yet read."""
     var done: Bool
-    """The request ended (FIN) and everything is in :attr:`data`."""
     var failed: Bool
-    """The request stream was reset or abandoned."""
 
     def __init__(out self, var data: List[UInt8], done: Bool):
         self.data = data^

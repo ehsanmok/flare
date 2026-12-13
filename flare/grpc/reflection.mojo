@@ -55,9 +55,7 @@ struct ReflectionService(Copyable):
 
     var services: List[String]
     var descriptors: Dict[String, List[UInt8]]
-    """Maps each filename to its serialized FileDescriptorProto bytes."""
     var symbol_index: Dict[String, String]
-    """Maps each fully-qualified symbol (``pkg.Service`` / ``pkg.Message``) to the filename whose descriptor defines it."""
 
     def __init__(out self):
         self.services = List[String]()
@@ -93,8 +91,6 @@ struct ReflectionService(Copyable):
         """
         var req = ReflectionRequest.decode(request_bytes)
         var w = ProtoWriter()
-        # Echo the original request (response field 2) so the client can
-        # correlate -- it carries the raw request bytes verbatim.
         w.write_message(2, request_bytes)
         if req.kind == REFLECT_LIST_SERVICES:
             w.write_message(
@@ -145,8 +141,6 @@ struct ReflectionService(Copyable):
         )
 
     def _list_services_response(self) raises -> List[UInt8]:
-        # ListServiceResponse { repeated ServiceResponse service = 1; }
-        # ServiceResponse     { string name = 1; }
         var lw = ProtoWriter()
         for i in range(len(self.services)):
             var sw = ProtoWriter()

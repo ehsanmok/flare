@@ -33,22 +33,16 @@ struct TimerWheel(Movable):
     """Fixed-size hashed timing wheel with an overflow list."""
 
     var _wheel: List[List[UInt64]]
-    """``_WHEEL_SLOTS`` lists of timer IDs, one per slot."""
 
     var _overflow: List[UInt64]
-    """Timer IDs whose fire_at is beyond one full wheel rotation."""
 
     var _entries: Dict[UInt64, _TimerEntry]
-    """ID -> entry map for O(1) cancel and lookup."""
 
     var _current_slot: Int
-    """Index (0.._WHEEL_SLOTS-1) of the slot representing the current tick."""
 
     var _current_tick_ms: UInt64
-    """Absolute time (ms) corresponding to ``_current_slot``."""
 
     var _next_id: UInt64
-    """Monotonically increasing ID counter; starts at 1 (0 is reserved)."""
 
     def __init__(out self, now_ms: UInt64 = 0):
         """Create a wheel anchored at the given monotonic time."""
@@ -94,22 +88,12 @@ struct TimerWheel(Movable):
             now_ms > self._current_tick_ms
             and now_ms - self._current_tick_ms > UInt64(_WHEEL_SLOTS)
         ):
-            # A wheel anchored at 0 and advanced on the monotonic clock
-            # walked about 10^9 ticks on its first call; a reactor that
-            # slept for a minute walked 60000. Jump instead.
             self._jump(now_ms, fired)
             return
         while self._current_tick_ms < now_ms:
-            # Advance the clock FIRST, then process the slot that
-            # corresponds to the new tick. This matches ``schedule``'s
-            # choice of ``slot = (current_slot + delay)`` — a timer with
-            # delay=D placed at slot s lands at the iteration whose
-            # current_tick_ms == initial_tick + D.
             self._current_tick_ms += 1
             self._current_slot = (self._current_slot + 1) & _WHEEL_MASK
 
-            # Drain the slot we just arrived at. Move the list out first
-            # so mutation during iteration is impossible.
             var ids = self._wheel[self._current_slot].copy()
             self._wheel[self._current_slot] = List[UInt64]()
             for i in range(len(ids)):
@@ -120,12 +104,6 @@ struct TimerWheel(Movable):
                         fired.append(entry.token)
                     _ = self._entries.pop(eid)
 
-            # Promote overflow entries whose fire time is within one
-            # rotation of the new current tick, or whose fire time has
-            # already passed. Once per rotation is enough: an entry
-            # went to overflow at least a rotation early, so the next
-            # boundary finds it with under a rotation to go. Scanning
-            # every tick made each millisecond cost O(overflow).
             if self._current_slot == 0 and len(self._overflow) > 0:
                 var new_overflow = List[UInt64]()
                 for i in range(len(self._overflow)):
@@ -153,8 +131,6 @@ struct TimerWheel(Movable):
         """Move the clock straight to ``now_ms``: fire what is due, then re-bucket every live timer against the new tick.
         """
         var ids = List[UInt64]()
-        # From the next slot round to the current one is fire order for
-        # everything in the wheel (all of it is under a rotation away).
         for d in range(1, _WHEEL_SLOTS + 1):
             var slot = (self._current_slot + d) & _WHEEL_MASK
             for i in range(len(self._wheel[slot])):

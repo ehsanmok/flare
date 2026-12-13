@@ -229,8 +229,6 @@ struct _OptBoolExtract[loc: Int, name: StaticString](
         return out^
 
 
-# ── Public scalar extractor aliases ────────────────────────────────────────
-
 comptime PathInt[name: StaticString] = _IntExtract[_LOC_PATH, name]
 comptime PathStr[name: StaticString] = _StrExtract[_LOC_PATH, name]
 comptime PathFloat[name: StaticString] = _FloatExtract[_LOC_PATH, name]
@@ -274,9 +272,6 @@ comptime OptionalHeaderFloat[name: StaticString] = _OptFloatExtract[
 comptime OptionalHeaderBool[name: StaticString] = _OptBoolExtract[
     _LOC_HEADER, name
 ]
-
-
-# ── Peer, body, cookie, form, multipart & JSON extractors ──────────────────
 
 
 struct Peer(Copyable, Defaultable, Extractor):
@@ -439,9 +434,6 @@ struct JsonAs[T: FromJson](Copyable, Defaultable, Extractor):
         return out^
 
 
-# ── Extracted adapter ───────────────────────────────────────────────────────
-
-
 struct Extracted[H: Copyable & Defaultable & Handler](Copyable, Handler):
     """Reflective auto-injection adapter: ``H``'s fields are its extractors."""
 
@@ -478,7 +470,6 @@ struct Extracted[H: Copyable & Defaultable & Handler](Copyable, Handler):
 def _bad_request_from_error(
     e: Error, expose: Bool = False, request_id: String = ""
 ) -> Response:
-    """Build a 400 Bad Request response from a raised extractor ``Error``."""
     var msg = String(e)
     log_error_response("bad-request", request_id, msg)
 
@@ -499,7 +490,6 @@ def _bad_request_from_error(
 def _extractor_error_response(
     e: Error, expose: Bool = False, request_id: String = ""
 ) -> Response:
-    """Map an extractor error to 401 (for ``AuthError``) or 400."""
     var msg = String(e)
     if msg.startswith("AuthError("):
         log_error_response("unauthorized", request_id, msg)

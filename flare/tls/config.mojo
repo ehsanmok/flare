@@ -5,10 +5,8 @@ struct TlsVerify:
     """Peer certificate verification mode constants."""
 
     comptime NONE: Int = 0
-    """Skip all certificate verification. Insecure — for testing only."""
 
     comptime REQUIRED: Int = 1
-    """Verify peer certificate against the trusted CA bundle. Default."""
 
 
 struct TlsConfig(Copyable):
@@ -21,7 +19,6 @@ struct TlsConfig(Copyable):
     var server_name: String
     var alpn: List[String]
     var enable_session_resumption: Bool
-    """When True, the client ``SSL_CTX`` is configured to capture every session OpenSSL surfaces via ``new_session_cb``;"""
 
     def __init__(
         out self,
@@ -34,11 +31,6 @@ struct TlsConfig(Copyable):
         enable_session_resumption: Bool = True,
     ):
         self.verify = verify
-        # Empty ca_bundle is fine: the C wrapper
-        # (flare_ssl_ctx_load_ca_bundle) routes empty paths to
-        # SSL_CTX_set_default_verify_paths, which discovers
-        # $CONDA_PREFIX/ssl/cacert.pem via OpenSSL's compiled-in
-        # OPENSSLDIR. See the module docstring for the full rationale.
         self.ca_bundle = ca_bundle
         self.cert_file = cert_file
         self.key_file = key_file

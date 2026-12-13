@@ -6,9 +6,7 @@ struct IdleDeadline(Copyable, ImplicitlyCopyable, Movable):
     """
 
     var deadline_ms: UInt64
-    """When the connection becomes idle-expired."""
     var armed_ms: UInt64
-    """Fire time of the armed timer, or 0 when none is tracked."""
 
     def __init__(out self):
         self.deadline_ms = 0

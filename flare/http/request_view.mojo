@@ -21,7 +21,6 @@ comptime _LF: UInt8 = 10
 
 @always_inline
 def _find_byte(data: Span[UInt8, _], start: Int, target: UInt8) -> Int:
-    """Return index of first ``target`` at or after ``start``, or"""
     var n = len(data)
     var p = data.unsafe_ptr()
     var i = start
@@ -33,7 +32,6 @@ def _find_byte(data: Span[UInt8, _], start: Int, target: UInt8) -> Int:
 
 
 def _is_http_version(v: String) -> Bool:
-    """``HTTP/<DIGIT>.<DIGIT>`` and nothing else (RFC 9112 sec 2.3)."""
     if v.byte_length() != 8 or not v.startswith("HTTP/"):
         return False
     var p = v.unsafe_ptr()
@@ -55,9 +53,6 @@ def _scan_content_length(view: HeaderMapView) -> Int:
     if n == 0:
         return 0
     return parse_content_length_bytes(v.unsafe_ptr(), 0, n)
-
-
-# ── RequestView ─────────────────────────────────────────────────────────────
 
 
 struct RequestView[origin: Origin](Movable):
@@ -146,9 +141,6 @@ struct RequestView[origin: Origin](Movable):
         return req^
 
 
-# ── Parser ──────────────────────────────────────────────────────────────────
-
-
 def parse_request_view[
     origin: Origin
 ](
@@ -179,8 +171,6 @@ def parse_request_view[
     var sp1 = _find_byte(data, 0, _SP)
     if sp1 <= 0 or sp1 >= line_end_excl:
         raise Error("malformed request line: missing METHOD/URL space")
-    # Same request-line rules as the owning parser: the method is a
-    # token, the target is visible ASCII, the version is HTTP/d.d.
     for i in range(sp1):
         if not _is_token_char(data[i]):
             raise Error("invalid character in request method")
@@ -212,19 +202,11 @@ def parse_request_view[
 
     var method = ascii_unchecked_string(data[0:sp1])
 
-    # Headers: from after the request line's CRLF to the empty
-    # CRLF that terminates the header block.
     var headers_start = line_end + 1
     if headers_start > n:
         headers_start = n
-    # parse_header_view stops at the first empty line and reports
-    # how many bytes it consumed via the view's offsets only —
-    # we need to scan ahead to find where the header block ends.
-    # Find CRLFCRLF (or LF LF) marker.
     var headers_end = _find_crlfcrlf(data, headers_start)
     if headers_end < 0:
-        # No body separator; treat the rest as headers (parser
-        # will stop at the first malformed line anyway).
         headers_end = n
     var header_bytes = headers_end - headers_start
     if header_bytes > max_header_size:
@@ -234,24 +216,15 @@ def parse_request_view[
             + " bytes"
         )
 
-    # Parse headers via the existing ``parse_header_view`` helper.
-    # We only care about the offsets it produces — those map back
-    # into ``data`` 1:1 because we passed ``data[headers_start:
-    # headers_end]`` and shift each offset back by ``headers_start``.
     var hv = parse_header_view(data[headers_start:headers_end])
     var n_headers = hv.len()
     var header_offsets = List[Int]()
     for i in range(n_headers):
-        # parse_header_view's offsets are relative to its slice;
-        # rebase to the full ``data`` buffer.
         header_offsets.append(hv._offsets[i * 4] + headers_start)
         header_offsets.append(hv._offsets[i * 4 + 1])
         header_offsets.append(hv._offsets[i * 4 + 2] + headers_start)
         header_offsets.append(hv._offsets[i * 4 + 3])
 
-    # ``_find_crlfcrlf`` returns the index just past the empty
-    # terminator line — i.e. the start of the body. ``headers_end``
-    # therefore IS body_start; no extra advance needed.
     var body_start = headers_end
 
     if hv.count("host") > 1:
@@ -283,8 +256,6 @@ def parse_request_view[
 
     var body_end = body_start + content_length
     if body_end > n:
-        # As in the owning parser: a truncated body would leave its
-        # remainder in the buffer to be parsed as the next request.
         raise Error("request body shorter than its Content-Length")
 
     return RequestView[origin](
@@ -319,8 +290,6 @@ def _find_crlfcrlf(data: Span[UInt8, _], start: Int) -> Int:
                 and p[unsafe_offset=prev] == _CR
                 and p[unsafe_offset=prev - 1] == _LF
             ):
-                # ...\\n\\r\\n at (prev-1, prev, i): body starts
-                # at i + 1.
                 return i + 1
             if (
                 prev - 2 >= start
@@ -328,8 +297,6 @@ def _find_crlfcrlf(data: Span[UInt8, _], start: Int) -> Int:
                 and p[unsafe_offset=prev - 1] == _LF
                 and p[unsafe_offset=prev - 2] == _CR
             ):
-                # ...\\r\\n\\r\\n at (prev-2, prev-1, prev, i):
-                # body starts at i + 1.
                 return i + 1
         i += 1
     return -1

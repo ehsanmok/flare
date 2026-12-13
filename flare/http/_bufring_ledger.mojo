@@ -2,11 +2,8 @@
 
 
 comptime RECV_STAGE: Int = 0
-"""Copy the received bytes into the connection's read buffer."""
 comptime RECV_DROP: Int = 1
-"""The connection is already gone (a stale completion): skip it."""
 comptime RECV_CLOSE: Int = 2
-"""Error, EOF, or no buffer to read from: clean the connection up."""
 
 
 @fieldwise_init

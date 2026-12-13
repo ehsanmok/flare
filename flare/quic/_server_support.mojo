@@ -19,7 +19,6 @@ from ..tls.rustls_quic import QuicEncryptionLevel
 
 
 def _bufsize_from_env(name: String, default: Int) -> Int:
-    """Read a byte-count override from environment ``name``."""
     var raw = getenv(name)
     if raw.byte_length() == 0:
         return default
@@ -32,10 +31,7 @@ def _bufsize_from_env(name: String, default: Int) -> Int:
         return default
 
 
-# Cap on the number of disjoint ACK ranges tracked per connection.
-# Bounds the per-slot memory; the oldest (lowest) ranges are dropped
 # once the cap is hit (RFC 9000 sec 13.2.4 allows acking a subset), and
-# a floor remembers them for duplicate detection (_ack_floor).
 comptime _ACK_MAX_RANGES: Int = 32
 
 
@@ -61,8 +57,6 @@ def _ack_contains(flat: List[UInt64], pn: UInt64) -> Bool:
 def _ack_record(mut flat: List[UInt64], pn: UInt64):
     """Insert ``pn`` into the disjoint received-pn ranges held in ``flat`` (a [low, high] pair list kept descending by ``high``).
     """
-    # In-order arrival, the common case: extend the newest range in
-    # place instead of rebuilding and re-sorting every range.
     if len(flat) >= 2 and pn >= flat[0]:
         if pn <= flat[1]:
             return
@@ -220,7 +214,6 @@ def _effective_idle_ms(
 
 
 def _monotonic_ms() -> UInt64:
-    """Return the monotonic clock in milliseconds."""
     var buf = stack_allocation[16, UInt8]()
     for i in range(16):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -239,13 +232,9 @@ def _monotonic_ms() -> UInt64:
 
 
 def _random_bytes(n: Int) raises -> List[UInt8]:
-    """Return ``n`` bytes from the OS CSPRNG."""
     from flare.crypto.random import random_bytes
 
     return random_bytes(n)
-
-
-# -- Per-slot rustls QUIC session carrier ------------------------------
 
 
 @fieldwise_init
@@ -253,13 +242,10 @@ struct _SessionSlot(Copyable):
     """Per-slot rustls QUIC session state."""
 
     var handle: Int
-    """Raw ``Box<Session>*`` (as ``Int``); 0 = NULL sentinel (empty-PEM config or acceptor-rejected accept)."""
 
 
 comptime CRYPTO_REASM_WINDOW: Int = 65536
-"""Most CRYPTO bytes buffered ahead of the contiguous prefix, per level."""
 comptime CRYPTO_REASM_MAX_FRAGMENTS: Int = 256
-"""Most out-of-order CRYPTO fragments held at once, per level."""
 comptime QUIC_CRYPTO_BUFFER_EXCEEDED: UInt64 = 0x0D
 comptime QUIC_TRANSPORT_PARAMETER_ERROR: UInt64 = 0x08
 
@@ -271,7 +257,6 @@ struct _CryptoStream(Copyable, Defaultable):
     var frag_offsets: List[UInt64]
     var frag_data: List[List[UInt8]]
     var buffered: Int
-    """Bytes held in out-of-order fragments."""
 
     def __init__(out self):
         self.expected = UInt64(0)

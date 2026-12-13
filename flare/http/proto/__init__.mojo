@@ -61,11 +61,6 @@ from flare.http.simd_parsers import (
 )
 
 # HPACK / QPACK Huffman codec (RFC 7541 §5.2 + Appendix B). Single
-# canonical surface re-exported from ``flare.http.proto.huffman``;
-# scalar reference + 256-entry 8-bit fast-table dispatcher today,
-# real PSHUFB/TBL kernel slot reserved on the same symbols once
-# Mojo exposes the byte-shuffle intrinsics. Pure functions over
-# byte spans (no I/O imports anywhere on the path).
 from flare.http.proto.huffman import (
     HuffmanError,
     SIMD_HUFFMAN_THRESHOLD_BYTES,
@@ -78,8 +73,6 @@ from flare.http.proto.huffman import (
 )
 
 # HTTP/2 frame codec (RFC 9113 §4). Pure encode / decode over
-# byte spans -- the reactor copies bytes in and out, the codec
-# never touches a fd.
 from flare.http2.frame import (
     Frame as H2Frame,
     FrameFlags as H2FrameFlags,
@@ -90,8 +83,6 @@ from flare.http2.frame import (
 )
 
 # HPACK encoder + decoder (RFC 7541). Both keep dynamic-table
-# state internally but expose pure ``encode`` / ``decode`` methods
-# over byte spans.
 from flare.http2.hpack import (
     HpackDecoder,
     HpackEncoder,
@@ -102,29 +93,17 @@ from flare.http2.hpack import (
 )
 
 # HTTP/2 connection + stream state machines (RFC 9113 §5).
-# ``Http2Connection`` exposes ``handle_frame`` as the single
-# per-frame entry point; no timers, no fd, no reactor.
 from flare.http2.state import (
     Connection as Http2Connection,
     Stream as H2Stream,
     StreamState as H2StreamState,
 )
 
-# HTTP/1.1 parser leniency configuration carrier. Strict by
-# default; every relaxation is opt-in and named after the RFC
-# 9112 section it relaxes. Wired into the H1 request parser
-# via :attr:`flare.http.server.ServerConfig.h1_leniency`. The
-# ``_ExperimentalH1LeniencyConfig`` alias is preserved as a thin
-# rebind for existing configuration code.
 from flare.http.proto.h1_leniency import (
     H1LeniencyConfig,
     _ExperimentalH1LeniencyConfig,
 )
 
-# Zero-validation ASCII -> String helper. Promoted from the
-# reactor-coupled ``flare.http.server`` to the sans-I/O parser
-# layer because every consumer (H1 message parser, H2 wire codec,
-# HPACK, gRPC metadata) is parser-shaped.
 from flare.http.proto.ascii import (
     ascii_lower,
     ascii_unchecked_string,
@@ -132,8 +111,5 @@ from flare.http.proto.ascii import (
 )
 
 # RFC 7540 §3.2 ``Upgrade: h2c`` detector. Pure predicate over a
-# parsed ``HeaderMap`` -- no reactor / socket / TLS coupling.
-# Both ``flare.http2.server.detect_h2c_upgrade`` and the unified
-# reactor's per-conn helper delegate to this canonical surface.
 from flare.http.proto.h2c_upgrade import detect_h2c_upgrade
 from flare.http.proto.h2_config import Http2Config

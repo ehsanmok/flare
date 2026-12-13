@@ -15,14 +15,7 @@ def _probe_bufring_setup_flags(entries: Int = 64) -> UInt32:
     """
 
     # Probe order: COOP_TASKRUN + TASKRUN_FLAG + SUBMIT_ALL
-    # FIRST (5.19+ reliable). DEFER_TASKRUN + SINGLE_ISSUER
-    # (6.1+) are tried LAST because they require GETEVENTS-on-
     # every-enter (which we honour in submit_and_wait), but
-    # under load the kernel still throttles multishot recv CQE
-    # delivery in unpredictable ways with DEFER_TASKRUN. Empirical
-    # observation on dev-box (kernel 6.8): bufring throughput is
-    # ~60 Hz with DEFER_TASKRUN and significantly higher without.
-    # If a future kernel version fixes this, swap the order.
     var t1 = (
         IORING_SETUP_COOP_TASKRUN
         | IORING_SETUP_TASKRUN_FLAG

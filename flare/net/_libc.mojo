@@ -26,19 +26,15 @@ from ._libc_cloexec import (
     _set_cloexec,
 )
 
-# ── platform_map shorthand ────────────────────────────────────────────────────
 comptime _pm = platform_map[T=Int, ...]
 
-# ── Address families ──────────────────────────────────────────────────────────
 comptime AF_UNSPEC: c_int = 0
 comptime AF_INET: c_int = 2
 comptime AF_INET6: c_int = c_int(_pm["AF_INET6", linux=10, macos=30]())
 
-# ── Socket types ──────────────────────────────────────────────────────────────
 comptime SOCK_STREAM: c_int = 1
 comptime SOCK_DGRAM: c_int = 2
 
-# ── Protocol numbers ──────────────────────────────────────────────────────────
 comptime IPPROTO_IP: c_int = 0
 comptime IPPROTO_TCP: c_int = 6
 comptime IPPROTO_UDP: c_int = 17
@@ -47,7 +43,6 @@ comptime IP_MTU_DISCOVER: c_int = 10
 comptime IP_PMTUDISC_PROBE: c_int = 3
 comptime IP_DONTFRAG: c_int = c_int(_pm["IP_DONTFRAG", linux=67, macos=28]())
 
-# ── SOL_SOCKET + options ──────────────────────────────────────────────────────
 comptime SOL_SOCKET: c_int = c_int(_pm["SOL_SOCKET", linux=1, macos=0xFFFF]())
 comptime SO_REUSEADDR: c_int = c_int(_pm["SO_REUSEADDR", linux=2, macos=4]())
 comptime SO_REUSEPORT: c_int = c_int(
@@ -63,63 +58,47 @@ comptime SO_SNDTIMEO: c_int = c_int(
 comptime SO_SNDBUF: c_int = c_int(_pm["SO_SNDBUF", linux=7, macos=0x1001]())
 comptime SO_RCVBUF: c_int = c_int(_pm["SO_RCVBUF", linux=8, macos=0x1002]())
 
-# ── TCP options ───────────────────────────────────────────────────────────────
 comptime TCP_NODELAY: c_int = 1
 
-# ── fcntl ─────────────────────────────────────────────────────────────────────
 comptime F_GETFL: c_int = 3
 comptime F_SETFL: c_int = 4
 comptime O_NONBLOCK: c_int = c_int(_pm["O_NONBLOCK", linux=2048, macos=4]())
 
-# ── Sentinel ──────────────────────────────────────────────────────────────────
 comptime INVALID_FD: c_int = -1
 
-# ── Sockaddr sizes ────────────────────────────────────────────────────────────
 comptime SOCKADDR_IN_SIZE: c_uint = 16
 comptime SOCKADDR_IN6_SIZE: c_uint = 28
 
-# ── Timeval struct size (for SO_RCVTIMEO / SO_SNDTIMEO) ──────────────────────
 comptime TIMEVAL_SIZE: c_uint = 16  # 8 bytes tv_sec + 8 bytes tv_usec on 64-bit
 
-# ── POSIX send/recv flags ─────────────────────────────────────────────────────
 comptime MSG_NOSIGNAL: c_int = c_int(
     _pm["MSG_NOSIGNAL", linux=0x4000, macos=0]()
 )
-# Per-call non-blocking flag for recv/send so a batched drain loop
-# avoids changing SO_RCVTIMEO each iteration.
 comptime MSG_DONTWAIT: c_int = c_int(
     _pm["MSG_DONTWAIT", linux=0x40, macos=0x80]()
 )
 comptime MSG_PEEK: c_int = 2
-# macOS: MSG_NOSIGNAL = 0 (not supported). Use SO_NOSIGPIPE socket option to
-# suppress SIGPIPE delivery when writing to a broken connection.
 comptime SO_NOSIGPIPE: c_int = c_int(
     _pm["SO_NOSIGPIPE", linux=0, macos=0x1022]()
 )
 
-# ── SO_ERROR (for non-blocking connect result check) ──────────────────────────
 comptime SO_ERROR: c_int = c_int(_pm["SO_ERROR", linux=4, macos=0x1007]())
 
-# ── shutdown(2) how values ────────────────────────────────────────────────────
 comptime SHUT_RD: c_int = 0
 comptime SHUT_WR: c_int = 1
 comptime SHUT_RDWR: c_int = 2
 
-# ── poll(2) event bits ────────────────────────────────────────────────────────
 comptime POLLOUT: c_int = 4
 comptime POLLERR: c_int = 8
 comptime POLLHUP: c_int = 16
 
-# ── SO_BROADCAST ──────────────────────────────────────────────────────────────
 comptime SO_BROADCAST: c_int = c_int(
     _pm["SO_BROADCAST", linux=6, macos=0x0020]()
 )
 
-# ── pollfd struct size ─────────────────────────────────────────────────────────
 # struct pollfd { int fd; short events; short revents; } = 8 bytes
 comptime POLLFD_SIZE: Int = 8
 
-# ── getaddrinfo ───────────────────────────────────────────────────────────────
 comptime AI_PASSIVE: c_int = c_int(_pm["AI_PASSIVE", linux=1, macos=1]())
 comptime AI_NUMERICHOST: c_int = c_int(
     _pm["AI_NUMERICHOST", linux=4, macos=4]()
@@ -127,30 +106,6 @@ comptime AI_NUMERICHOST: c_int = c_int(
 comptime NI_MAXHOST: Int = 1025
 comptime NI_MAXSERV: Int = 32
 
-# ── addrinfo struct byte layout ───────────────────────────────────────────────
-# Field order differs between macOS (BSD) and Linux:
-#
-# macOS (BSD) – ai_canonname before ai_addr:
-# ai_flags : int32 @ 0
-# ai_family : int32 @ 4
-# ai_socktype : int32 @ 8
-# ai_protocol : int32 @ 12
-# ai_addrlen : uint32 @ 16
-# (pad 4 bytes) @ 20
-# ai_canonname : *char @ 24
-# ai_addr : *sockaddr @ 32
-# ai_next : *addrinfo @ 40 total = 48 bytes
-#
-# Linux – ai_addr before ai_canonname:
-# ai_flags : int32 @ 0
-# ai_family : int32 @ 4
-# ai_socktype : int32 @ 8
-# ai_protocol : int32 @ 12
-# ai_addrlen : uint32 @ 16
-# (pad 4 bytes) @ 20
-# ai_addr : *sockaddr @ 24
-# ai_canonname : *char @ 32
-# ai_next : *addrinfo @ 40 total = 48 bytes
 comptime ADDRINFO_AI_FAMILY_OFF: Int = 4
 comptime ADDRINFO_AI_SOCKTYPE_OFF: Int = 8
 comptime ADDRINFO_AI_ADDRLEN_OFF: Int = 16
@@ -171,7 +126,6 @@ def _htons(x: UInt16) -> UInt16:
 
 @always_inline
 def _ntohs(x: UInt16) -> UInt16:
-    """Convert a ``UInt16`` from network byte order to host order."""
     return _htons(x)  # byte-swap is its own inverse
 
 
@@ -196,8 +150,6 @@ def _fill_sockaddr_in(
     port: UInt16,
     ip_bytes: Pointer[UInt8, _],
 ) where type_of(buf).mut:
-    """Populate a 16-byte IPv4 ``sockaddr_in`` buffer in-place."""
-
     comptime if CompilationTarget.is_macos():
         # BSD-style: first byte is struct length, second is family
         buf.unsafe_offset(0).unsafe_write(UInt8(16))  # sin_len
@@ -225,7 +177,6 @@ def _fill_sockaddr_in6(
     port: UInt16,
     ip_bytes: Pointer[UInt8, _],
 ) where type_of(buf).mut:
-    """Populate a 28-byte IPv6 ``sockaddr_in6`` buffer in-place."""
     var af6 = Int(AF_INET6)
 
     comptime if CompilationTarget.is_macos():
@@ -256,21 +207,14 @@ def _fill_sockaddr_in6(
 
 @always_inline
 def _read_port_from_sockaddr(buf: Pointer[UInt8, _]) -> UInt16:
-    """Extract and byte-swap the port from a ``sockaddr_in`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_port_from_sockaddr: null sockaddr buffer"
     )
-    # buf[2] is the high byte and buf[3] is the low byte of the port in
-    # network byte order (big-endian). Reconstructing the integer manually
-    # as (high << 8 | low) already yields the host-byte-order value on
-    # little-endian platforms (x86-64, ARM64). Applying _ntohs here would
-    # byte-swap a second time and produce a wrong result.
     return UInt16(buf[unsafe_offset=2]) << 8 | UInt16(buf[unsafe_offset=3])
 
 
 @always_inline
 def _read_ip_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
-    """Extract the IPv4 address string from a ``sockaddr_in`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_ip_from_sockaddr: null sockaddr buffer"
     )
@@ -298,7 +242,6 @@ def _read_ip_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
 
 @always_inline
 def _read_ipv6_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
-    """Extract the IPv6 address string from a ``sockaddr_in6`` buffer."""
     debug_assert[assert_mode="safe"](
         Int(buf) != 0, "_read_ipv6_from_sockaddr: null sockaddr buffer"
     )
@@ -326,7 +269,6 @@ def _read_ipv6_from_sockaddr(buf: Pointer[UInt8, _]) raises -> String:
 
 @always_inline
 def _get_family_from_sockaddr(buf: Pointer[UInt8, _]) -> c_int:
-    """Read the address family from a sockaddr buffer."""
     comptime if CompilationTarget.is_macos():
         return c_int(Int(buf[unsafe_offset=1]))
     else:
@@ -340,7 +282,6 @@ def _get_family_from_sockaddr(buf: Pointer[UInt8, _]) -> c_int:
 
 @always_inline
 def _strerror(code: c_int) -> String:
-    """Call ``strerror(code)`` and return the result as a ``String``."""
     var ptr = external_call["strerror", Pointer[UInt8, MutUntrackedOrigin]](
         code
     )
@@ -357,7 +298,6 @@ def _strerror(code: c_int) -> String:
 
 @always_inline
 def _os_error(op: String) -> String:
-    """Return a formatted error string from the current ``errno``."""
     var e = get_errno()
     return op + ": " + _strerror(e.value) + " (errno " + String(e.value) + ")"
 
@@ -367,7 +307,6 @@ def _os_error(op: String) -> String:
 
 @always_inline
 def _socket(family: c_int, kind: c_int, protocol: c_int) -> c_int:
-    """Wrapper around ``socket(2)``. The socket is close-on-exec."""
     comptime if CompilationTarget.is_linux():
         return external_call["socket", c_int](
             family, kind | _SOCK_CLOEXEC_LINUX, protocol
@@ -380,13 +319,11 @@ def _socket(family: c_int, kind: c_int, protocol: c_int) -> c_int:
 
 @always_inline
 def _close(fd: c_int) -> c_int:
-    """Wrapper around ``close(2)``."""
     return external_call["close", c_int](fd)
 
 
 @always_inline
 def _bind(fd: c_int, addr: Pointer[UInt8, _], addrlen: c_uint) -> c_int:
-    """Wrapper around ``bind(2)``."""
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) > 0,
         "_bind: null addr or zero addrlen",
@@ -398,7 +335,6 @@ def _bind(fd: c_int, addr: Pointer[UInt8, _], addrlen: c_uint) -> c_int:
 
 @always_inline
 def _listen(fd: c_int, backlog: c_int) -> c_int:
-    """Wrapper around ``listen(2)``."""
     return external_call["listen", c_int](fd, backlog)
 
 
@@ -428,7 +364,6 @@ def _accept(
 
 @always_inline
 def _connect(fd: c_int, addr: Pointer[UInt8, _], addrlen: c_uint) -> c_int:
-    """Wrapper around ``connect(2)``."""
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) > 0,
         "_connect: null addr or zero addrlen",
@@ -444,7 +379,6 @@ def _getsockname(
     addr: Pointer[UInt8, _],
     addrlen: Pointer[c_uint, _],
 ) -> c_int:
-    """Wrapper around ``getsockname(2)``."""
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) != 0,
         "_getsockname: null addr / addrlen out-parameter",
@@ -460,7 +394,6 @@ def _getpeername(
     addr: Pointer[UInt8, _],
     addrlen: Pointer[c_uint, _],
 ) -> c_int:
-    """Wrapper around ``getpeername(2)``."""
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) != 0,
         "_getpeername: null addr / addrlen out-parameter",
@@ -474,7 +407,6 @@ def _getpeername(
 def _send(
     fd: c_int, buf: Pointer[UInt8, _], n: c_size_t, flags: c_int
 ) -> c_ssize_t:
-    """Wrapper around ``send(2)``."""
     debug_assert[assert_mode="safe"](
         Int(n) == 0 or Int(buf) != 0, "_send: null buffer with non-zero length"
     )
@@ -485,7 +417,6 @@ def _send(
 
 @always_inline
 def _writev(fd: c_int, iov: Pointer[UInt8, _], iovcnt: c_int) -> c_ssize_t:
-    """Wrapper around ``writev(2)``."""
     debug_assert[assert_mode="safe"](
         Int(iovcnt) >= 0 and (Int(iovcnt) == 0 or Int(iov) != 0),
         "_writev: null iovec array with non-zero iovcnt",
@@ -499,7 +430,6 @@ def _writev(fd: c_int, iov: Pointer[UInt8, _], iovcnt: c_int) -> c_ssize_t:
 def _recv(
     fd: c_int, buf: Pointer[UInt8, _], n: c_size_t, flags: c_int
 ) -> c_ssize_t:
-    """Wrapper around ``recv(2)``."""
     debug_assert[assert_mode="safe"](
         Int(n) == 0 or Int(buf) != 0, "_recv: null buffer with non-zero length"
     )
@@ -517,7 +447,6 @@ def _sendto(
     addr: Pointer[UInt8, _],
     addrlen: c_uint,
 ) -> c_ssize_t:
-    """Wrapper around ``sendto(2)``."""
     return external_call["sendto", c_ssize_t](
         fd,
         buf.unsafe_bitcast[NoneType](),
@@ -537,7 +466,6 @@ def _recvfrom(
     addr: Pointer[UInt8, _],
     addrlen: Pointer[c_uint, _],
 ) -> c_ssize_t:
-    """Wrapper around ``recvfrom(2)``."""
     return external_call["recvfrom", c_ssize_t](
         fd,
         buf.unsafe_bitcast[NoneType](),
@@ -556,7 +484,6 @@ def _recvmmsg(
     flags: c_int,
     timeout: Int,
 ) -> c_int:
-    """Wrapper around Linux ``recvmmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(vlen) == 0 or Int(msgvec) != 0,
         "_recvmmsg: null msgvec with non-zero vlen",
@@ -566,10 +493,6 @@ def _recvmmsg(
             fd, msgvec.unsafe_bitcast[NoneType](), vlen, flags, timeout
         )
     else:
-        # recvmmsg(2) is Linux-only; on other targets the symbol does not
-        # exist so referencing it at all breaks JIT materialization. The
-        # comptime gate keeps the symbol out of non-Linux builds. Callers
-        # are guarded by udp_batch_supported() and never reach this branch.
         _ = (fd, msgvec, vlen, flags, timeout)
         return c_int(-1)
 
@@ -581,7 +504,6 @@ def _sendmmsg(
     vlen: c_uint,
     flags: c_int,
 ) -> c_int:
-    """Wrapper around Linux ``sendmmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(vlen) == 0 or Int(msgvec) != 0,
         "_sendmmsg: null msgvec with non-zero vlen",
@@ -591,9 +513,6 @@ def _sendmmsg(
             fd, msgvec.unsafe_bitcast[NoneType](), vlen, flags
         )
     else:
-        # sendmmsg(2) is Linux-only; gate the symbol out of non-Linux
-        # builds (see _recvmmsg). Callers are guarded by
-        # udp_batch_supported() and never reach this branch.
         _ = (fd, msgvec, vlen, flags)
         return c_int(-1)
 
@@ -604,7 +523,6 @@ def _sendmsg(
     msg: Pointer[UInt8, _],
     flags: c_int,
 ) -> c_ssize_t:
-    """Wrapper around ``sendmsg(2)``."""
     debug_assert[assert_mode="safe"](
         Int(msg) != 0, "_sendmsg: null msghdr pointer"
     )
@@ -621,7 +539,6 @@ def _setsockopt(
     optval: Pointer[UInt8, _],
     optlen: c_uint,
 ) -> c_int:
-    """Wrapper around ``setsockopt(2)``."""
     return external_call["setsockopt", c_int](
         fd, level, optname, optval.unsafe_bitcast[NoneType](), optlen
     )
@@ -629,13 +546,11 @@ def _setsockopt(
 
 @always_inline
 def _fcntl2(fd: c_int, cmd: c_int, arg: c_int) -> c_int:
-    """Wrapper around ``fcntl(fd, cmd, arg)``."""
     return external_call["fcntl", c_int](fd, cmd, arg)
 
 
 @always_inline
 def _shutdown(fd: c_int, how: c_int) -> c_int:
-    """Wrapper around ``shutdown(2)``."""
     return external_call["shutdown", c_int](fd, how)
 
 
@@ -647,7 +562,6 @@ def _getsockopt(
     optval: Pointer[UInt8, _],
     optlen: Pointer[c_uint, _],
 ) -> c_int:
-    """Wrapper around ``getsockopt(2)``."""
     return external_call["getsockopt", c_int](
         fd, level, optname, optval.unsafe_bitcast[NoneType](), optlen
     )
@@ -655,7 +569,6 @@ def _getsockopt(
 
 @always_inline
 def _poll(fds: Pointer[UInt8, _], nfds: c_uint, timeout_ms: c_int) -> c_int:
-    """Wrapper around ``poll(2)``."""
     return external_call["poll", c_int](
         fds.unsafe_bitcast[NoneType](), nfds, timeout_ms
     )
@@ -667,7 +580,6 @@ def _getaddrinfo(
     hints: Pointer[UInt8, _],
     res_slot: Pointer[UInt8, _],
 ) raises -> c_int:
-    """Wrapper around ``getaddrinfo(3)``."""
     if c_str_verdict(host.as_bytes(), EMPTY_REJECT) != CSTR_PASS:
         raise Error("getaddrinfo host: empty or contains a NUL byte")
     var host_copy = host
@@ -681,7 +593,6 @@ def _getaddrinfo(
 
 @always_inline
 def _freeaddrinfo(head: Int):
-    """Wrapper around ``freeaddrinfo(3)``."""
     if head == 0:
         return
     _ = external_call["freeaddrinfo", NoneType](
@@ -691,7 +602,6 @@ def _freeaddrinfo(head: Int):
 
 @always_inline
 def _gai_strerror(code: c_int) -> String:
-    """Return the human-readable ``getaddrinfo`` error string."""
     var ptr = external_call["gai_strerror", Pointer[UInt8, MutUntrackedOrigin]](
         code
     )
@@ -708,7 +618,6 @@ def _gai_strerror(code: c_int) -> String:
 
 @always_inline
 def _inet_pton(family: c_int, src: String, dst: Pointer[UInt8, _]) -> c_int:
-    """Convert a text IP address to its binary form."""
     # An empty address, or one C would read cut short at a NUL, is invalid.
     if c_str_verdict(src.as_bytes(), EMPTY_REJECT) != CSTR_PASS:
         return 0
@@ -719,9 +628,6 @@ def _inet_pton(family: c_int, src: String, dst: Pointer[UInt8, _]) -> c_int:
     )
 
 
-# Event-loop syscalls: epoll (Linux) + kqueue (macOS) + eventfd/pipe wakeup
-# These live in ``_libc_event.mojo`` (split out for file size); re-exported
-# here so existing ``from flare.net._libc import ...`` call sites resolve.
 from ._libc_event import (
     EPOLLIN,
     EPOLLPRI,
@@ -780,9 +686,6 @@ from ._libc_event import (
 )
 
 
-# Raw read/write (for non-socket fds: pipe, eventfd)
-# These live in ``_libc_fileio.mojo`` (split out for file size); re-exported
-# here so existing ``from flare.net._libc import ...`` call sites resolve.
 from ._libc_fileio import (
     _find_flare_lib_for_io,
     FlareRawIO,

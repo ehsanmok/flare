@@ -12,7 +12,6 @@ comptime HEALTH_UNKNOWN: Int = 0
 comptime HEALTH_SERVING: Int = 1
 comptime HEALTH_NOT_SERVING: Int = 2
 comptime HEALTH_SERVICE_UNKNOWN: Int = 3
-"""``grpc.health.v1.HealthCheckResponse.ServingStatus`` codepoints."""
 
 
 def decode_health_request(payload: Span[UInt8, _]) raises -> String:
@@ -42,7 +41,6 @@ struct HealthService(Copyable, GrpcUnary):
 
     var statuses: Dict[String, Int]
     var history: Dict[String, List[Int]]
-    """Per-service ordered status-transition log."""
 
     def __init__(out self):
         self.statuses = Dict[String, Int]()

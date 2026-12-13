@@ -6,29 +6,21 @@ from .cc import CubicController, MAX_DATAGRAM_SIZE
 
 
 comptime _PTO_BACKOFF_CAP: Int = 6
-"""Cap the PTO exponential backoff at 2**6 = 64x the base so a long black-hole does not overflow the shift or stretch the timer past any"""
 
 comptime _K_GRANULARITY_MS: UInt64 = 1
-"""RFC 9002 kGranularity: timer granularity floor (1 ms)."""
 
 comptime _K_PACKET_THRESHOLD: UInt64 = 3
-"""RFC 9002 kPacketThreshold: a packet is lost once 3 later-numbered packets have been acknowledged."""
 
 comptime _K_TIME_THRESHOLD_NUM: UInt64 = 9
 comptime _K_TIME_THRESHOLD_DEN: UInt64 = 8
-"""RFC 9002 kTimeThreshold: 9/8 of max(smoothed_rtt, latest_rtt)."""
 
 comptime _DEFAULT_MAX_ACK_DELAY_MS: UInt64 = 25
-"""RFC 9000 default max_ack_delay (25 ms) until the peer's value is decoded from transport parameters."""
 
 comptime _PACING_BURST: UInt64 = 10 * 1452
-"""Smallest pacer bucket: ten full datagrams may leave back to back, the initial-window burst RFC 9002 sec 7.7 allows."""
 
 comptime _PACING_MIN_RTT_MS: UInt64 = 4
-"""Shortest smoothed RTT that is paced: whole-millisecond RTTs are then within 25% of the true one."""
 
 comptime _DEFAULT_INITIAL_RTT_MS: UInt64 = 250
-"""RFC 9002 kInitialRtt: PTO base before the first RTT sample."""
 
 
 @fieldwise_init
@@ -41,7 +33,6 @@ struct SentPacket(Copyable):
     var time_ms: UInt64
     var size: UInt64
     var live: Bool
-    """False once acknowledged, declared lost or probed: a tombstone until :meth:`LossRecovery._compact` drops it."""
 
 
 def _in_ranges(ranges: List[UInt64], pn: UInt64) -> Bool:
@@ -64,7 +55,6 @@ struct LossRecovery(Movable):
     """Client-side RFC 9002 loss-recovery + congestion-control state."""
 
     var sent: List[SentPacket]
-    """In-flight packets in send order, which is packet-number order."""
     var head: Int
     var live_count: Int
     var pto_count: Int
@@ -80,14 +70,11 @@ struct LossRecovery(Movable):
     var largest_acked: UInt64
     var has_largest_acked: Bool
     var last_newly_acked: Int
-    """Packets the last :meth:`on_ack_ranges` retired."""
     var last_acked_sent_ms: UInt64
-    """Send time of the newest of them, for a congestion event an ECN-CE report raises (RFC 9002 sec 7.1)."""
     # Congestion control.
     var bytes_in_flight: UInt64
     var cc: CubicController
     # Pacing (RFC 9002 sec 7.7): a token bucket refilled at the pacing
-    # rate, at most :data:`_PACING_BURST` bytes deep.
     var pace_tokens: UInt64
     var pace_last_ms: UInt64
 
@@ -130,7 +117,6 @@ struct LossRecovery(Movable):
         return self.live_count
 
     def _retire(mut self, i: Int):
-        """Take entry ``i`` out of flight (it stays as a tombstone)."""
         self.sent[i].live = False
         self.sent[i].frames = List[UInt8]()
         self.bytes_in_flight -= self.sent[i].size
@@ -172,8 +158,6 @@ struct LossRecovery(Movable):
                 hi = mid
         return lo
 
-    # ── Congestion-window gate ──────────────────────────────────────
-
     def can_send(self, extra_bytes: UInt64) -> Bool:
         """True if sending ``extra_bytes`` keeps in-flight within the congestion window.
         """
@@ -189,9 +173,6 @@ struct LossRecovery(Movable):
         if not self.has_rtt or self.smoothed_rtt < _PACING_MIN_RTT_MS:
             return 0
         var rate = max(self.cc.window() * 5 // 4 // self.smoothed_rtt, 1)
-        # Timers tick in whole milliseconds, so the bucket must hold at
-        # least two of them at the current rate; a fixed ten-datagram
-        # bucket capped the send rate at ten datagrams per millisecond.
         var depth = max(_PACING_BURST, 2 * rate)
         if now_ms > self.pace_last_ms:
             self.pace_tokens = min(
@@ -202,8 +183,6 @@ struct LossRecovery(Movable):
             self.pace_tokens -= size
             return 0
         return max(UInt64(1), (size - self.pace_tokens + rate - 1) // rate)
-
-    # ── RTT estimation (RFC 9002 section 5.3) ───────────────────────
 
     def _update_rtt(mut self, rtt_sample: UInt64):
         if not self.has_rtt:
@@ -225,8 +204,6 @@ struct LossRecovery(Movable):
         self.rttvar = (self.rttvar * 3 + diff) // 4
         # smoothed = 7/8 smoothed + 1/8 sample
         self.smoothed_rtt = (self.smoothed_rtt * 7 + rtt_sample) // 8
-
-    # ── ACK handling ────────────────────────────────────────────────
 
     def on_ack(
         mut self,
@@ -292,7 +269,6 @@ struct LossRecovery(Movable):
         self._compact()
         self.last_acked_sent_ms = newest_acked_time
         # RTT sample from the largest newly-acked packet (RFC 9002
-        # section 5.1: only the largest-acked drives the sample).
         if have_newest and now_ms > newest_acked_time:
             self._update_rtt(now_ms - newest_acked_time)
         if retired:
@@ -306,8 +282,6 @@ struct LossRecovery(Movable):
         if not self.has_largest_acked or self.live_count == 0:
             return lost^
         var time_thresh = self._time_threshold()
-        # Only packets below the largest acknowledged can be lost; the
-        # list is pn-ordered, so the scan stops there.
         var i = self.head
         while i < len(self.sent) and self.sent[i].pn < self.largest_acked:
             if self.sent[i].live:
@@ -341,8 +315,6 @@ struct LossRecovery(Movable):
         """
         if not self.has_largest_acked:
             return UInt64(0)
-        # Send order is time order: the first live packet below the
-        # largest acknowledged is the earliest to cross the threshold.
         var i = self.head
         while i < len(self.sent) and self.sent[i].pn < self.largest_acked:
             if self.sent[i].live:

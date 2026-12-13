@@ -34,13 +34,9 @@ comptime _WS_GUID: String = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 comptime _SHA1_LEN: Int = 20
 
 
-# ── SHA-1 helper (same approach as ws/client.mojo) ───────────────────────────
-
-
 def _do_sha1_srv(
     imm lib: OwnedDLHandle, data_bytes: Span[UInt8, _]
 ) raises -> List[UInt8]:
-    """Invoke the SHA-1 C function with ``lib`` borrowed."""
     var fn_sha1 = dl_sym[def(Int, Int, Int) thin abi("C") -> Int](lib, "SHA1")
     var digest = List[UInt8](capacity=_SHA1_LEN)
     digest.resize(_SHA1_LEN, 0)
@@ -53,40 +49,23 @@ def _do_sha1_srv(
 
 
 def _sha1_srv(data: String) raises -> List[UInt8]:
-    """Compute SHA-1 via the bundled libflare_tls shared library."""
     var lib = OwnedDLHandle(_find_flare_lib())
     return _do_sha1_srv(lib, data.as_bytes())
 
 
 # ── Sec-WebSocket-Accept derivation uses RFC 4648 §4 base64 from
-#    flare.crypto.base64 ───────────────────────────────────────────────────────
-#
-# The standard-alphabet base64 encoder lives in
-# :mod:`flare.crypto.base64`; the local ``_b64_encode_srv`` alias
-# above keeps the call sites readable while routing through the
-# canonical implementation shared with the client (and the
-# ``Basic`` auth helper).
 
 
 def _compute_accept_srv(key: String) raises -> String:
-    """Compute ``Sec-WebSocket-Accept`` for ``key``."""
     var combined = key + _WS_GUID
     var digest = _sha1_srv(combined)
     return _b64_encode_srv(Span[UInt8, _](digest))
 
 
-# ── Handshake request reader ──────────────────────────────────────────────────
-
-
 def _read_line_srv(mut stream: TcpStream, mut remaining: Int) raises -> String:
-    """Read one CRLF-terminated line from ``stream``."""
     var line = String(capacity_bytes=256)
     var buf = List[UInt8](capacity=1)
     buf.append(UInt8(0))
-    # shortcut: one syscall per head byte (a normal head is ~146 reads);
-    # the cap costs one decrement and one compare per byte. Buffer reads
-    # only if a profile shows the handshake as a bottleneck, and hand the
-    # leftover bytes to WsConnection._prebuf when that happens.
     while True:
         if remaining == 0:
             raise NetworkError(_WS_HEAD_TOO_LARGE)
@@ -103,7 +82,6 @@ def _read_line_srv(mut stream: TcpStream, mut remaining: Int) raises -> String:
 
 
 def _lower_srv(s: String) -> String:
-    """Return ASCII-lowercase of ``s``."""
     var out = String(capacity_bytes=s.byte_length())
     for i in range(s.byte_length()):
         var c = s.unsafe_ptr()[unsafe_offset=i]
@@ -115,7 +93,6 @@ def _lower_srv(s: String) -> String:
 
 
 def _str_find_srv(s: String, sub: String) -> Int:
-    """Return the index of the first ``sub`` in ``s``, or -1."""
     var n = s.byte_length()
     var m = sub.byte_length()
     if m == 0:
@@ -143,15 +120,12 @@ struct _WsUpgradeRequest(Movable):
 
 
 comptime _WS_VERSION_REJECTED = "unsupported Sec-WebSocket-Version"
-"""Start of the error for a handshake that fails only on its version; the standalone server answers it with 426 (RFC 6455 sec 4.2.2 point 4)."""
 
 
 comptime _WS_MAX_HEAD_BYTES: Int = 8_192
-"""The upgrade head -- request line, every header line and the blank line -- is bounded like the HTTP/1.1 ``max_header_size``"""
 
 
 comptime _WS_HEAD_TOO_LARGE = "WebSocket upgrade head is over 8192 bytes"
-"""A head that passed ``_WS_MAX_HEAD_BYTES``; the standalone server answers it with 431 (RFC 6585 sec 5) and closes the connection."""
 
 
 comptime _WS_HEAD_CLOSED = (
@@ -202,7 +176,6 @@ def _field_has_token(values: List[String], token: String) -> Bool:
 
 
 def _value_trimmed_eq(value: String, literal: String) -> Bool:
-    """Whether ``value`` with SP/HTAB trimmed is exactly ``literal``."""
     var bytes = value.as_bytes()
     var n = len(bytes)
     var start = 0
@@ -221,7 +194,6 @@ def _value_trimmed_eq(value: String, literal: String) -> Bool:
 
 
 def _ws_key_is_valid(key: String) -> Bool:
-    """RFC 6455 sec 4.2.1 point 5 / sec 11.3.1: base64 of a 16-byte nonce."""
     try:
         return len(_b64_decode_srv(key)) == 16
     except:
@@ -244,7 +216,6 @@ struct _WsHandshakeFacts(Movable):
 def _ws_handshake_verdict(
     method: String, version: String, facts: _WsHandshakeFacts
 ) -> String:
-    """Why a handshake fails, from its method, HTTP version and fields."""
     if method != "GET":
         return "WebSocket upgrade request is not a GET"
     if version != "HTTP/1.1":
@@ -284,7 +255,6 @@ def _ws_handshake_problem(
     keys: List[String],
     versions: List[String],
 ) -> String:
-    """Why a request is not a valid WebSocket opening handshake, or ""."""
     var key_empty = False
     var key_valid = False
     if len(keys) == 1:
@@ -311,19 +281,14 @@ struct _WsHandshake(Movable):
     """One pass over an upgrade request's header fields."""
 
     var version_mismatch: Bool
-    """``Sec-WebSocket-Version`` is not 13, so the request gets 426 (RFC 6455 sec 4.4) before anything else is decided."""
     var problem: String
-    """Why the handshake fails, or "" when it is valid."""
     var key: String
-    """The single valid ``Sec-WebSocket-Key``, else ""."""
     var origin: String
-    """The last ``Origin`` field, else ""."""
 
 
 def _scan_ws_handshake(
     method: String, version: String, headers: HeaderMap
 ) raises -> _WsHandshake:
-    """Apply the handshake rule in one pass over ``headers``."""
     var has_upgrade = False
     var has_connection = False
     var key_count = 0
@@ -379,7 +344,6 @@ def _scan_ws_handshake(
         version_13,
     )
     # The 426 pre-check (RFC 6455 sec 4.4) looks only at the first
-    # matching field of each name, and strips the version value.
     var mismatch = method == "GET"
     if mismatch:
         mismatch = first_upgrade >= 0 and ascii_eq_ignore_case(
@@ -470,7 +434,6 @@ struct _UpgradeFields(Movable):
 
 
 def _send_handshake_rejection(mut stream: TcpStream, reason: String):
-    """Best-effort HTTP answer to a refused handshake before the close."""
     var resp: String
     if _WS_VERSION_REJECTED in reason:
         resp = String(
@@ -494,7 +457,6 @@ def _send_handshake_rejection(mut stream: TcpStream, reason: String):
 
 
 def _parse_ws_upgrade_bytes(data: Span[UInt8, _]) raises -> _WsUpgradeRequest:
-    """Parse an HTTP WebSocket Upgrade request from a byte buffer."""
     var pos = 0
 
     def read_line(data: Span[UInt8, _], mut pos: Int) raises -> String:
@@ -521,7 +483,6 @@ def _parse_ws_upgrade_bytes(data: Span[UInt8, _]) raises -> _WsUpgradeRequest:
 
 
 def _read_upgrade_request(mut stream: TcpStream) raises -> _WsUpgradeRequest:
-    """Read an HTTP upgrade request and return the retained fields."""
     var remaining = _WS_MAX_HEAD_BYTES
     var fields = _UpgradeFields(_read_line_srv(stream, remaining))
     while True:
@@ -533,7 +494,6 @@ def _read_upgrade_request(mut stream: TcpStream) raises -> _WsUpgradeRequest:
 
 
 def _upgrade_response(accept: String) -> String:
-    """The 101 Switching Protocols response for ``accept``."""
     return (
         "HTTP/1.1 101 Switching Protocols\r\n"
         + "Upgrade: websocket\r\n"
@@ -546,12 +506,8 @@ def _upgrade_response(accept: String) -> String:
 
 
 def _send_upgrade_response(mut stream: TcpStream, accept: String) raises:
-    """Send the 101 Switching Protocols response."""
     var resp = _upgrade_response(accept)
     stream.write_all(Span[UInt8, _](resp.as_bytes()))
-
-
-# ── WsConnection ──────────────────────────────────────────────────────────────
 
 
 struct WsConnection(Movable):
@@ -560,15 +516,11 @@ struct WsConnection(Movable):
     var _stream: TcpStream
     var _peer: SocketAddr
     var _close_sent: Bool
-    """Whether this side has written its CLOSE frame."""
     var origin: String
-    """The ``Origin`` header sent with the upgrade handshake, or empty when the client sent none."""
 
     var max_frame_size: Int
-    """Largest frame payload :meth:`recv` accepts."""
 
     var _prebuf: List[UInt8]
-    """Bytes already read off the socket before this ``WsConnection`` took ownership of the fd, plus whatever a decode leaves behind."""
 
     def __init__(
         out self,
@@ -628,7 +580,6 @@ struct WsConnection(Movable):
         self._stream.write_all(Span[UInt8, _](wire))
 
     def _require_open(self) raises:
-        """Raise if this side has already sent its CLOSE frame."""
         if self._close_sent:
             raise NetworkError(
                 "WebSocket: CLOSE already sent; no more frames may be sent"
@@ -651,10 +602,6 @@ struct WsConnection(Movable):
                 and not _is_valid_utf8(frame.payload)
             ):
                 # RFC 6455 sec 8.1 / 7.4.1: a TEXT message that is not
-                # UTF-8 fails the connection with 1007. Only an
-                # unfragmented message is checked: this type does not
-                # reassemble fragments (a lone fragment may end inside
-                # a multi-byte sequence).
                 self._fail_connection(WsCloseCode.INVALID_PAYLOAD)
                 raise WsProtocolError(
                     "TEXT frame payload is not valid UTF-8 (RFC 6455 sec"
@@ -730,7 +677,6 @@ struct WsConnection(Movable):
             return frame^
 
     def _fail_connection(mut self, code: UInt16):
-        """Best-effort CLOSE ``code`` before the caller raises (once)."""
         if self._close_sent:
             return
         self._close_sent = True
@@ -741,7 +687,6 @@ struct WsConnection(Movable):
             pass  # the peer may be gone already
 
     def _recv_one(mut self) raises -> WsFrame:
-        """Read bytes from stream and decode one complete frame."""
         while True:
             var need = ws_frame_length(Span[UInt8, _](self._prebuf))
             if need >= 0 and (
@@ -764,7 +709,6 @@ struct WsConnection(Movable):
         except e:
             if WS_TOO_BIG_MARKER in String(e):
                 # RFC 6455 sec 7.4.1: 1009 tells the client why.
-                # Best effort: the raise below is what matters.
                 self._fail_connection(WsCloseCode.MESSAGE_TOO_BIG)
             raise e^
         # RFC 6455 §5.1: server MUST close conn if client sends unmasked frame
@@ -772,8 +716,6 @@ struct WsConnection(Movable):
             # RFC 6455 sec 7.4.1: say why (1002), best effort.
             self._fail_connection(WsCloseCode.PROTOCOL_ERROR)
             raise WsProtocolError("client sent unmasked frame (RFC 6455 §5.1)")
-        # Whatever followed the frame stays for the next call: two frames
-        # in one segment used to lose the second and hang the next recv().
         var used = result.consumed
         if used >= len(self._prebuf):
             self._prebuf.clear()
@@ -802,9 +744,6 @@ struct WsConnection(Movable):
     def peer_addr(self) -> SocketAddr:
         """Return the remote socket address."""
         return self._peer
-
-
-# ── WsServer ──────────────────────────────────────────────────────────────────
 
 
 trait WsHandler(Copyable, Deinitable):
@@ -851,9 +790,6 @@ struct WsServer(Movable):
         if num_workers > 256:
             raise Error("WsServer.serve: num_workers must be <= 256")
         var addr = self._listener.local_addr()
-        # Close the original listener so its backlog doesn't
-        # silently swallow connections we never serve. The
-        # SO_REUSEPORT listeners below take over the port.
         self._listener.close()
         _ws_serve_multicore(addr, handler, num_workers)
 
@@ -891,7 +827,6 @@ def _handle_ws_connection(
     peer: SocketAddr,
     handler: def(mut WsConnection) raises thin -> None,
 ):
-    """Perform the WebSocket handshake and call handler."""
     try:
         var upgrade: _WsUpgradeRequest
         try:
@@ -907,17 +842,6 @@ def _handle_ws_connection(
         print("[ws] connection error: " + String(e))
 
 
-# ── Off-reactor connection offload ─────────────────────────────────────────
-# With ``ServerConfig.ws.offload`` set, the HTTP/1.1 reactor hands each
-# upgraded WebSocket to a fresh detached pthread instead of running
-# ``ws_handler(conn)`` inline and parking the worker for the connection's
-# lifetime. By this point the fd is already detached from the reactor and
-# back in blocking mode, so the connection's whole lifecycle -- every
-# ``recv`` / ``send_text`` / ``close``, and the final socket close in
-# ``WsConnection.__del__`` -- happens on that one thread. No fd is ever
-# touched from two threads, so nothing has to marshal writes across them.
-
-
 @fieldwise_init
 struct _WsOffloadCtx(Movable):
     """Heap hand-off carrying one upgraded connection and its handler onto the offload thread.
@@ -928,7 +852,6 @@ struct _WsOffloadCtx(Movable):
 
 
 comptime DEFAULT_MAX_OFFLOADED_WS: Int = 4096
-"""Detached WebSocket threads a process runs at once by default."""
 
 
 def _offload_cell_init() -> (
@@ -975,7 +898,6 @@ def ws_offloaded() -> Int:
 
 
 def _ws_offload_entry(arg: _OpaquePtr) -> _OpaquePtr:
-    """``pthread`` start routine for one offloaded WebSocket connection."""
     var ctx_addr = Int(arg)
     debug_assert[assert_mode="safe"](
         ctx_addr != 0,
@@ -997,7 +919,6 @@ def _spawn_ws_offload(
     var conn: WsConnection,
     handler: def(mut WsConnection) raises thin -> None,
 ) raises:
-    """Run ``handler(conn)`` on a fresh detached pthread, fire-and-forget."""
     from std.memory.alloc import unsafe_alloc
 
     var ctx_ptr = unsafe_alloc[_WsOffloadCtx](1)
@@ -1011,22 +932,13 @@ def _spawn_ws_offload(
     )
     var th: ThreadHandle
     try:
-        # One thread per offloaded connection, alive as long as the
-        # connection: a dedicated OS thread, since a pool task would
-        # hold one of the pool's fixed workers each.
         th = ThreadHandle.spawn_os[_ws_offload_entry](arg)
     except e:
         ctx_ptr.unsafe_deinit_pointee()
         ctx_ptr.unsafe_free()
         ws_offload_release()
         raise e
-    # No free on this path even if it raises: the thread is already
-    # running and owns the context, so a free here would be a double
-    # free once `_ws_offload_entry` takes the pointee.
     th.detach()
-
-
-# ── Multi-worker WsServer ──────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -1038,7 +950,6 @@ struct _WsWorkerCtx(Movable):
 
 
 def _ws_worker_entry(arg: _OpaquePtr) -> _OpaquePtr:
-    """``pthread`` start routine for one WebSocket worker."""
     var ctx_addr = Int(arg)
     debug_assert[assert_mode="safe"](
         ctx_addr != 0,
@@ -1063,7 +974,6 @@ def _ws_serve_multicore(
     handler: def(mut WsConnection) raises thin -> None,
     num_workers: Int,
 ) raises:
-    """Spawn ``num_workers`` WebSocket worker threads sharing a port."""
     debug_assert[assert_mode="safe"](
         num_workers >= 2 and num_workers <= 256,
         "_ws_serve_multicore: num_workers must be in [2,256]; got ",
@@ -1074,13 +984,6 @@ def _ws_serve_multicore(
 
     from std.memory.alloc import unsafe_alloc
 
-    # Heap-allocate one _WsWorkerCtx per worker via the native
-    # Mojo allocator. We keep the ctx addresses in a List[Int]
-    # since List[ThreadHandle] is not legal (ThreadHandle is
-    # Movable-only by design -- POSIX forbids double-join, so
-    # the type is non-Copyable; see flare/runtime/_thread.mojo).
-    # ThreadHandles themselves live in an Pointer-backed
-    # array we walk by index.
     var ctx_addrs = List[Int]()
     var threads_ptr = unsafe_alloc[ThreadHandle](num_workers)
     debug_assert[assert_mode="safe"](
@@ -1108,11 +1011,6 @@ def _ws_serve_multicore(
             Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr_int)
         )
         (threads_ptr.unsafe_offset(i)).unsafe_write(th^)
-    # Workers run forever; this join blocks until each worker
-    # exits (normally never, since the per-worker listener
-    # stays open). Closing the listener from another thread
-    # would unblock the worker's accept call -- the intended
-    # graceful-shutdown handle once WsServer grows a drain API.
     for i in range(num_workers):
         (threads_ptr.unsafe_offset(i))[].join()
     # Free per-worker contexts now the threads are joined.

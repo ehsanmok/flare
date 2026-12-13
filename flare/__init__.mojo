@@ -56,9 +56,6 @@ from .http.error import HttpError, TooManyRedirects
 from .http.static_response import precompute_response, StaticResponse
 from .http.cookie import Cookie, CookieJar, parse_set_cookie_header
 
-# Streaming-proxy surface (typed streaming server + reactor-integrated
-# external sources + multiplexed framed transport). The composable shape a
-# streaming front reaches for.
 from .io import ByteReader, ByteWriter
 from .http.streaming_server import StreamHandler, StreamConn
 from .http.async_body import AsyncChunkSource, ChunkPoll, UpstreamChunkSource

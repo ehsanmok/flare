@@ -32,24 +32,12 @@ def resolve(host: String) raises -> List[IpAddr]:
     if host.byte_length() == 0:
         raise AddressParseError("empty hostname")
 
-    # Security: validate hostname before passing to getaddrinfo(3).
-    #
-    # (1) Null bytes: C string passed to getaddrinfo would be silently
-    # truncated at the null, resolving a different host than requested.
-    # (2) CRLF: hostnames embedded downstream in HTTP Host headers could
-    # enable header injection.
-    # (3) '@': user-info prefix — "user@host" is not a hostname.
     # (4) Length: RFC 1035 §2.3.4 limits FQDNs to 253 octets and individual
-    # labels to 63 octets. Reject early to avoid resolver undefined behaviour.
     # The 255-octet wire limit counts the root label, so one trailing root
-    # dot ("example.com.") is not counted against the 253 text bytes.
     var host_bytes = host.as_bytes()
     var n = len(host_bytes)
     var name_len = n - 1 if host_bytes[n - 1] == UInt8(ord(".")) else n
     if name_len > 253:
-        # Quote at most 20 bytes, cut at a character boundary: ``host`` is a
-        # String, so byte 20 is a lead byte or a continuation byte (0b10xxxxxx);
-        # step back to the lead byte so no character is split.
         var cut = 20
         while cut > 0 and (host_bytes[cut] & 0xC0) == 0x80:
             cut -= 1
@@ -170,18 +158,12 @@ def resolve_v6(host: String) raises -> List[IpAddr]:
     return v6^
 
 
-# ── Internal helpers ──────────────────────────────────────────────────────────
-
-
 def _ipv4_from_sockaddr(sa_ptr: Int) -> String:
-    """Extract an IPv4 address string from a ``sockaddr_in`` pointer."""
     var sa = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=sa_ptr)
     var ntop = stack_allocation[64, UInt8]()
     for i in range(64):
         (ntop.unsafe_offset(i)).unsafe_write(0)
 
-    # sockaddr_in: [sin_len/family(2), sin_port(2), sin_addr(4), ...]
-    # sin_addr is at byte offset 4 on both macOS and Linux
     _ = external_call["inet_ntop", Pointer[UInt8, MutUntrackedOrigin]](
         c_int(2),
         (sa.unsafe_offset(4)).unsafe_bitcast[NoneType](),
@@ -200,7 +182,6 @@ def _ipv4_from_sockaddr(sa_ptr: Int) -> String:
 
 
 def _ipv6_from_sockaddr(sa_ptr: Int) -> String:
-    """Extract an IPv6 address string from a ``sockaddr_in6`` pointer."""
     comptime _pm = platform_map[T=Int, ...]
     comptime AF_INET6_VAL: c_int = c_int(_pm["AF_INET6", linux=10, macos=30]())
 
@@ -209,8 +190,6 @@ def _ipv6_from_sockaddr(sa_ptr: Int) -> String:
     for i in range(64):
         (ntop.unsafe_offset(i)).unsafe_write(0)
 
-    # sockaddr_in6: [family(2), port(2), flowinfo(4), addr(16), ...]
-    # sin6_addr starts at byte offset 8
     _ = external_call["inet_ntop", Pointer[UInt8, MutUntrackedOrigin]](
         AF_INET6_VAL,
         (sa.unsafe_offset(8)).unsafe_bitcast[NoneType](),

@@ -33,45 +33,30 @@ from ._rustls_quic_ffi import (
 )
 
 
-# ── Encryption levels (RFC 9001 §4) ─────────────────────────────────────
-
-
 struct QuicEncryptionLevel:
     """RFC 9001 §4.1 packet protection levels."""
 
     comptime INITIAL: Int = 0
-    """RFC 9001 §4.1 -- keyed by the QUIC v1 initial salt mixed with the client's Destination Connection ID."""
 
     comptime EARLY_DATA: Int = 1
-    """RFC 9001 §4.1 -- 0-RTT keys."""
 
     comptime HANDSHAKE: Int = 2
-    """RFC 9001 §4.1 -- handshake keys derived after the server accepts the client's Initial."""
 
     comptime APPLICATION: Int = 3
-    """RFC 9001 §4.1 -- 1-RTT keys."""
-
-
-# ── Configuration carrier ──────────────────────────────────────────────
 
 
 struct RustlsQuicConfig(Copyable, Defaultable):
     """Server-side rustls QUIC configuration carrier."""
 
     var cert_chain_pem: String
-    """PEM-encoded server certificate chain (leaf cert plus any intermediates)."""
 
     var private_key_pem: String
-    """PEM-encoded server private key (PKCS#8)."""
 
     var alpn_protocols: List[String]
-    """ALPN protocol identifiers the server is willing to negotiate (RFC 7301)."""
 
     var max_early_data_size: UInt32
-    """Maximum 0-RTT data the server will accept."""
 
     var session_resumption_enabled: Bool
-    """Whether to issue NewSessionTicket frames for session resumption."""
 
     def __init__(out self):
         self.cert_chain_pem = String("")
@@ -81,17 +66,12 @@ struct RustlsQuicConfig(Copyable, Defaultable):
         self.session_resumption_enabled = True
 
 
-# ── Error carrier ──────────────────────────────────────────────────────
-
-
 struct RustlsQuicError(Copyable):
     """Typed error carrier for the rustls QUIC binding."""
 
     var kind: Int
-    """One of the :class:`RustlsQuicErrorKind` codepoints."""
 
     var reason: String
-    """Human-readable reason string for logs and the CONNECTION_CLOSE reason phrase."""
 
     @staticmethod
     def not_built() -> Self:
@@ -118,22 +98,14 @@ struct RustlsQuicErrorKind:
     """
 
     comptime NOT_BUILT: Int = 0
-    """The Rust crate is not built."""
 
     comptime HANDSHAKE_INCOMPLETE: Int = 1
-    """The session needs more CRYPTO frame bytes before it can advance."""
 
     comptime PROTOCOL_VIOLATION: Int = 2
-    """The peer violated the TLS 1.3 wire grammar or the QUIC transport-parameter encoding."""
 
     comptime CERTIFICATE_INVALID: Int = 3
-    """The server's certificate chain failed validation (only meaningful for client-side mTLS, which is the v0.10 line"""
 
     comptime INTERNAL_ERROR: Int = 4
-    """An internal Rust panic crossed the FFI boundary, or the C ABI returned an unexpected return code."""
-
-
-# ── Acceptor ────────────────────────────────────────────────────────────
 
 
 struct RustlsQuicAcceptor(Movable):
@@ -142,13 +114,10 @@ struct RustlsQuicAcceptor(Movable):
     var config: RustlsQuicConfig
 
     var _opaque_handle: Int
-    """Raw ``Box<Acceptor>*`` (as ``Int``)."""
 
     var _lib: OwnedDLHandle
-    """Pinned library handle so ``dlclose`` doesn't tear the .so out from under any in-flight ``Session`` we created."""
 
     var _fns: RustlsQuicPacketFns
-    """Per-packet entry points of :attr:`_lib`, resolved once."""
 
     def __init__(out self, var config: RustlsQuicConfig) raises:
         """Construct an acceptor from the supplied config."""
@@ -159,13 +128,6 @@ struct RustlsQuicAcceptor(Movable):
         var key_bytes = List[UInt8]()
         for b in config.private_key_pem.as_bytes():
             key_bytes.append(b)
-        # The wire-format ALPN encoder raises on invalid (empty
-        # or >255-byte) protocols. Surfacing that to the caller
-        # is more useful than silently dropping the ALPN list,
-        # so we propagate the raise. The PEM cert / key parse
-        # failure path is non-raising -- it returns a NULL
-        # handle that the reactor surfaces via
-        # ``RustlsQuicError`` (see ``accept()`` below).
         var alpn_wire = _encode_alpn_wire(config.alpn_protocols)
         var handle = _do_acceptor_new(
             lib,
@@ -208,39 +170,25 @@ struct RustlsQuicAcceptor(Movable):
                 )
                 + detail
             )
-        # Empty transport_params here: the QUIC server reactor
-        # encodes the real transport parameters (initial_max_data,
-        # initial_max_streams_*, etc.); for the handshake-only
-        # path here the rustls side accepts an empty extension blob.
         var tp = List[UInt8]()
         var session_handle = _do_accept(self._lib, self._opaque_handle, tp)
         if session_handle == 0:
             var detail = _do_last_error(self._lib)
             raise Error(String("RustlsQuicAcceptor.accept failed: ") + detail)
-        # Each session opens its own OwnedDLHandle. The .so
-        # itself stays mapped via the acceptor's own handle (and,
-        # on Linux, its -z nodelete link flag), so opening
-        # multiple times is just a refcount bump.
         var session_lib = OwnedDLHandle(_find_rustls_quic_lib())
         return RustlsQuicSession._wrap(
             session_lib^, session_handle, dst_cid.copy()
         )
 
 
-# ── Connector (client role) ─────────────────────────────────────────────
-
-
 struct RustlsQuicConnector(Movable):
     """Client-role factory for per-connection rustls QUIC sessions."""
 
     var alpn_protocols: List[String]
-    """ALPN identifiers advertised to the origin (``"h3"`` for HTTP/3)."""
 
     var _opaque_handle: Int
-    """Raw ``Box<Connector>*`` (as ``Int``). Zero when the FFI rejected the CA bundle / ALPN list."""
 
     var _lib: OwnedDLHandle
-    """Pinned library handle (same defensive pin as the acceptor)."""
 
     def __init__(
         out self, ca_pem: String, var alpn_protocols: List[String]
@@ -322,34 +270,23 @@ struct RustlsQuicConnector(Movable):
             var detail = _do_last_error(self._lib)
             raise Error(String("RustlsQuicConnector.connect failed: ") + detail)
         var session_lib = OwnedDLHandle(_find_rustls_quic_lib())
-        # The client picks its own SCID/DCID in the QUIC driver,
-        # so the session-handle carrier holds no DCID-bound
-        # identity here; an empty dcid is the right placeholder.
         return RustlsQuicSession._wrap(
             session_lib^, session_handle, List[UInt8]()
         )
-
-
-# ── Session ─────────────────────────────────────────────────────────────
 
 
 struct RustlsQuicSession(Movable):
     """Per-connection rustls handle."""
 
     var dst_cid: List[UInt8]
-    """The DCID this session was created for."""
 
     var _opaque_session_handle: Int
-    """Raw ``Box<Session>*`` (as ``Int``)."""
 
     var _lib: OwnedDLHandle
-    """Pinned library handle so ``dlclose`` doesn't tear the .so out from under the in-flight FFI calls."""
 
     var _fns: RustlsQuicPacketFns
-    """Per-packet entry points of :attr:`_lib`, resolved once."""
 
     var _level: Int
-    """Current outbound encryption level."""
 
     def __init__(out self, dst_cid: List[UInt8]) raises:
         """Build a session carrier with a NULL handle. Every FFI-touching method raises on a NULL handle.
@@ -408,10 +345,7 @@ struct RustlsQuicSession(Movable):
                 + ": "
                 + detail
             )
-        # Lift the current outbound level conservatively as the
-        # rustls side advances. The reactor uses this to tag the
         # take_crypto output for packetization; commit 4/4 will
-        # tighten this to track the rustls KeyChange enum.
         if level > self._level:
             self._level = level
 
@@ -449,8 +383,6 @@ struct RustlsQuicSession(Movable):
         """Current outbound encryption level. Useful for tests confirming the level machine compiles.
         """
         return self._level
-
-    # ── Per-level AEAD + header protection ───────────────────────────
 
     def have_keys(self, level: Int) -> Bool:
         """Whether rustls has installed per-level keys at the given encryption level (2 = Handshake, 3 = 1-RTT).

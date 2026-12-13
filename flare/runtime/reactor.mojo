@@ -80,7 +80,6 @@ comptime _DEFAULT_MAX_EVENTS: Int = 64
 
 @always_inline
 def _interest_to_epoll(interest: Int) -> UInt32:
-    """Translate INTEREST_* bits to EPOLL* bits (level-triggered)."""
     var bits: UInt32 = 0
     if (interest & INTEREST_READ) != 0:
         bits |= EPOLLIN | EPOLLRDHUP
@@ -91,7 +90,6 @@ def _interest_to_epoll(interest: Int) -> UInt32:
 
 @always_inline
 def _epoll_to_event_flags(epoll_bits: UInt32) -> Int:
-    """Translate returned EPOLL* bits to EVENT_* bits."""
     var f: Int = 0
     if (epoll_bits & EPOLLIN) != 0:
         f |= EVENT_READABLE
@@ -106,7 +104,6 @@ def _epoll_to_event_flags(epoll_bits: UInt32) -> Int:
 
 @always_inline
 def _os_error(op: String) -> NetworkError:
-    """Build a ``NetworkError`` from errno + ``op`` context."""
     var e = get_errno()
     return NetworkError(_strerror(e.value) + " (" + op + ")", Int(e.value))
 
@@ -118,34 +115,20 @@ struct Reactor(Movable):
     """An OS-event-loop handle with a uniform API over epoll and kqueue."""
 
     var _fd: c_int
-    """Epoll fd on Linux, kqueue fd on macOS."""
 
     var _wake_read: c_int
-    """Eventfd (Linux) or pipe read-end (macOS) for cross-thread wakeup."""
 
     var _wake_write: c_int
-    """Same fd as _wake_read on Linux (eventfd); pipe write-end on macOS."""
 
     var _registered: Dict[c_int, UInt64]
-    """Bookkeeping: fd -> token. Used for invariant checks and to reject duplicate registrations."""
 
     var _io: FlareRawIO
-    """Cached handle + function pointers for ``flare_read`` / ``flare_write`` in ``libflare_tls.so``."""
 
     var _event_buf: List[UInt8]
-    """Reused scratch buffer for the raw ``epoll_event`` / ``kevent`` array ``poll`` fills each call."""
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def __init__(out self) raises:
         """Create a new reactor with its wakeup fd pre-registered."""
-        # Resolve libflare_tls.so up front so the hot path never pays a
-        # dlopen per wakeup. Construct this before any fd is opened so a
-        # failure here doesn't leak an epoll/kqueue fd.
         self._io = FlareRawIO()
-        # Reused event array; sized lazily on the first poll. Initialised
-        # before any fd is opened so a raise below leaves a valid field to
-        # destroy.
         self._event_buf = List[UInt8]()
 
         comptime if CompilationTarget.is_linux():
@@ -181,11 +164,6 @@ struct Reactor(Movable):
                 raise e
             var r_end = pipe_fds.unsafe_load()
             var w_end = pipe_fds.unsafe_offset(1).unsafe_load()
-            # A blocking write end hung wakeup() once 64 KiB of unread
-            # wakeups filled the pipe. Both ends were also inherited
-            # across exec. Non-blocking goes through the C wrapper, as
-            # RawSocket.set_nonblocking does on macOS: fcntl is variadic
-            # and external_call corrupts its third argument there.
             var nb_lib = OwnedDLHandle(_find_flare_lib())
             for wfd in [r_end, w_end]:
                 _ = _do_flare_set_nonblocking(nb_lib, wfd, c_int(1))
@@ -204,10 +182,6 @@ struct Reactor(Movable):
                 _ = _close(kq)
                 raise e^
 
-    # No custom __moveinit__ needed: Mojo's default move for Movable
-    # transfers the bytes and declares the source dead, so __deinit__ is not
-    # called on the moved-from Reactor. Double-close is impossible.
-
     def __deinit__(deinit self):
         """Close the reactor fd and the wakeup fds."""
         if (
@@ -219,8 +193,6 @@ struct Reactor(Movable):
             _ = _close(self._wake_read)
         if self._fd != INVALID_FD:
             _ = _close(self._fd)
-
-    # ── Public API ────────────────────────────────────────────────────────────
 
     def register(
         mut self, fd: c_int, token: UInt64, interest: Int
@@ -254,23 +226,12 @@ struct Reactor(Movable):
             var ev = stack_allocation[EPOLL_EVENT_SIZE, UInt8]()
             for i in range(EPOLL_EVENT_SIZE):
                 ev.unsafe_offset(i).unsafe_write(UInt8(0))
-            # epoll_ctl(2): EPOLLEXCLUSIVE may only be combined with EPOLLIN,
-            # EPOLLOUT, EPOLLWAKEUP and EPOLLET. _interest_to_epoll adds
-            # EPOLLRDHUP for read interest, which makes the kernel answer
-            # EINVAL, so strip it. A listener never needs RDHUP.
             var bits = (
                 _interest_to_epoll(interest) & ~EPOLLRDHUP
             ) | EPOLLEXCLUSIVE
             _epoll_event_set(ev, bits, token)
             var rc = _epoll_ctl(self._fd, EPOLL_CTL_ADD, fd, ev)
             if rc < c_int(0):
-                # Kernels before 4.5 don't know EPOLLEXCLUSIVE and return
-                # EINVAL. Fall back to a plain register so the multi-worker
-                # scheduler still works (with thundering-herd accepts)
-                # instead of crashing on a registration error. Any kernel
-                # that supports the flag accepts the mask built above, so
-                # reaching this on a modern kernel is a bug (it was, while
-                # the mask still carried EPOLLRDHUP).
                 var ev2 = stack_allocation[EPOLL_EVENT_SIZE, UInt8]()
                 for i in range(EPOLL_EVENT_SIZE):
                     ev2.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -298,8 +259,6 @@ struct Reactor(Movable):
             if _epoll_ctl(self._fd, EPOLL_CTL_MOD, fd, ev) < c_int(0):
                 raise _os_error("epoll_ctl MOD")
         else:
-            # kqueue: modify means update filters, including removing ones
-            # that are no longer in ``interest``.
             self._kqueue_install(fd, token, interest, delete_absent=True)
 
     def unregister(mut self, fd: c_int) raises -> None:
@@ -311,24 +270,8 @@ struct Reactor(Movable):
             var ev = stack_allocation[EPOLL_EVENT_SIZE, UInt8]()
             for i in range(EPOLL_EVENT_SIZE):
                 ev.unsafe_offset(i).unsafe_write(UInt8(0))
-            # EPOLL_CTL_DEL can legitimately fail here, and neither
-            # failure is fatal: if whoever took ownership of the fd has
-            # already closed it, the kernel auto-removed it from the
-            # epoll set and DEL returns EBADF; if it was never armed,
-            # DEL returns ENOENT. Both mean "this fd is no longer
-            # watched" -- exactly the post-state unregister() wants.
-            #
-            # Raising instead would skip the ``_registered.pop(fd)``
-            # below and leave a stale bookkeeping entry. Because the
-            # kernel hands out the lowest free descriptor, the very next
-            # accept(2) reuses that number and ``register`` then rejects
-            # it as already-registered, silently dropping the
-            # connection. The kqueue branch below already ignores its
-            # EV_DELETE result for exactly this reason.
             _ = _epoll_ctl(self._fd, EPOLL_CTL_DEL, fd, ev)
         else:
-            # Delete both possible filters. EV_DELETE on a non-registered
-            # filter returns ENOENT, which we ignore.
             var ident = UInt64(Int(fd))
             var ch = stack_allocation[KEVENT_SIZE * 2, UInt8]()
             for i in range(KEVENT_SIZE * 2):
@@ -356,8 +299,6 @@ struct Reactor(Movable):
                 ts_zero.unsafe_offset(i).unsafe_write(UInt8(0))
             var out = stack_allocation[KEVENT_SIZE, UInt8]()
             _ = _kevent(self._fd, ch, c_int(2), out, c_int(0), ts_zero)
-            # ENOENT on unregistered filter is not a fatal error; the
-            # bookkeeping already tells us what was registered.
 
         _ = self._registered.pop(fd)
 
@@ -419,8 +360,6 @@ struct Reactor(Movable):
                 for k in range(16):
                     ts.unsafe_offset(k).unsafe_write(UInt8(0))
             var changes = stack_allocation[KEVENT_SIZE, UInt8]()
-            # For infinite timeout we pass a NULL timespec pointer; for
-            # bounded waits we pass ``ts``.
             var n: c_int
             if has_timeout:
                 n = _kevent(
@@ -492,8 +431,6 @@ struct Reactor(Movable):
         """The fd another thread writes to make ``poll`` return."""
         return Int(self._wake_write)
 
-    # ── Introspection ─────────────────────────────────────────────────────────
-
     def registered_count(self) -> Int:
         """Return the number of fds currently registered (excludes wakeup)."""
         # -1 because the wakeup fd counts as an internal registration.
@@ -503,12 +440,9 @@ struct Reactor(Movable):
         """Return True if ``fd`` is currently registered on the reactor."""
         return fd in self._registered
 
-    # ── Private helpers ───────────────────────────────────────────────────────
-
     def _register_raw(
         mut self, fd: c_int, token: UInt64, interest: Int
     ) raises -> None:
-        """Platform-specific register + bookkeeping update."""
         comptime if CompilationTarget.is_linux():
             var ev = stack_allocation[EPOLL_EVENT_SIZE, UInt8]()
             for i in range(EPOLL_EVENT_SIZE):
@@ -518,7 +452,6 @@ struct Reactor(Movable):
                 raise _os_error("epoll_ctl ADD")
         else:
             # Fresh register: don't emit DELETEs for filters that aren't
-            # there — they'd produce ENOENT EV_ERROR noise.
             self._kqueue_install(fd, token, interest, delete_absent=False)
         self._registered[fd] = token
 
@@ -530,7 +463,6 @@ struct Reactor(Movable):
         *,
         delete_absent: Bool,
     ) raises -> None:
-        """Install EVFILT_READ / EVFILT_WRITE filters to match ``interest``."""
         var ident = UInt64(Int(fd))
         # Room for at most 2 changes (one per filter type).
         var ch = stack_allocation[KEVENT_SIZE * 2, UInt8]()
@@ -586,20 +518,12 @@ struct Reactor(Movable):
         var ts_zero = stack_allocation[16, UInt8]()
         for i in range(16):
             ts_zero.unsafe_offset(i).unsafe_write(UInt8(0))
-        # Allocate space for up to n_changes EV_ERROR replies so kqueue can
-        # tell us about per-change failures without dropping the whole batch.
         var out = stack_allocation[KEVENT_SIZE * 2, UInt8]()
         var rc = _kevent(
             self._fd, ch, c_int(n_changes), out, c_int(n_changes), ts_zero
         )
         if rc < c_int(0):
             raise _os_error("kevent install")
-        # With EV_RECEIPT every change comes back as one EV_ERROR entry
-        # whose data is its errno. They used to be read without it, and
-        # the result was dropped even when a change failed: a failed
-        # EV_ADD left the fd registered in _registered but never
-        # reported by poll, so its connection stalled silently. ENOENT
-        # on a DELETE only means that filter was not there.
         for i in range(Int(rc)):
             var entry = out.unsafe_offset((i * KEVENT_SIZE))
             var flags = _kevent_read_flags(entry)

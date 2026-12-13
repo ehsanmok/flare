@@ -14,7 +14,6 @@ from .handoff import (
 
 
 comptime MAX_KEY_BYTES: Int = 1024
-"""Longest key ``put`` accepts. Longer keys are rejected (and miss)."""
 
 comptime _MAX_SHARDS: Int = 16
 comptime _MAX_BUCKETS: Int = 1 << 16  # per shard; chains absorb the rest
@@ -58,7 +57,6 @@ def _bytes_at(addr: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
 
 
 def _alloc_cells(n: Int) -> Int:
-    """``n`` zeroed Int cells; returns the address."""
     var p = alloc(Layout[Int](count=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = 0
@@ -91,7 +89,6 @@ def _key_is(e: Int, key: Span[UInt8, _]) -> Bool:
 
 
 def _hash(seed: Int, key: Span[UInt8, _]) -> Int:
-    """Seeded FNV-1a, folded so the low bits depend on every byte."""
     var h = UInt64(0xCBF29CE484222325) ^ UInt64(seed)
     for b in key:
         h = (h ^ UInt64(b)) * UInt64(0x100000001B3)
@@ -99,7 +96,6 @@ def _hash(seed: Int, key: Span[UInt8, _]) -> Int:
 
 
 def _find(sh: Int, nbuckets: Int, h: Int, key: Span[UInt8, _]) -> Int:
-    """The entry for ``key`` in the locked shard ``sh``, or 0."""
     var buckets = _cells(_cells(sh)[unsafe_offset=_SH_BUCKETS])
     var e = buckets[unsafe_offset=h & (nbuckets - 1)]
     while e != 0:
@@ -140,7 +136,6 @@ def _unlink(sh: Int, nbuckets: Int, e: Int):
 
 
 def _free_chain(first: Int):
-    """Free unlinked entries chained through ``_E_CHAIN``."""
     var e = first
     while e != 0:
         var next = _cells(e)[unsafe_offset=_E_CHAIN]
@@ -149,7 +144,6 @@ def _free_chain(first: Int):
 
 
 def _free_store(store: Int):
-    """Free a store nobody else can reach: entries, tables, mutexes."""
     var s = _cells(store)
     for i in range(s[unsafe_offset=_S_NSHARDS]):
         var sh = s.unsafe_offset(_S_SHARDS + i * _SH_CELLS)
@@ -169,14 +163,11 @@ struct SharedCache(Copyable):
     """Handle to a bounded TTL cache shared by every copy of the handle."""
 
     var _store: Int
-    """Address of the store block; never 0."""
 
     def __init__(out self, *, max_entries: Int, max_bytes: Int) raises:
         """Create an empty store."""
         if max_entries <= 0 or max_bytes <= 0:
             raise Error("SharedCache: max_entries and max_bytes must be > 0")
-        # At least 8 entries and 1 byte per shard, so small caches keep
-        # their full capacity instead of losing it to hash skew.
         var shards = min(_MAX_SHARDS, max(1, max_entries // 8), max_bytes)
         var cap_entries = max_entries // shards
         var nbuckets = 1
@@ -219,10 +210,7 @@ struct SharedCache(Copyable):
 
     @always_inline
     def _shard(self, h: Int) -> Int:
-        """Address of the shard cells that own hash ``h``."""
         var s = _cells(self._store)
-        # The bucket index uses the low bits, so pick the shard from
-        # the high ones.
         var i = (h >> 40) % s[unsafe_offset=_S_NSHARDS]
         return Int(s.unsafe_offset(_S_SHARDS + i * _SH_CELLS))
 

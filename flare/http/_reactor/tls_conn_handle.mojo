@@ -27,28 +27,16 @@ struct TlsConnHandle(Movable):
     """
 
     var _stream: TcpStream
-    """Underlying connection; sole owner of the fd."""
     var peer: SocketAddr
-    """Kernel-reported peer address, captured before the stream moves in."""
     var transport: TlsTransport
-    """The ``SSL*`` half."""
     var alpn: String
-    """Negotiated ALPN protocol (``""`` until handshake completes / none)."""
     var sni: String
-    """Client-supplied SNI host (``""`` if absent)."""
     var last_interest: Int
-    """Last reactor interest bits armed for this fd, so a handshake that keeps asking for the same direction does not re-issue ``epoll_ctl``"""
-
-    # ── Lifecycle ──────────────────────────────────────────────────────────
 
     def __init__(out self, var stream: TcpStream, ctx: ServerCtx) raises:
         """Construct a handle owning ``stream``, with a fresh accept-state ``SSL`` bound to ``stream``'s fd.
         """
         self.peer = stream.peer_addr()
-        # A reactor-driven TLS connection must be non-blocking so
-        # SSL_accept / SSL_read / SSL_write surface WANT_READ/WANT_WRITE
-        # instead of blocking the event loop. accept(2) yields a socket
-        # that inherits the listener's blocking mode, so force it here.
         stream._socket.set_nonblocking(True)
         var fd = Int(stream._socket.fd)
         self._stream = stream^
@@ -70,16 +58,6 @@ struct TlsConnHandle(Movable):
     def handshake_done(self) -> Bool:
         """True once the handshake has completed successfully."""
         return self.transport.established()
-
-    # Promotion note: once ALPN has selected h1 or h2 the reactor moves
-    # ``_stream`` and ``transport`` out of this handle with regular field
-    # moves (``var s = h._stream^; var t = h.transport^``) and hands both
-    # to the protocol handle, mirroring how ``PendingConnHandle`` releases
-    # its stream. Mojo suppresses the moved-from fields' destructors, so
-    # the fd is closed once (by the new owner) and the ``SSL*`` freed once
-    # (by the moved transport).
-
-    # ── State machine ──────────────────────────────────────────────────────
 
     def drive_handshake(mut self) raises -> StepResult:
         """Advance ``SSL_accept`` one step and return the reactor interest."""
@@ -113,11 +91,7 @@ struct TlsConnHandle(Movable):
         self._stream.close()
 
 
-# ── Heap boxing for the reactor's tagged-pointer conn table ───────────────
-
-
 def _tls_conn_alloc_addr(var stream: TcpStream, ctx: ServerCtx) raises -> Int:
-    """Heap-allocate a :class:`TlsConnHandle` and return its address."""
     var addr = Pool[TlsConnHandle].alloc_move(TlsConnHandle(stream^, ctx))
     debug_assert[assert_mode="safe"](
         addr != 0,
@@ -127,7 +101,6 @@ def _tls_conn_alloc_addr(var stream: TcpStream, ctx: ServerCtx) raises -> Int:
 
 
 def _tls_conn_free_addr(addr: Int):
-    """Destroy + free a :class:`TlsConnHandle`."""
     debug_assert[assert_mode="safe"](
         addr != 0,
         "_tls_conn_free_addr: addr must be non-zero (double-free?)",
@@ -138,7 +111,6 @@ def _tls_conn_free_addr(addr: Int):
 def _tls_conn_ptr_from_int(
     addr: Int,
 ) -> Pointer[TlsConnHandle, MutUntrackedOrigin]:
-    """Reverse of :func:`_tls_conn_alloc_addr`: rebuild a typed pointer."""
     return Pointer[UInt8, MutUntrackedOrigin](
         unsafe_from_address=addr
     ).unsafe_bitcast[TlsConnHandle]()

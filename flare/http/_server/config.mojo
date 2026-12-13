@@ -19,7 +19,6 @@ from ...ws.server_reactor import (
 )
 
 comptime WsHandlerFn = def(mut WsConnection) raises thin -> None
-"""The opt-in WebSocket handler signature."""
 
 
 @fieldwise_init
@@ -27,16 +26,12 @@ struct WsUpgrade(Copyable, Defaultable):
     """Opt-in WebSocket upgrade handling on the same port as HTTP."""
 
     var handler: Optional[WsHandlerFn]
-    """The upgrade handler, or ``None`` to serve HTTP only."""
 
     var offload: Bool
-    """Run each upgraded socket on its own detached thread."""
 
     var max_offloaded: Int
-    """Detached threads the process runs at once."""
 
     var reactor: Optional[WsReactorHooks]
-    """Event-driven handler run on the reactor, set by :meth:`on_reactor`."""
 
     def __init__(out self):
         """No WebSocket handling."""
@@ -92,22 +87,14 @@ struct ServerConfig(Copyable):
     var handler_timeout_ms: Int
     var request_timeout_ms: Int
     var skip_header_decode_for_short_requests: Bool
-    """When True, the parser skips the per-request ``HeaderMap`` build for requests whose handler doesn't read headers."""
     var use_bufring: Bool
-    """Opt into the io_uring buffer-ring single-worker reactor."""
     var h1_leniency: H1LeniencyConfig
-    """HTTP/1.1 parser leniency configuration."""
     var max_connections: Int
-    """Accept-path admission cap: the maximum number of concurrent connections a single reactor worker will hold."""
     var max_parked_per_conn: Int
-    """Deferred responses one connection may have parked at once (default 100, below h2's ``max_concurrent_streams``); the next"""
     var max_parked_per_worker: Int
-    """Deferred responses one worker may have parked at once (default 16_384); the next deferral is answered 503 with ``Retry-After``."""
     var ws: WsUpgrade
-    """WebSocket-on-the-same-port configuration. Default: HTTP only."""
 
     var h2: Http2Config
-    """HTTP/2 SETTINGS and per-stream limits, applied when a connection negotiates h2 by ALPN or upgrades via h2c."""
 
     def __init__(
         out self,
@@ -197,12 +184,6 @@ struct ServerConfig(Copyable):
             "ServerConfig.max_parked_per_worker must be >="
             " ServerConfig.max_parked_per_conn"
         )
-        # When request_timeout_ms is non-zero (enabled), it must
-        # bound the per-handler and per-body deadlines so the
-        # outer-most reactor deadline is the last to fire. A
-        # request_timeout_ms shorter than handler_timeout_ms would
-        # let the handler keep working past the request deadline,
-        # which is the bug we're trying to prevent.
         comptime assert (
             cfg.request_timeout_ms == 0
             or cfg.handler_timeout_ms == 0
@@ -241,5 +222,4 @@ def bufring_gap(cfg: ServerConfig) -> String:
 
 
 def _resolve_bufring_handler_env() -> Bool:
-    """Read ``FLARE_BUFRING_HANDLER`` once at startup."""
     return getenv("FLARE_BUFRING_HANDLER") == "1"

@@ -18,46 +18,31 @@ from .client import (
 from .client_h2 import WsOverH2Stream, bootstrap_ws_over_h2
 
 
-# ── Wire choice codepoints ─────────────────────────────────────────────
-
-
 struct WsWireChoice:
     """Stable codepoints for the wire :class:`WsAutoClient` picks after the runtime negotiation completes.
     """
 
     comptime UNDETERMINED: Int = 0
-    """The dispatcher hasn't run :meth:`WsAutoClient.connect` yet. The initial carrier state."""
 
     comptime HTTP_1_1: Int = 1
-    """RFC 6455 over an HTTP/1.1 Upgrade stream.  Used when:"""
 
     comptime HTTP_2: Int = 2
-    """RFC 8441 Extended CONNECT over an HTTP/2 stream."""
 
     comptime FAILED: Int = 3
-    """The dispatcher attempted to connect but the underlying TCP / TLS / h2 handshake failed before reaching the"""
-
-
-# ── Configuration carrier ──────────────────────────────────────────────
 
 
 struct WsAutoClientConfig(Copyable, Defaultable):
     """Inputs to :class:`WsAutoClient`'s wire-selection."""
 
     var url: String
-    """The target URL."""
 
     var prefer_h2: Bool
-    """When True (default), the client advertises both ``h2`` and ``http/1.1`` in ALPN and runs WS-over-h2 if the server"""
 
     var subprotocols: List[String]
-    """RFC 6455 §1.9 / RFC 8441 §5.1 Sec-WebSocket-Protocol candidates."""
 
     var extensions: List[String]
-    """RFC 6455 §9.1 / RFC 8441 §5.1 Sec-WebSocket-Extensions candidates (e.g."""
 
     var tls_config: TlsConfig
-    """Caller-supplied TLS configuration."""
 
     def __init__(out self):
         self.url = String("")
@@ -65,9 +50,6 @@ struct WsAutoClientConfig(Copyable, Defaultable):
         self.subprotocols = List[String]()
         self.extensions = List[String]()
         self.tls_config = TlsConfig()
-
-
-# ── Decision function ──────────────────────────────────────────────────
 
 
 def decide_wire(
@@ -95,9 +77,6 @@ def decide_wire(
     return WsWireChoice.FAILED
 
 
-# ── Internal h2 carrier ────────────────────────────────────────────────
-
-
 struct _WsAutoH2Carrier(Movable):
     """Owns the live h2 carriers an h2-path connect produces."""
 
@@ -122,30 +101,21 @@ struct _WsAutoH2Carrier(Movable):
         self.sec_websocket_key = sec_websocket_key
 
 
-# ── Client carrier ─────────────────────────────────────────────────────
-
-
 struct WsAutoClient(Movable):
     """High-level WebSocket client that picks the carrying wire at runtime based on negotiated ALPN + h2 SETTINGS.
     """
 
     var config: WsAutoClientConfig
-    """The inputs the dispatcher consults."""
 
     var chosen_wire: Int
-    """Set by :meth:`connect` once the wire-selection completes."""
 
     var last_error: String
-    """Per-connection-attempt failure reason."""
 
     var subprotocol: String
-    """The subprotocol the server selected, ``""`` for none. Set by :meth:`connect` on either wire."""
 
     var _h1_client: Optional[WsClient]
-    """The HTTP/1.1 WS carrier when the dispatcher picked the h1 path."""
 
     var _h2_carrier: Optional[_WsAutoH2Carrier]
-    """The HTTP/2 Extended CONNECT carrier when the dispatcher picked the h2 path."""
 
     def __init__(out self, var config: WsAutoClientConfig):
         self.config = config^
@@ -179,8 +149,6 @@ struct WsAutoClient(Movable):
             ):
                 return String("ws")
         return String("")
-
-    # ── Public state accessors ─────────────────────────────────────────
 
     def is_h1_path(self) -> Bool:
         """``True`` after a successful connect picked HTTP/1.1. Pairs with :meth:`take_h1_client`.
@@ -231,8 +199,6 @@ struct WsAutoClient(Movable):
         var c = self._h2_carrier.take()
         self._h2_carrier = None
         return c^
-
-    # ── Connect ────────────────────────────────────────────────────────
 
     def connect(mut self) raises:
         """Run the runtime connection sequence."""
@@ -287,13 +253,6 @@ struct WsAutoClient(Movable):
             self.chosen_wire = WsWireChoice.HTTP_2
             return
 
-        # ALPN not h2 -- close the probe TLS + reconnect on http/1.1.
-        # The reconnect costs a second TLS handshake but it's the
-        # cleanest split: WsClient.connect owns its TCP / TLS setup
-        # + its own response-line + Sec-WebSocket-Accept parse.
-        # Production callers that want zero-cost negotiation should
-        # set prefer_h2 = False up front when they know the peer
-        # only speaks h1.
         _ = tls^
         var h1_cfg = self.config.tls_config.copy()
         h1_cfg.alpn = List[String]()
@@ -317,38 +276,13 @@ struct WsAutoClient(Movable):
         if len(preface) > 0:
             tls.write_all(Span[UInt8, _](preface))
 
-        # 2. Read until we observe the peer's initial SETTINGS.
-        #    A bounded read loop (16 iterations x 4096 bytes ~=
-        #    64 KiB max) is comfortably larger than any peer's
-        #    initial SETTINGS + identifying frames; the dispatcher
-        #    is intentionally non-clever here. If the peer never
-        #    sends SETTINGS the TLS read either returns 0 (clean
-        #    EOF) -- which we treat as a protocol error -- or
-        #    blocks until the OS times out.
         var scratch = List[UInt8](capacity=4096)
         scratch.resize(4096, 0)
-        # Bounded read loop: 16 iterations x 4096 bytes ~= 64 KiB
-        # cap is comfortably larger than any peer's
-        # initial SETTINGS + identifying frames. The h2 driver
-        # doesn't expose a "peer SETTINGS received" signal, so
-        # we use the latched `peer_supports_extended_connect`
-        # bit as our terminator. If after N iterations the bit
-        # is still false we treat that as "peer SETTINGS didn't
-        # advertise it" -- the loop's outer guard captures both
-        # "no SETTINGS yet" and "SETTINGS but no bit" cases.
         var settings_advertised = False
         for _ in range(16):
             var n = tls.read(scratch.unsafe_ptr(), 4096)
             if n <= 0:
                 break
-            # Destructor scheduling drops the temporary
-            # ``scratch[:n]`` List before ``h2.feed`` returns, letting
-            # the heap reuse the storage and double the parsed bytes
-            # on the next ``tls.read`` (same shape as the fix in
-            # ``flare/http/client.mojo`` line ~1948). Construct the
-            # ``Span`` directly over ``scratch``'s backing storage so
-            # the lifetime is the named local, not the slice's
-            # anonymous temporary.
             h2.receive(
                 Span[UInt8, _](unsafe_ptr=scratch.unsafe_ptr(), length=n)
             )
@@ -387,18 +321,12 @@ struct WsAutoClient(Movable):
         if len(post_bootstrap) > 0:
             tls.write_all(Span[UInt8, _](post_bootstrap))
 
-        # 4. Read until the server responds with HEADERS on this
         #    stream. Per RFC 8441 §5.2 the server confirms the
-        #    tunnel with a 2xx response.
         var response_ready = False
         for _ in range(32):
             var n = tls.read(scratch.unsafe_ptr(), 4096)
             if n <= 0:
                 break
-            # Same destructor-ordering hazard as above; use the
-            # explicit ptr+length Span form to keep the lifetime
-            # tied to the named ``scratch`` rather than a slice
-            # temporary that the heap may reuse.
             h2.receive(
                 Span[UInt8, _](unsafe_ptr=scratch.unsafe_ptr(), length=n)
             )

@@ -65,18 +65,11 @@ def _close_conn[
             reactor.unregister(c_int(fd))
         except:
             pass
-        # If the connection was cancelled (peer FIN / deadline / drain)
-        # and owns its upstream source, tell the backend to stop
-        # producing before we drop it. No-op for a front managing its
-        # own raw-fd upstream.
         conn._maybe_cancel_upstream()
         try:
             handler.on_close(conn)
         except:
             pass
-        # ``conn`` drops here -> client socket closed (and the
-        # framework-owned upstream source, if any). A raw-fd upstream is
-        # the front's to close (it owns the upstream stream).
     except:
         pass
 
@@ -91,10 +84,6 @@ def _reconcile_after(
     """After a lifecycle callback, reconcile the connection's upstream registration (the front may have called ``attach_upstream`` /
     """
     ref c = conns[fd]
-    # Upstream reconcile (fd attach/detach) + backpressure gating: the
-    # upstream read interest is armed only while the client relay buffer
-    # is below the high watermark, so a slow client throttles the upstream
-    # instead of forcing unbounded token buffering.
     var want = c.upstream_fd()
     var have = c.reg_upstream_fd()
     if want != have:
@@ -189,7 +178,6 @@ def _run_stream_loop_impl[
     max_in_flight: Int,
     retry_after_s: Int,
 ) raises:
-    """Shared body for the streaming reactor loop (single- and multi-worker)."""
     var reactor = Reactor()
 
     comptime if is_shared:
@@ -201,8 +189,6 @@ def _run_stream_loop_impl[
 
     var conns = Dict[Int, StreamConn]()
     var interests = Dict[Int, Int]()
-    # Maps an attached upstream fd -> its owning client fd, so an
-    # upstream readiness event routes to the right connection.
     var up_to_client = Dict[Int, Int]()
     var next_id = 1
     var events = List[Event]()
@@ -215,7 +201,6 @@ def _run_stream_loop_impl[
                 continue
             var tok = Int(ev.token)
 
-            # ── Listener: drain the accept queue ───────────────────
             if tok == listen_fd:
                 while True:
                     var client: TcpStream
@@ -223,10 +208,6 @@ def _run_stream_loop_impl[
                         client = accept_fd(c_int(listen_fd))
                     except:
                         break  # EAGAIN / no more pending this round
-                    # Admission cap: refuse over-capacity connections
-                    # with a 503 + Retry-After on the still-blocking socket
-                    # before any on_open work, then drop (close). Counted
-                    # for observability.
                     if max_in_flight > 0 and len(conns) >= max_in_flight:
                         try:
                             client.write_all(
@@ -274,7 +255,6 @@ def _run_stream_loop_impl[
                     )
                 continue
 
-            # ── Upstream readiness: pump via on_upstream ───────────
             if tok in up_to_client:
                 var client_fd = up_to_client[tok]
                 if client_fd not in conns:
@@ -315,13 +295,6 @@ def _run_stream_loop_impl[
             if tok not in conns:
                 continue
 
-            # ── Peer error / hangup: tear down ─────────────────────
-            # For an inbound-owning front a peer *half-close*
-            # (EPOLLRDHUP, which folds into EVENT_HUP) is the normal
-            # end-of-body signal, not a teardown: fall through so the
-            # handler reads ``read_body`` -> eof and replies on the still-
-            # open write side. A genuine full hangup then makes the
-            # writable drain raise, which closes the connection below.
             if ev.is_error() or ev.is_hup():
                 if not conns[tok].inbound_enabled():
                     conns[tok].flip_cancel(CancelReason.PEER_CLOSED)
@@ -332,12 +305,6 @@ def _run_stream_loop_impl[
 
             var drop_it = False
 
-            # ── Readable: detect peer FIN, or hand inbound body to the
-            # front. When the front owns the inbound body
-            # (``enable_inbound``), the reactor must NOT drain-and-discard
-            # client bytes here -- that would steal the body. The front
-            # reads it via ``read_body`` (and learns EOF there); the
-            # reactor still tears down on a hard error / hangup above.
             if ev.is_readable() and not conns[tok].inbound_enabled():
                 var got: Int
                 ref c = conns[tok]
@@ -350,7 +317,6 @@ def _run_stream_loop_impl[
                     conns[tok].flip_cancel(CancelReason.PEER_CLOSED)
                     drop_it = True
 
-            # ── Writable: pump next chunk, drain, decide teardown ──
             if not drop_it and ev.is_writable():
                 ref c = conns[tok]
                 try:
@@ -374,9 +340,6 @@ def _run_stream_loop_impl[
             # Reconcile upstream registration + re-arm write interest.
             _reconcile_after(reactor, conns, interests, up_to_client, tok)
 
-    # Drain remaining connections on shutdown. ``conns`` keys are the
-    # client fds; the upstream entries in ``up_to_client`` are cleaned up
-    # by ``_close_conn`` as each owning connection is torn down.
     var live = List[Int]()
     for fd_key in interests.keys():
         live.append(fd_key)

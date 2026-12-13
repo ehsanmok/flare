@@ -25,14 +25,10 @@ from .wire import (
 )
 
 comptime MAX_STATEMENTS = 256
-"""Statement indexes a session accepts: ``[0, 256)``."""
 
-# Nodes of the state machine. ``PgSession.state()`` reports every BUSY
-# node as ``ST_BUSY``.
 comptime ST_NEW = 0
 comptime ST_SSL_WAIT = 1
 comptime ST_TLS_HS = 2
-"""The server answered ``'S'``; waiting for ``on_tls_ready``."""
 comptime ST_STARTUP = 3
 comptime ST_SASL_CONT = 4
 comptime ST_SASL_FINAL = 5
@@ -42,23 +38,19 @@ comptime ST_IDLE = 8
 comptime ST_FAILED = 9
 comptime ST_BUSY = 10
 comptime _B_PARSE = 10
-"""Parse was sent this call: ParseComplete comes first."""
 comptime _B_BIND = 11
 comptime _B_DESC = 12
 comptime _B_ROWS = 13
 comptime _B_CMD = 14
 comptime _B_READY = 15
 comptime _B_ERR = 16
-"""After a statement ErrorResponse: only notices and ReadyForQuery."""
 
 comptime STEP_PROTOCOL = -1
 comptime STEP_AUTH = -2
 comptime STEP_UNAVAILABLE = -3
 
 comptime ERR_FATAL = 1
-"""``session_step`` argument bit for ``'E'``: severity FATAL or PANIC."""
 comptime ERR_CLASS_28 = 2
-"""``session_step`` argument bit for ``'E'``: SQLSTATE class 28."""
 
 
 def session_step(node: Int, tag: Int, arg: Int) -> Int:
@@ -66,8 +58,6 @@ def session_step(node: Int, tag: Int, arg: Int) -> Int:
     """
     if node == ST_SSL_WAIT:
         if tag == ord("S"):
-            # Bytes after 'S' were sent before the handshake: refuse
-            # them (the CVE-2021-23222 class).
             return ST_TLS_HS if arg == 0 else STEP_PROTOCOL
         if tag == ord("N") or tag == ord("E"):
             return STEP_UNAVAILABLE
@@ -89,8 +79,6 @@ def session_step(node: Int, tag: Int, arg: Int) -> Int:
             return node + 1
         if arg == 10 or arg == 11 or arg == 12:
             return STEP_PROTOCOL
-        # AuthenticationOk before the server signature was verified, or
-        # a method other than SASL: a downgrade.
         return STEP_AUTH
     if node == ST_AWAIT_READY:
         if tag == ord("S") or tag == ord("N"):
@@ -128,8 +116,6 @@ def session_step(node: Int, tag: Int, arg: Int) -> Int:
             if node == _B_READY:
                 return ST_IDLE
             if node == _B_ERR:
-                # A failed statement that left a transaction block open
-                # cannot be reused.
                 return ST_IDLE if arg == ord("I") else ST_FAILED
             return STEP_PROTOCOL
         return STEP_PROTOCOL
@@ -244,21 +230,16 @@ struct PgSession(Movable):
     var _tls: Bool
     var _max: Int
     var _used: Int
-    """Backend bytes of the current exchange."""
     var _user: String
     var _database: String
     var _scram: ScramClient
     var _prepared: List[Bool]
-    """Statements this connection has a ParseComplete for."""
     var _stmt: Int
     var _status: UInt8
-    """Transaction status of the last ReadyForQuery."""
     var _res: PgResult
     var _has_err: Bool
     var _err: PgError
-    """The statement's ErrorResponse, raised at ReadyForQuery."""
     var _skip: Int
-    """Bytes a raising ``feed`` had consumed; the next ``feed`` reports them."""
     var _allow_trust: Bool
 
     def __init__(
@@ -326,8 +307,6 @@ struct PgSession(Movable):
         swap(out, self._res)
         return out^
 
-    # ── Statements ──────────────────────────────────────────────────────────
-
     def begin(
         mut self,
         stmt_idx: Int,
@@ -377,8 +356,6 @@ struct PgSession(Movable):
     ) raises PgError:
         self.begin(stmt_idx, sql.as_bytes(), params, out)
 
-    # ── Server bytes ────────────────────────────────────────────────────────
-
     def feed(
         mut self, data: Span[UInt8, _], mut out: List[UInt8]
     ) raises PgError -> Int:
@@ -423,15 +400,11 @@ struct PgSession(Movable):
             self._message(f.tag, data[f.body_start : f.body_end], out)
             pos = f.body_end
             if was == _B_ERR and f.tag == UInt8(ord("Z")):
-                # Reported here, after ReadyForQuery, so the connection
-                # is in a known state when the caller sees the error.
                 self._has_err = False
                 if self._node == ST_IDLE:
                     self._skip = pos
                 raise self._err.copy()
             if self._node == ST_IDLE:
-                # The exchange is complete. Bytes after it are left
-                # unconsumed: the caller must not reuse the connection.
                 break
         return pos
 
@@ -447,7 +420,6 @@ struct PgSession(Movable):
     def _message(
         mut self, tag: UInt8, body: Span[UInt8, _], mut out: List[UInt8]
     ) raises PgError:
-        """Validate one framed message, then take its transition."""
         var arg = 0
         if tag == UInt8(ord("R")):
             if len(body) < 4:
@@ -512,7 +484,6 @@ struct PgSession(Movable):
     def _on_auth(
         mut self, code: Int, data: Span[UInt8, _], mut out: List[UInt8]
     ) raises PgError:
-        """The body of an accepted authentication message."""
         if code == 10:
             if not _offers_scram(data):
                 raise _auth("server does not offer SCRAM-SHA-256")
@@ -529,13 +500,10 @@ struct PgSession(Movable):
         elif len(data) != 0:
             raise _protocol("bad AuthenticationOk")
         else:
-            # SCRAM wiped the password after key derivation; a trust
-            # server never got that far.
             self._scram.forget()
 
 
 def _rebase(mut pairs: List[Int], start: Int, base: Int):
-    """Shift the offsets of the (offset, length) pairs from ``start``."""
     for i in range(start, len(pairs), 2):
         pairs[i] += base
 

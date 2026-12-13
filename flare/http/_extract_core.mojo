@@ -5,7 +5,6 @@ from .request import Request
 
 @always_inline
 def _parse_int_param(s: String) raises -> Int:
-    """Parse an HTTP path / query / header value into an ``Int``."""
     var n = s.byte_length()
     if n == 0:
         raise Error("expected integer, got empty string")
@@ -29,7 +28,6 @@ def _parse_int_param(s: String) raises -> Int:
 
 @always_inline
 def _parse_float64_param(s: String) raises -> Float64:
-    """Parse an HTTP path / query / header value into a ``Float64``."""
     if s.byte_length() == 0:
         raise Error("expected float, got empty string")
     try:
@@ -40,7 +38,6 @@ def _parse_float64_param(s: String) raises -> Float64:
 
 @always_inline
 def _parse_bool_param(s: String) raises -> Bool:
-    """Parse an HTTP path / query / header value into a ``Bool``."""
     var n = s.byte_length()
     if n == 0:
         raise Error("expected bool, got empty string")
@@ -56,9 +53,6 @@ def _parse_bool_param(s: String) raises -> Bool:
     if lower == "false" or lower == "0" or lower == "no":
         return False
     raise Error("expected bool, got '" + s + "'")
-
-
-# ── Extractor trait ─────────────────────────────────────────────────────────
 
 
 trait Extractor(Copyable, Defaultable, Deinitable):

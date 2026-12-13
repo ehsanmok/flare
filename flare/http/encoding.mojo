@@ -8,16 +8,13 @@ from ..utils.dylib import find_flare_lib, dl_sym, pinned_flare_lib
 
 
 comptime DEFAULT_MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024
-"""Default decompressed-size ceiling for a single body (16 MiB)."""
 
 
 def _find_flare_zlib_lib() -> String:
-    """Return the path to ``libflare_zlib.so``."""
     return find_flare_lib("zlib")
 
 
 def _find_flare_brotli_lib() -> String:
-    """Return the path to ``libflare_brotli.so``."""
     return find_flare_lib("brotli")
 
 
@@ -25,16 +22,12 @@ struct Encoding:
     """HTTP ``Content-Encoding`` / ``Accept-Encoding`` token constants."""
 
     comptime IDENTITY: String = "identity"
-    """No encoding applied; pass-through."""
 
     comptime GZIP: String = "gzip"
-    """IETF gzip format (zlib + gzip wrapper, windowBits = 15 | 16)."""
 
     comptime DEFLATE: String = "deflate"
-    """Raw deflate or zlib-wrapped deflate (windowBits = 15 or -15)."""
 
     comptime BR: String = "br"
-    """Brotli encoding (libbrotlidec / libbrotlienc via libflare_brotli)."""
 
 
 def _take_inflated(
@@ -91,7 +84,6 @@ def _do_decompress(
 def _decompress_impl(
     data: Span[UInt8, _], window_bits: c_int, max_out: Int
 ) raises -> List[UInt8]:
-    """Entry point for gzip/zlib decompression."""
     if len(data) == 0:
         return List[UInt8]()
     ref lib = pinned_flare_lib["zlib"]()[]
@@ -103,7 +95,6 @@ def _do_decompress_deflate(
     data: Span[UInt8, _],
     max_out: Int,
 ) raises -> List[UInt8]:
-    """Decompress using ``flare_decompress_deflate``, growing on overflow."""
     var fn_inflate = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> Int64](
         lib, "flare_inflate_all_deflate"
     )
@@ -130,7 +121,6 @@ def _do_compress(
     data: Span[UInt8, _],
     level: c_int,
 ) raises -> List[UInt8]:
-    """Compress using ``flare_compress_gzip``."""
     var fn_comp = dl_sym[
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
     ](lib, "flare_compress_gzip")
@@ -200,13 +190,9 @@ def decode_content(
         raise Error("decode_content: unsupported encoding '" + encoding + "'")
 
 
-# ── Brotli ────────────────────────────────────────────────────
-
-
 def _do_compress_brotli(
     imm lib: OwnedDLHandle, data: Span[UInt8, _], quality: c_int
 ) raises -> List[UInt8]:
-    """Compress using ``flare_brotli_compress``, growing on overflow."""
     var fn_comp = dl_sym[def(Int, Int, Int, Int, c_int) thin abi("C") -> c_int](
         lib, "flare_brotli_compress"
     )
@@ -244,7 +230,6 @@ def compress_brotli(
 def _do_decompress_brotli(
     imm lib: OwnedDLHandle, data: Span[UInt8, _], max_out: Int
 ) raises -> List[UInt8]:
-    """Decompress using ``flare_brotli_decompress``, growing on overflow."""
     var fn_dec = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
         lib, "flare_brotli_decompress"
     )

@@ -20,7 +20,6 @@ from ._reactor.tagged_dispatch import KIND_WS, _addr, _pack
 
 comptime _READ_CHUNK: Int = 16 * 1024
 comptime _READ_PER_EDGE: Int = 256 * 1024
-"""Bytes one readable edge takes from a connection before yielding."""
 
 
 struct WsConnHandle(Movable):
@@ -29,12 +28,10 @@ struct WsConnHandle(Movable):
     var hooks: WsReactorHooks
     var handler_addr: Int
     var close_code: Int
-    """Code the session ended with; 1006 until a closing handshake or a violation sets one."""
     var notified: Bool
     var peer_gone: Bool
     var last_interest: Int
     var armed_at_ms: UInt64
-    """When the idle timer was last scheduled (wheel time)."""
 
     def __init__(
         out self,
@@ -69,7 +66,6 @@ struct WsConnHandle(Movable):
         return self._pump()
 
     def _fail_handler(mut self):
-        """A handler that raised ends the session with 1011."""
         self.session.proto.close(WsCloseCode.INTERNAL_ERROR)
         self.close_code = Int(WsCloseCode.INTERNAL_ERROR)
 
@@ -116,8 +112,6 @@ struct WsConnHandle(Movable):
             if ev.kind != WS_EVENT_MESSAGE:
                 self.close_code = ev.code
                 break
-            # The event owns the payload and, for text, it has already
-            # been validated as UTF-8: move it straight into the message.
             var payload = List[UInt8]()
             swap(payload, ev.payload)
             var msg = WsMessage._take_payload(ev.is_text, payload^)
@@ -129,7 +123,6 @@ struct WsConnHandle(Movable):
         return self._step()
 
     def _flush(mut self) -> Bool:
-        """Send what the socket takes; False on a hard send error."""
         ref out = self.session.proto.outbox
         var fd = self.fd()
         var sent = 0
@@ -161,8 +154,6 @@ struct WsConnHandle(Movable):
         var over = proto.close_sent or proto.finished()
         if self.peer_gone or (over and not pending):
             return StepResult(done=True)
-        # Re-armed on every step, closing or not: a peer that neither
-        # sends nor drains what it was sent is dropped once it expires.
         return StepResult(
             want_read=proto.wants_input() and not over,
             want_write=pending,
@@ -215,11 +206,6 @@ def _apply_step_ws(
         except:
             pass
     if step.idle_timeout_ms > 0:
-        # Re-armed only once the deadline has moved by an eighth of the
-        # timeout (at most a second): the timer never fires later than
-        # the timeout after the last activity, at most that much
-        # earlier, and a busy connection no longer cancels and
-        # schedules a timer per message.
         var now = wheel.now_ms()
         var slack = UInt64(min(step.idle_timeout_ms // 8, 1000))
         var old = timers.get(fd)
@@ -239,7 +225,6 @@ def _drive_ws(
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) -> Bool:
-    """One reactor event for a WebSocket connection; True when done."""
     var h = _ws_conn_ptr_from_int(addr)
     var step: StepResult
     if is_readable:

@@ -1,12 +1,9 @@
 """Pool ledger: the accounting kernel of one worker's Postgres sub-pool."""
 
 comptime ACQ_QUEUED = -1
-"""``acquire``: no slot; the call waits in the queue."""
 comptime ACQ_REFUSED = -2
-"""``acquire``: no slot and no wait (waiter cap, zero wait, or a new connection would be needed inside the reconnect backoff window)."""
 
 comptime OUT_NONE = 0
-"""``finish``: the call goes on (it replaces a dead idle connection)."""
 comptime OUT_OK = 1
 comptime OUT_FAILED = 2
 
@@ -25,16 +22,12 @@ struct PgPoolLedger(Movable):
 
     var slot_state: List[Int]
     var slot_owner: List[Int]
-    """The call a LEASED slot belongs to, else -1."""
     var slot_live: List[Bool]
-    """The slot holds an established connection that was returned clean (so a new lease may reuse it)."""
     var slot_broken: List[Bool]
     var wait_call: List[Int]
-    """Waiting calls, oldest first."""
     var wait_deadline: List[Int]
 
     var retry_at: Int
-    """No fresh connection is attempted before this time."""
     var backoff_ms: Int
 
     var open: Int
@@ -48,13 +41,9 @@ struct PgPoolLedger(Movable):
     var calls_failed: Int
 
     var idle_timeout_ms: Int
-    """0: idle connections never expire."""
     var max_lifetime_ms: Int
-    """0: connections never expire by age."""
     var slot_born: List[Int]
-    """When the slot was reserved for its connection."""
     var slot_idle_at: List[Int]
-    """When the slot last went IDLE through ``give_back``."""
     var closed_idle: Int
     var closed_lifetime: Int
 
@@ -90,8 +79,6 @@ struct PgPoolLedger(Movable):
         return len(self.wait_call)
 
     def _find(self, state: Int) -> Int:
-        # shortcut: scans the slots (cap <= 1024, default 4); keep free
-        # and idle lists if a profile shows this scan.
         for s in range(self.cap):
             if self.slot_state[s] == state:
                 return s
@@ -103,7 +90,6 @@ struct PgPoolLedger(Movable):
         self.leased += 1
 
     def _reserve(mut self, slot: Int, call: Int):
-        """Lease a FREE slot: a connection will be opened in it."""
         self.slot_live[slot] = False
         self.open += 1
         self.opened += 1
@@ -188,8 +174,6 @@ struct PgPoolLedger(Movable):
             self.open -= 1
             self.closed += 1
         if len(self.wait_call) > 0:
-            # shortcut: pop(0) shifts the queue (<= max_waiters); use a
-            # ring if a profile shows it.
             var next = self.wait_call.pop(0)
             _ = self.wait_deadline.pop(0)
             if keep:
@@ -240,8 +224,6 @@ struct PgPoolLedger(Movable):
     def connect_ok(mut self):
         self.backoff_ms = 0
         self.retry_at = 0
-
-    # ── Idle timeout and max lifetime ──────────────────────────────────────
 
     def set_retire(mut self, idle_timeout_ms: Int, max_lifetime_ms: Int):
         self.idle_timeout_ms = idle_timeout_ms

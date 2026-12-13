@@ -21,7 +21,6 @@ struct _StrippedEtag(Copyable):
 
 
 def _strip_etag(s: String) -> _StrippedEtag:
-    """Decompose an ETag wire token into :class:`_StrippedEtag`."""
     var n = s.byte_length()
     if n == 0:
         return _StrippedEtag(False, String(""))
@@ -56,7 +55,6 @@ def _strip_etag(s: String) -> _StrippedEtag:
 def _etag_matches(
     client_token: String, server_etag: String, strong: Bool
 ) -> Bool:
-    """RFC 9110 §8.8.3.2 comparison:"""
     var c = _strip_etag(client_token)
     var s = _strip_etag(server_etag)
     if c.opaque.byte_length() == 0 or s.opaque.byte_length() == 0:
@@ -67,7 +65,6 @@ def _etag_matches(
 
 
 def _split_csv(s: String) -> List[String]:
-    """Split a comma-separated header value, trimming OWS around each entry."""
     var out = List[String]()
     var n = s.byte_length()
     if n == 0:
@@ -117,9 +114,6 @@ def _any_etag_matches(csv: String, server_etag: String, strong: Bool) -> Bool:
     return False
 
 
-# ── HTTP-date comparator ────────────────────────────────────────────────────
-
-
 def _parse_int_at(p: Pointer[UInt8, _], off: Int, length: Int) -> Int:
     """Read ``length`` decimal digits at ``p[off:off+length]``. Returns -1 on a non-digit byte.
     """
@@ -151,7 +145,6 @@ def _month_index_at(p: Pointer[UInt8, _], off: Int) -> Int:
 
 
 def _httpdate_to_unix(s: String) -> Int:
-    """Best-effort HTTP-date → Unix-epoch second parser."""
     var n = s.byte_length()
     if n != 29:
         # Strict IMF-fixdate length. RFC 850 + asctime are deferred;
@@ -171,9 +164,6 @@ def _httpdate_to_unix(s: String) -> Int:
         return -1
 
     return civil_to_unix_seconds(year, mon + 1, day, hh, mm, ss)
-
-
-# ── FNV-1a body hash for auto-ETag ──────────────────────────────────────────
 
 
 comptime _FNV_OFFSET: UInt64 = UInt64(14695981039346656037)
@@ -198,22 +188,16 @@ def fnv1a_etag(body: Span[UInt8, _]) -> String:
     return out^
 
 
-# ── Conditional[Inner] ─────────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct Validators(Copyable):
     """The current validators of the resource a request targets, as returned by a :data:`ValidatorLookup`.
     """
 
     var etag: String
-    """Current ``ETag`` (e.g. ``'"v7"'``), or empty if none."""
     var last_modified: String
-    """Current ``Last-Modified`` as an HTTP-date, or empty if none."""
 
 
 comptime ValidatorLookup = def(Request) raises thin -> Validators
-"""Looks up the current validators for the resource ``req`` targets, without changing it."""
 
 comptime _PRE_PASS: Int = 0
 comptime _PRE_304: Int = 304
@@ -248,8 +232,6 @@ def _evaluate_preconditions(
         if _any_etag_matches(if_none_match, server_etag, not is_safe):
             return _PRE_304 if is_safe else _PRE_412
     elif is_safe and if_modified_since.byte_length() > 0:
-        # 4. If-Modified-Since (only honoured when If-None-Match absent
-        #    AND the request is GET/HEAD).
         var client_t = _httpdate_to_unix(if_modified_since)
         var server_t = _httpdate_to_unix(server_last_modified)
         if client_t > 0 and server_t > 0 and server_t <= client_t:
@@ -311,8 +293,6 @@ struct Conditional[Inner: Handler & Copyable](Copyable, Handler):
             return self.inner.serve(req).lower()
 
         var resp = self.inner.serve(req).lower()
-        # Only a successful representation has validators worth
-        # comparing; a 404 must stay a 404, not become a 304.
         if resp.status < 200 or resp.status >= 300:
             return resp^
 
@@ -332,7 +312,6 @@ struct Conditional[Inner: Handler & Copyable](Copyable, Handler):
 
 
 def _make_304(var resp: Response) -> Response:
-    """Rewrite ``resp`` into a 304 Not Modified per RFC 9110 §15.4.5."""
     resp.status = 304
     resp.reason = String("Not Modified")
     resp.body = List[UInt8]()
@@ -344,7 +323,6 @@ def _make_304(var resp: Response) -> Response:
 
 
 def _make_412(var resp: Response) -> Response:
-    """Rewrite ``resp`` into a 412 Precondition Failed."""
     resp.status = 412
     resp.reason = String("Precondition Failed")
     return resp^

@@ -67,7 +67,6 @@ def parse_alt_svc(value: String) raises -> AltSvcParse:
 
 
 def _parse_alt_value(alt: String) raises -> AltSvcEntry:
-    """Parse one ``protocol-id="authority"; params`` advertisement."""
     var parts = alt.split(";")
     var head = String(parts[0].strip())
     var eq = head.find("=")
@@ -77,8 +76,6 @@ def _parse_alt_value(alt: String) raises -> AltSvcEntry:
     var authority = _unquote(String(String(head[byte = eq + 1 :]).strip()))
     if len(protocol.as_bytes()) == 0:
         raise Error("alt-svc: empty protocol-id")
-    # alt-authority is ``[host]:port``; the host half may be empty
-    # (same host as the origin). Split on the final colon.
     var colon = authority.rfind(":")
     if colon < 0:
         raise Error("alt-svc: alt-authority without ':'")
@@ -112,7 +109,6 @@ def _parse_alt_value(alt: String) raises -> AltSvcEntry:
 
 
 def _unquote(s: String) -> String:
-    """Strip one layer of surrounding double quotes if present."""
     var b = s.as_bytes()
     if (
         len(b) >= 2
@@ -121,9 +117,6 @@ def _unquote(s: String) -> String:
     ):
         return String(s[byte = 1 : len(b) - 1])
     return s
-
-
-# ── Per-origin cache ────────────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -188,9 +181,6 @@ struct AltSvcCache(Copyable):
         return Bool(self.h3_endpoint(origin, now_s))
 
 
-# ── Interior-mutable store handle ────────────────────────────────────────────
-
-
 @fieldwise_init
 struct _AltSvcState(Movable):
     """Heap-allocated mutable state behind an :class:`AltSvcStore`."""
@@ -202,7 +192,6 @@ struct AltSvcStore(Copyable):
     """Pointer-backed, interior-mutable ``Alt-Svc`` cache handle."""
 
     var _addr: Int
-    """Heap address of the :class:`_AltSvcState`. ``0`` == empty."""
 
     @staticmethod
     def disabled() -> AltSvcStore:
@@ -268,14 +257,10 @@ struct AltSvcStore(Copyable):
 
 
 def _origin_host(origin: String) -> String:
-    """The host half of an ``host:port`` origin key."""
     var colon = origin.rfind(":")
     if colon < 0:
         return origin
     return String(origin[byte=:colon])
-
-
-# ── Wire-selection policy (mirror of WS decide_wire) ─────────────────────────
 
 
 struct Http3WireChoice:
@@ -283,16 +268,12 @@ struct Http3WireChoice:
     """
 
     comptime UNDETERMINED: Int = 0
-    """The policy has not run yet."""
 
     comptime HTTP_3: Int = 1
-    """Attempt HTTP/3 over QUIC."""
 
     comptime HTTP_2_OR_LOWER: Int = 2
-    """Use the existing ALPN ``["h2", "http/1.1"]`` path."""
 
     comptime FAILED: Int = 3
-    """Reserved for an attempted-but-unusable decision (kept for symmetry with the WS ``decide_wire`` codepoints)."""
 
 
 def decide_http3_wire(

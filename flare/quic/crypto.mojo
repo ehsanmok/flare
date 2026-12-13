@@ -38,10 +38,6 @@ comptime QUIC_V1_INITIAL_SALT: List[UInt8] = [
 
 
 comptime SHA256_OUTPUT_BYTES: Int = 32
-"""SHA-256 hash output size in bytes."""
-
-
-# ── RFC 5869 HKDF ──────────────────────────────────────────────────────
 
 
 def hkdf_extract(
@@ -86,9 +82,6 @@ def hkdf_expand(
         t_prev = t_cur^
         counter = counter + UInt8(1)
     return out^
-
-
-# ── RFC 8446 §7.1 HKDF-Expand-Label (TLS 1.3 schedule) ──────────────────
 
 
 def hkdf_expand_label(
@@ -141,22 +134,16 @@ def hkdf_expand_label_empty_context(
     )
 
 
-# ── RFC 9001 §5.2 initial-secret derivation ─────────────────────────────
-
-
 @fieldwise_init
 struct InitialSecrets(Copyable):
     """Per-direction initial-secret pair derived from the client's Destination Connection ID per RFC 9001 §5.2.
     """
 
     var initial_secret: List[UInt8]
-    """``HKDF-Extract(QUIC_V1_INITIAL_SALT, dst_cid)`` -- 32 bytes."""
 
     var client_initial_secret: List[UInt8]
-    """``HKDF-Expand-Label(initial_secret, "client in", "", 32)``."""
 
     var server_initial_secret: List[UInt8]
-    """``HKDF-Expand-Label(initial_secret, "server in", "", 32)``."""
 
 
 def derive_initial_secrets(dst_cid: Span[UInt8, _]) raises -> InitialSecrets:
@@ -177,20 +164,14 @@ def derive_initial_secrets(dst_cid: Span[UInt8, _]) raises -> InitialSecrets:
     )
 
 
-# ── AEAD enum + trait surface ──────────────────────────────────────────
-
-
 struct QuicAead:
     """RFC 9001 §5.3 AEAD selector codepoint."""
 
     comptime AES_128_GCM: Int = 0
-    """RFC 5288 AES-128 in GCM mode (the QUIC v1 mandatory-to-implement)."""
 
     comptime AES_256_GCM: Int = 1
-    """RFC 5288 AES-256 in GCM mode."""
 
     comptime CHACHA20_POLY1305: Int = 2
-    """RFC 8439 ChaCha20-Poly1305 AEAD construction."""
 
 
 trait QuicCrypto(Copyable):
@@ -226,11 +207,6 @@ trait QuicCrypto(Copyable):
         """RFC 9001 §5.4 -- compute the 5-byte header-protection mask from a 16-byte ``sample`` of the packet's encrypted
         """
         ...
-
-
-# Stub backend used by the trait-conformance tests. Encrypt /
-# decrypt / header_protection_mask all raise; the OpenSSL backend
-# replaces it once the AEAD FFI wiring lands.
 
 
 struct StubQuicCrypto(Copyable, QuicCrypto):
@@ -275,9 +251,6 @@ struct StubQuicCrypto(Copyable, QuicCrypto):
         )
 
 
-# ── RFC 9001 §5.1 packet-protection key schedule ───────────────────────
-
-
 def aead_key_length(aead: Int) raises -> Int:
     """Per-AEAD key length in bytes (RFC 9001 §5.1 + RFC 8439)."""
     if aead == QuicAead.AES_128_GCM:
@@ -295,16 +268,12 @@ struct PacketKeys(Copyable):
     """
 
     var aead: Int
-    """``QuicAead`` codepoint these keys are scheduled for."""
 
     var key: List[UInt8]
-    """AEAD key -- 16 bytes (AES-128) or 32 bytes (AES-256, ChaCha20)."""
 
     var iv: List[UInt8]
-    """AEAD IV -- 12 bytes (RFC 9001 §5.3 nonce-construction base)."""
 
     var hp: List[UInt8]
-    """Header-protection key -- same length as ``key`` for AES; 32 bytes for ChaCha20-Poly1305 (RFC 9001 §5.4)."""
 
 
 def derive_packet_keys(secret: Span[UInt8, _], aead: Int) raises -> PacketKeys:
@@ -317,18 +286,12 @@ def derive_packet_keys(secret: Span[UInt8, _], aead: Int) raises -> PacketKeys:
     return PacketKeys(aead=aead, key=key^, iv=iv^, hp=hp^)
 
 
-# ── OpenSslQuicCrypto -- production AEAD + HP backend ──────────────────
-
-
-# Header-protection cipher IDs the FFI accepts; distinct from the
 # AEAD IDs because the mask path is its own primitive.
 comptime _HP_AES_128: Int = 1
 comptime _HP_AES_256: Int = 2
 comptime _HP_CHACHA20: Int = 3
 
 
-# AEAD cipher IDs the FFI accepts (must match
-# FLARE_QUIC_AEAD_* in flare/tls/ffi/openssl_wrapper.h).
 comptime _AEAD_AES_128_GCM_C: Int = 1
 comptime _AEAD_AES_256_GCM_C: Int = 2
 comptime _AEAD_CHACHA20_POLY1305_C: Int = 3
@@ -341,7 +304,6 @@ comptime _HP_MASK_LEN: Int = 5
 
 
 def _aead_to_ffi(aead: Int) raises -> Int:
-    """Map the ``QuicAead`` Mojo enum to the FFI cipher_id constant."""
     if aead == QuicAead.AES_128_GCM:
         return _AEAD_AES_128_GCM_C
     if aead == QuicAead.AES_256_GCM:
@@ -352,7 +314,6 @@ def _aead_to_ffi(aead: Int) raises -> Int:
 
 
 def _aead_to_hp_ffi(aead: Int) raises -> Int:
-    """Map ``QuicAead`` to the *header-protection* FFI cipher_id."""
     if aead == QuicAead.AES_128_GCM:
         return _HP_AES_128
     if aead == QuicAead.AES_256_GCM:
@@ -532,8 +493,6 @@ struct OpenSslQuicCrypto(Copyable, QuicCrypto):
             pt,
             out,
         )
-        # Trim in case the buffer was over-allocated (it shouldn't
-        # be -- the FFI writes exactly plaintext_len + tag_len).
         while len(out) > written:
             _ = out.pop()
         return out^

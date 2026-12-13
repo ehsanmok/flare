@@ -27,10 +27,8 @@ from .static_table import (
 
 
 comptime QPACK_DEFAULT_MAX_FIELD_SECTION_SIZE: UInt64 = 65536
-"""Default cap on a *decoded* field section: the sum of ``name + value + 32`` over its field lines, the size RFC 9114 section"""
 
 comptime QPACK_FIELD_SECTION_TOO_LARGE = "qpack: field section above limit"
-"""Error text raised when a decoded section passes the cap."""
 
 
 @always_inline
@@ -44,9 +42,6 @@ def _charge_field(
         raise Error(QPACK_FIELD_SECTION_TOO_LARGE)
 
 
-# ── Encoder ────────────────────────────────────────────────────────────────
-
-
 def _encode_string_literal(
     mut out: List[UInt8],
     value: String,
@@ -54,7 +49,6 @@ def _encode_string_literal(
     prefix_bits: Int,
     huffman_flag: UInt8,
 ):
-    """Emit a QPACK string literal at the current ``out`` cursor."""
     var raw = value.as_bytes()
     var raw_len = len(raw)
     var huff_len = huffman_encoded_length(raw)
@@ -73,9 +67,6 @@ def encode_field_section(
 ) raises:
     """Append the QPACK-encoded field section bytes (RFC 9204 §4.5) to ``out``.
     """
-    # Field section prefix: required_insert_count = 0 + Base = 0.
-    # 8-bit prefix integer for required_insert_count == 0; the
-    # short form is a single 0x00 byte.
     out.append(UInt8(0x00))
     # Sign + Delta Base; sign=0 + 7-bit prefix integer 0 -> 0x00.
     out.append(UInt8(0x00))
@@ -88,34 +79,17 @@ def encode_field_line(name: String, value: String, mut out: List[UInt8]):
     """
     var idx, name_idx = static_table_match(name, value)
     if idx >= 0:
-        # 4.5.2 Indexed Field Line: 1Txxxxxx, T=1 for static,
-        # 6-bit prefix integer for the index. Prefix byte
-        # 0xC0 carries the high "1T" bits.
         encode_integer(out, idx, 6, UInt8(0xC0))
         return
     if name_idx >= 0:
-        # 4.5.4 Literal Field Line With Name Reference:
-        # 01NTxxxx, T=1 for static, 4-bit prefix index.
-        # Prefix byte 0x50 carries the high "0101" bits with
-        # N=0 (allow indexing); 0x70 sets N=1 (never-indexed).
         encode_integer(out, name_idx, 4, UInt8(0x50))
-        # 1-byte string-literal prefix: Hxxxxxxx (H=Huffman
-        # flag, 7-bit prefix length).
         _encode_string_literal(out, value, UInt8(0x00), 7, UInt8(0x80))
         return
-    # 4.5.6 Literal Field Line With Literal Name:
-    # 001Nhppp, N=0, h=Huffman flag, 3-bit prefix name length.
-    # Prefix byte 0x20 carries the high "001N" bits; the
-    # Huffman flag occupies the next bit (0x08 = 1 << 3).
     _encode_string_literal(out, name, UInt8(0x20), 3, UInt8(0x08))
     _encode_string_literal(out, value, UInt8(0x00), 7, UInt8(0x80))
 
 
-# ── Decoder ────────────────────────────────────────────────────────────────
-
-
 def _literal_to_string(bytes: Span[UInt8, _]) raises -> String:
-    """Build a ``String`` from decoded QPACK literal bytes."""
     for i in range(len(bytes)):
         if bytes[i] >= UInt8(0x80):
             try:
@@ -131,7 +105,6 @@ def _decode_string_literal(
     prefix_bits: Int,
     huffman_mask: UInt8,
 ) raises -> Tuple[String, Int]:
-    """Decode a QPACK string literal."""
     if offset >= len(buf):
         raise Error("qpack: literal truncated at flag byte")
     var huffman = (buf[offset] & huffman_mask) != UInt8(0)
@@ -139,22 +112,9 @@ def _decode_string_literal(
     var n = ip.value
     if ip.offset + n > len(buf):
         raise Error("qpack: literal payload truncated")
-    # Slice the payload directly out of the input span instead of
-    # rebuilding it byte-by-byte; the per-byte append loop here was a
-    # top _realloc cost under request concurrency.
     var payload = buf[ip.offset : ip.offset + n]
-    # The bytes are peer-controlled (raw, or Huffman-decoded), so they
-    # are not necessarily ASCII. ``_literal_to_string`` keeps the
-    # one-``memcpy`` fast path for pure ASCII and validates anything
-    # else as UTF-8, raising on failure (QPACK-03).
     if huffman:
-        # Huffman expands ~8:5 worst case; reserve a generous estimate
-        # up front so the decode loop fills one allocation instead of
-        # growing the backing store byte-by-byte (a top allocator cost
-        # under request concurrency).
         var bytes = List[UInt8](capacity=n + (n // 2) + 8)
-        # Table-driven decoder shared with HPACK (see
-        # hpack_huffman_simd): one lookup per symbol.
         huffman_decode_simd(payload, bytes)
         var s = _literal_to_string(Span[UInt8, _](bytes))
         return Tuple[String, Int](s^, ip.offset + n)
@@ -179,9 +139,6 @@ def decode_field_section(
             + String(ric.value)
             + " > 0; dynamic table not supported"
         )
-    # Sign + Delta Base (1-bit + 7-bit prefix). The Base value is
-    # only relevant when required_insert_count > 0; we still
-    # parse the byte to advance the cursor.
     var base = decode_integer(buf, ric.offset, 7)
     var pos = base.offset
     while pos < len(buf):

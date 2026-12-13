@@ -22,9 +22,6 @@ def write_all_chunks[W: _ChunkWriter](writer: W, data: Span[UInt8, _]) raises:
         )
         var n = writer._write_chunk(chunk)
         if n <= 0:
-            # POSIX lets send(2) return 0 for a non-empty buffer. Adding 0
-            # to ``sent`` would call send again with the same arguments,
-            # forever; no progress means the stream cannot be written.
             raise NetworkError(
                 "write_all: send returned "
                 + String(n)

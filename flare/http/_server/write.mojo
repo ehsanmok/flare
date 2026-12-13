@@ -17,7 +17,6 @@ from ..proto.ascii import ascii_lower as _ascii_lower
 def _write_response_buffered(
     mut stream: TcpStream, resp: Response, keep_alive: Bool
 ) raises:
-    """Serialise ``resp`` into a single buffer and write it in one call."""
     var reason = resp.reason
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)
@@ -68,7 +67,6 @@ def _write_response_buffered(
 
 @always_inline
 def _append_str(mut buf: List[UInt8], s: String):
-    """Append all bytes of ``s`` to ``buf``."""
     var n = s.byte_length()
     if n == 0:
         return
@@ -83,7 +81,6 @@ def _append_str(mut buf: List[UInt8], s: String):
 
 @always_inline
 def _append_int(mut buf: List[UInt8], var n: Int):
-    """Append the ASCII decimal form of ``n`` to ``buf``."""
     if n == 0:
         buf.append(UInt8(48))  # '0'
         return
@@ -110,7 +107,6 @@ def _append_int(mut buf: List[UInt8], var n: Int):
 
 
 def _status_reason(code: Int) -> String:
-    """Return the canonical reason phrase for a known HTTP status code."""
     if code == 200:
         return "OK"
     if code == 201:

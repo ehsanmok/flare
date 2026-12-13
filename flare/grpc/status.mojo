@@ -17,15 +17,6 @@ struct GrpcStatus(Copyable):
     """An RPC outcome: numeric code + optional human message + optional binary detail.
     """
 
-    # ── Canonical status codes (grpc-status wire values) ───────────────
-    #
-    # Namespaced onto the struct in v0.11 so they read as
-    # ``GrpcStatus.NOT_FOUND`` rather than as seventeen bare
-    # module-level names -- matching Status, Method, WsOpcode and
-    # WireProtocol, which already do this. The module-level
-    # ``GRPC_STATUS_*`` spellings remain as aliases below and are used
-    # at roughly 155 call sites; they are not going away this release.
-
     comptime OK: Int = 0
     comptime CANCELLED: Int = 1
     comptime UNKNOWN: Int = 2
@@ -107,8 +98,6 @@ struct GrpcStatus(Copyable):
         return String("UNKNOWN_CODE_") + String(self.code)
 
 
-# ── Module-level aliases (pre-0.11 spelling) ──────────────────────────
-
 comptime GRPC_STATUS_OK: Int = GrpcStatus.OK
 comptime GRPC_STATUS_CANCELLED: Int = GrpcStatus.CANCELLED
 comptime GRPC_STATUS_UNKNOWN: Int = GrpcStatus.UNKNOWN
@@ -126,9 +115,6 @@ comptime GRPC_STATUS_INTERNAL: Int = GrpcStatus.INTERNAL
 comptime GRPC_STATUS_UNAVAILABLE: Int = GrpcStatus.UNAVAILABLE
 comptime GRPC_STATUS_DATA_LOSS: Int = GrpcStatus.DATA_LOSS
 comptime GRPC_STATUS_UNAUTHENTICATED: Int = GrpcStatus.UNAUTHENTICATED
-
-
-# ── grpc-message percent-encoding (PROTOCOL-HTTP2) ────────────────────
 
 
 comptime _HEX: String = "0123456789ABCDEF"

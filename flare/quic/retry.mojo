@@ -12,12 +12,10 @@ from .packet import ConnectionId, MAX_CID_LENGTH
 comptime _RETRY_TAG_LEN: Int = 16
 
 comptime _RETRY_TOKEN_VERSION: UInt8 = 0x01
-"""Local token format version so the issuer can evolve the layout."""
 comptime _RETRY_TOKEN_MAC_LEN: Int = 32
 
 
 def _retry_v1_key() -> List[UInt8]:
-    """RFC 9001 §5.8 -- QUIC v1 Retry Integrity Tag AES-128-GCM key."""
     var out = List[UInt8](capacity=16)
     for b in [
         0xBE,
@@ -42,7 +40,6 @@ def _retry_v1_key() -> List[UInt8]:
 
 
 def _retry_v1_nonce() -> List[UInt8]:
-    """RFC 9001 §5.8 -- QUIC v1 Retry Integrity Tag 96-bit nonce."""
     var out = List[UInt8](capacity=12)
     for b in [
         0x46,
@@ -74,9 +71,6 @@ def _read_u64_be(buf: Span[UInt8, _], offset: Int) -> UInt64:
     for i in range(8):
         v = (v << UInt64(8)) | UInt64(buf[offset + i])
     return v
-
-
-# ── Retry token (HMAC-SHA256 address-validation token) ──────────────────────
 
 
 def _retry_token_mac_message(
@@ -153,18 +147,13 @@ def validate_retry_token(
     var msg = _retry_token_mac_message(client_addr, issued_ms, odcid)
     if not hmac_sha256_verify(server_key, msg, mac):
         return None
-    # Expiry: reject tokens older than max_age_ms (and clock-skewed
-    # future tokens beyond a small allowance are also rejected).
     if now_ms >= issued_ms:
         if now_ms - issued_ms > max_age_ms:
             return None
     return Optional[ConnectionId](odcid^)
 
 
-# ── NEW_TOKEN token (RFC 9000 §8.1.3) ──────────────────────────────────────
-
 comptime NEW_TOKEN_VERSION: UInt8 = 0x02
-"""First byte of a NEW_TOKEN token; a Retry token starts with ``_RETRY_TOKEN_VERSION``, so the server tells them apart (sec 8.1.3)."""
 
 
 def _new_token_mac_message(
@@ -220,9 +209,6 @@ def validate_new_token(
     )
 
 
-# ── Retry packet (RFC 9000 §17.2.5 + RFC 9001 §5.8) ─────────────────────────
-
-
 def _retry_header_and_token(
     version: UInt32,
     dcid: ConnectionId,
@@ -234,8 +220,6 @@ def _retry_header_and_token(
     if dcid.length() > MAX_CID_LENGTH or scid.length() > MAX_CID_LENGTH:
         raise Error("retry packet: CID length exceeds 20")
     var out = List[UInt8]()
-    # First byte: long header (0x80) + fixed bit (0x40) + type Retry (3
-    # in bits 4-5 = 0x30). Low 4 bits are unused in v1 Retry.
     out.append(UInt8(0xC0 | (3 << 4)))
     out.append(UInt8((Int(version) >> 24) & 0xFF))
     out.append(UInt8((Int(version) >> 16) & 0xFF))
@@ -271,8 +255,6 @@ def retry_integrity_tag(
     )
     var crypto = OpenSslQuicCrypto(keys^)
     var empty = List[UInt8]()
-    # nonce = iv XOR pn; pn=0 yields the fixed retry nonce. The sealed
-    # output for an empty plaintext is exactly the 16-byte tag.
     var sealed = crypto.encrypt(
         Span[UInt8, _](empty), Span[UInt8, _](pseudo), UInt64(0)
     )
@@ -314,9 +296,6 @@ def verify_retry_integrity(
     return diff == 0
 
 
-# ── Version Negotiation packet (RFC 9000 §17.2.1) ───────────────────────────
-
-
 def encode_version_negotiation(
     dcid: ConnectionId,
     scid: ConnectionId,
@@ -328,9 +307,7 @@ def encode_version_negotiation(
     if len(versions) == 0:
         raise Error("version negotiation: empty version list")
     var out = List[UInt8]()
-    # First byte: only the high (Header Form) bit is fixed for VN; the
     # remaining bits are arbitrary (RFC 9000 §17.2.1). Use 0xC0 for a
-    # stable, long-header-shaped first byte.
     out.append(UInt8(0xC0))
     # Version field = 0 marks Version Negotiation.
     out.append(UInt8(0))

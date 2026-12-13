@@ -38,7 +38,6 @@ struct UnixStream(Movable, _ChunkWriter):
 
     var _socket: RawSocket
     var _peer_path: String
-    """Filesystem path of the peer side of the connection."""
 
     def __init__(out self, var socket: RawSocket, peer_path: String):
         """Wrap an already-connected ``RawSocket``."""
@@ -47,8 +46,6 @@ struct UnixStream(Movable, _ChunkWriter):
 
     def __deinit__(deinit self):
         self._socket.close()
-
-    # ── Factory ───────────────────────────────────────────────────────────
 
     @staticmethod
     def connect(path: String) raises -> UnixStream:
@@ -66,8 +63,6 @@ struct UnixStream(Movable, _ChunkWriter):
                 raise ConnectionRefused(path, Int(e.value))
             raise NetworkError(msg, Int(e.value))
         return UnixStream(sock^, path)
-
-    # ── I/O ──────────────────────────────────────────────────────────────
 
     def read(self, buf: Pointer[UInt8, _], n: Int) raises -> Int:
         """Read up to ``n`` bytes into ``buf``. Returns 0 on EOF."""
@@ -100,7 +95,6 @@ struct UnixStream(Movable, _ChunkWriter):
         write_all_chunks(self, data)
 
     def _write_chunk(self, data: Span[UInt8, _]) raises -> Int:
-        """One ``write`` call; the ``_ChunkWriter`` hook for ``write_all``."""
         return self.write(data.unsafe_ptr(), len(data))
 
     def shutdown_read(self) raises:
@@ -133,8 +127,6 @@ struct UnixStream(Movable, _ChunkWriter):
     def close(mut self):
         """Close the connection. Idempotent."""
         self._socket.close()
-
-    # ── Introspection ────────────────────────────────────────────────────
 
     def peer_path(self) -> String:
         """Return the filesystem path of the peer side, or ``""`` when the peer didn't bind a path.

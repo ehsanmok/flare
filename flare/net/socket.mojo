@@ -71,7 +71,6 @@ from ._libc import (
 
 
 def _find_flare_lib() -> String:
-    """Return the path to ``libflare_tls.so``."""
     return find_flare_lib("tls")
 
 
@@ -102,9 +101,6 @@ struct RawSocket(Movable):
         self.fd = fd
         self.family = family
         self.kind = kind
-        # On macOS, suppress SIGPIPE delivery when writing to a broken
-        # connection. Linux uses MSG_NOSIGNAL on send(); macOS requires
-        # SO_NOSIGPIPE at the socket level (MSG_NOSIGNAL = 0 there).
         comptime if CompilationTarget.is_macos():
             var one = stack_allocation[1, c_int]()
             one.unsafe_write(c_int(1))
@@ -127,15 +123,11 @@ struct RawSocket(Movable):
         if self.fd >= 0:
             _ = _close(self.fd)
 
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
-
     def close(mut self):
         """Close the socket explicitly. Idempotent."""
         if self.fd >= 0:
             _ = _close(self.fd)
             self.fd = INVALID_FD
-
-    # ── Socket options ────────────────────────────────────────────────────────
 
     def set_reuse_addr(self, enabled: Bool) raises:
         """Set ``SO_REUSEADDR`` so the port can be reused immediately after the socket is closed.
@@ -194,8 +186,6 @@ struct RawSocket(Movable):
                 var e = get_errno()
                 raise NetworkError(_os_error("fcntl F_SETFL"), Int(e.value))
 
-    # ── Local / peer address ──────────────────────────────────────────────────
-
     def local_addr(self) raises -> SocketAddr:
         """Return the local address assigned by the OS."""
         var buf = stack_allocation[28, UInt8]()
@@ -222,10 +212,7 @@ struct RawSocket(Movable):
             raise NetworkError(_os_error("getpeername"), Int(e.value))
         return _sockaddr_to_socket_addr(buf)
 
-    # ── Private helpers ───────────────────────────────────────────────────────
-
     def _set_bool_opt(self, level: c_int, opt: c_int, value: Bool) raises:
-        """Helper: call ``setsockopt`` with an ``Int32`` boolean value."""
         var v = stack_allocation[1, c_int]()
         v.unsafe_write(c_int(1) if value else c_int(0))
         var rc = _setsockopt(
@@ -236,7 +223,6 @@ struct RawSocket(Movable):
             raise NetworkError(_os_error("setsockopt"), Int(e.value))
 
     def _set_int_opt(self, level: c_int, opt: c_int, value: Int) raises:
-        """Helper: call ``setsockopt`` with an ``Int32`` value."""
         var v = stack_allocation[1, c_int]()
         v.unsafe_write(c_int(value))
         var rc = _setsockopt(
@@ -265,9 +251,6 @@ struct RawSocket(Movable):
         if rc < 0:
             var e = get_errno()
             raise NetworkError(_os_error("setsockopt timeval"), Int(e.value))
-
-
-# ── Module-level helpers ──────────────────────────────────────────────────────
 
 
 def _build_sockaddr_in(
@@ -322,7 +305,6 @@ def _sockaddr_to_socket_addr(buf: Pointer[UInt8, _]) raises -> SocketAddr:
 
 
 def _raise_net_error(op: String) raises:
-    """Read ``errno`` and raise an appropriate typed error."""
     var e = get_errno()
     var msg = _strerror(e.value) + " (" + op + ")"
     if e == ErrNo.ECONNREFUSED:

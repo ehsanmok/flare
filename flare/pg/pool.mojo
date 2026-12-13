@@ -87,9 +87,6 @@ def _pg_string(shared: Int, which: Int) -> String:
     return pool_string(shared, _P_TEXT + 2 * which)
 
 
-# ── Configuration & stats ───────────────────────────────────────────────────
-
-
 def _check_text(what: String, s: String, allow_empty: Bool) raises:
     var b = s.as_bytes()
     if len(b) == 0 and not allow_empty:
@@ -283,8 +280,6 @@ struct PgPoolStats(Copyable, ImplicitlyCopyable):
         self.lookups_failed = 0
 
 
-# ── One connection ──────────────────────────────────────────────────────────
-
 comptime _C_CLOSED = 0
 comptime _C_RESOLVE = 1
 comptime _C_DIAL = 2
@@ -419,9 +414,6 @@ struct _PgConn(Movable):
             and len(self.rbuf) == 0
             and len(self.wbuf) == 0
         )
-
-
-# ── One worker's sub-pool ───────────────────────────────────────────────────
 
 
 struct _SubPool(Movable):
@@ -575,9 +567,6 @@ def _abandon(sub: Int, state: Int, slot: Int, call: Int):
     sp[].waiters.forget(call)
 
 
-# ── Public handle ───────────────────────────────────────────────────────────
-
-
 struct PgPool(Copyable):
     """A shared handle (atomic reference count) to one Postgres pool."""
 
@@ -724,8 +713,6 @@ struct PgPool(Copyable):
         st.lookups_failed = _sub(sub)[].lookups_failed
         return st
 
-
-# ── One statement execution ─────────────────────────────────────────────────
 
 comptime _S_NEW = 0
 comptime _S_QUEUED = 1

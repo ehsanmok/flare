@@ -9,7 +9,6 @@ from .proto.utf8 import utf8_lossy_string
 def _bytes_eq(
     haystack: Span[UInt8, _], at: Int, needle: Span[UInt8, _]
 ) -> Bool:
-    """Return True if ``haystack[at:at+len(needle)] == needle``."""
     var hn = len(haystack)
     var nn = len(needle)
     if at + nn > hn:
@@ -39,7 +38,6 @@ def _find_bytes(
 
 
 def _extract_boundary(content_type: String) raises -> String:
-    """Extract the ``boundary=`` parameter from a ``Content-Type`` value."""
     var n = content_type.byte_length()
     if n == 0:
         raise Error("multipart: missing Content-Type")
@@ -90,7 +88,6 @@ def _extract_boundary(content_type: String) raises -> String:
 
 
 def _parse_disposition_param(disp: String, name: String) -> String:
-    """Return parameter ``name`` from a ``Content-Disposition`` value."""
     var n = disp.byte_length()
     var key = name + "="
     var key_len = key.byte_length()

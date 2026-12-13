@@ -13,7 +13,6 @@ struct StreamingResponse[B: Body](Movable):
     var version: String
     var body: Self.B
     var trailers: HeaderMap
-    """Trailer fields emitted after the chunked body (RFC 7230 §4.1.2)."""
 
     def __init__(
         out self,

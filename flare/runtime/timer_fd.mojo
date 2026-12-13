@@ -59,8 +59,6 @@ struct TimerFd(Movable):
 
     def _set(self, ms: Int) raises:
         comptime if CompilationTarget.is_macos():
-            # A fired one-shot stays queued on the kqueue until fetched:
-            # delete the timer, fetch what is queued, then add it again.
             var ch = stack_allocation[KEVENT_SIZE, UInt8]()
             var ev = stack_allocation[KEVENT_SIZE, UInt8]()
             var zero = stack_allocation[16, UInt8]()
@@ -86,9 +84,6 @@ struct TimerFd(Movable):
                     _strerror(e.value) + " (kevent timer)", Int(e.value)
                 )
         else:
-            # struct itimerspec: it_interval (0: one-shot), then it_value.
-            # Setting it also resets the expiration count, so a fired
-            # timer stops reading as ready.
             var its = stack_allocation[4, Int64]()
             its[unsafe_offset=0] = 0
             its[unsafe_offset=1] = 0

@@ -40,7 +40,6 @@ def encode_response_headers(
 
 
 def _is_connection_specific(name: String) -> Bool:
-    """RFC 9114 sec 4.2: fields that are malformed in HTTP/3."""
     return (
         ascii_eq_ignore_case(name, "connection")
         or ascii_eq_ignore_case(name, "keep-alive")

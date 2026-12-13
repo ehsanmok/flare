@@ -31,48 +31,9 @@ from ._bufring_ledger import RECV_CLOSE, RECV_STAGE, classify_recv
 from ._reactor import ConnHandle, StepResult, STATE_READING, STATE_WRITING
 from ._server_uring_setup import _probe_bufring_setup_flags
 
-# Shared connection-lifecycle helpers live in ``_server_reactor_epoll``
-# (the epoll loops own them); imported here for the io_uring teardown path.
 from ._server_reactor_epoll import _conn_free_addr, _conn_ptr_from_int
 
 comptime URING_STOP_POLL_MS: Int = 100
-"""Longest an io_uring worker blocks before it re-reads the stop flag (the rings have no wakeup channel; same cap as the epoll/kqueue loops)."""
-
-
-# ── io_uring server-loop dispatch ───────────────────────────────────────────
-#
-# When ``use_uring_backend()`` is true (Linux kernel exposes io_uring
-# AND ``FLARE_DISABLE_IO_URING`` is unset), ``HttpServer.serve_static``
-# routes through ``run_uring_reactor_loop_static`` below instead of
-# the epoll/kqueue ``run_reactor_loop_static`` above.
-#
-# How it differs from the epoll path
-#
-# * Backend: ``UringReactor`` (multishot accept on the listener,
-#   multishot poll per connection fd) instead of ``Reactor``
-#   (epoll_wait on Linux, kqueue on macOS). One ``io_uring_enter``
-#   per loop iteration replaces ``epoll_wait`` + ``epoll_ctl(MOD)``
-#   per modify; the multishot accept replaces the
-#   ``while True: accept(); EAGAIN`` drain loop with one CQE per
-#   accepted connection.
-# * Per-conn state machine: **unchanged**. ``ConnHandle.on_readable_static``
-#   and ``on_writable`` still do their own non-blocking ``recv`` /
-#   ``send`` on the socket fd. The uring path only replaces the
-#   *readiness notifier*: the kernel posts a ``URING_OP_POLL`` CQE
-#   when the fd becomes readable / writable, and the dispatch loop
-#   calls the same on_readable_static / on_writable code that the
-#   epoll path runs. This keeps the wire-in surgical: zero changes
-#   to the parser / response framer / keep-alive logic.
-# * Cleanup: closing the connection fd implicitly cancels the
-#   kernel's multishot poll on it. Any final-no-more-events CQE
-#   that arrives after cleanup looks like a "conn_id not in dict"
-#   miss in the dispatch switch and is silently ignored.
-# * Modify (read <-> write): ``cancel_poll(fd) +
-#   arm_poll_readable_multishot(fd, mask)`` is the io_uring
-#   equivalent of ``epoll_ctl(EPOLL_CTL_MOD, fd, mask)``. We
-#   trigger it from ``_apply_step_uring`` only when the new
-#   interest mask actually differs from the currently-armed one,
-#   matching the epoll path's no-op-skip optimisation.
 
 
 def _alloc_conn_from_accepted_fd(fd: Int) raises -> Int:
@@ -93,7 +54,6 @@ def _cleanup_conn_uring(
     fd: Int,
     mut conns: Dict[Int, Int],
 ):
-    """``_cleanup_conn`` analog for the io_uring backend."""
     if fd in conns:
         try:
             var addr = conns.pop(fd)
@@ -127,8 +87,6 @@ def run_uring_reactor_loop_static(
     var ureactor = UringReactor(256)
     var conns = Dict[Int, Int]()
 
-    # Multishot accept: one SQE arms it; the kernel posts a CQE per
-    # accepted connection with the new fd in ``comp.res``.
     ureactor.arm_listener_multishot(listener_fd, UInt64(0))
 
     var completions = List[UringCompletion]()
@@ -136,9 +94,6 @@ def run_uring_reactor_loop_static(
     while not load_stop_flag(stopping_addr):
         completions.clear()
         try:
-            # min_complete=1, bounded by URING_STOP_POLL_MS so an idle loop
-            # re-reads the stop flag (CONC-07); closing the listener wakes
-            # it earlier.
             _ = ureactor.poll(1, completions, 64, URING_STOP_POLL_MS)
         except:
             break
@@ -146,11 +101,6 @@ def run_uring_reactor_loop_static(
         for i in range(len(completions)):
             var comp = completions[i]
             if comp.op == URING_OP_ACCEPT:
-                # Multishot accept completion. ``comp.res`` is the new
-                # client fd on success, or a negative errno on error
-                # (typically -EBADF when the listener is closed during
-                # graceful shutdown -- we let the outer ``stopping``
-                # check handle that).
                 if comp.is_error():
                     continue
                 var client_fd = Int(comp.res)
@@ -158,15 +108,11 @@ def run_uring_reactor_loop_static(
                 try:
                     addr = _alloc_conn_from_accepted_fd(client_fd)
                 except:
-                    # Fd-allocator failure (rare; OOM); close the
-                    # accepted fd to avoid leaking it.
                     var c = c_int(client_fd)
                     _ = _close(c)
                     continue
                 conns[client_fd] = addr
                 var ch_ptr = _conn_ptr_from_int(addr)
-                # Track the initial interest so the no-op-skip in
-                # the dispatch path works on the first read->read cycle.
                 ch_ptr[].last_interest = Int(POLLIN | POLLRDHUP)
                 try:
                     ureactor.arm_poll_readable_multishot(
@@ -177,16 +123,8 @@ def run_uring_reactor_loop_static(
                 continue
 
             if comp.op != URING_OP_POLL:
-                # Wakeup CQEs are filtered inside UringReactor.poll;
-                # remove-acks (URING_OP_POLL_REMOVE) + the
-                # final-no-more-events poll CQE land here when a
-                # re-arm cancelled an existing poll. Both are safe
-                # to ignore -- the new poll SQE is already in flight
-                # by the time we see them.
                 continue
 
-            # URING_OP_POLL completion. ``conn_id`` is the connection
-            # fd; ``comp.res`` carries the OR of poll bits that fired.
             var fd = Int(comp.conn_id)
             if fd not in conns:
                 # Stale CQE from a connection that was just cleaned up.
@@ -203,10 +141,6 @@ def run_uring_reactor_loop_static(
                     last_step = ch_ptr[].on_readable_static(resp, config)
                     step_done = last_step.done
                     did_anything = True
-                    # Inline-cycle keep-alive optimisation, mirroring
-                    # the epoll path: while the state machine is still
-                    # cycling, drive the next step rather than bouncing
-                    # back through the reactor. Cap at 3 cycles.
                     var cycles = 0
                     while (not step_done) and cycles < 3:
                         cycles += 1
@@ -233,9 +167,6 @@ def run_uring_reactor_loop_static(
                     step_done = last_step.done
 
                 if not step_done:
-                    # Compute the new interest mask + re-arm if it
-                    # changed. This is the io_uring equivalent of
-                    # _apply_step's ``reactor.modify(fd, interest)``.
                     var new_mask: UInt32 = 0
                     if last_step.want_read:
                         new_mask |= POLLIN | POLLRDHUP
@@ -261,8 +192,6 @@ def run_uring_reactor_loop_static(
             if step_done:
                 _cleanup_conn_uring(fd, conns)
 
-    # Graceful shutdown: drop every in-flight conn. Closing each fd
-    # implicitly tears down its kernel-side multishot poll.
     var leftover = List[Int]()
     for kv in conns.items():
         leftover.append(kv.key)
@@ -270,87 +199,15 @@ def run_uring_reactor_loop_static(
         _cleanup_conn_uring(leftover[i], conns)
 
 
-# ── io_uring buffer-ring dispatch (handler path) ────────────────────────────
-#
-# Production handler-path io_uring loop using the kernel-managed buffer
-# ring substrate: ``IORING_OP_RECV`` + ``IORING_RECV_MULTISHOT`` +
-# ``IOSQE_BUFFER_SELECT`` against a registered buffer group (set up via
-# ``IORING_REGISTER_PBUF_RING`` on kernels >= 5.19, or
-# ``IORING_OP_PROVIDE_BUFFERS`` on older).
-#
-# How it works
-#
-# This is the same pattern every Rust io_uring HTTP server (tokio-uring,
-# monoio, glommio) uses:
-#
-#   1. At reactor startup, allocate a per-worker buffer pool of
-#      N × 8 KiB and register it as a buffer group via
-#      ``register_pbuf_ring(bgid, ring_entries)``. The kernel takes
-#      ownership of the buffer ring; we keep the backing allocation
-#      alive (free at reactor shutdown).
-#   2. On each accept CQE, arm one IORING_OP_RECV +
-#      IORING_RECV_MULTISHOT + IOSQE_BUFFER_SELECT SQE with
-#      buf_group=bgid. The kernel auto-rotates buffers from the
-#      pool for every recv on this fd; one SQE per connection
-#      drives an unbounded stream of recv CQEs.
-#   3. On each recv CQE, the buffer id is in the CQE's flags
-#      high 16 bits (IORING_CQE_F_BUFFER set). We compute the
-#      buffer's address as ``pool + bid * BUF_SIZE``, feed the
-#      bytes into ConnHandle.on_readable_from_buf[H], and recycle
-#      the buffer back into the pool via a shared-memory tail bump
-#      (PBUF_RING) or a one-shot PROVIDE_BUFFERS SQE (older
-#      kernels).
-#   4. On step_done, just free the conn (close fd; kernel cancels
-#      any pending recv multishot SQE). No per-conn buffer to free
-#      -- the buffer was already returned to the pool in step 3
-#      (or will be returned by the kernel on the next CQE).
-#
-# Why MULTISHOT recv requires the buffer ring: without
-# ``IOSQE_BUFFER_SELECT``, IORING_RECV_MULTISHOT either errors out,
-# fires once and stops, or unsafely reuses the user's single buffer
-# across overlapping CQEs. ``IORING_OP_POLL_ADD``'s multishot mode is
-# also unsuitable because its edge-triggered semantics race against
-# the recv-EAGAIN drain pattern under back-to-back keep-alive.
-#
-# This eliminates per-conn buffer pinning AND drops the recv
-# syscall per request (the kernel hands us bytes via the buffer
-# ring), which is the principal io_uring performance unlock for
-# the recv-side.
-#
-# Send path is synchronous ``on_writable`` using non-blocking
 # ``_send``. ``UringReactor.submit_send`` is exposed as substrate
-# for callers that want to land kernel-async sends on top of
-# this dispatch.
 
 
 comptime _URING_BR_BUF_SIZE: Int = 8192
 comptime _URING_BR_NBUFS: Int = 256
 comptime _URING_BR_BGID: UInt16 = 1
 
-# Generation-stamped conn_id encoding -- the fix for the
-# 9cf97d0 SIGSEGV under concurrent connections.
-#
-# When connection A on fd=8 closes, the kernel may have a
-# trailing recv CQE in flight (the final-no-more-events CQE
-# from the cancelled multishot recv) tagged with conn_id=8.
-# If a new connection B is accepted on the *same* fd=8 before
-# we see that stale CQE, our naive ``conn_id = fd`` scheme
-# routes the stale CQE to B's freshly-armed recv state -- which
-# either double-arms recv (kernel SIGSEGV territory) or feeds
-# stale buffer-id data into B's parser. Generation-stamped
-# conn_ids fix this: each accept bumps a per-worker monotonic
-# generation counter, packs ``(gen << 24) | fd`` into the
-# 56-bit conn_id space, and stores the conn under that full
-# packed id. Stale CQEs from connection A carry the OLD gen
-# bits and miss the ``if conn_id not in conns`` lookup --
-# they're dropped cleanly, never touching connection B's
-# state.
-#
-# 24-bit fd / 32-bit gen split: fd values fit in 24 bits even
 # at the kernel's per-process limit (typically 2^20 on a
 # default ulimit); 32-bit generation gives 4 billion connections
-# per worker before wrap-around (effectively infinite for any
-# bench window).
 
 comptime _URING_BR_FD_BITS: Int = 24
 comptime _URING_BR_FD_MASK: UInt64 = (
@@ -367,7 +224,6 @@ def _br_pack_conn_id(fd: Int, gen: UInt64) -> UInt64:
 
 @always_inline
 def _br_unpack_fd(conn_id: UInt64) -> Int:
-    """Extract the fd portion of a packed buffer-ring conn_id."""
     return Int(conn_id & _URING_BR_FD_MASK)
 
 
@@ -376,17 +232,12 @@ def _alloc_recv_buffer_pool() raises -> Int:
     """
     var size = _URING_BR_NBUFS * _URING_BR_BUF_SIZE
     var raw = alloc(Layout[UInt8](count=size)).unsafe_leak()
-    # Zero-init defensively; kernel will overwrite the prefix of
-    # each buffer on every recv, but a stale read of an unused
-    # slot (e.g. dump-on-error) shouldn't trip on uninitialised
-    # memory.
     for i in range(size):
         raw.unsafe_offset(i).unsafe_write(UInt8(0))
     return Int(raw)
 
 
 def _free_recv_buffer_pool(addr: Int):
-    """Release the pool previously returned by ``_alloc_recv_buffer_pool``."""
     if addr == 0:
         return
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr)
@@ -414,17 +265,10 @@ def _cleanup_conn_uring_br(
     mut conns: Dict[UInt64, Int],
     mut ureactor: UringReactor,
 ):
-    """``_cleanup_conn`` for the buffer-ring path."""
     if conn_id in conns:
-        # Issue the cancel BEFORE freeing the ConnHandle (which
-        # closes the fd). cancel_conn uses URING_OP_ASYNC_CANCEL
-        # targeting the recv SQE tagged with this conn_id.
         try:
             ureactor.cancel_conn(conn_id)
         except:
-            # SQ pressure -- fall back to implicit cancel via fd
-            # close. Higher race risk but the only alternative is
-            # to drop the cleanup which would leak the conn.
             pass
         try:
             var addr = conns.pop(conn_id)
@@ -444,25 +288,15 @@ def _drive_handler_with_submit_send[
     ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
     mut ureactor: UringReactor,
 ) raises -> Bool:
-    """Drive one request via parse → handler → submit_send."""
     var step_done: Bool
     try:
         var last_step = ch_ptr[].on_readable_from_buf(bytes, handler, config)
         step_done = last_step.done
-        # Pipelined-request inline cycle: drain everything in
         # read_buf BEFORE submitting the send (so we batch
-        # multiple responses if the client pipelined). Each
-        # cycle iter writes to write_buf; the LAST one's bytes
         # are what we submit_send.
         while not step_done:
             if last_step.want_read and ch_ptr[].has_buffered_request():
-                # Only drive again for a *whole* buffered request: a
-                # partial one consumes nothing, so looping on it would spin
-                # here and starve every other connection.
-                #
-                # NOTE: we DON'T call on_writable here -- we let
                 # write_buf accumulate, then submit_send the
-                # whole thing once.
                 var empty_buf = stack_allocation[1, UInt8]()
                 last_step = ch_ptr[].on_readable_from_buf(
                     Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
@@ -472,10 +306,7 @@ def _drive_handler_with_submit_send[
                 step_done = last_step.done
             else:
                 break
-        # If we're now in STATE_WRITING with bytes to send, fire
         # off the submit_send + mark in-flight. The send CQE will
-        # land later; the dispatch handler will reset state +
-        # process any deferred read_buf bytes then.
         if (
             (not step_done)
             and ch_ptr[].state == STATE_WRITING
@@ -491,8 +322,6 @@ def _drive_handler_with_submit_send[
                 ureactor.submit_send(fd, write_ptr, write_len, conn_id)
                 ch_ptr[].send_in_flight = True
             except:
-                # SQ full -- can't kick off the send. Drop the
-                # conn rather than leaving the response stranded.
                 step_done = True
     except:
         step_done = True
@@ -530,16 +359,10 @@ def _on_send_cqe_complete[
             return True
         return False
     ch_ptr[].send_in_flight = False
-    # Reset the write buffer so the next request's response
-    # serializes from a clean state.
     ch_ptr[].write_buf.clear()
     ch_ptr[].write_pos = 0
-    # Was this the close-after-send response? If so, the conn is
-    # done.
     if ch_ptr[].should_close:
         return True
-    # Transition back to reading; drain any pipelined bytes that
-    # arrived while send was in flight.
     ch_ptr[].state = STATE_READING
     if len(ch_ptr[].read_buf) > 0:
         var empty_buf = stack_allocation[1, UInt8]()
@@ -595,11 +418,6 @@ def _drive_handler_after_buf_recv[
                     ch_ptr[].send_in_flight = True
                     break
             elif last_step.want_read and ch_ptr[].has_buffered_request():
-                # Whole pipelined request already in read_buf -- drive the
-                # parser without appending more bytes (a partial one would
-                # consume nothing and spin this loop). Use stack-
-                # allocated empty span (Span over a temp List would
-                # be a use-after-free).
                 var empty_buf = stack_allocation[1, UInt8]()
                 last_step = ch_ptr[].on_readable_from_buf(
                     Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
@@ -653,10 +471,6 @@ def run_uring_bufring_reactor_loop_shared[
     )
     from flare.runtime.io_uring_sqe import IORING_CQE_F_BUFFER
 
-    # Same setup-flag probe as the single-worker variant;
-    # per-worker rings independently negotiate. Each worker is
-    # single-issuer (one pthread owns its ring) so the wakeup
-    # eventfd is skipped via enable_wakeup=False.
     var ureactor = UringReactor(
         4096,
         setup_flags=_probe_bufring_setup_flags(),
@@ -749,10 +563,6 @@ def run_uring_bufring_reactor_loop_shared[
             var conn_id = comp.conn_id
             var has_buf = (comp.flags & IORING_CQE_F_BUFFER) != UInt32(0)
             var bid = Int(comp.flags >> UInt32(16))
-            # A completion carrying IORING_CQE_F_BUFFER has already taken
-            # buffer ``bid`` out of the ring, whatever happens to it next.
-            # Every path must follow ``decision.return_buf`` or the pool
-            # shrinks for good (issue #37; proved in Kernels/BufLedger).
             var decision = classify_recv(conn_id in conns, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
@@ -769,10 +579,6 @@ def run_uring_bufring_reactor_loop_shared[
             var buf = pool_ptr.unsafe_offset((bid * _URING_BR_BUF_SIZE))
             var ch_ptr = _conn_ptr_from_int(conns[conn_id])
 
-            # Stage the kernel bytes into the conn's ``read_buf``
-            # before the handler runs (Span-origin narrowing -- see
-            # the matching block in the single-worker variant for
-            # the full rationale).
             ch_ptr[].read_buf.extend(Span[UInt8, _](unsafe_ptr=buf, length=n))
 
             if decision.return_buf:
@@ -819,9 +625,6 @@ def run_uring_bufring_reactor_loop_shared[
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
 
-    # Worker shutdown: close all per-conn fds + free pool +
-    # unregister the kernel ring. Shared listener fd stays open
-    # -- Scheduler.shutdown closes it.
     var leftover = List[UInt64]()
     for kv in conns.items():
         leftover.append(kv.key)

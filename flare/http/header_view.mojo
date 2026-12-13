@@ -15,13 +15,11 @@ comptime _HTAB: UInt8 = 9
 
 @always_inline
 def _is_ascii_space(c: UInt8) -> Bool:
-    """Return True for SP / HTAB. RFC 7230 OWS."""
     return c == _SPACE or c == _HTAB
 
 
 @always_inline
 def _is_token_char(c: UInt8) -> Bool:
-    """RFC 7230 §3.2.6 token chars (header field-name)."""
     if c >= 65 and c <= 90:
         return True
     if c >= 97 and c <= 122:
@@ -59,17 +57,12 @@ def _eq_icase_bytes(
     return True
 
 
-# ── HeaderMapView ───────────────────────────────────────────────────────────
-
-
 struct HeaderMapView[origin: Origin](Movable):
     """Borrowed header collection."""
 
     var buf: Span[UInt8, Self.origin]
-    """The byte buffer the view borrows from."""
 
     var _offsets: List[Int]
-    """Flat 4*N list: for header ``i``, ``[i*4]`` = name_start, ``[i*4+1]`` = name_len,"""
 
     @always_inline
     def __init__(out self, buf: Span[UInt8, Self.origin]):
@@ -148,9 +141,6 @@ struct HeaderMapView[origin: Origin](Movable):
         return out^
 
 
-# ── Parser ──────────────────────────────────────────────────────────────────
-
-
 def parse_header_view[
     origin: Origin
 ](data: Span[UInt8, origin]) raises -> HeaderMapView[origin]:
@@ -162,14 +152,11 @@ def parse_header_view[
 
     while i < n:
         # Find end of line (LF). RFC 7230 mandates CRLF but some
-        # tooling sends bare LF; we accept either.
         var line_end = i
         while line_end < n and p[unsafe_offset=line_end] != _LF:
             line_end += 1
 
         # RFC 9112 sec 2.2: every line, including the empty one that
-        # ends the block, is terminated by CRLF. A bare LF is where a
-        # parser and a proxy stop agreeing on where the headers end.
         if line_end < n and (
             line_end == i or p[unsafe_offset=line_end - 1] != _CR
         ):
@@ -199,9 +186,6 @@ def parse_header_view[
             raise Error("empty header name")
 
         # RFC 7230 §3.2.6 — the field-name is a token; reject any
-        # non-token byte (CTLs, separators, high-bit, etc.). Catches
-        # smuggling attempts that chain a malformed header into the
-        # next request boundary.
         for k in range(nstart, nstart + nlen):
             if not _is_token_char(p[unsafe_offset=k]):
                 raise Error("invalid character in header name")
@@ -218,10 +202,6 @@ def parse_header_view[
         var vlen = vend - vstart
 
         # RFC 7230 §3.2.4 — the field-value must NOT contain bare
-        # CR / LF / NUL. CR / LF embedded in the value is the classic
-        # response-splitting / header-injection vector. NUL is an
-        # implementation-defined-behaviour foot-gun.
-        # The other control bytes and obs-text are refused as well, the
         # same default the owning parser applies (RFC 9110 sec 5.5).
         for k in range(vstart, vend):
             var vc = p[unsafe_offset=k]

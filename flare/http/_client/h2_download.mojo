@@ -9,29 +9,22 @@ from .h2_transport import _H2Transport
 
 
 comptime _H2_READ_BUF: Int = 16384
-"""Bytes pulled from the socket per refill."""
 
 
 struct Http2Download(Movable):
     """Reads one HTTP/2 response body incrementally."""
 
     var _t: _H2Transport
-    """The TCP or TLS transport underneath."""
 
     var _conn: Http2ClientConnection
-    """The HTTP/2 connection driver."""
 
     var _sid: Int
-    """Stream id of the request being read."""
 
     var trailers: HeaderMap
-    """Trailing headers, populated at end of stream."""
 
     var _eos: Bool
-    """Set once the stream has ended."""
 
     var _pending: List[UInt8]
-    """Bytes read past a caller's ``max_bytes``, handed back first on the next pull."""
 
     def __init__(
         out self,
@@ -48,7 +41,6 @@ struct Http2Download(Movable):
         self._pending = List[UInt8]()
 
     def _flush(mut self) raises:
-        """Write whatever the connection has queued."""
         var out = self._conn.drain()
         if len(out) > 0:
             self._t.write_all(Span[UInt8, _](out))
@@ -65,9 +57,6 @@ struct Http2Download(Movable):
             self._flush()
             if len(got) > 0:
                 if len(got) > max_bytes:
-                    # Hand back the ceiling and keep the rest buffered in
-                    # the connection by pushing it back is not possible,
-                    # so slice and stash locally instead.
                     var head = List[UInt8](capacity=max_bytes)
                     for i in range(max_bytes):
                         head.append(got[i])
@@ -93,7 +82,6 @@ struct Http2Download(Movable):
                 return List[UInt8]()
 
     def _take_pending(mut self, max_bytes: Int) -> List[UInt8]:
-        """Hand back up to ``max_bytes`` of previously over-read body."""
         if len(self._pending) <= max_bytes:
             var all = self._pending^
             self._pending = List[UInt8]()
@@ -108,18 +96,15 @@ struct Http2Download(Movable):
         return head^
 
     def _pushback(mut self, var tail: List[UInt8]):
-        """Stash bytes the caller's ceiling did not have room for."""
         self._pending = tail^
 
     def _finish(mut self) raises:
-        """Record end of stream and capture trailers."""
         self._eos = True
         var tr = self._conn.response_trailers(self._sid)
         for i in range(len(tr)):
             self.trailers.append(tr[i].name, tr[i].value)
 
     def _refill(mut self) raises -> Bool:
-        """Read one buffer from the socket into the connection."""
         var buf = List[UInt8](capacity=_H2_READ_BUF)
         buf.resize(_H2_READ_BUF, 0)
         var n = self._t.read(Pointer(to=buf[0]), _H2_READ_BUF)

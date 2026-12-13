@@ -22,9 +22,6 @@ from .packet import (
 from .varint import decode_varint
 
 
-# -- Unprotected-packet carrier ----------------------------------------
-
-
 @fieldwise_init
 struct UnprotectedPacket(Copyable):
     """The output of :func:`unprotect_initial_packet`."""
@@ -33,9 +30,6 @@ struct UnprotectedPacket(Copyable):
     var payload: List[UInt8]
     var packet_number: UInt64
     var pn_length: Int
-
-
-# -- RFC 9000 §A.3 packet-number reconstruction ------------------------
 
 
 def decode_packet_number(
@@ -54,9 +48,6 @@ def decode_packet_number(
     if candidate_pn > expected_pn + pn_hwin and candidate_pn >= pn_win:
         return candidate_pn - pn_win
     return candidate_pn
-
-
-# -- Initial-packet unprotect ------------------------------------------
 
 
 def unprotect_initial_packet(
@@ -136,9 +127,6 @@ def unprotect_initial_packet(
     )
 
 
-# -- Initial-packet protect (egress) -----------------------------------
-
-
 def protect_initial_packet(
     unprotected_header_prefix: Span[UInt8, _],
     packet_number: UInt64,
@@ -191,9 +179,6 @@ def protect_initial_packet(
             Int(protected[pn_offset + i]) ^ Int(mask[1 + i])
         )
     return protected^
-
-
-# -- Handshake-packet unprotect ----------------------------------------
 
 
 def unprotect_handshake_packet(
@@ -263,9 +248,6 @@ def unprotect_handshake_packet(
     )
 
 
-# -- Handshake-packet protect (egress) ---------------------------------
-
-
 def protect_handshake_packet(
     unprotected_header_prefix: Span[UInt8, _],
     packet_number: UInt64,
@@ -310,9 +292,6 @@ def protect_handshake_packet(
     return protected^
 
 
-# -- 1-RTT packet unprotect (short header) -----------------------------
-
-
 def unprotect_1rtt_packet(
     datagram: Span[UInt8, _],
     reader_secret: Span[UInt8, _],
@@ -342,9 +321,7 @@ def unprotect_1rtt_packet(
     var mask = crypto.header_protection_mask(
         datagram[sample_offset : sample_offset + 16]
     )
-    # Short header has 5 protected bits (reserved 4-3 + key phase 2
     # + pn length 1-0) per RFC 9001 §5.4.1 versus the long header's
-    # 4 bits; the mask's low 5 bits XOR the first byte.
     var unprotected_first = UInt8(Int(datagram[0]) ^ (Int(mask[0]) & 0x1F))
     var pn_length = (Int(unprotected_first) & 0x03) + 1
     if pn_offset + pn_length > len(datagram):
@@ -372,9 +349,6 @@ def unprotect_1rtt_packet(
         packet_number=packet_number,
         pn_length=pn_length,
     )
-
-
-# -- 1-RTT packet protect (egress) -------------------------------------
 
 
 def protect_1rtt_packet(

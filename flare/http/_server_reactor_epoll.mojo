@@ -26,13 +26,6 @@ from flare.http.server import (
 )
 from flare.http.static_response import StaticResponse
 
-# Per-connection state-machine constants, ``StepResult``, ``ConnHandle``,
-# the h2c-upgrade detector, and the byte-fast-path / keep-alive helpers
-# live in ``flare.http._reactor`` (split across ``conn_handle``,
-# ``keepalive_scan``, and ``write_path`` modules). The sub-package's
-# ``__init__`` aggregates them; we re-export every existing public
-# symbol here for back-compat with imports across ``flare.http``,
-# ``flare.http2``, ``flare.runtime``, ``tests/``, ``fuzz/``.
 from ._reactor import (
     STATE_READING,
     STATE_WRITING,
@@ -113,7 +106,6 @@ def _run_handler_loop_impl[
     ref stopping: Bool,
     stats_addr: Int = 0,
 ) raises:
-    """Shared epoll/kqueue event-loop body for the dynamic-handler path."""
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()
@@ -171,13 +163,6 @@ def _run_handler_loop_impl[
                 if evt.is_readable():
                     last_step = ch_ptr[].on_readable(handler, config)
                     step_done = last_step.done
-                    # Fast path: while the state machine is cycling
-                    # (readable -> writable on request, writable ->
-                    # readable on keep-alive), drive the next step
-                    # inline rather than bouncing through the
-                    # reactor. The single biggest win on TFB
-                    # plaintext with keep-alive. Cap at 3 cycles so
-                    # malicious pipelining can't starve other fds.
                     var cycles = 0
                     while (not step_done) and cycles < 3:
                         cycles += 1
@@ -199,9 +184,6 @@ def _run_handler_loop_impl[
                 elif evt.is_writable():
                     last_step = ch_ptr[].on_writable(config)
                     step_done = last_step.done
-                    # A response just finished flushing; any pipelined
-                    # request behind it is already in read_buf and will
-                    # raise no readable event of its own.
                     if not step_done and ch_ptr[].has_buffered_request():
                         last_step = ch_ptr[].on_readable(handler, config)
                         step_done = last_step.done
@@ -210,10 +192,6 @@ def _run_handler_loop_impl[
                     and last_step.want_read
                     and ch_ptr[].has_buffered_request()
                 ):
-                    # The cycle cap stopped us with a whole request still
-                    # buffered: ask for a writable edge, which a
-                    # level-triggered socket raises at once, so the
-                    # branch above serves it on the next poll.
                     last_step.want_write = True
                 if not step_done:
                     _apply_step(fd, last_step, reactor, wheel, timers, ch_ptr)
@@ -222,9 +200,6 @@ def _run_handler_loop_impl[
             if step_done:
                 _cleanup_conn(fd, conns, timers, reactor, wheel)
 
-        # Deadlines that passed while this poll's events were pending are
-        # enforced only now: a connection that had a request waiting was
-        # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
         _spare_waiting_requests[_h1_reading](
             expired, conns, len(events), config.idle_timeout_ms, wheel, timers
@@ -235,10 +210,6 @@ def _run_handler_loop_impl[
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
 
-    # Graceful shutdown: close every per-conn fd. The listener fd
-    # is owned by the caller in both modes (Scheduler in the shared
-    # case; the wrapper's ``mut TcpListener`` in the dedicated case)
-    # and is never closed here.
     var leftover = List[Int]()
     for kv in conns.items():
         leftover.append(kv.key)
@@ -387,7 +358,6 @@ def _run_epoll_loop[
     ref stopping: Bool,
     stats_addr: Int = 0,
 ) raises:
-    """Unified epoll/kqueue loop shared by static, cancel, and view servers."""
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()

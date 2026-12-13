@@ -17,40 +17,30 @@
 # plus a 1-cycle bitshift+mask -- recovers the regression in full.
 
 comptime _TAG_SHIFT: Int = 56
-"""Number of bits the kind tag is shifted above the addr in the packed dict value."""
 
 comptime _ADDR_MASK: Int = (1 << _TAG_SHIFT) - 1
-"""Mask to recover the addr bits from a packed value."""
 
 comptime KIND_PENDING: Int = 0
-"""Tag: addr points at a :class:`PendingConnHandle`."""
 
 comptime KIND_H1: Int = 1
-"""Tag: addr points at a :class:`flare.http._server_reactor_impl.ConnHandle`."""
 
 comptime KIND_H2: Int = 2
-"""Tag: addr points at a :class:`Http2ConnHandle`."""
 
 comptime KIND_TLS: Int = 3
-"""Tag: addr points at a :class:`TlsConnHandle` still running its handshake."""
 
 comptime KIND_WS: Int = 4
-"""Tag: addr points at a :class:`flare.http._ws_conn_handle.WsConnHandle`."""
 
 
 @always_inline
 def _pack(kind: Int, addr: Int) -> Int:
-    """Pack ``(kind, addr)`` into the dict-value Int."""
     return (kind << _TAG_SHIFT) | (addr & _ADDR_MASK)
 
 
 @always_inline
 def _kind(packed: Int) -> Int:
-    """Recover the kind tag from a packed value."""
     return packed >> _TAG_SHIFT
 
 
 @always_inline
 def _addr(packed: Int) -> Int:
-    """Recover the addr bits from a packed value."""
     return packed & _ADDR_MASK

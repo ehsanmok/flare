@@ -3,13 +3,11 @@
 
 @always_inline
 def _is_cont(b: UInt8) -> Bool:
-    """Return True if ``b`` is a UTF-8 continuation byte (10xxxxxx)."""
     return b >= 0x80 and b <= 0xBF
 
 
 @always_inline
 def _step(data: Span[UInt8, _], i: Int, n: Int) -> Int:
-    """Classify the UTF-8 sequence starting at ``data[i]``."""
     var b = data[i]
     if b <= 0x7F:
         return 1
@@ -69,9 +67,6 @@ def utf8_lossy_string(data: Span[UInt8, _]) -> String:
         i += w
 
     if first_bad < 0:
-        # ponytail: the happy path validates twice, here and again inside
-        # the constructor. Swap in String(unsafe_uninit_length=n) + memcpy
-        # (as proto/ascii.mojo does) if text() ever lands on a hot path.
         return String(unsafe_from_utf8=data)
 
     var out = List[UInt8](capacity=n + 3)

@@ -102,8 +102,6 @@ from ._server_reactor_impl import (
 )
 
 
-# Tagged-pointer dispatch encoding lives in ``_reactor/tagged_dispatch.mojo``
-# (split out for file size); imported here unchanged.
 from ._reactor.tagged_dispatch import (
     _TAG_SHIFT,
     _ADDR_MASK,
@@ -124,9 +122,6 @@ from ._reactor.tls_conn_handle import (
 )
 from ._reactor.tls_transport import TlsTransport
 from flare.tls._server_ffi import ServerCtx
-
-
-# ── Per-conn dispatch helpers ──────────────────────────────────────────────
 
 
 def _drive_h1[
@@ -178,18 +173,11 @@ def _drive_h1[
                 fd, config.ws.reactor.value(), conns, reactor, wheel, timers
             )
         if last_step.h2c_upgrade and not step_done:
-            # The h1 ConnHandle has flushed the 101 response. Migrate
-            # to the h2 handle in place; the conn-dict entry swaps
-            # KIND_H1 -> KIND_H2 + the original request becomes
-            # stream id 1 on the new Http2ConnHandle.
             var migrated = _migrate_h1_to_h2(
                 fd, h2_config, conns, ws_hooks.copy()
             )
             if not migrated:
                 return True  # migration failed; caller cleans up
-            # Drive the new Http2ConnHandle once so its initial-SETTINGS
-            # write_buf flushes immediately + reactor interest is
-            # registered on the writable side.
             if fd in conns:
                 var packed = conns[fd]
                 if _kind(packed) == KIND_H2:
@@ -210,10 +198,6 @@ def _drive_h1[
             and last_step.want_read
             and ch_ptr[].has_buffered_request()
         ):
-            # Cycle cap hit with a whole request still buffered: a
-            # writable edge (immediate on a level-triggered socket)
-            # brings the connection back through the writable branch,
-            # which re-parses. See ConnHandle.has_buffered_request.
             last_step.want_write = True
         if (
             not step_done
@@ -222,9 +206,6 @@ def _drive_h1[
             and not last_step.want_write
             and ch_ptr[].last_interest != 0
         ):
-            # Parked with a full read buffer: stop watching the socket
-            # (the reactor has no empty interest) until the response is
-            # ready; `_park_deliver_unified` registers it again.
             reactor.unregister(c_int(fd))
             ch_ptr[].last_interest = 0
         if not step_done:
@@ -242,7 +223,6 @@ def _drive_h1_writable(
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) raises -> Bool:
-    """Drive one HTTP/1.1 ConnHandle through ``on_writable`` only."""
     var ch_ptr = _conn_ptr_from_int(addr)
     var step_done: Bool
     try:
@@ -263,7 +243,6 @@ def _apply_step_h2(
     mut timers: Dict[Int, UInt64],
     h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
 ) raises:
-    """Translate an :class:`Http2ConnHandle` step into reactor + timer ops."""
     debug_assert[assert_mode="safe"](
         fd >= 0,
         "_apply_step_h2: fd must be non-negative; got ",
@@ -307,7 +286,6 @@ def _drive_h2[
     mut wheel: TimerWheel,
     mut timers: Dict[Int, UInt64],
 ) raises -> Bool:
-    """Drive one HTTP/2 Http2ConnHandle through one event."""
     var h2_ptr = _h2_conn_ptr_from_int(addr)
     var step_done: Bool
     try:
@@ -317,8 +295,6 @@ def _drive_h2[
         else:
             last_step = h2_ptr[].on_writable(config)
         step_done = last_step.done
-        # Inline cycle: if the read produced bytes to send, drain
-        # them in the same iteration to avoid a kernel round-trip.
         var cycles = 0
         while (not step_done) and cycles < 3:
             cycles += 1
@@ -335,8 +311,6 @@ def _drive_h2[
             and len(h2_ptr[].parked) > 0
             and not last_step.want_write
         ):
-            # Streams with a deferred response are bounded by their own
-            # deadline; the idle timer must not reap the connection.
             last_step.idle_timeout_ms = 0
         if not step_done:
             _apply_step_h2(fd, last_step, reactor, wheel, timers, h2_ptr)
@@ -354,10 +328,6 @@ def _cleanup_conn_unified(
 ):
     """Unregister, cancel timers, and free whichever per-conn handle owns ``fd``.
     """
-    # Cancel, not just forget. A timer left in the wheel fires later
-    # with this fd number as its payload; if the kernel has handed the
-    # number to a new connection by then, the expiry closed *that*
-    # connection mid-request.
     if fd in timers:
         var tid = UInt64(0)
         try:
@@ -381,8 +351,6 @@ def _cleanup_conn_unified(
         if k == KIND_PENDING:
             _pending_conn_free_addr(a)
         elif k == KIND_H1:
-            # Requests parked on this connection are released before its
-            # fd is closed (PEER_CLOSED); nothing is written for them.
             var parks = _conn_ptr_from_int(a)[].parks
             if parks != 0 and park_table(parks)[].active():
                 park_table(parks)[].close_conn(fd, reactor)
@@ -407,7 +375,6 @@ def _unified_h1_addr(packed: Int) -> Int:
 
 
 def _unified_reading(packed: Int) -> Bool:
-    """Whether the connection behind ``packed`` is registered for reads."""
     var k = _kind(packed)
     var a = _addr(packed)
     var interest = 0
@@ -430,7 +397,6 @@ def _migrate_h1_to_h2(
     mut conns: Dict[Int, Int],
     ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Bool:
-    """Migrate an h1 ``ConnHandle`` to an h2 :class:`Http2ConnHandle`."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -446,15 +412,8 @@ def _migrate_h1_to_h2(
         fd,
     )
     var h1_ptr = _conn_ptr_from_int(h1_addr)
-    # Pull the migration payload off the h1 handle BEFORE we
-    # detach its TcpStream. ``take_h2c_upgrade_settings`` resets
-    # the pending flag so a second migration attempt on the same
-    # fd raises rather than silently double-using the request.
     var req = h1_ptr[].take_h2c_upgrade_request()
     var settings_payload = h1_ptr[].take_h2c_upgrade_settings()
-    # Detach the TCP fd from the h1 handle: snapshot fd + peer,
-    # zero the field on the h1 handle so its destructor doesn't
-    # close the fd we want to inherit.
     var inherited_fd = h1_ptr[]._stream._socket.fd
     var inherited_peer = h1_ptr[].peer
     var parks = h1_ptr[].parks
@@ -493,7 +452,6 @@ def _migrate_tls(
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
-    """Promote a handshaken ``TlsConnHandle`` to h1 or h2 by ALPN."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -519,9 +477,6 @@ def _migrate_tls(
         fd,
     )
     var inherited_peer = tls_ptr[].peer
-    # Detach both owned resources before freeing the handshake handle:
-    # zero the fd so its stream destructor is a no-op, and release the
-    # SSL* so its transport destructor is a no-op.
     var ssl_addr = tls_ptr[].transport.release()
     tls_ptr[]._stream._socket.fd = c_int(-1)
     _tls_conn_free_addr(tls_addr)
@@ -568,7 +523,6 @@ def _migrate_pending(
     ws_hooks: Optional[WsH2Hooks] = None,
     parks: Int = 0,
 ) raises -> Bool:
-    """Promote a pending conn to either ConnHandle or Http2ConnHandle."""
     if fd not in conns:
         return False
     var packed = conns[fd]
@@ -589,10 +543,6 @@ def _migrate_pending(
         decision,
     )
     var pending_ptr = _pending_conn_ptr_from_int(pending_addr)
-    # Snapshot what we need OUT of the pending handle before
-    # destroying it. Pointer dereference does not give
-    # Mojo a tracked origin, so we cannot ``^`` -move the
-    # ``_stream`` field directly out of ``pending_ptr[]``.
     var prefaced = pending_ptr[].take_stream_and_buf()
     var inherited_fd = pending_ptr[]._stream._socket.fd
     debug_assert[assert_mode="safe"](
@@ -631,15 +581,10 @@ def _migrate_pending(
             except:
                 pass
             return False
-    # HTTP/1.1: allocate ConnHandle and pre-load read_buf with
-    # the bytes the pending handle already drained from the
-    # socket so the HTTP/1.1 parser sees a contiguous stream.
     try:
         var addr = _conn_alloc_addr(stream^)
         conns[fd] = _pack(KIND_H1, addr)
         var ch_ptr = _conn_ptr_from_int(addr)
-        # Cleartext, and this loop can migrate to h2: the one case
-        # where Upgrade: h2c may be honoured.
         ch_ptr[].h2c_upgrade_allowed = True
         ch_ptr[].parks = parks
         if len(prefaced) > 0:
@@ -654,9 +599,6 @@ def _migrate_pending(
         return False
 
 
-# ── Accept loop with deferred-protocol handles ─────────────────────────────
-
-
 def _adopt_unified_stream(
     var stream: TcpStream,
     mut reactor: Reactor,
@@ -666,7 +608,6 @@ def _adopt_unified_stream(
     idle_timeout_ms: Int,
     tls_ctx_addr: Int,
 ):
-    """Register an accepted (non-blocking) stream on this worker."""
     var client_fd = Int(stream._socket.fd)
     var addr: Int
     var kind: Int
@@ -711,7 +652,6 @@ def _adopt_handed_off(
     max_connections: Int,
     tls_ctx_addr: Int,
 ):
-    """Register every stream peers left in this worker's inbox."""
     while True:
         var addr = bal.pop()
         if addr == 0:
@@ -779,19 +719,6 @@ def _accept_loop_unified_fd(
         bal.publish(len(conns))
 
 
-# ── Shared per-event dispatch + lifecycle helpers ──────────────────────────
-#
-# The three reactor entry points
-# (run_unified_reactor_loop, _multi, _shared) used to embed three
-# byte-for-byte copies of the same per-event dispatch body
-# (~80 LOC each). Behaviour-preserving extraction collapses
-# them into a single ``_unified_handle_conn_event`` core; the
-# entry points keep their distinct accept-routing (single
-# listener, multi listener, EPOLLEXCLUSIVE-shared listener) and
-# each becomes a ~30-line wrapper that polls + advances timers
-# + delegates per-event dispatch + drains on shutdown.
-
-
 def _unified_handle_conn_event[
     H: Handler
 ](
@@ -810,28 +737,10 @@ def _unified_handle_conn_event[
     peer_hup: Bool = False,
     parks: Int = 0,
 ) raises:
-    """Dispatch one reactor event for an already-known connection fd."""
     var k = _kind(packed)
 
-    # Hot path: HTTP/1.1 keep-alive (the most common kind in
-    # production). Branch first so the optimiser can speculate
-    # the success case.
     if k == KIND_H1:
         var done3 = False
-        # A TLS session that asked for the opposite readiness gets
-        # routed to the *read* driver on a writable edge: SSL_read
-        # returning WANT_WRITE only clears once the socket drains, and
-        # only _drive_h1 carries the handler needed to finish the
-        # request. Cleartext never sets the flag.
-        #
-        # A pending h2c upgrade also goes to the *read* driver on a
-        # writable edge: only `_drive_h1` migrates the connection once
-        # the 101 has flushed. `_drive_h1_writable` applies the step
-        # without migrating, so a 101 held back by a full send buffer
-        # would leave the connection write-armed and re-announcing the
-        # upgrade on every poll (APP-47). With the handle in
-        # STATE_WRITING, `on_readable` is a no-op that hands over to
-        # `on_writable` inside `_drive_h1`.
         var h1_ptr = _conn_ptr_from_int(_addr(packed))
         var tls_cross = h1_ptr[].tls_cross_interest
         if tls_cross:
@@ -864,9 +773,6 @@ def _unified_handle_conn_event[
                 wheel,
                 timers,
             )
-            # The flush finished with a pipelined request already in
-            # read_buf: serve it now rather than wait for a readable
-            # event that will not come.
             if (
                 not done3
                 and fd in conns
@@ -875,9 +781,6 @@ def _unified_handle_conn_event[
                     _addr(conns[fd])
                 )[].has_buffered_request()
             ):
-                # This event carries its own HUP status: the buffered
-                # request may be served now, but the drain must not skip
-                # the close_notify on a HUP event.
                 _conn_ptr_from_int(
                     _addr(conns[fd])
                 )[].short_read_ok = not peer_hup
@@ -929,8 +832,6 @@ def _unified_handle_conn_event[
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
             return
         if not tls_ptr[].handshake_done():
-            # Still negotiating: re-arm whichever direction OpenSSL
-            # asked for and wait for the next edge.
             var want = INTEREST_READ if hs.want_read else INTEREST_WRITE
             if want != tls_ptr[].last_interest:
                 try:
@@ -939,10 +840,6 @@ def _unified_handle_conn_event[
                 except:
                     _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
                     return
-            # Bound a stalled handshake on the same idle timer that
-            # bounds a stalled request: a peer that opens a connection,
-            # dribbles one record and goes quiet must not hold a slot
-            # for the life of the process.
             if config.idle_timeout_ms > 0:
                 if fd in timers:
                     _ = wheel.cancel(timers[fd])
@@ -952,8 +849,6 @@ def _unified_handle_conn_event[
         if not _migrate_tls(fd, h2_config, conns, ws_hooks.copy(), parks):
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
             return
-        # Drive once so the first application record (which OpenSSL may
-        # already hold buffered) is consumed without another wakeup.
         if fd not in conns:
             return
         var tpacked = conns[fd]
@@ -985,9 +880,6 @@ def _unified_handle_conn_event[
                 _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
         return
 
-    # Cold path: protocol-undecided (PendingConnHandle). Runs at
-    # most once per accepted conn before it promotes to KIND_H1
-    # or KIND_H2 via _migrate_pending.
     if not is_readable:
         return
     var pending_ptr = _pending_conn_ptr_from_int(_addr(packed))
@@ -1004,9 +896,6 @@ def _unified_handle_conn_event[
     if not ok:
         _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
         return
-    # After migration, drive the chosen handle once to consume
-    # any prefetched bytes (e.g. the bytes that arrived after
-    # the 24-byte preface in the same TCP segment).
     if fd not in conns:
         return
     var packed2 = conns[fd]
@@ -1048,15 +937,11 @@ def _drain_remaining_conns_unified(
     mut reactor: Reactor,
     mut wheel: TimerWheel,
 ) raises -> Int:
-    """Flip ``Cancel.SHUTDOWN`` on every live connection, then close it."""
     var leftover = List[Int]()
     for kv in conns.items():
         leftover.append(kv.key)
     for i in range(len(leftover)):
         var fd = leftover[i]
-        # Resolve the entry first: the dict lookup raises DictKeyError
-        # while signal_drain raises Error, and one `try` cannot cover
-        # both error types.
         var packed: Int
         try:
             packed = conns[fd]
@@ -1075,9 +960,6 @@ def _drain_remaining_conns_unified(
                     pass
         _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
     return len(leftover)
-
-
-# ── Deferred responses: the park phase ─────────────────────────────────────
 
 
 def _park_deliver_unified[
@@ -1193,9 +1075,6 @@ def _park_drain_unified(
             pass
 
 
-# ── Unified reactor loop -- single listener (single-worker) ────────────────
-
-
 def _run_unified_loop_for_fd[
     H: Handler,
     is_shared: Bool,
@@ -1211,13 +1090,10 @@ def _run_unified_loop_for_fd[
     extra_fds: List[Int] = List[Int](),
     park_ctl: Int = 0,
 ) raises:
-    """Shared body for the unified reactor loops."""
     var reactor = Reactor()
     var wheel = TimerWheel(now_ms=UInt64(_monotonic_ms()))
     var conns = Dict[Int, Int]()
     var timers = Dict[Int, UInt64]()
-    # This worker's park table for deferred responses. Idle (one branch
-    # per turn) until a handler returns ``defer(...)``.
     var parks = park_table_new(
         config.max_parked_per_worker,
         config.max_parked_per_conn,
@@ -1247,8 +1123,6 @@ def _run_unified_loop_for_fd[
     var events = List[Event]()
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
-    # Joins the scheduler's accept-balancing group (disabled for a lone
-    # worker or when ``FLARE_BALANCE_ACCEPT=0``).
     var bal = Balancer.open(stats_addr, reactor.wake_fd())
     while not load_stop_flag(stopping_addr):
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
@@ -1256,8 +1130,6 @@ def _run_unified_loop_for_fd[
         events.clear()
         var timeout_ms = _poll_timeout_ms(wheel)
         if park_table(parks)[].active():
-            # No blocking while a parked request is due a poll, and no
-            # sleeping past the next parked deadline.
             timeout_ms = park_table(parks)[].poll_timeout(timeout_ms)
         try:
             _ = reactor.poll(timeout_ms, events)
@@ -1317,8 +1189,6 @@ def _run_unified_loop_for_fd[
                 continue
             if fd not in conns:
                 if (evt.token & PARK_TOKEN) != 0:
-                    # A parked request's wait fd: queue its poll for the
-                    # park phase below.
                     var any = evt.is_error() or evt.is_hup()
                     park_table(parks)[].on_fd_event(
                         Int(evt.token ^ PARK_TOKEN),
@@ -1357,9 +1227,6 @@ def _run_unified_loop_for_fd[
                 ws_hooks,
             )
 
-        # Deadlines that passed while this poll's events were pending are
-        # enforced only now: a connection that had a request waiting was
-        # served above and re-armed its timer, so it is spared.
         var expired = _expired_idle_conns(fired_fds, fired_ids, conns, timers)
         _spare_waiting_requests[_unified_reading](
             expired, conns, len(events), config.idle_timeout_ms, wheel, timers
@@ -1369,17 +1236,12 @@ def _run_unified_loop_for_fd[
         gate.sync(reactor, len(conns), config.max_connections)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
-    # Stop taking hand-offs, then close what peers queued before that
-    # (a stream dropped here closes its fd).
     bal.close()
     while True:
         var left = bal.pop()
         if left == 0:
             break
         Pool[TcpStream].free(left)
-    # Publish what was actually still in flight when the loop stopped,
-    # so Scheduler.drain reports a measured number rather than the
-    # count from whichever iteration happened to run last.
     _park_drain_unified(parks, config, conns, reactor)
     var still_live = _drain_remaining_conns_unified(
         conns, timers, reactor, wheel
@@ -1407,11 +1269,6 @@ def run_unified_reactor_loop[
 
     listener._socket.set_nonblocking(True)
     for i in range(len(extra_fds)):
-        # Wrap the fd in a temp RawSocket purely so we can call
-        # set_nonblocking via the existing platform-aware path
-        # (macOS arm64 routes through a libflare shim; Linux uses
-        # fcntl directly). Must zero the fd before drop so the
-        # destructor doesn't close what HttpServer still owns.
         try:
             var tmp = RawSocket(
                 c_int(extra_fds[i]), AF_INET, SOCK_STREAM, _wrap=True
@@ -1433,9 +1290,6 @@ def run_unified_reactor_loop[
         extra_fds,
         park_ctl,
     )
-
-
-# ── Unified reactor loop -- shared listener (multi-worker) ──────────────────
 
 
 def run_unified_reactor_loop_shared[

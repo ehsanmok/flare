@@ -69,7 +69,6 @@ def _destroy_cell(cell: Int):
 def _asyncrt_trampoline[
     start: def(_OpaquePtr) thin -> _OpaquePtr
 ](cell_ptr: _OpaquePtr):
-    """AsyncRT work item: run ``start(arg)``, then publish completion."""
     var cell = Int(cell_ptr)
     Atomic[Int64].store[ordering=Ordering.RELEASE](
         _slot(cell, _CELL_STARTED), 1
@@ -79,9 +78,6 @@ def _asyncrt_trampoline[
     if _cas_state(cell, _STATE_RUNNING, _STATE_DONE):
         _chain_complete(cell)
     else:
-        # Detached. Complete before destroying: AsyncRT does not allow
-        # dropping the last reference to a chain that never became
-        # available.
         _chain_complete(cell)
         _destroy_cell(cell)
 
@@ -153,12 +149,6 @@ def asyncrt_wait_started(cell_id: UInt64):
         _ = external_call["sched_yield", c_int]()
 
 
-# ── Pool liveness (fork) ────────────────────────────────────────────────────
-# One process-global cell, via the stdlib's KGEN global table:
-#   [0] pid the verdict belongs to, [1] verdict (_POOL_ALIVE / _POOL_DEAD).
-# A forked child inherits the parent's cell, and the pid mismatch makes it
-# decide again for itself.
-
 comptime _POOL_ALIVE: Int64 = 1
 comptime _POOL_DEAD: Int64 = 2
 
@@ -187,7 +177,6 @@ def _pool_cell() -> Int:
 
 
 def _process_thread_count(pid: Int32) -> Int:
-    """Threads in this process, or -1 if the OS would not say."""
     comptime if CompilationTarget.is_macos():
         comptime PROC_PIDTASKINFO: c_int = 4
         comptime TASKINFO_SIZE: Int = 96
@@ -229,8 +218,6 @@ def asyncrt_pool_alive() -> Bool:
         return _load(cell, 1) == _POOL_ALIVE
     var threads = _process_thread_count(pid32)
     var alive = threads < 0 or threads >= parallelism_level() + 1
-    # Verdict first, then pid: a reader that sees our pid (acquire)
-    # sees our verdict.
     Atomic[Int64].store[ordering=Ordering.RELEASE](
         _slot(cell, 1), _POOL_ALIVE if alive else _POOL_DEAD
     )

@@ -10,23 +10,14 @@ from flare.runtime.io_uring_sqe import IoUringCqe
 # ``comptime`` so any accidental renumber breaks compilation.
 
 comptime URING_OP_ACCEPT: UInt64 = 1
-"""Multishot accept on the listener fd. ``conn_id`` is 0 or the listener slot id."""
 comptime URING_OP_RECV: UInt64 = 2
-"""Multishot recv on a connected fd. ``conn_id`` is the connection slot."""
 comptime URING_OP_SEND: UInt64 = 3
-"""Single send on a connected fd. ``conn_id`` is the connection slot."""
 comptime URING_OP_CLOSE: UInt64 = 4
-"""Async close. ``conn_id`` is the connection slot."""
 comptime URING_OP_CANCEL: UInt64 = 5
-"""Async cancel of an in-flight op for ``conn_id``."""
 comptime URING_OP_WAKEUP: UInt64 = 6
-"""Cross-thread wakeup CQE; ``conn_id`` is 0."""
 comptime URING_OP_POLL: UInt64 = 7
-"""Multishot poll CQE; ``conn_id`` is the registered fd's slot."""
 comptime URING_OP_POLL_REMOVE: UInt64 = 8
-"""CQE for an ``IORING_OP_POLL_REMOVE`` we issued ourselves; the kernel posts it under the remove SQE's own user_data and"""
 comptime URING_OP_PROVIDE_BUFFERS: UInt64 = 9
-"""CQE for an ``IORING_OP_PROVIDE_BUFFERS`` we issued ourselves to seed (or refill) a buffer ring that recv-buffer-select uses."""
 
 
 comptime _OP_SHIFT: UInt64 = 56
@@ -59,9 +50,6 @@ def unpack_op(user_data: UInt64) -> UInt64:
 def unpack_conn_id(user_data: UInt64) -> UInt64:
     """Return the conn_id portion of a packed user_data."""
     return user_data & _CONN_MASK
-
-
-# ── Completion record ────────────────────────────────────────────────────────
 
 
 @fieldwise_init

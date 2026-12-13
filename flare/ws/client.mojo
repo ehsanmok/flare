@@ -44,16 +44,6 @@ struct WsHandshakeError(Copyable, Writable):
         writer.write("WsHandshakeError: ", self.message)
 
 
-# ── SHA-1 via libcrypto FFI ───────────────────────────────────────────────────
-#
-# ``_do_sha1`` takes ``lib`` as a ``read`` (borrow) so Mojo's ASAP destruction
-# policy can't reclaim the handle between ``get_function`` and the actual
-# ``fn_sha1`` invocation. Without this, the dylib is unmapped and the cached
-# function pointer dangles into freed memory by the time we call it. See the
-# long discussion in ``flare/http/encoding.mojo`` and the matching idiom on
-# the server side in ``flare/ws/server.mojo``.
-
-
 def _do_sha1(
     imm lib: OwnedDLHandle, data_bytes: Span[UInt8, _]
 ) raises -> List[UInt8]:
@@ -72,16 +62,11 @@ def _do_sha1(
 
 
 def _sha1(data: String) raises -> List[UInt8]:
-    """Compute SHA-1 of ``data`` using OpenSSL via the TLS shared library."""
     var lib = OwnedDLHandle(_find_flare_lib())
     return _do_sha1(lib, data.as_bytes())
 
 
-# ── HTTP upgrade helpers ──────────────────────────────────────────────────────
-
-
 def _generate_ws_key() raises -> String:
-    """Generate a random 16-byte nonce encoded as base64."""
     from flare.crypto.random import random_bytes
 
     var nonce = random_bytes(16)
@@ -89,14 +74,12 @@ def _generate_ws_key() raises -> String:
 
 
 def _compute_accept(key: String) raises -> String:
-    """Compute the expected ``Sec-WebSocket-Accept`` header value."""
     var combined = key + _WS_GUID
     var digest = _sha1(combined)
     return _base64_encode(Span[UInt8, _](digest))
 
 
 def _ws_url_to_http(url: String) raises -> String:
-    """Convert ``ws://`` or ``wss://`` URL to ``http://`` or ``https://``."""
     if url.startswith("ws://"):
         return "http://" + String(String(unsafe_from_utf8=url.as_bytes()[5:]))
     elif url.startswith("wss://"):
@@ -107,7 +90,6 @@ def _ws_url_to_http(url: String) raises -> String:
 def _read_line_tls(
     mut stream: TlsStream, mut buf: List[UInt8]
 ) raises -> String:
-    """Read one ``\\r\\n``-terminated line from a TLS stream."""
     var line = String(capacity_bytes=256)
     var b_buf = List[UInt8](capacity=1)
     b_buf.append(UInt8(0))
@@ -127,7 +109,6 @@ def _read_line_tls(
 def _read_line_tcp(
     mut stream: TcpStream, mut buf: List[UInt8]
 ) raises -> String:
-    """Read one ``\\r\\n``-terminated line from a TCP stream."""
     var line = String(capacity_bytes=256)
     var b_buf = List[UInt8](capacity=1)
     b_buf.append(UInt8(0))
@@ -145,7 +126,6 @@ def _read_line_tcp(
 
 
 def _str_find_local(s: String, sub: String) -> Int:
-    """Return the index of the first ``sub`` in ``s``, or -1."""
     var n = s.byte_length()
     var m = sub.byte_length()
     if m == 0:
@@ -165,7 +145,6 @@ def _str_find_local(s: String, sub: String) -> Int:
 
 
 def _lower_local(s: String) -> String:
-    """Return ASCII-lowercase copy of ``s``."""
     var out = String(capacity_bytes=s.byte_length())
     for i in range(s.byte_length()):
         var c = s.unsafe_ptr()[unsafe_offset=i]
@@ -177,7 +156,6 @@ def _lower_local(s: String) -> String:
 
 
 def _subprotocol_header(offered: List[String]) raises -> String:
-    """Validate the subprotocol candidates and join them for the request."""
     var out = String("")
     for i in range(len(offered)):
         var name = offered[i]
@@ -199,17 +177,11 @@ struct _UpgradeResponse(Movable):
     """What the client needs from the server's ``101`` header fields."""
 
     var accept: String
-    """The last ``Sec-WebSocket-Accept`` value (empty if none)."""
     var upgrade_websocket: Bool
-    """Some ``Upgrade`` value is ``websocket`` (case-insensitive)."""
     var connection_upgrade: Bool
-    """Some ``Connection`` value has the token ``upgrade``."""
     var protocol: String
-    """The last ``Sec-WebSocket-Protocol`` value."""
     var protocol_fields: Int
-    """How many ``Sec-WebSocket-Protocol`` fields were seen."""
     var extensions_seen: Bool
-    """A ``Sec-WebSocket-Extensions`` field is present."""
 
     def __init__(out self):
         self.accept = String("")
@@ -278,7 +250,6 @@ struct _UpgradeResponse(Movable):
         return self.selected_protocol(offered)
 
 
-# ── Internal stream union for WebSocket I/O ───────────────────────────────────
 # Mojo doesn't have enum variants with payloads, so we use a tagged struct.
 
 
@@ -322,7 +293,6 @@ struct _WsStream(Movable):
 
 
 def _dummy_tcp_stream() -> TcpStream:
-    """Return a TCP stream with a sentinel fd (INVALID_FD = -1)."""
     var sock = RawSocket(
         c_int(INVALID_FD), c_int(AF_INET), c_int(SOCK_STREAM), True
     )
@@ -330,7 +300,6 @@ def _dummy_tcp_stream() -> TcpStream:
 
 
 def _dummy_tls_stream() raises -> TlsStream:
-    """Return a sentinel TLS stream (for use in the inactive branch)."""
     var tcp = _dummy_tcp_stream()
     return TlsStream(tcp^, 0, 0)
 
@@ -342,7 +311,6 @@ struct WsMessage(Movable):
     var _text: String
     var _binary: List[UInt8]
     var _text_bytes: List[UInt8]
-    """Received text payload, empty on a message built from a ``String``."""
 
     def __init__(out self, text: String):
         """Initialise a text ``WsMessage``."""
@@ -360,7 +328,6 @@ struct WsMessage(Movable):
 
     @staticmethod
     def _take_payload(is_text: Bool, var data: List[UInt8]) -> WsMessage:
-        """A message that owns ``data`` instead of copying it."""
         if is_text:
             debug_assert(
                 _is_valid_utf8(data),
@@ -391,11 +358,8 @@ struct WsClient(Movable):
     var _stream: _WsStream
     var _key: String
     var max_frame_size: Int
-    """Largest frame payload :meth:`recv` accepts."""
     var _prebuf: List[UInt8]
-    """Bytes read off the socket past the last decoded frame."""
     var subprotocol: String
-    """The subprotocol the server selected, ``""`` for none."""
 
     def __init__(
         out self, var stream: _WsStream, key: String, subprotocol: String = ""
@@ -408,8 +372,6 @@ struct WsClient(Movable):
 
     def __deinit__(deinit self):
         self._stream.close()
-
-    # ── Factory ───────────────────────────────────────────────────────────────
 
     @staticmethod
     def connect(url: String) raises -> WsClient:
@@ -429,23 +391,16 @@ struct WsClient(Movable):
     def _connect_impl(
         url: String, config: TlsConfig, subprotocols: List[String]
     ) raises -> WsClient:
-        """Internal implementation shared by both ``connect`` overloads."""
         var protocols = _subprotocol_header(subprotocols)
         var http_url = _ws_url_to_http(url)
         var u = Url.parse(http_url)
         var key = _generate_ws_key()
         var expected_accept = _compute_accept(key)
-        # Force HTTP/1.1 ALPN on wss:// so the unified server
-        # routes to the Upgrade-based path. (When the WS-over-h2
-        # tunnel adapter lands we'll change this to ["h2",
-        # "http/1.1"] and add a negotiated-h2 branch above the
-        # existing wire.)
         var tls_cfg = config.copy()
         if u.is_tls() and len(tls_cfg.alpn) == 0:
             tls_cfg.alpn = List[String]()
             tls_cfg.alpn.append("http/1.1")
 
-        # ── 1. Build upgrade request ──────────────────────────────────────────
         var host_header = u.host
         if (u.scheme == "http" and u.port != 80) or (
             u.scheme == "https" and u.port != 443
@@ -470,7 +425,6 @@ struct WsClient(Movable):
             req += "Sec-WebSocket-Protocol: " + protocols + "\r\n"
         req += "\r\n"
 
-        # ── 2. Connect and send ───────────────────────────────────────────────
         var scratch = List[UInt8](capacity=1)
         scratch.append(UInt8(0))
 
@@ -479,7 +433,6 @@ struct WsClient(Movable):
             var req_bytes = req.as_bytes()
             tls.write_all(Span[UInt8, _](req_bytes))
 
-            # ── 3. Read response headers ──────────────────────────────────────
             var status_line = _read_line_tls(tls, scratch)
             if not status_line.startswith("HTTP/1.1 101"):
                 raise WsHandshakeError(
@@ -509,7 +462,6 @@ struct WsClient(Movable):
                     )
                     upgrade.observe(hk, hv)
 
-            # ── 4. Verify the handshake (RFC 6455 sec 4.1) ────────────────────
             var chosen = upgrade.verify(expected_accept, subprotocols)
 
             var ws_stream = _WsStream(tls^)
@@ -553,8 +505,6 @@ struct WsClient(Movable):
             var ws_stream = _WsStream(tcp^)
             return WsClient(ws_stream^, key, chosen)
 
-    # ── Sending ───────────────────────────────────────────────────────────────
-
     def send_text(self, msg: String) raises:
         """Send a UTF-8 text message (client→server, masked)."""
         var frame = WsFrame.text(msg)
@@ -572,8 +522,6 @@ struct WsClient(Movable):
         var wire = frame.encode(mask=True)
         self._stream.write_all(Span[UInt8, _](wire))
 
-    # ── Receiving ─────────────────────────────────────────────────────────────
-
     def recv(mut self) raises -> WsFrame:
         """Receive the next data frame, handling PING transparently."""
         while True:
@@ -587,9 +535,6 @@ struct WsClient(Movable):
             return frame^
 
     def _recv_one(mut self) raises -> WsFrame:
-        """Read raw bytes from the stream and decode one frame."""
-        # Read bytes incrementally until we have a full frame, starting
-        # from whatever the previous read carried past its frame.
         var buf = self._prebuf.copy()
         self._prebuf.clear()
         var tmp = List[UInt8](capacity=4096)
@@ -601,15 +546,10 @@ struct WsClient(Movable):
                     Span[UInt8, _](buf), max_payload=self.max_frame_size
                 )
                 # RFC 6455 sec 5.1: a server MUST NOT mask the frames it
-                # sends, and a client MUST close the connection if it
-                # detects a masked frame.
                 if result.frame.masked:
                     raise WsProtocolError(
                         "server sent a masked frame (RFC 6455 sec 5.1)"
                     )
-                # A server may send several frames in one segment. They
-                # used to die with ``buf``: the second was lost and the
-                # next recv() waited for bytes already consumed.
                 for i in range(result.consumed, len(buf)):
                     self._prebuf.append(buf[i])
                 return result^.take_frame()
@@ -631,7 +571,6 @@ struct WsClient(Movable):
                 else:
                     if WS_TOO_BIG_MARKER in msg:
                         # RFC 6455 sec 7.4.1: 1009 tells the server why.
-                        # Best effort: the raise below is what matters.
                         try:
                             var wire = WsFrame.close(
                                 WsCloseCode.MESSAGE_TOO_BIG
@@ -642,7 +581,6 @@ struct WsClient(Movable):
                     raise e^
 
     def _recv_data_frame(mut self) raises -> WsFrame:
-        """Next TEXT, BINARY or CONTINUATION frame."""
         while True:
             var frame = self.recv()
             if frame.opcode == WsOpcode.CLOSE:
@@ -694,17 +632,11 @@ struct WsClient(Movable):
             return WsMessage._take_payload(False, payload^)
         if not _is_valid_utf8(payload):
             raise WsProtocolError("TEXT frame payload is not valid UTF-8")
-        # Validated above; hand the bytes over rather than rebuilding a
-        # frame and scanning them a second time.
         return WsMessage._take_payload(True, payload^)
-
-    # ── Context manager ───────────────────────────────────────────────────────
 
     def __enter__(var self) -> WsClient:
         """Transfer ownership of ``self`` into the ``with`` block."""
         return self^
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def close(mut self):
         """Send a CLOSE frame and close the underlying transport."""

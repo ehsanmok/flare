@@ -17,22 +17,13 @@ from flare.http.proto.h2c_upgrade import (
 )
 
 
-# ── State constants ───────────────────────────────────────────────────────────
-
 comptime STATE_READING: Int = 0
-"""Reading headers and body from the socket (non-blocking)."""
 
 comptime STATE_WRITING: Int = 1
-"""Writing the response back to the socket (non-blocking)."""
 
 comptime STATE_CLOSING: Int = 2
-"""Connection is shutting down; next event should finalize close."""
 
 comptime STATE_PARKED: Int = 3
-"""The request was answered with a deferred response and waits in the worker's park table: nothing is dispatched or written until it ends."""
-
-
-# ── h2c upgrade detection ─────────────────────────────────────────────
 
 
 @always_inline
@@ -40,9 +31,6 @@ def _detect_h2c_upgrade_inline(headers: HeaderMap) -> Bool:
     """Thin wrapper around :func:`flare.http.proto.h2c_upgrade.detect_h2c_upgrade`.
     """
     return _proto_detect_h2c_upgrade(headers)
-
-
-# ── Step result ───────────────────────────────────────────────────────────────
 
 
 struct StepResult(Copyable, ImplicitlyCopyable):
@@ -73,11 +61,7 @@ struct StepResult(Copyable, ImplicitlyCopyable):
         self.ws_upgrade = ws_upgrade
 
 
-# ── Monotonic clock + small ASCII helpers ─────────────────────────────────────
-
-
 def _monotonic_ms() -> Int:
-    """Return the monotonic clock in milliseconds."""
     var buf = stack_allocation[16, UInt8]()
     for i in range(16):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -97,7 +81,6 @@ def _monotonic_ms() -> Int:
 
 @always_inline
 def _is_content_length(k: String) -> Bool:
-    """Return True if ``k`` is ``Content-Length`` (ASCII case-insensitive)."""
     if k.byte_length() != 14:
         return False
     var p = k.unsafe_ptr()
@@ -114,7 +97,6 @@ def _is_content_length(k: String) -> Bool:
 
 @always_inline
 def _is_date(k: String) -> Bool:
-    """Return True if ``k`` is ``Date`` (ASCII case-insensitive)."""
     if k.byte_length() != 4:
         return False
     var p = k.unsafe_ptr()
@@ -131,7 +113,6 @@ def _is_date(k: String) -> Bool:
 
 @always_inline
 def _connection_is_keepalive(s: String) -> Bool:
-    """Hot-path byte fast-check for ``Connection: keep-alive``."""
     if s.byte_length() != 10:
         return False
     var p = s.unsafe_ptr()
@@ -151,7 +132,6 @@ def _connection_is_keepalive(s: String) -> Bool:
 
 @always_inline
 def _connection_is_close(s: String) -> Bool:
-    """Hot-path byte fast-check for ``Connection: close``."""
     if s.byte_length() != 5:
         return False
     var p = s.unsafe_ptr()
@@ -168,7 +148,6 @@ def _connection_is_close(s: String) -> Bool:
 
 @always_inline
 def _is_connection(k: String) -> Bool:
-    """Return True if ``k`` is ``Connection`` (ASCII case-insensitive)."""
     if k.byte_length() != 10:
         return False
     var p = k.unsafe_ptr()
@@ -200,10 +179,7 @@ def _is_transfer_encoding(k: String) -> Bool:
     return True
 
 
-# ── Read buffer compaction ────────────────────────────────────────────────────
-
 comptime _READ_RETAINED_BYTES = 16 * 1024
-"""Largest read buffer kept in place behind a pipelined tail."""
 
 
 @always_inline
@@ -216,10 +192,6 @@ def _compact_read_buf_drop_prefix(
         return
     var n = len(read_buf)
     if drop_n >= n:
-        # Either exactly consumed (drop_n == n) or over-consumed
-        # (defensive). Either way the buffer is empty after this.
-        # Reassign instead of clear() so the capacity is freed and an idle
-        # keep-alive connection holds no read buffer between requests.
         read_buf = List[UInt8]()
         return
     var keep = n - drop_n
@@ -232,17 +204,12 @@ def _compact_read_buf_drop_prefix(
         )
         read_buf = leftover^
         return
-    # The ranges overlap when keep > drop_n: memmove, not memcpy. The
-    # origin cast only lets the two views of one buffer be passed together.
     unsafe_memmove(
         dest=p,
         src=p.unsafe_offset(drop_n).unsafe_origin_cast[MutAnyOrigin](),
         count=keep,
     )
     read_buf.resize(unsafe_uninit_length=keep)
-
-
-# ── HTTP/1.1 keep-alive policy ────────────────────────────────────────────────
 
 
 @always_inline
@@ -295,10 +262,7 @@ def _compute_close_after(req_headers: HeaderMap, req_version: String) -> Bool:
         return False
     if conn_hdr.byte_length() == 0:
         # No Connection header. RFC 9112: HTTP/1.1 is keep-alive
-        # by default; HTTP/1.0 is close by default.
         return is_http10
-    # Slow path: the value is an option list (``keep-alive, close``,
-    # ``TE, close``) or a mixed-case single option. Split on commas.
     var mask = _conn_token_mask(conn_hdr.as_bytes(), 0, conn_hdr.byte_length())
     if mask & 1 != 0:
         return True
@@ -359,10 +323,6 @@ def _wants_close(data: Span[UInt8, _], header_end: Int) -> Bool:
         if is_match:
             version_is_10 = True
             break
-    # 2. Connection header. Case-insensitive name match at the START OF A
-    # HEADER LINE only (so ``X-Connection:`` does not count), value
-    # compared against "close" and "keep-alive" (case-insensitive). Every
-    # ``Connection`` line is examined and the verdicts are OR-ed
     # (RFC 9110 sec 7.6.1: the field may repeat).
     var needle = "connection:"
     var np = needle.unsafe_ptr()

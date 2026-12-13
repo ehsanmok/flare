@@ -15,37 +15,25 @@ comptime _CLOCK_MONOTONIC: c_int = c_int(
 ) if CompilationTarget.is_macos() else c_int(1)
 
 
-# ── _ClientPoolState (heap-allocated) ────────────────────────────────────────
-
-
 @fieldwise_init
 struct _ClientPoolState(Movable):
     """The mutable state behind a :class:`ClientPool` handle."""
 
     var entries: Dict[String, List[Int]]
-    """``key -> [fd, ...]``."""
 
     var insertion_ts_ms: Dict[Int, Int]
-    """Per-fd insertion timestamp in milliseconds (CLOCK_MONOTONIC)."""
 
     var max_idle_per_host: Int
-    """Maximum number of idle fds the pool keeps per origin."""
 
     var max_idle_total: Int
-    """Maximum number of idle fds the pool keeps across all origins."""
 
     var idle_timeout_ms: Int
-    """How long an fd may sit idle before being evicted on the next :meth:`ClientPool.acquire`."""
-
-
-# ── ClientPool ───────────────────────────────────────────────────────────────
 
 
 struct ClientPool(Copyable):
     """Idle-connection pool handle."""
 
     var _addr: Int
-    """Heap address of the ``_ClientPoolState`` instance."""
 
     @staticmethod
     def disabled() -> ClientPool:
@@ -83,7 +71,6 @@ struct ClientPool(Copyable):
     def _state(
         imm self,
     ) -> Pointer[_ClientPoolState, MutUntrackedOrigin]:
-        """Re-materialise a typed pointer from :attr:`_addr`."""
         return Pointer[UInt8, MutUntrackedOrigin](
             unsafe_from_address=self._addr
         ).unsafe_bitcast[_ClientPoolState]()
@@ -103,9 +90,6 @@ struct ClientPool(Copyable):
             return -1
         var now_ms = _monotonic_ms()
         var deque = sp[].entries[key].copy()
-        # LIFO with timeout-eviction: pop from the back; if it's
-        # too old, ``_close`` it and try the next one. Any survivor
-        # is the fd we hand out.
         while len(deque) > 0:
             var fd = deque[len(deque) - 1]
             deque.resize(len(deque) - 1, 0)
@@ -119,8 +103,6 @@ struct ClientPool(Copyable):
                 continue
             sp[].entries[key] = deque^
             return fd
-        # Deque was drained empty -- remove the key so future
-        # ``acquire`` calls don't pay for the empty-list lookup.
         _ = sp[].entries.pop(key)
         return -1
 
@@ -154,7 +136,6 @@ struct ClientPool(Copyable):
         sp[].insertion_ts_ms[fd] = _monotonic_ms()
 
     def _total_idle(imm self) -> Int:
-        """Return the sum of every per-origin deque length."""
         if not self.enabled():
             return 0
         var sp = self._state()
@@ -181,11 +162,7 @@ struct ClientPool(Copyable):
         self._addr = 0
 
 
-# ── monotonic clock helper ──────────────────────────────────────────────────
-
-
 def _monotonic_ms() -> Int:
-    """Return ``CLOCK_MONOTONIC`` in milliseconds."""
     var ts_buf = alloc(Layout[Int](count=2)).unsafe_leak()
     ts_buf[unsafe_offset=0] = 0
     ts_buf[unsafe_offset=1] = 0

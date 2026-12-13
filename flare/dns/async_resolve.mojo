@@ -58,8 +58,6 @@ def resolve_async(host: String, cancel: Cancel) raises -> List[IpAddr]:
     if host.byte_length() == 0:
         raise AddressParseError("empty hostname")
 
-    # Admission: share the process-wide pool-thread cap with
-    # ``block_in_pool`` so a fan-out of resolves cannot thread-bomb.
     if not _pool_try_acquire():
         raise Error(
             "resolve_async: pool saturated (MAX_POOL_SIZE="
@@ -128,8 +126,6 @@ def order_happy_eyeballs(addrs: List[IpAddr]) -> List[IpAddr]:
         i += 1
     return out^
 
-
-# ── A lookup that does not block its caller ─────────────────────────────────
 
 # Cells of the block a resolver shares with its running helper thread.
 comptime _R_REFS = 0  # atomic: the resolver's reference + one per running helper

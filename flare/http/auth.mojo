@@ -17,18 +17,12 @@ from .headers import HeaderMap
 # handshake helpers.)
 
 
-# ── Auth trait ────────────────────────────────────────────────────────────────
-
-
 trait Auth:
     """Authentication strategy that sets one or more request headers."""
 
     def apply(self, mut headers: HeaderMap) raises:
         """Apply authentication credentials to ``headers``."""
         ...
-
-
-# ── BasicAuth ─────────────────────────────────────────────────────────────────
 
 
 struct BasicAuth(Auth, Copyable):
@@ -47,9 +41,6 @@ struct BasicAuth(Auth, Copyable):
         var credential = self.username + ":" + self.password
         var encoded = _b64_encode(credential.as_bytes())
         headers.set("Authorization", "Basic " + encoded)
-
-
-# ── BearerAuth ────────────────────────────────────────────────────────────────
 
 
 struct BearerAuth(Auth, Copyable):

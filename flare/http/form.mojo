@@ -5,7 +5,6 @@ from std.collections import Optional
 
 @always_inline
 def _hex_nibble(c: UInt8) raises -> Int:
-    """Return the integer value of a single hex nibble."""
     if c >= 48 and c <= 57:  # '0'..'9'
         return Int(c) - 48
     if c >= 97 and c <= 102:  # 'a'..'f'

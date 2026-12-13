@@ -50,8 +50,6 @@ struct WsOverH2ServerStream(Copyable):
     ) raises -> Optional[WsFrame]:
         """Drain inbound DATA and return the next complete message as one TEXT or BINARY frame, a CLOSE frame once the session has ended
         """
-        # Readable edges (a WINDOW_UPDATE among them) come through here,
-        # so this is where queued outbound bytes get their next chance.
         _ = self.flush(conn)
         self.proto.inbox.extend(
             Span[UInt8, _](conn.drain_stream_data(self.stream_id))
@@ -79,14 +77,7 @@ struct WsOverH2ServerStream(Copyable):
         self.send_frame(conn, WsFrame.close(code, reason))
 
 
-# ── Edge-driven WS-over-h2 sidecar handler ─────────────────────────────────
-#
-# The h1 ``WsHandler.on_connection`` is a blocking run-to-completion loop;
-# on the non-blocking multiplexed h2 reactor that would head-of-line block
-# the whole worker. So the sidecar handler is edge-driven: the reactor calls
 # ``on_open`` once when an Extended CONNECT tunnel (RFC 8441) is accepted,
-# ``on_message`` per decoded client frame, and ``on_close`` on teardown. The
-# handler never blocks -- it reacts to one edge and returns.
 
 
 trait WsH2Handler(Copyable, Deinitable):
@@ -117,12 +108,6 @@ trait WsH2Handler(Copyable, Deinitable):
         """Called once on teardown (peer CLOSE / RST / END_STREAM)."""
         ...
 
-
-# Type-erasure: the reactor's non-generic ``Http2ConnHandle`` cannot carry
-# the user's ``W`` as a type parameter, so we box ``W`` behind an opaque
-# address + monomorphised ``thin`` thunks (the same idiom the Router uses
-# for struct handlers). ``Http2ConnHandle`` owns the per-connection carrier
-# map and passes each carrier by ref into these thunks.
 
 comptime _WsOpenThunk = def(
     Int, mut WsOverH2ServerStream, mut Http2Connection

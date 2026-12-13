@@ -33,7 +33,6 @@ from .parse_util import (
 
 
 def _check_field_value(v: Span[UInt8, _], accept_obs_text: Bool) raises:
-    """Refuse a field value that RFC 9110 sec 5.5 does not allow."""
     var has_obs_text = False
     for i in range(len(v)):
         var c = _byte_class(v[i])
@@ -57,15 +56,10 @@ def _parse_http_request_bytes(
     expose_errors: Bool = False,
     leniency: H1LeniencyConfig = H1LeniencyConfig(),
 ) raises -> Request:
-    """Parse an HTTP/1.1 request from a byte buffer."""
     var pos = 0
     var n = len(data)
 
     # 0. RFC 9112 §2.2: leading whitespace before the request line.
-    # Strict default rejects any byte the SHOULD-ignore rule covers
-    # (CR / LF / SP / HTAB) so the HTTP/2 preface peek isn't masked
-    # by a noise prefix; the leniency flag opts back into the
-    # SHOULD-ignore behaviour.
     if leniency.allow_leading_whitespace_before_request_line:
         while pos < n:
             var c = data[pos]
@@ -74,8 +68,6 @@ def _parse_http_request_bytes(
             else:
                 break
 
-    # 1. Request line: METHOD SP URI SP VERSION CRLF
-    # Lines are sub-spans of ``data``; only stored fields become Strings.
     var ls = pos
     var req_line = data[
         ls : _read_line_buf_lenient(
@@ -96,8 +88,6 @@ def _parse_http_request_bytes(
             + _ascii_safe(_ascii_unchecked_string(req_line))
         )
     # RFC 9110 sec 9.1: a method is a token. Without this a request
-    # line such as ``TRANSFER-ENCODING:CHUNKED / HTTP/1.1`` or one with
-    # control bytes in the method reached routing and the handler.
     var seen = UInt8(0)
     for i in range(sp1):
         var c = _byte_class(req_line[i])
@@ -105,7 +95,6 @@ def _parse_http_request_bytes(
             raise Error("invalid character in request method")
         seen |= c
     # The intern table covers the RFC 9110 method names, so the common
-    # case builds no String for the method.
     var method_bytes = req_line[:sp1]
     var interned = intern_method_bytes(method_bytes)
     var method: String
@@ -115,8 +104,6 @@ def _parse_http_request_bytes(
         method = _ascii_unchecked_string(method_bytes)
 
     # RFC 9110 §9.1: methods are case-sensitive tokens. The strict
-    # default rejects any lowercase letter in the method name; the
-    # leniency flag normalises mixed-case methods to upper-case.
     if seen & _C_LOWER != 0:
         if not leniency.allow_mixed_case_method:
             raise Error(
@@ -157,8 +144,6 @@ def _parse_http_request_bytes(
         )
 
     # RFC 9112 sec 3.2: the request-target is visible ASCII. A CR, a
-    # control byte or a high byte here would reach ``req.url``, and from
-    # there any log line or redirect built from it.
     if len(target) == 0:
         raise Error("empty request target")
     for i in range(len(target)):
@@ -210,14 +195,11 @@ def _parse_http_request_bytes(
             break
 
         # RFC 9112 §5.2 obs-fold: a continuation line starts with
-        # SP / HTAB and folds into the previous header value.
         # Strict rejects (smuggling primitive); the leniency flag
-        # appends the trimmed continuation to the prior value.
         var first = line[0]
         if first == 32 or first == 9:
             if not leniency.allow_obs_fold or not have_prev:
                 raise Error("obs-fold rejected (request smuggling vector)")
-            # A continuation is field content like any other line's value
             # (RFC 9112 sec 5.2): it gets the same byte checks.
             _check_field_value(line, leniency.accept_obs_text_in_field_value)
             prev_header_value += " " + _ascii_strip_slice(line)
@@ -230,13 +212,9 @@ def _parse_http_request_bytes(
                 break
         if colon < 0:
             # A field line with no colon is malformed (RFC 9112 sec 5).
-            # Skipping it let `Transfer-Encoding chunked` vanish here
-            # while a more forgiving front end honoured it.
             raise Error("header line without a colon")
 
         # RFC 9112 §5.1: no whitespace before the colon. Strict
-        # rejects; lenient strips trailing whitespace from the
-        # field-name slice.
         var name_end = colon
         if leniency.allow_ows_around_colon:
             while name_end > 0:
@@ -259,9 +237,6 @@ def _parse_http_request_bytes(
         var v = _ascii_strip_slice(line[colon + 1 :])
 
         # RFC 9112 §6.3.5: duplicate ``Content-Length`` headers are
-        # smuggling vectors unless every value agrees. Strict
-        # treats the second occurrence as malformed; the leniency
-        # flag accepts when the values match.
         if ascii_eq_ignore_case(k, "content-length"):
             var n = parse_content_length(v)
             if n < 0:
@@ -290,10 +265,7 @@ def _parse_http_request_bytes(
         elif ascii_eq_ignore_case(k, "upgrade"):
             saw_upgrade = True
 
-        # Fields are appended, not set: a repeated field keeps every
-        # value, and ``get`` answers with the first. The previous field
         # is committed only now, once this line is not a fold of it. The
-        # checks above keep CR, LF and NUL out, so no second scan.
         if have_prev:
             headers._append_validated(prev_header_name^, prev_header_value^)
         prev_header_name = k^
@@ -301,16 +273,11 @@ def _parse_http_request_bytes(
         have_prev = True
 
     # RFC 9112 sec 3.2: a request with more than one Host field gets a
-    # 400. With last-wins storage the second Host silently replaced the
-    # first, and a proxy that routed on the first sent flare a request
-    # for a different virtual host than the one it checked.
     if host_count > 1:
         raise Error("more than one Host header")
 
     # RFC 9112 §6.3: TE + CL is ambiguous. Strict rejects; the leniency
-    # flag keeps the chunked framing and drops Content-Length. Every TE
     # line counts (RFC 9110 sec 5.3): the reactor frames on the same
-    # joined list, so ``TE: chunked`` + ``TE: identity`` cannot split them.
     if te_seen:
         var framing = classify_transfer_coding(te_joined)
         if framing != TE_CHUNKED:
@@ -338,10 +305,6 @@ def _parse_http_request_bytes(
         if content_length > 0:
             var end = pos + content_length
             if end > len(data):
-                # The caller framed fewer bytes than this request
-                # declares. Truncating silently would leave the rest
-                # of the body in the connection's buffer, where it is
-                # parsed as the next request.
                 raise Error(
                     "request body shorter than its Content-Length ("
                     + String(len(data) - pos)
@@ -349,8 +312,6 @@ def _parse_http_request_bytes(
                     + String(content_length)
                     + " bytes)"
                 )
-            # Bulk-copy the body in one resize + memcpy. Per-byte
-            # ``body.append`` was a measurable hot-path cost on POSTs.
             var n2 = end - pos
             if n2 > 0:
                 body.resize(n2, UInt8(0))
@@ -428,10 +389,6 @@ def _parse_http_request_bytes_minimal(
             "request URI exceeds limit of " + String(max_uri_length) + " bytes"
         )
 
-    # 2. SKIP headers entirely. The caller passed in the
-    # already-scanned content_length + header_end so we don't
-    # need to walk the header block.
-
     # 3. Body (caller-supplied Content-Length).
     var body = List[UInt8]()
     if content_length > 0:
@@ -444,8 +401,6 @@ def _parse_http_request_bytes_minimal(
         var body_start = header_end
         var body_end = body_start + content_length
         if body_end > len(data):
-            # Same rule as the full parser: never serve a truncated
-            # body, the remainder would be read as the next request.
             raise Error("request body shorter than its Content-Length")
         var n = body_end - body_start
         if n > 0:
@@ -464,13 +419,7 @@ def _parse_http_request_bytes_minimal(
         peer=peer,
         expose_errors=expose_errors,
     )
-    # headers stays as the default empty HeaderMap; callers must
-    # use config.skip_header_decode_for_short_requests=True only
-    # when their handler doesn't read req.headers.
     return req^
-
-
-# ── Legacy compatibility aliases ──────────────────────────────────────────────
 
 
 def _parse_http_request(
@@ -478,7 +427,6 @@ def _parse_http_request(
     max_header_size: Int,
     max_body_size: Int,
 ) raises -> Request:
-    """Parse an HTTP/1.1 request from a TCP stream using buffered reads."""
     var buf = List[UInt8](capacity=8192)
     var read_buf = List[UInt8](capacity=8192)
     read_buf.resize(8192, 0)

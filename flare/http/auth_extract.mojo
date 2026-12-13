@@ -77,7 +77,6 @@ def _b64_value(b: Int) -> Int:
 
 
 def _b64_decode(s: String) raises AuthError -> List[UInt8]:
-    """Decode RFC 4648 standard base64 into raw bytes."""
     var n = s.byte_length()
     if n == 0:
         return List[UInt8]()

@@ -6,7 +6,6 @@ from std.io.file_descriptor import RawFileDescriptor
 
 
 comptime HTTP_STATUS_ERROR_PREFIX: String = "HttpStatusError("
-"""Shared prefix for the :struct:`HttpStatusError` wire format, used by both the renderer (:meth:`HttpStatusError.write_to`) and the parser"""
 
 
 # ── ValidationError ────────────────────────────────────────────────────────
@@ -22,9 +21,6 @@ struct ValidationError(Copyable, Writable):
     def write_to[W: Writer](self, mut writer: W):
         """Write ``ValidationError(field): reason`` to ``writer``."""
         writer.write("ValidationError(", self.field, "): ", self.reason)
-
-
-# ── HttpStatusError ─────────────────────────────────────────────────────────
 
 
 def http_reason_phrase(status: Int) -> String:
@@ -171,9 +167,6 @@ def log_handler_error(request_id: String, error_str: String):
     if parse_status_error(error_str):
         return
     log_error_response("handler-error", request_id, error_str)
-
-
-# ── IoError ─────────────────────────────────────────────────────────────────
 
 
 @fieldwise_init

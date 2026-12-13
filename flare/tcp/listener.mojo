@@ -49,7 +49,6 @@ def _adopt_accepted[
 ](
     client_fd: c_int, peer_buf: Pointer[UInt8, _], decoder: D
 ) raises -> TcpStream:
-    """Turn the fd ``accept(2)`` returned into a ``TcpStream``."""
     # AF_INET is a placeholder until the peer address says otherwise.
     var client_sock = RawSocket(client_fd, AF_INET, SOCK_STREAM, True)
     var peer = decoder.decode(peer_buf)
@@ -72,8 +71,6 @@ struct TcpListener(Movable):
 
     def __deinit__(deinit self):
         self._socket.close()
-
-    # ── Factory ───────────────────────────────────────────────────────────────
 
     @staticmethod
     def bind(addr: SocketAddr) raises -> TcpListener:
@@ -116,8 +113,6 @@ struct TcpListener(Movable):
         var local = sock.local_addr()
         return TcpListener(sock^, local)
 
-    # ── Accept ────────────────────────────────────────────────────────────────
-
     def accept(self) raises -> TcpStream:
         """Block until an incoming connection arrives and return it."""
         var peer_buf = stack_allocation[Int(SOCKADDR_IN6_SIZE), UInt8]()
@@ -132,8 +127,6 @@ struct TcpListener(Movable):
             raise NetworkError(_strerror(e.value) + " (accept)", Int(e.value))
 
         return _adopt_accepted(client_fd, peer_buf, _SockaddrDecoder())
-
-    # ── Introspection ─────────────────────────────────────────────────────────
 
     def local_addr(self) -> SocketAddr:
         """Return the local address the listener is bound to."""

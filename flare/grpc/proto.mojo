@@ -21,13 +21,11 @@ def _zigzag_encode(v: Int64) -> UInt64:
 
 @always_inline
 def _zigzag_decode(v: UInt64) -> Int64:
-    """Inverse of :func:`_zigzag_encode`."""
     return Int64(v >> 1) ^ -Int64(v & UInt64(1))
 
 
 @always_inline
 def _f64_from_bits(bits: UInt64) -> Float64:
-    """Reinterpret a 64-bit pattern as a ``Float64`` (IEEE-754)."""
     var p = stack_allocation[1, UInt64]()
     p[unsafe_offset=0] = bits
     return p.unsafe_bitcast[Float64]()[unsafe_offset=0]
@@ -35,13 +33,9 @@ def _f64_from_bits(bits: UInt64) -> Float64:
 
 @always_inline
 def _f32_from_bits(bits: UInt32) -> Float32:
-    """Reinterpret a 32-bit pattern as a ``Float32`` (IEEE-754)."""
     var p = stack_allocation[1, UInt32]()
     p[unsafe_offset=0] = bits
     return p.unsafe_bitcast[Float32]()[unsafe_offset=0]
-
-
-# ── Writer ─────────────────────────────────────────────────────────────────────
 
 
 struct ProtoWriter(Copyable):
@@ -84,8 +78,6 @@ struct ProtoWriter(Copyable):
         self._raw_varint(value)
 
     def write_int64(mut self, field: Int, value: Int64):
-        # int32/int64 are encoded as their two's-complement in a varint
-        # (always 10 bytes for negatives, per spec).
         self._tag(field, WIRE_VARINT)
         self._raw_varint(UInt64(value))
 
@@ -129,9 +121,6 @@ struct ProtoWriter(Copyable):
     def write_message(mut self, field: Int, sub: Span[UInt8, _]):
         """Embed a pre-encoded sub-message (its own proto3 bytes)."""
         self.write_bytes(field, sub)
-
-
-# ── Reader ─────────────────────────────────────────────────────────────────────
 
 
 struct ProtoReader(Copyable):
@@ -211,8 +200,6 @@ struct ProtoReader(Copyable):
 
     def read_bytes(mut self) raises -> List[UInt8]:
         var n = Int(self._raw_varint())
-        # Compare against the remaining length: ``self.pos + n`` wraps for
-        # a wire length near 2**63 and would move ``pos`` negative.
         if n < 0 or n > len(self.data) - self.pos:
             raise Error("proto: truncated length-delimited field")
         var out = List[UInt8](capacity=n)

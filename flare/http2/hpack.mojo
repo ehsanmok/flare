@@ -15,7 +15,6 @@ from flare.http.hpack_huffman import (
 
 
 def _octets_to_string(b: Span[UInt8, _]) -> String:
-    """A header string's octets as a ``String``, byte for byte."""
     var s = String(unsafe_uninit_length=len(b))
     if len(b) > 0:
         unsafe_memcpy(dest=s.unsafe_ptr_mut(), src=b.unsafe_ptr(), count=len(b))
@@ -113,9 +112,6 @@ def encode_integer(
     out_buf.append(UInt8(v))
 
 
-# ── HpackHeader ─────────────────────────────────────────────────────────
-
-
 struct HpackHeader(Copyable, Defaultable):
     """A decoded ``(name, value)`` header pair."""
 
@@ -129,9 +125,6 @@ struct HpackHeader(Copyable, Defaultable):
     def __init__(out self, var name: String, var value: String):
         self.name = name^
         self.value = value^
-
-
-# ── Static table (RFC 7541 Appendix A) ──────────────────────────────────
 
 
 def _static_table() -> List[HpackHeader]:
@@ -204,9 +197,6 @@ def _static_table() -> List[HpackHeader]:
 comptime STATIC_TABLE_LEN = 61
 
 
-# ── HpackDecoder ─────────────────────────────────────────────────────────
-
-
 struct HpackDecoder(Copyable, Defaultable):
     """Stateful HPACK decoder."""
 
@@ -214,10 +204,8 @@ struct HpackDecoder(Copyable, Defaultable):
     var dynamic_size: Int
     var max_size: Int
     var settings_max_size: Int
-    """Ceiling a peer's size update may raise ``max_size`` back to."""
     var allow_huffman: Bool
     var static: List[HpackHeader]
-    """RFC 7541 Appendix A, built once per decoder rather than per block."""
 
     def __init__(out self):
         self.dynamic = List[HpackHeader]()
@@ -246,8 +234,6 @@ struct HpackDecoder(Copyable, Defaultable):
             self.dynamic_size = 0
             return
         self._evict_to_fit(sz)
-        # HPACK §2.3.3: index 1 is the most recent entry, so we
-        # prepend.
         var ins = h.copy()
         var n = len(self.dynamic)
         self.dynamic.append(HpackHeader())
@@ -301,11 +287,6 @@ struct HpackDecoder(Copyable, Defaultable):
         var headers = List[HpackHeader](capacity=16)
         var off = 0
         var decoded = 0
-        # Fields [0, charged) are already counted against the budget. A
-        # field is charged before the next one is decoded and, for the
-        # last one, after the loop; it used to be charged only at the top
-        # of the next iteration, so a block's last field was never
-        # counted (HPACK-02).
         var charged = 0
         while off < len(buf):
             if budget > 0:
@@ -348,8 +329,6 @@ struct HpackDecoder(Copyable, Defaultable):
                 off = pair.offset
                 if pair.value > self.settings_max_size:
                     raise Error("hpack: size update exceeds settings cap")
-                # sec 4.2: an update is only legal at the very start of
-                # a header block, before any field.
                 if len(headers) > 0:
                     raise Error("hpack: size update after a header field")
                 self.max_size = pair.value
@@ -382,19 +361,13 @@ struct HpackDecoder(Copyable, Defaultable):
         return headers^
 
 
-# ── HpackEncoder ─────────────────────────────────────────────────────────
-
-
 struct HpackEncoder(Copyable, Defaultable):
     """Stateless HPACK encoder."""
 
     var allow_huffman: Bool
     var static: List[HpackHeader]
-    """RFC 7541 Appendix A, built once per encoder rather than per block."""
     var _by_len: List[UInt8]
-    """The static index where each distinct name first occurs, grouped by name length, ascending within a group."""
     var _len_start: List[UInt8]
-    """``_by_len[_len_start[n] : _len_start[n + 1]]`` are the names of length ``n``."""
 
     def __init__(out self):
         self.allow_huffman = False
@@ -424,7 +397,6 @@ struct HpackEncoder(Copyable, Defaultable):
         out_buf.extend(s)
 
     def _name_index(self, name: Span[UInt8, _]) -> Int:
-        """First static index whose name is ``name``, or 0."""
         var n = len(name)
         if n == 0 or n + 1 >= len(self._len_start):
             return 0

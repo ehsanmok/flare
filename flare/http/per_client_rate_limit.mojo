@@ -27,13 +27,9 @@ from .response import Response
 
 
 comptime MAX_RATE_KEY_BYTES: Int = 128
-"""Longest key the limiter accepts; a longer one is answered ``400``."""
 
 comptime MAX_RATE_KEYS: Int = 1 << 20
-"""Largest ``max_keys`` the constructor accepts."""
 
-# Table header cells. Everything but _T_REFS is read and written under
-# the mutex.
 comptime _T_REFS: Int = 0
 comptime _T_MUTEX: Int = 1  # address of the pthread_mutex_t blob
 comptime _T_BUCKETS: Int = 2  # address of _T_NBUCKETS chain heads
@@ -94,7 +90,6 @@ struct _BucketTable(Copyable):
     """Handle to the bounded, shared bucket table (refcounted)."""
 
     var _t: Int
-    """Address of the header cells; never 0."""
 
     def __init__(out self, max_keys: Int) raises:
         var seed_bytes = random_bytes(8)
@@ -170,7 +165,6 @@ struct _BucketTable(Copyable):
         )
 
     def _find(self, hash: Int, key: Span[UInt8, _]) -> Int:
-        """The entry for ``key``, or 0. Caller holds the lock."""
         var e = self._chain_head(hash)[]
         var steps = 0
         while e != 0:
@@ -216,7 +210,6 @@ struct _BucketTable(Copyable):
         h[unsafe_offset=_T_NEWEST] = e
 
     def _evict(self, e: Int):
-        """Move the live entry ``e`` to the free list."""
         var h = _cells(self._t)
         var c = _cells(e)
         var link = self._chain_head(c[unsafe_offset=_E_HASH])
@@ -233,8 +226,6 @@ struct _BucketTable(Copyable):
         """Spend one token from ``key``'s bucket."""
         var hash = _hash(_cells(self._t)[unsafe_offset=_T_SEED], key)
         var mu = self._mutex()
-        # shortcut: one mutex for the whole table; shard it if a server
-        # bench shows contention, keeping the max_keys cap exact.
         _mutex_lock(mu)
         # Read the clock under the lock so ``last <= now`` always holds.
         var out = self.step_at(rate, burst, key, hash, Int(perf_counter_ns()))
@@ -309,9 +300,6 @@ struct _BucketTable(Copyable):
 def peer_ip_key(req: Request) raises -> String:
     """The default ``PerClientRateLimit`` key: the peer IP as text, without the port (``"203.0.113.7"`` for a peer ``203.0.113.7:5555``).
     """
-    # shortcut: HTTP/3 and the io_uring buffer-ring loop leave req.peer at
-    # 127.0.0.1:0, so their clients share one bucket; fix when those paths
-    # populate the real peer address.
     return String(req.peer.ip)
 
 

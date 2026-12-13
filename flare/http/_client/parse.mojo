@@ -19,7 +19,6 @@ comptime _READ_BUF_SIZE: Int = 16384  # 16 KiB per read chunk
 
 
 def _read_all_tls(mut stream: TlsStream) raises -> List[UInt8]:
-    """Read all available bytes from a TLS stream until EOF."""
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)
     var out = List[UInt8](capacity=4096)
@@ -33,7 +32,6 @@ def _read_all_tls(mut stream: TlsStream) raises -> List[UInt8]:
 
 
 def _read_all_tcp(mut stream: TcpStream) raises -> List[UInt8]:
-    """Read all available bytes from a TCP stream until EOF."""
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)
     var out = List[UInt8](capacity=4096)
@@ -47,13 +45,9 @@ def _read_all_tcp(mut stream: TcpStream) raises -> List[UInt8]:
 
 
 comptime _FRAME_NONE: Int = 0
-"""No body: HEAD, 1xx, 204, 304, or a 2xx to CONNECT."""
 comptime _FRAME_LENGTH: Int = 1
-"""Body delimited by ``Content-Length``."""
 comptime _FRAME_CHUNKED: Int = 2
-"""Body delimited by chunked framing."""
 comptime _FRAME_CLOSE: Int = 3
-"""Body runs to the end of the connection."""
 
 
 @fieldwise_init
@@ -62,11 +56,9 @@ struct _ResponseHead(Movable):
     var reason: String
     var headers: HeaderMap
     var http11: Bool
-    """Whether the status line names exactly ``HTTP/1.1``."""
 
 
 def _has_bare_lf(data: List[UInt8]) -> Bool:
-    """True when ``data`` holds an LF that is not preceded by a CR."""
     for i in range(len(data)):
         if data[i] == 10 and (i == 0 or data[i - 1] != 13):
             return True
@@ -74,13 +66,7 @@ def _has_bare_lf(data: List[UInt8]) -> Bool:
 
 
 def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
-    """Parse a response head (status line + fields, no final CRLFCRLF)."""
     # RFC 9112 sec 2.2: a recipient may end a line at a bare LF, and the
-    # first empty line then ends the head (sec 2.1). A cache or proxy in
-    # front of the client that does so would see the bytes after an
-    # LF-terminated empty line as body, while this parser (which finds the
-    # head by CRLFCRLF) would read them as header fields. Refuse the
-    # ambiguity: every line ends in CRLF.
     if _has_bare_lf(head):
         raise NetworkError("HTTP response: bare LF in head")
     var lines = _split_lines(_bytes_to_str(head))
@@ -115,7 +101,6 @@ def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
 def _response_framing(
     method: String, status: Int, headers: HeaderMap
 ) raises -> Tuple[Int, Int]:
-    """``(mode, content_length)`` for a final (non-1xx) response."""
     var verb = method.upper()
     if (
         verb == "HEAD"
@@ -150,7 +135,6 @@ def _response_framing(
 
 
 def _require_complete_chunked(raw: List[UInt8], body_start: Int) raises:
-    """Raise unless ``raw[body_start:]`` holds a whole chunked body."""
     var end = scan_chunked_end(
         Span[UInt8, _](raw), body_start, MAX_BUFFERED_RESPONSE_BYTES
     )
@@ -163,7 +147,6 @@ def _require_complete_chunked(raw: List[UInt8], body_start: Int) raises:
 def _parse_http_response(
     raw: List[UInt8], method: String = "GET"
 ) raises -> Response:
-    """Parse a raw HTTP/1.1 response byte buffer."""
     var start = 0
     while True:
         var header_end = _find_crlf2_from(raw, start)
@@ -204,7 +187,6 @@ def _parse_http_response(
 
 
 def _find_crlf2_from(data: List[UInt8], start: Int) -> Int:
-    """``_find_crlf2`` from offset ``start``."""
     var i = start
     while i + 3 < len(data):
         if (
@@ -219,7 +201,6 @@ def _find_crlf2_from(data: List[UInt8], start: Int) -> Int:
 
 
 def _find_crlf2(data: List[UInt8]) -> Int:
-    """Return byte offset of ``\\r\\n\\r\\n`` in ``data``, or -1."""
     var n = len(data)
     for i in range(n - 3):
         if (
@@ -248,7 +229,6 @@ def _bytes_to_str(data: List[UInt8]) -> String:
 
 
 def _split_lines(s: String) -> List[String]:
-    """Split ``s`` by ``\\r\\n`` or ``\\n``."""
     var lines = List[String]()
     var start = 0
     var i = 0
@@ -285,7 +265,6 @@ struct _StatusLine:
 
 
 def _parse_status_line(line: String) raises -> _StatusLine:
-    """Parse ``HTTP/1.1 200 OK`` into a ``_StatusLine``."""
     # Must start with "HTTP/"
     if not line.startswith("HTTP/"):
         raise NetworkError("invalid HTTP status line: " + line)
@@ -306,7 +285,6 @@ def _parse_status_line(line: String) raises -> _StatusLine:
             raise NetworkError("non-numeric HTTP status code in: " + line)
         code = code * 10 + (c - 48)
     # status-code is exactly 3DIGIT (RFC 9112 sec 4): only SP, or the end of
-    # the line, may follow it. "2041" is not a 204.
     if rest.byte_length() > 3 and rest.unsafe_ptr()[unsafe_offset=3] != 32:
         raise NetworkError("HTTP status code not three digits: " + line)
     var reason = String("")
@@ -320,7 +298,6 @@ def _parse_status_line(line: String) raises -> _StatusLine:
 
 
 def _str_find(s: String, sub: String) -> Int:
-    """Return the index of the first ``sub`` in ``s``, or -1."""
     var n = s.byte_length()
     var m = sub.byte_length()
     if m == 0:
@@ -340,7 +317,6 @@ def _str_find(s: String, sub: String) -> Int:
 
 
 def _lower_str(s: String) -> String:
-    """Return ASCII-lowercase copy of ``s``."""
     var out = String(capacity_bytes=s.byte_length())
     for i in range(s.byte_length()):
         var c = s.unsafe_ptr()[unsafe_offset=i]
@@ -446,7 +422,6 @@ def _decode_chunked(
         pos = line_end + 2  # skip \r\n
         if chunk_size == 0:
             # Zero-chunk -- read trailer fields (RFC 7230 §4.1.2)
-            # until empty CRLF terminator.
             while pos < n:
                 var t_end = _find_crlf(raw, pos)
                 if t_end < 0:
@@ -489,7 +464,6 @@ def _decode_chunked(
 
 
 def _find_crlf(data: List[UInt8], start: Int) -> Int:
-    """Return position of ``\\r\\n`` at or after ``start``, or -1."""
     var n = len(data)
     for i in range(start, n - 1):
         if data[i] == 13 and data[i + 1] == 10:
@@ -498,7 +472,6 @@ def _find_crlf(data: List[UInt8], start: Int) -> Int:
 
 
 def _parse_int(s: String) -> Int:
-    """Parse a decimal integer string; returns 0 on failure."""
     var trimmed = s.strip()
     if trimmed.byte_length() > 18:
         return 0  # overflow guard
@@ -512,13 +485,8 @@ def _parse_int(s: String) -> Int:
 
 
 def _parse_hex(s: String) raises -> Int:
-    """Parse a hexadecimal integer string."""
     if s.byte_length() == 0:
         raise NetworkError("empty chunk-size in chunked encoding")
-    # Cap at 15 hex digits (max 2^60-1): a 16th digit can push the signed Int
-    # accumulator past 2^63-1 and wrap it negative, which would drive the chunk
-    # cursor negative and index out of bounds. 15 hex digits already addresses
-    # well past 1 EiB, far more than any real chunk.
     if s.byte_length() > 15:
         raise NetworkError("chunk-size too large in chunked encoding: " + s)
     var result = 0
@@ -540,7 +508,6 @@ def _parse_hex(s: String) raises -> Int:
 def _read_http_response_tls(
     mut stream: TlsStream, method: String = "GET"
 ) raises -> Response:
-    """Read and parse a full HTTP response from a TLS stream."""
     var raw = _read_all_tls(stream)
     var resp = _parse_http_response(raw, method)
     _refuse_truncated_tls(stream, method, resp)
@@ -550,7 +517,6 @@ def _read_http_response_tls(
 def _refuse_truncated_tls(
     stream: TlsStream, method: String, resp: Response
 ) raises:
-    """Raise when a close-delimited body ended without close_notify."""
     if not stream.eof_was_unclean():
         return
     var framing = _response_framing(method, resp.status, resp.headers)
@@ -564,23 +530,18 @@ def _refuse_truncated_tls(
 def _read_http_response_tcp(
     mut stream: TcpStream, method: String = "GET"
 ) raises -> Response:
-    """Read and parse a full HTTP response from a TCP stream."""
     var raw = _read_all_tcp(stream)
     return _parse_http_response(raw, method)
 
 
 comptime MAX_BUFFERED_RESPONSE_BYTES: Int = 256 * 1024 * 1024
-"""Largest response the buffered client will hold in memory: head, body and framing together."""
 
 comptime NO_REPLY_ERROR: String = "HTTP response: no reply"
-"""Prefix of every error the framed reader raises before receiving a single response byte."""
 
 comptime _MAX_RESPONSE_HEAD_BYTES: Int = 64 * 1024
-"""Largest response head (1xx heads included) accepted."""
 
 
 def _wire_method(wire: String) -> String:
-    """The method token of a serialised request line."""
     var sp = wire.find(" ")
     if sp <= 0:
         return "GET"
@@ -592,7 +553,6 @@ def _read_http_response_framed_tcp(
     mut can_reuse: Bool,
     method: String = "GET",
 ) raises -> Response:
-    """Read one framed HTTP/1.1 response from a cleartext TCP stream."""
     return _read_http_response_framed(stream, can_reuse, method)
 
 
@@ -628,7 +588,6 @@ def _read_http_response_framed[
 ](
     mut stream: R, mut can_reuse: Bool, method: String = "GET"
 ) raises -> Response:
-    """Read one framed HTTP/1.1 response from a stream."""
     can_reuse = False
     var buf = List[UInt8](capacity=_READ_BUF_SIZE)
     buf.resize(_READ_BUF_SIZE, 0)
@@ -711,16 +670,10 @@ def _read_http_response_framed[
             pass
         end = len(raw)
 
-    # Bytes past the end of the message on a connection we did not
-    # pipeline on mean the peer and we disagree about framing: never
-    # hand that connection to the next request.
     var clean = len(raw) == end
     if len(raw) > end:
         raw.resize(end, 0)
     var resp = _parse_http_response(raw, method)
     # RFC 9112 sec 9.3: only HTTP/1.1 persists by default. An HTTP/1.0
-    # response closes the connection unless it said keep-alive, and a peer
-    # that answers 1.0 is not trusted to hold the connection open, so the
-    # keep-alive form is not pooled either.
     can_reuse = clean and not conn_close and http11
     return resp^

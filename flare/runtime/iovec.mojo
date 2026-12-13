@@ -8,7 +8,6 @@ from ..net.error import NetworkError, BrokenPipe, Timeout, ConnectionReset
 
 
 comptime _IOVEC_BYTES: Int = 16
-"""Size of a single C ``struct iovec`` cell on every 64-bit target this module supports (Linux + macOS / x86_64 + aarch64)."""
 
 
 # ── IoVecBuf ─────────────────────────────────────────────────────────────────
@@ -27,8 +26,6 @@ struct IoVecBuf(Movable):
         )
         var bytes = n * _IOVEC_BYTES
         var raw = alloc(Layout[UInt8](count=bytes)).unsafe_leak()
-        # Zero-init so an unset cell behaves as { NULL, 0 } —
-        # writev(2) treats { ptr, 0 } as "skip this cell".
         for i in range(bytes):
             (raw.unsafe_offset(i)).unsafe_write(UInt8(0))
         self._buf = Pointer[UInt8, MutUntrackedOrigin](
@@ -71,9 +68,6 @@ struct IoVecBuf(Movable):
             "IoVecBuf.set: iov_base must be non-NULL when iov_len > 0",
         )
         var off = i * _IOVEC_BYTES
-        # Write the 8-byte iov_base pointer as a little-endian
-        # Int. Mojo's Pointer assignment + unsafe_write(copy=...)
-        # writes one byte at a time, so we manually pack.
         var p = self._buf.unsafe_offset(off)
         var ptr_u64 = UInt64(ptr)
         for k in range(8):
@@ -116,9 +110,6 @@ struct IoVecBuf(Movable):
         return Int(v)
 
 
-# ── writev wrappers ──────────────────────────────────────────────────────────
-
-
 def writev_buf(fd: Int, iov_base: Pointer[UInt8, _], iovcnt: Int) raises -> Int:
     """Single ``writev(2)`` call with EINTR retry."""
     debug_assert[assert_mode="safe"](
@@ -158,9 +149,6 @@ def writev_buf_all(mut iov: IoVecBuf, fd: Int, total_bytes: Int) raises:
             fd, iov.base().unsafe_offset(first * _IOVEC_BYTES), n - first
         )
         if sent <= 0:
-            # ``writev_buf`` already raised on -1, so this is ``writev``
-            # making no progress (0) with bytes still owed. Returning
-            # here told the caller everything was written (RT-02).
             raise NetworkError(
                 "writev returned 0 with "
                 + String(remaining)
@@ -174,15 +162,10 @@ def writev_buf_all(mut iov: IoVecBuf, fd: Int, total_bytes: Int) raises:
             var cell_len = iov.cell_len(i)
             if cell_len <= consumed:
                 consumed -= cell_len
-                # Zero the cell so a future iteration sees
-                # { NULL, 0 } and the kernel treats it as a
-                # no-op.
                 iov.set(i, 0, 0)
                 first = i + 1
                 i += 1
             else:
-                # Partial write within cell i: advance ptr,
-                # shrink len.
                 var cell_ptr = iov.cell_ptr(i)
                 iov.set(i, cell_ptr + consumed, cell_len - consumed)
                 consumed = 0

@@ -178,13 +178,8 @@ def defer[P: Pending](var pending: P, deadline_ms: Int = 0) -> Response:
             Pool[_Boxed[P]].alloc_move(_Boxed[P](pending^, deadline_ms))
         )
     except:
-        # Out of memory: nothing is boxed, so the status-0 placeholder
-        # goes out as a 500.
         pass
     return resp^
-
-
-# ── Counters ─────────────────────────────────────────────────────────────────
 
 
 struct ParkStats(Copyable, ImplicitlyCopyable):
@@ -192,17 +187,13 @@ struct ParkStats(Copyable, ImplicitlyCopyable):
     """
 
     var parked: Int
-    """Currently parked."""
     var admitted: Int
-    """Deferrals that got a slot."""
     var completed: Int
     var released_peer: Int
     var released_timeout: Int
     var released_shutdown: Int
     var released_error: Int
-    """Admitted, then ``poll`` raised or named an invalid fd."""
     var rejected: Int
-    """Refused at a park limit (never admitted)."""
     var stale_wakes: Int
 
     def __init__(out self):
@@ -219,7 +210,6 @@ struct ParkStats(Copyable, ImplicitlyCopyable):
 
 comptime PARK_CTL_STATS: Int = 9
 comptime PARK_CTL_DRAIN: Int = 9
-"""Cell after the nine counters: non-zero once a drain was requested."""
 comptime _PARK_CTL_CELLS: Int = 10
 
 
@@ -265,8 +255,6 @@ def park_ctl_get(addr: Int, i: Int) -> Int:
 
 def park_stats_read(addr: Int) -> ParkStats:
     var s = ParkStats()
-    # The gauge is read last, so a request that ends mid-read is counted
-    # as ended rather than as parked.
     s.admitted = park_ctl_get(addr, 1)
     s.completed = park_ctl_get(addr, 2)
     s.released_peer = park_ctl_get(addr, 3)

@@ -12,7 +12,6 @@ from ..runtime.date_cache import unix_seconds_to_civil
 
 
 def _json_escape(s: String) -> String:
-    """Escape ``s`` for inclusion inside a JSON string literal."""
     var n = s.byte_length()
     if n == 0:
         return String("")
@@ -45,9 +44,6 @@ def _json_escape(s: String) -> String:
     return out^
 
 
-# ── Timestamp formatter ─────────────────────────────────────────────────────
-
-
 def _format_iso8601_utc(unix_ns: Int) -> String:
     """Format ``unix_ns`` (Unix epoch nanoseconds) as ``YYYY-MM-DDTHH:MM:SS.mmmZ`` UTC.
     """
@@ -75,7 +71,6 @@ def _format_iso8601_utc(unix_ns: Int) -> String:
 
 
 def _pad(n: Int, width: Int) -> String:
-    """Zero-pad ``n`` to ``width`` digits."""
     var s = String(n)
     if s.byte_length() >= width:
         return s
@@ -86,15 +81,11 @@ def _pad(n: Int, width: Int) -> String:
     return out^
 
 
-# ── StructuredLogger ────────────────────────────────────────────────────────
-
-
 struct StructuredLogger[Inner: Handler & Copyable](Copyable, Handler):
     """JSON-per-line request logger around the inner handler."""
 
     var inner: Self.Inner
     var _epoch_offset_ns: Int
-    """Cached delta between ``perf_counter_ns()`` and the wall clock at construction time."""
 
     def __init__(out self, var inner: Self.Inner):
         self.inner = inner^

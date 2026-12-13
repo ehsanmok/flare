@@ -36,11 +36,7 @@ from .status import (
 )
 
 
-# ── Validation helpers ─────────────────────────────────────────────────────
-
-
 comptime CONTENT_TYPE_GRPC: String = "application/grpc"
-"""Canonical gRPC content-type."""
 
 
 def _is_grpc_content_type(value: String) -> Bool:
@@ -90,9 +86,6 @@ def _parse_grpc_timeout(value: String) raises -> UInt64:
     raise Error("grpc-timeout: unknown unit suffix")
 
 
-# ── Request-headers carrier ───────────────────────────────────────────────
-
-
 @fieldwise_init
 struct GrpcRequestHeaders(Copyable):
     """Typed carrier for the H2 request-HEADERS field set the gRPC adapter consumes.
@@ -108,9 +101,6 @@ struct GrpcRequestHeaders(Copyable):
     var initial_metadata: GrpcMetadata
 
 
-# ── Per-call context ──────────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct GrpcCallContext(Copyable):
     """View of the per-call HTTP/2 request state visible to the application handler.
@@ -120,9 +110,6 @@ struct GrpcCallContext(Copyable):
     var deadline_us: UInt64
     var initial_metadata: GrpcMetadata
     var accept_encoding: String
-
-
-# ── Unary handler reply ────────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -160,9 +147,6 @@ struct GrpcUnaryReply(Copyable):
         )
 
 
-# ── Unary handler trait ────────────────────────────────────────────────────
-
-
 trait GrpcUnary(Movable):
     """Single-method gRPC handler."""
 
@@ -172,9 +156,6 @@ trait GrpcUnary(Movable):
         request_bytes: Span[UInt8, _],
     ) raises -> GrpcUnaryReply:
         ...
-
-
-# ── Adapter ────────────────────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -270,10 +251,6 @@ def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
     if not _is_grpc_content_type(headers.content_type):
         raise Error("grpc adapter: content-type must be application/grpc")
     # RFC 9110 §10.1.4: TE holds a comma-separated list of tokens and
-    # tokens compare case-insensitively, so ``Trailers``, ``TRAILERS``
-    # and ``gzip, trailers`` all pass -- but a value whose list holds
-    # no ``trailers`` token (``notrailers``, ``trailers-x``) is
-    # refused.
     if not _te_has_trailers_token(headers.te):
         raise Error("grpc adapter: te header must include 'trailers'")
     var deadline_us = UInt64(0)
@@ -288,7 +265,6 @@ def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
 
 
 comptime GRPC_COMPRESS_MIN_BYTES: Int = 64
-"""Response payloads at or above this size are eligible for message-level compression when the client advertises a codec via"""
 
 
 def _negotiate_response_encoding(accept_encoding: String) -> String:
@@ -305,7 +281,6 @@ def _negotiate_response_encoding(accept_encoding: String) -> String:
 
 
 comptime _HANDLER_RAISED: String = "handler raised"
-"""``grpc-message`` for a handler that raised."""
 
 
 def _decompress_payload(
@@ -376,11 +351,7 @@ def encode_unary_response(
         if enc == "gzip":
             compressed = compress_gzip(Span[UInt8, _](response_bytes))
         else:
-            # gRPC "deflate" is zlib-wrapped DEFLATE; compress_gzip
             # emits a gzip container, so for deflate we fall back to
-            # an uncompressed frame rather than mislabel the bytes.
-            # Deflate egress is not wired (only gzip); supporting it
-            # would need a raw-zlib compressor added to
             # flare.http.encoding to emit it here.
             encode_grpc_message(
                 Span[UInt8, _](response_bytes), out, compressed=False
@@ -402,8 +373,6 @@ def emit_trailing_headers_status(
     try:
         _write_trailers(status, GrpcMetadata(), fields)
     except:
-        # Unreachable: grpc-message is percent-encoded and the other
-        # values are digits or base64, so no CR / LF reaches ``set``.
         pass
     var trailers = List[Tuple[String, String]](capacity=fields.len())
     for i in range(fields.len()):
@@ -517,9 +486,6 @@ def _run_unary_call[
     return _outcome_from_reply(reply^, accept)
 
 
-# ── Reactor-mounted unary service (HttpServer H2) ─────────────────────────────
-
-
 def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
     """Lift an HTTP/2 :class:`Request` into the typed :class:`GrpcRequestHeaders` the sans-I/O adapter consumes.
     """
@@ -569,10 +535,6 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
         ):
             continue
         var k = ascii_lower(key)
-        # ``-bin`` keys carry base64 on the wire; decode to raw bytes and
-        # forward as binary metadata. Text keys forward verbatim. Either
-        # branch swallows a malformed value (bad base64, reserved key) so
-        # a stray header just isn't surfaced to the handler.
         try:
             if k.endswith("-bin"):
                 meta.append(k, base64_decode(value))
@@ -593,7 +555,6 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
 
 
 def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
-    """Pack a :class:`GrpcCallOutcome` into an HTTP/2 :class:`Response`."""
     var body = List[UInt8]()
     swap(body, outcome.response_data)
     var resp = Response(200, "", body^)

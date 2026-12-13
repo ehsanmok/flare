@@ -15,7 +15,6 @@ from .varint import (
 
 
 comptime _MAX_STREAMS_LIMIT: UInt64 = UInt64(1) << 60
-"""RFC 9000 §18.2: initial_max_streams_* cannot exceed 2^60."""
 
 comptime TP_ID_ORIGINAL_DCID: Int = 0x00
 comptime TP_ID_MAX_IDLE_TIMEOUT: Int = 0x01
@@ -35,21 +34,14 @@ comptime TP_ID_ACTIVE_CONNECTION_ID_LIMIT: Int = 0x0E
 comptime TP_ID_INITIAL_SCID: Int = 0x0F
 comptime TP_ID_RETRY_SCID: Int = 0x10
 comptime TP_ID_MAX_DATAGRAM_FRAME_SIZE: Int = 0x20
-"""RFC 9221 §3: max DATAGRAM frame size the endpoint will accept."""
 comptime TP_ID_MIN_ACK_DELAY: Int = 0xFF04DE1B
-"""The draft-ietf-quic-ack-frequency minimum: the smallest ACK delay (microseconds)"""
 
 # Default values from RFC 9000 §18.2 (used when a parameter is
 # absent on the wire). Encoders should NOT emit a parameter whose
-# value equals the default; the receiver assumes the default for
-# any absent id.
 comptime DEFAULT_MAX_UDP_PAYLOAD_SIZE: UInt64 = UInt64(65527)
 comptime DEFAULT_ACK_DELAY_EXPONENT: UInt64 = UInt64(3)
 comptime DEFAULT_MAX_ACK_DELAY: UInt64 = UInt64(25)
 comptime DEFAULT_ACTIVE_CONNECTION_ID_LIMIT: UInt64 = UInt64(2)
-
-
-# ── Typed parameter carrier ────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -73,7 +65,6 @@ struct TransportParameters(Copyable):
     var initial_source_connection_id: List[UInt8]
     var retry_source_connection_id: List[UInt8]
     var max_datagram_frame_size: Optional[UInt64]
-    """RFC 9221 §3 max_datagram_frame_size (id 0x20)."""
     var min_ack_delay: Optional[UInt64]
 
 
@@ -102,9 +93,6 @@ def empty_transport_parameters() -> TransportParameters:
     )
 
 
-# ── Peer send-limit view ───────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct PeerSendLimits(Copyable):
     """The subset of a peer's transport parameters that constrains what"""
@@ -119,7 +107,6 @@ struct PeerSendLimits(Copyable):
 
 
 def _opt_or(value: Optional[UInt64], default: UInt64) -> UInt64:
-    """Return ``value`` if populated, else the RFC default."""
     if Bool(value):
         return value.value()
     return default
@@ -145,9 +132,6 @@ def derive_peer_send_limits(params: TransportParameters) -> PeerSendLimits:
         max_streams_bidi=_opt_or(params.initial_max_streams_bidi, UInt64(0)),
         max_streams_uni=_opt_or(params.initial_max_streams_uni, UInt64(0)),
     )
-
-
-# ── Encoder helpers ────────────────────────────────────────────────────────
 
 
 def _emit_varint_param(mut out: List[UInt8], id: Int, value: UInt64) raises:
@@ -178,14 +162,10 @@ def _emit_bytes_param(mut out: List[UInt8], id: Int, value: List[UInt8]) raises:
 
 
 def _emit_flag_param(mut out: List[UInt8], id: Int) raises:
-    """Emit one zero-length flag parameter (``varint(id) || varint(0)``)."""
     var id_bytes = encode_varint(UInt64(id))
     for i in range(len(id_bytes)):
         out.append(id_bytes[i])
     out.append(UInt8(0x00))
-
-
-# ── Top-level encoder ──────────────────────────────────────────────────────
 
 
 def encode_transport_parameters(
@@ -304,9 +284,6 @@ def encode_transport_parameters(
     return out^
 
 
-# ── Decoder ────────────────────────────────────────────────────────────────
-
-
 def _read_param_varint(data: Span[UInt8, _]) raises -> UInt64:
     """Decode a varint-shaped parameter value; rejects trailing bytes inside the parameter slice.
     """
@@ -337,10 +314,6 @@ def decode_transport_parameters(
         if pos + value_len > n:
             raise Error("quic transport_params: value truncated")
         var id = Int(id_var.value)
-        # Reject duplicates (§18 -- "If an endpoint receives
-        # transport parameters from its peer that contain
-        # duplicates ... it MUST treat receipt as a connection
-        # error of type TRANSPORT_PARAMETER_ERROR").
         for i in range(len(seen)):
             if seen[i] == id:
                 raise Error("quic transport_params: duplicate id " + String(id))
@@ -424,8 +397,6 @@ def decode_transport_parameters(
             out.active_connection_id_limit = Optional[UInt64](v)
         elif id == TP_ID_PREFERRED_ADDRESS:
             # RFC 9000 §18.2: IPv4 address (4) + port (2), IPv6 address
-            # (16) + port (2), CID length (1), CID (1..20), reset token
-            # (16). A violation is a TRANSPORT_PARAMETER_ERROR (§7.4).
             if value_len < 25:
                 raise Error(
                     "quic transport_params: preferred_address too short"
@@ -456,9 +427,6 @@ def decode_transport_parameters(
             out.min_ack_delay = Optional[UInt64](_read_param_varint(value))
         # Any other id is silently dropped (RFC 9000 §7.4.2).
     return out^
-
-
-# ── Peer-parameter checks (RFC 9000 §7.3, §18.2) ───────────────────────────
 
 
 def transport_parameter_present(buf: Span[UInt8, _], id: Int) -> Bool:

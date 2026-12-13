@@ -3,10 +3,8 @@
 from .error import RedisError, RedisErrorKind, _limit, _protocol
 
 comptime MAX_LINE = 1024
-"""Longest accepted line (simple string, error, or a header), in content bytes, without its type byte and CRLF."""
 
 comptime R_NEED_MORE = 0
-"""Not a whole reply yet: read more and decode again."""
 comptime R_SIMPLE = 1
 comptime R_ERROR = 2
 comptime R_INT = 3
@@ -23,11 +21,9 @@ struct RespReply(Copyable, ImplicitlyCopyable):
 
     var kind: Int
     var consumed: Int
-    """Bytes of the reply, 0 for ``R_NEED_MORE``."""
     var payload_start: Int
     var payload_end: Int
     var int_value: Int
-    """The value of an ``R_INT`` reply, else 0."""
 
     def __init__(
         out self,
@@ -121,8 +117,6 @@ def decode_reply(
         raise _protocol("negative length in a reply")
     if v > max_payload:
         raise _limit("reply over max_reply_bytes")
-    # ``v <= n - after`` before it is added to an offset, so nothing here
-    # overflows whatever ``max_payload`` is.
     var extra = n - after - v
     if extra >= 1 and buf[after + v] != _CR:
         raise _protocol("payload not followed by CRLF")
@@ -138,15 +132,11 @@ def decode_reply(
     )
 
 
-# ── Encoders ────────────────────────────────────────────────────────────────
-
-
 def _put(mut out: List[UInt8], s: StaticString):
     out.extend(s.as_bytes())
 
 
 def _put_int(mut out: List[UInt8], v: Int):
-    """Decimal digits of a non-negative ``v``."""
     var div = 1
     while v // div >= 10:
         div *= 10

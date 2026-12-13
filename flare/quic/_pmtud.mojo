@@ -28,25 +28,19 @@ from .frame import (
 comptime PMTU_BASE: Int = 1200
 comptime _MAX_PROBES: Int = 3
 comptime _SEARCH_DONE: Int = 20
-"""Stop once the untested range is narrower than this many bytes."""
 comptime _RETRY_MS: UInt64 = 60_000
-"""Wait after a black hole before probing again."""
 
 
 struct PmtuDiscovery(Copyable, Defaultable):
     var current: Int
-    """The largest validated datagram size; what egress fills to."""
     var ceiling: Int
     var hi: Int
-    """Largest size not yet ruled out."""
     var probe_size: Int
-    """Size of the probe in flight, 0 when none."""
     var probe_pn: UInt64
     var probe_sent_ms: UInt64
     var fails: Int
     var next_ms: UInt64
     var probing: Bool
-    """Whether probes may be sent at all."""
 
     def __init__(out self):
         self.current = PMTU_BASE

@@ -107,9 +107,6 @@ struct InMemoryCacheStore(CacheStore, Copyable, Defaultable):
             return
         # Bounded insert: evict oldest if at capacity.
         if len(self._keys) >= self._capacity:
-            # Simple FIFO eviction; rebuild both lists without
-            # the front element. A profile-driven upgrade to a
-            # circular buffer can land later if surfaces.
             var rest_keys = List[String]()
             var rest_entries = List[CacheEntry]()
             for i in range(1, len(self._keys)):

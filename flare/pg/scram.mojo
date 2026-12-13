@@ -8,7 +8,6 @@ from .error import PgError, _auth
 
 comptime MIN_ITERATIONS = 4096
 comptime MAX_ITERATIONS = 100_000
-"""Bounds the CPU a hostile server can make one login cost."""
 comptime MAX_SALT = 64
 
 

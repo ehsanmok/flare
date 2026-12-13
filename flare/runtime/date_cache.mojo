@@ -5,7 +5,6 @@ from std.memory import Pointer, stack_allocation
 
 
 comptime _IMF_FIXDATE_LEN: Int = 29
-"""Length of an IMF-fixdate string (RFC 5322 §3.3)."""
 
 comptime _SECS_PER_DAY: Int = 86400
 
@@ -15,13 +14,6 @@ comptime _SECS_PER_DAY: Int = 86400
 # Three modules carried their own
 # Howard Hinnant civil-from-days / days-from-civil identities --
 # the inverse for IMF-fixdate (here), the forward for HTTP-date
-# parsing (``flare.http.conditional._civil_to_unix_seconds``),
-# and the inverse for ISO-8601 logging
-# (``flare.http.structured_logger._format_iso8601_utc``). They
-# now route through the two helpers below. The arithmetic is the
-# branch-free identity from
-# https://howardhinnant.github.io/date_algorithms.html and is
-# exact across the proleptic Gregorian calendar.
 def civil_to_unix_seconds(
     y: Int, m: Int, d: Int, hh: Int, mm: Int, ss: Int
 ) -> Int:
@@ -84,9 +76,6 @@ def unix_seconds_to_civil(unix_secs: Int) -> CivilTime:
         second=ss,
         day_of_week=dow_raw,
     )
-
-
-# ── Lookup tables ─────────────────────────────────────────────────────────────
 
 
 @always_inline
@@ -181,7 +170,6 @@ def _month_short(m: Int) -> SIMD[DType.uint8, 4]:
 def _write_two_digits(
     p: Pointer[UInt8, _], offset: Int, n: Int
 ) where type_of(p).mut:
-    """Write a zero-padded two-digit decimal at ``p + offset``."""
     debug_assert[assert_mode="safe"](
         offset >= 0 and offset + 2 <= _IMF_FIXDATE_LEN,
         "_write_two_digits: offset out of range; got ",
@@ -200,7 +188,6 @@ def _write_two_digits(
 def _write_four_digits(
     p: Pointer[UInt8, _], offset: Int, n: Int
 ) where type_of(p).mut:
-    """Write a zero-padded four-digit decimal at ``p + offset``."""
     debug_assert[assert_mode="safe"](
         offset >= 0 and offset + 4 <= _IMF_FIXDATE_LEN,
         "_write_four_digits: offset out of range; got ",
@@ -221,12 +208,8 @@ def _write_four_digits(
     p.unsafe_offset(offset + 3).unsafe_write(UInt8(48 + ones))
 
 
-# ── Time helpers ──────────────────────────────────────────────────────────────
-
-
 @always_inline
 def _realtime_seconds() -> Int:
-    """Return the current ``CLOCK_REALTIME`` epoch second."""
     var buf = stack_allocation[16, UInt8]()
     for i in range(16):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
@@ -245,7 +228,6 @@ def _realtime_seconds() -> Int:
 def _format_imf_fixdate(
     unix_secs: Int, p: Pointer[UInt8, _]
 ) where type_of(p).mut:
-    """Format ``unix_secs`` as a 29-byte IMF-fixdate at ``p[0:29]``."""
     var ct = unix_seconds_to_civil(unix_secs)
 
     # "Day, " (4-byte day-of-week + comma at offset 3, then a space at 4).
@@ -277,9 +259,6 @@ def _format_imf_fixdate(
     p.unsafe_offset(26).unsafe_write(UInt8(71))  # 'G'
     p.unsafe_offset(27).unsafe_write(UInt8(77))  # 'M'
     p.unsafe_offset(28).unsafe_write(UInt8(84))  # 'T'
-
-
-# ── DateCache ────────────────────────────────────────────────────────────────
 
 
 struct DateCache(Movable):

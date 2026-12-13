@@ -38,26 +38,18 @@ from ._server_reactor_impl import (
 )
 
 
-# ── Http2ConnHandle ────────────────────────────────────────────────────────────
-
-
 struct H2StreamOut(Deinitable, Movable):
     """Per-stream outbound state for one in-flight streaming response."""
 
     var src: ChunkSourceBox
-    """Chunk source, pulled a bounded batch per writable edge and window-framed into DATA frames."""
 
     var pending: List[UInt8]
-    """Unsent tail of the current chunk when the send window ran out mid-chunk; flushed first on the next pump."""
 
     var ppos: Int
-    """Read cursor into :attr:`pending`."""
 
     var tk: List[String]
-    """Lowercased trailer field names to emit at end-of-stream."""
 
     var tv: List[String]
-    """Trailer field values paired with :attr:`tk`."""
 
     def __init__(
         out self,
@@ -73,78 +65,44 @@ struct H2StreamOut(Deinitable, Movable):
 
 
 # TODO(2026-07-15 split): the K1 streaming state machine pushed this
-# file past 1000 lines. A split is blocked -- these are all methods on
-# the single Http2ConnHandle struct and Mojo structs cannot span files.
-# Upgrade path: extract the non-method free helpers (pool alloc/free) and
-# the Cancel-cell helpers into sibling modules once struct extensions land.
 struct Http2ConnHandle(Movable):
     """State + buffers for a single reactor-managed HTTP/2 connection."""
 
     var _stream: TcpStream
-    """Underlying TCP stream; this struct is the sole owner."""
 
     var peer: SocketAddr
-    """Kernel-reported peer address captured at accept time."""
 
     var cancel_cell: CancelCell
-    """Per-connection cancel cell."""
 
     var stream_cells: Dict[Int, Int]
-    """Per-stream cancel cells (RFC 9113 §5.1) keyed on stream id."""
 
     var state: Int
-    """One of :data:`STATE_READING` / :data:`STATE_WRITING` / :data:`STATE_CLOSING`."""
 
     var h2: Http2Connection
-    """The byte-level HTTP/2 driver."""
 
     var write_buf: List[UInt8]
-    """Outbound bytes ready to be sent (response HEADERS/DATA frames + auto-acks like SETTINGS_ACK / PING_ACK /"""
 
     var write_pos: Int
-    """Number of bytes of :attr:`write_buf` already sent."""
 
     var should_close: Bool
-    """True once we've decided this connection must close after the last queued bytes flush (peer GOAWAY received, or graceful"""
 
     var idle_timer_id: UInt64
-    """ID of the currently-armed idle timer, 0 if none."""
 
     var last_interest: Int
-    """Last reactor interest bits for this conn."""
-
-    # ── Streaming response state (K1 on h2) ────────────────────────────
-    # HTTP/2 multiplexes: N handlers can each return a streaming Response
-    # concurrently on one connection. Each active streaming stream is
-    # boxed in _stream_out keyed on its stream id and pumped fairly (one
-    # bounded batch per stream per writable edge) subject to the shared
-    # connection send window + per-stream window (see _stream_pump).
 
     var _stream_out: Dict[Int, Int]
-    """Active concurrent streaming responses keyed on stream id."""
 
-    # ── WebSocket-over-HTTP/2 sidecar (RFC 8441) ───────────────────────────
     var _ws_hooks: Optional[WsH2Hooks]
-    """Non-owning boxed sidecar handler + thunks; ``None`` when the server was started without a WS-over-h2 handler."""
 
     var _ws_tunnels: Dict[Int, WsOverH2ServerStream]
-    """Per-connection accepted WS tunnels keyed on stream id."""
 
-    # ── TLS termination (h2 over TLS) ──────────────────────────────────────
     var tls: Optional[TlsTransport]
-    """``SSL*`` for an ALPN-negotiated ``h2`` connection, moved in from the ``TlsConnHandle`` that ran the handshake; ``None`` for h2c."""
 
     var tls_cross_interest: Bool
-    """``SSL_read`` wanted writability, or ``SSL_write`` wanted readability (renegotiation / KeyUpdate)."""
 
-    # ── Deferred responses ─────────────────────────────────────────────────
     var parks: Int
-    """Address of the worker's park table, set by the unified loop; 0 in a loop that cannot park (a deferred response is then a 500)."""
 
     var parked: Dict[Int, Int]
-    """Streams whose response is deferred: stream id -> park slot."""
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def __init__(
         out self,
@@ -191,10 +149,6 @@ struct Http2ConnHandle(Movable):
         self.h2 = Http2Connection.from_h2c_upgrade(
             config^, req, settings_payload
         )
-        # Drain the Http2Connection's outbox (which now contains the
-        # server's initial SETTINGS frame) into our write_buf so the
-        # reactor's send loop can flush it via the same code path
-        # that handles regular response frames.
         self.write_buf = self.h2.drain()
         self.write_pos = 0
         self.should_close = False
@@ -223,17 +177,9 @@ struct Http2ConnHandle(Movable):
         return self._stream._socket.fd
 
     def _tls_fill_inbound(mut self, mut inbound: List[UInt8]) raises -> Int:
-        """Pull plaintext frames into ``inbound`` through ``SSL_read``."""
         while True:
             var got = self.tls.value().recv(inbound, 8192)
             if got > 0:
-                # A short read, or the per-event bound, ends the fill
-                # once OpenSSL has nothing buffered: further bytes can
-                # only come from the fd, and level-triggered readiness
-                # raises the next event. While OpenSSL does hold bytes
-                # (a record the socket read already delivered), keep
-                # going -- the socket may be empty, so no later edge
-                # would carry them.
                 if (
                     got < 8192 or len(inbound) >= _INBOUND_BOUND
                 ) and not self.tls.value().has_pending():
@@ -247,7 +193,6 @@ struct Http2ConnHandle(Movable):
             return TLS_FILL_CLOSED
 
     def _take_outbox(mut self):
-        """Queue the driver's outbound bytes behind ``write_buf``."""
         if self.write_pos >= len(self.write_buf):
             self.write_buf.clear()
             self.write_pos = 0
@@ -287,8 +232,6 @@ struct Http2ConnHandle(Movable):
         self.h2.feed(bytes)
         self._take_outbox()
 
-    # ── Event handlers ────────────────────────────────────────────────────────
-
     def on_readable[
         H: Handler
     ](mut self, ref handler: H, config: ServerConfig) raises -> StepResult:
@@ -297,9 +240,6 @@ struct Http2ConnHandle(Movable):
             return StepResult(
                 want_read=False, want_write=self.state == STATE_WRITING
             )
-        # FFI precondition: the recv loop assumes a real fd. If it
-        # underflows we'd silently swallow EBADF on every iteration
-        # and burn a CPU; the assert documents the contract.
         debug_assert[assert_mode="safe"](
             Int(self.fd()) >= 0,
             "Http2ConnHandle.on_readable: fd must be non-negative; got ",
@@ -330,16 +270,9 @@ struct Http2ConnHandle(Movable):
                     )
                     for i in range(got_int):
                         inbound.append(chunk[unsafe_offset=i])
-                    # Bound one event's read. A peer that keeps the socket
-                    # full was read until EAGAIN into one list; the
-                    # level-triggered reactor raises another event for the
-                    # rest, after other fds have had their turn.
                     if len(inbound) >= _INBOUND_BOUND:
                         break
                 elif got == 0:
-                    # Peer FIN observed mid-connection. Mark closed
-                    # so the reactor unregisters the fd after any
-                    # remaining write_buf flushes.
                     self.should_close = True
                     return StepResult(
                         want_read=False,
@@ -357,21 +290,12 @@ struct Http2ConnHandle(Movable):
                     return StepResult(
                         want_read=False, want_write=False, done=True
                     )
-        # Push everything we just read into the h2 driver. ``feed``
-        # auto-handles the connection preface (24 bytes) the first
-        # time it's called and queues a SETTINGS_ACK / PING_ACK /
-        # WINDOW_UPDATE / SETTINGS reply via the same outbox we
-        # drain below.
         if len(inbound) > 0:
             self.h2.feed(Span[UInt8, _](inbound))
         # WebSocket-over-h2 sidecar (RFC 8441): accept Extended CONNECT
-        # tunnels and pump client frames BEFORE the request dispatch so the
-        # 200-OK HEADERS + any server frames ride out on this event.
         if self._ws_hooks:
             self._ws_dispatch()
         if len(self.parked) > 0:
-            # RST_STREAM on a parked stream releases just that request
-            # (the park phase does it); nothing more is sent on it.
             var resets = self.h2.take_reset_streams()
             for i in range(len(resets)):
                 if resets[i] in self.parked:
@@ -385,14 +309,8 @@ struct Http2ConnHandle(Movable):
         var ids = self.h2.take_completed_streams()
         for i in range(len(ids)):
             var sid = ids[i]
-            # An active streaming response's stream stays open (not
-            # CLOSED) until its source drains, so take_completed_streams
-            # keeps returning it; skip re-dispatch for any stream that is
-            # already streaming, or whose response is deferred.
             if sid in self._stream_out or sid in self.parked:
                 continue
-            # WS tunnels are driven by _ws_dispatch, not the request path;
-            # never dispatch a WS stream (even if it END_STREAM's).
             if sid in self._ws_tunnels:
                 continue
             var req = self.h2.take_request(sid)
@@ -426,13 +344,7 @@ struct Http2ConnHandle(Movable):
                 else:
                     self._emit_buffered(sid, resp^)
             except:
-                # If response framing fails (shouldn't happen),
-                # tear the connection down rather than silently
-                # losing the stream.
                 self.should_close = True
-        # Feed may have carried WINDOW_UPDATEs that unblock active
-        # streaming responses; pump before draining so the fresh frames
-        # ride out on this event.
         if len(self._stream_out) > 0:
             try:
                 self._stream_pump()
@@ -444,11 +356,7 @@ struct Http2ConnHandle(Movable):
             self.should_close = True
         if self.h2.conn.goaway_sent:
             # RFC 9113 sec 5.4.1: a connection error is GOAWAY *and*
-            # then close. The frame is already in write_buf, so the
-            # reactor flushes it before this takes effect.
             self.should_close = True
-        # Decide reactor interest: write if there are bytes to
-        # flush, otherwise stay on read for the next frame.
         var has_outbound = len(self.write_buf) > self.write_pos
         if has_outbound:
             self.state = STATE_WRITING
@@ -463,10 +371,7 @@ struct Http2ConnHandle(Movable):
             idle_timeout_ms=config.idle_timeout_ms,
         )
 
-    # ── WebSocket-over-HTTP/2 sidecar dispatch (RFC 8441) ────────────────────
-
     def _ws_dispatch(mut self) raises:
-        """Accept new WS tunnels and pump one edge's worth of client frames."""
         var hooks = self._ws_hooks.value().copy()
         var newly = self.h2.take_extended_connect_streams()
         for i in range(len(newly)):
@@ -486,10 +391,6 @@ struct Http2ConnHandle(Movable):
                 try:
                     f = carrier.try_pull_frame(self.h2)
                 except:
-                    # A bad frame on one tunnel (oversized, unmasked)
-                    # ends that tunnel; the carrier has queued its CLOSE.
-                    # Letting it raise took down every other stream on
-                    # the connection with it.
                     carrier.closed = True
                     break
                 if not f:
@@ -503,12 +404,8 @@ struct Http2ConnHandle(Movable):
             else:
                 self._ws_tunnels[sid] = carrier^
 
-    # ── Streaming response (K1 on h2) ────────────────────────────────────────
-
     def _begin_stream(mut self, sid: Int, var resp: Response) raises:
-        """Adopt ``resp`` as a concurrent streaming response on ``sid``."""
         var src = resp.body_stream.take()
-        # Capture trailers before the response is moved into the driver;
         # end_stream_response lowercases the field names at emit time.
         var tk = List[String]()
         var tv = List[String]()
@@ -544,11 +441,9 @@ struct Http2ConnHandle(Movable):
             self.state = STATE_WRITING
 
     def _emit_buffered(mut self, sid: Int, var resp: Response) raises:
-        """Queue a fully-buffered response (no streaming source)."""
         self.h2.emit_response(sid, resp^)
 
     def _stream_pump(mut self) raises:
-        """Fairly advance every active streaming response by one batch."""
         if len(self._stream_out) == 0:
             return
         var sids = List[Int]()
@@ -559,22 +454,14 @@ struct Http2ConnHandle(Movable):
             self._pump_one(sids[i], cancel)
 
     def _pump_one(mut self, sid: Int, cancel: Cancel) raises:
-        """Advance a single streaming response ``sid`` by one batch."""
         if sid not in self._stream_out:
             return
         if not self.h2._stream_still_sendable(sid):
-            # Reset by the peer: stop pulling the source and free it,
-            # rather than framing into a dead stream until its window
-            # runs out and then holding the source forever.
             self._clear_stream(sid)
             return
         var addr = self._stream_out[sid]
         var st = Pool[H2StreamOut].get_ptr(addr)
         if st[].ppos < len(st[].pending):
-            # Only what the window will take — see `queue_parked_body`, which
-            # the buffered path uses for the same reason: re-copying the whole
-            # stash on every pump, and a pump is what a WINDOW_UPDATE
-            # triggers, is quadratic in the response.
             var n = self.h2.queue_parked_body(
                 sid, Span(st[].pending), st[].ppos
             )
@@ -598,10 +485,6 @@ struct Http2ConnHandle(Movable):
             framed += 1
             queued += n
             if n < clen:
-                # Window exhausted mid-chunk: stash the tail and stop.
-                # The tail is stashed once per chunk, so this is linear —
-                # but it is the same bytes, and a byte at a time is a byte at
-                # a time.
                 var tail = List[UInt8]()
                 tail.extend(Span(nxt.value())[n:clen])
                 st[].pending = tail^
@@ -616,8 +499,6 @@ struct Http2ConnHandle(Movable):
         var addr = self._stream_out.pop(sid)
         if addr != 0:
             Pool[H2StreamOut].free(addr)
-
-    # ── Per-stream Cancel propagation ────────────────────────────────────────
 
     def __deinit__(deinit self):
         """Free any per-stream cell heap addresses that outlived their dispatch (e.g.
@@ -658,7 +539,6 @@ struct Http2ConnHandle(Movable):
             p.unsafe_free()
 
     def _flip_all_stream_cells(mut self, reason: Int) raises -> None:
-        """Flip every live per-stream cell + the connection-level cell."""
         self.cancel_cell.flip(reason)
         for entry in self.stream_cells.items():
             var addr = entry.value
@@ -669,7 +549,6 @@ struct Http2ConnHandle(Movable):
                 p[] = reason
 
     def _flip_stream_cell(mut self, sid: Int, reason: Int) raises -> None:
-        """Flip the cell bound to ``sid`` if one has been allocated."""
         if sid not in self.stream_cells:
             _ = self._alloc_stream_cell(sid)
         var addr = self.stream_cells[sid]
@@ -722,15 +601,9 @@ struct Http2ConnHandle(Movable):
                     var got_int = Int(got)
                     for i in range(got_int):
                         inbound.append(chunk[unsafe_offset=i])
-                    # Bound one event's read. A peer that keeps the socket
-                    # full was read until EAGAIN into one list; the
-                    # level-triggered reactor raises another event for the
-                    # rest, after other fds have had their turn.
                     if len(inbound) >= _INBOUND_BOUND:
                         break
                 elif got == 0:
-                    # Peer FIN -- flip every live cell so in-flight
-                    # handlers short-circuit cooperatively.
                     self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
                     self.should_close = True
                     return StepResult(
@@ -751,8 +624,6 @@ struct Http2ConnHandle(Movable):
                     )
         if len(inbound) > 0:
             self.h2.feed(Span[UInt8, _](inbound))
-        # RST_STREAM -> per-stream cell flip. Drain the list so
-        # idempotent-on-double-feed semantics hold.
         var resets = self.h2.take_reset_streams()
         for i in range(len(resets)):
             self._flip_stream_cell(resets[i], CancelReason.PEER_CLOSED)
@@ -763,16 +634,9 @@ struct Http2ConnHandle(Movable):
         var ids = self.h2.take_completed_streams()
         for i in range(len(ids)):
             var sid = ids[i]
-            # An active streaming response keeps its stream open until
-            # drained; skip re-dispatch (see :meth:`on_readable`).
             if sid in self._stream_out:
                 continue
             var addr = self._alloc_stream_cell(sid)
-            # If the peer already RST'd this stream before we got
-            # here (or the connection-level shutdown flipped every
-            # cell), skip dispatch entirely. The handler isn't
-            # invoked, no response is queued, the stream stays
-            # in CLOSED state on the wire.
             if self._stream_cell_cancelled(sid):
                 self._free_stream_cell(sid)
                 continue
@@ -789,8 +653,6 @@ struct Http2ConnHandle(Movable):
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
             if resp.is_deferred():
-                # The cancel-aware loop cannot park: 500, and dropping
-                # the placeholder releases its Pending (REJECTED).
                 resp = park_refusal(500)
             try:
                 if resp.body_stream:
@@ -809,10 +671,6 @@ struct Http2ConnHandle(Movable):
         if self.h2.conn.goaway_received:
             self.should_close = True
         if self.h2.conn.goaway_sent:
-            # As in on_readable: a connection error is GOAWAY and then
-            # close. This path lacked the check, so on a CancelHandler
-            # server the RST-flood and CONTINUATION-flood GOAWAYs were
-            # sent and the connection kept going.
             self.should_close = True
         var has_outbound = len(self.write_buf) > self.write_pos
         if has_outbound:
@@ -882,9 +740,6 @@ struct Http2ConnHandle(Movable):
                         want_read=False, want_write=False, done=True
                     )
         if self.write_pos < len(self.write_buf):
-            # Partial write -- come back when the kernel has more
-            # space. Re-arm the write idle timer so a slow client
-            # doesn't keep us pinned indefinitely.
             return StepResult(
                 want_read=False,
                 want_write=True,
@@ -893,11 +748,7 @@ struct Http2ConnHandle(Movable):
         # write_buf fully drained; reset for the next response.
         _reset_retained(self.write_buf)
         self.write_pos = 0
-        # Streaming responses (K1 on h2): refill from every active chunk
         # source, window permitting, and stay in STATE_WRITING to flush.
-        # When the pump queues nothing but streams are still active the
-        # send windows are exhausted -- fall through to STATE_READING to
-        # await the peer's WINDOW_UPDATE (a readable event).
         if len(self._stream_out) > 0:
             try:
                 self._stream_pump()
@@ -923,15 +774,11 @@ struct Http2ConnHandle(Movable):
         )
 
 
-# ── Pool helpers (mirror _server_reactor_impl.mojo's ConnHandle pool) ────
-
-
 def _h2_conn_alloc_addr(
     var stream: TcpStream,
     var config: Http2Config,
     var ws_hooks: Optional[WsH2Hooks] = None,
 ) raises -> Int:
-    """Heap-allocate an :class:`Http2ConnHandle` and return its address."""
     var addr = Pool[Http2ConnHandle].alloc_move(
         Http2ConnHandle(stream^, config^, ws_hooks^)
     )
@@ -974,7 +821,6 @@ def _h2_conn_free_addr(addr: Int):
 def _h2_conn_ptr_from_int(
     addr: Int,
 ) -> Pointer[Http2ConnHandle, MutUntrackedOrigin]:
-    """Reverse of :func:`_h2_conn_alloc_addr`: typed pointer from an Int."""
     debug_assert[assert_mode="safe"](
         addr != 0,
         "_h2_conn_ptr_from_int: cannot reconstruct from null addr",
@@ -984,15 +830,10 @@ def _h2_conn_ptr_from_int(
     ).unsafe_bitcast[Http2ConnHandle]()
 
 
-# ── Protocol-detection (preface peek) ──────────────────────────────────────
-
-
 comptime _RETAINED_BYTES: Int = 64 * 1024
-"""Largest buffer capacity a connection keeps between responses: one large response must not pin its size for the connection's lifetime."""
 
 
 def _reset_retained(mut buf: List[UInt8]):
-    """Empty ``buf``, keeping its allocation only up to ``_RETAINED_BYTES``."""
     if buf.capacity() > _RETAINED_BYTES:
         buf = List[UInt8]()
     else:
@@ -1000,28 +841,20 @@ def _reset_retained(mut buf: List[UInt8]):
 
 
 comptime _H2_PREFACE_BYTES_LEN: Int = 24
-"""Length in bytes of the RFC 9113 §3.4 ``PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n``"""
 
 
 comptime _INBOUND_BOUND: Int = 1024 * 1024
-"""Per-event stop level for an h2 inbound fill: the cleartext recv loops stop as soon as a read takes the list to it, while the TLS fill"""
 
 comptime TLS_FILL_DRAINED: Int = 0
-"""``_tls_fill_inbound``: record layer wants more ciphertext (EAGAIN)."""
 comptime TLS_FILL_CROSS: Int = 1
-"""``_tls_fill_inbound``: session needs socket writability first."""
 comptime TLS_FILL_CLOSED: Int = 2
-"""``_tls_fill_inbound``: ``close_notify`` or fatal -- treat as peer FIN."""
 
 
 comptime PROTO_NEED_MORE: Int = 0
-"""Decision sentinel: PendingConnHandle hasn't seen enough bytes yet."""
 
 comptime PROTO_HTTP1: Int = 1
-"""Decision sentinel: the first bytes don't match the H2 preface prefix; this connection is HTTP/1.1 (or h2c via Upgrade, which the"""
 
 comptime PROTO_HTTP2: Int = 2
-"""Decision sentinel: the first 24 bytes match the H2 preface exactly; this connection is HTTP/2 via prior knowledge."""
 
 
 def _h2_preface_byte(i: Int) -> UInt8:
@@ -1036,19 +869,14 @@ struct PendingConnHandle(Movable):
     """
 
     var _stream: TcpStream
-    """Underlying TCP stream; this struct owns the fd until the decision is taken via :meth:`take_stream_and_buf`."""
 
     var peer: SocketAddr
-    """Peer address snapshotted at accept time, threaded onto the chosen :class:`ConnHandle` / :class:`Http2ConnHandle` so handlers"""
 
     var preface_buf: List[UInt8]
-    """Bytes read so far while waiting for a protocol decision."""
 
     var idle_timer_id: UInt64
-    """ID of the currently-armed idle timer, 0 if none."""
 
     var last_interest: Int
-    """Last reactor interest bits for this conn."""
 
     def __init__(out self, var stream: TcpStream) raises:
         self.peer = stream.peer_addr()
@@ -1071,18 +899,11 @@ struct PendingConnHandle(Movable):
             "PendingConnHandle.on_readable: fd must be non-negative; got ",
             Int(self.fd()),
         )
-        # Invariant: preface_buf never exceeds _H2_PREFACE_BYTES_LEN
-        # because we cap ``want`` and the loop exits at equality.
         debug_assert[assert_mode="safe"](
             len(self.preface_buf) <= _H2_PREFACE_BYTES_LEN,
             "PendingConnHandle: preface_buf overflow; got ",
             len(self.preface_buf),
         )
-        # Read up to 24 bytes total. We always store ALL bytes
-        # ``recv`` returns; the preface-prefix check only decides
-        # WHETHER to keep reading (preface match) or stop early
-        # (mismatch -> HTTP/1.1). The chosen per-conn handle
-        # consumes the same bytes via :meth:`take_stream_and_buf`.
         var chunk = stack_allocation[_H2_PREFACE_BYTES_LEN, UInt8]()
         var decision_known: Bool = False
         var decision: Int = PROTO_HTTP1
@@ -1116,9 +937,6 @@ struct PendingConnHandle(Movable):
                 if decision_known:
                     return decision
             elif got == 0:
-                # Peer FIN before we could decide; treat as h1
-                # so the existing graceful-close path tears it
-                # down.
                 return PROTO_HTTP1
             else:
                 var e = get_errno()
@@ -1130,9 +948,6 @@ struct PendingConnHandle(Movable):
                     return PROTO_NEED_MORE
                 # Hard error -> treat as h1 so cleanup runs.
                 return PROTO_HTTP1
-        # All 24 bytes accumulated and none triggered an early
-        # mismatch -> the prefix matches the preface exactly ->
-        # this is HTTP/2.
         return PROTO_HTTP2
 
     def take_stream_and_buf(
@@ -1145,7 +960,6 @@ struct PendingConnHandle(Movable):
 
 
 def _pending_conn_alloc_addr(var stream: TcpStream) raises -> Int:
-    """Heap-allocate a :class:`PendingConnHandle` and return its address."""
     var addr = Pool[PendingConnHandle].alloc_move(PendingConnHandle(stream^))
     debug_assert[assert_mode="safe"](
         addr != 0,
@@ -1155,7 +969,6 @@ def _pending_conn_alloc_addr(var stream: TcpStream) raises -> Int:
 
 
 def _pending_conn_free_addr(addr: Int):
-    """Destroy + free a :class:`PendingConnHandle`."""
     debug_assert[assert_mode="safe"](
         addr != 0,
         "_pending_conn_free_addr: addr must be non-zero (double-free?)",
@@ -1166,7 +979,6 @@ def _pending_conn_free_addr(addr: Int):
 def _pending_conn_ptr_from_int(
     addr: Int,
 ) -> Pointer[PendingConnHandle, MutUntrackedOrigin]:
-    """Reverse of :func:`_pending_conn_alloc_addr`."""
     debug_assert[assert_mode="safe"](
         addr != 0,
         "_pending_conn_ptr_from_int: cannot reconstruct from null addr",

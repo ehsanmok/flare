@@ -11,50 +11,27 @@ struct WireProtocol:
     """
 
     comptime UNKNOWN: Int = 0
-    """ALPN negotiation produced no match or the input is empty."""
 
     comptime HTTP_1_1: Int = 1
-    """HTTP/1.1 -- ALPN ``"http/1.1"`` or no ALPN advertised."""
 
     comptime H2C: Int = 2
-    """HTTP/2 cleartext upgrade via h1's ``Upgrade: h2c`` header."""
 
     comptime HTTP_2: Int = 3
-    """HTTP/2 over TLS -- ALPN ``"h2"`` (RFC 9113 §3.3)."""
 
     comptime HTTP_3: Int = 4
-    """HTTP/3 over QUIC -- ALPN ``"h3"`` (RFC 9114 §3.1)."""
-
-    # ── ALPN identifiers (RFC 7301) ────────────────────────────────────
-    #
-    # Hosted on the struct in v0.11 so the codepoint and the wire string
-    # for a protocol sit together. The module-level ``ALPN_*`` names
-    # remain as aliases.
 
     comptime ALPN_HTTP_1_1: String = "http/1.1"
-    """RFC 7301-registered identifier for HTTP/1.1."""
 
     comptime ALPN_HTTP_2: String = "h2"
-    """RFC 7540 sec 3.3 identifier for HTTP/2 over TLS."""
 
     comptime ALPN_HTTP_3: String = "h3"
-    """RFC 9114 sec 3.1 identifier for HTTP/3 over QUIC."""
-
-
-# ── ALPN identifiers ───────────────────────────────────────────────────
 
 
 comptime ALPN_HTTP_1_1: String = WireProtocol.ALPN_HTTP_1_1
-"""Alias for :attr:`WireProtocol.ALPN_HTTP_1_1` (pre-0.11 spelling)."""
 
 comptime ALPN_HTTP_2: String = WireProtocol.ALPN_HTTP_2
-"""Alias for :attr:`WireProtocol.ALPN_HTTP_2` (pre-0.11 spelling)."""
 
 comptime ALPN_HTTP_3: String = WireProtocol.ALPN_HTTP_3
-"""Alias for :attr:`WireProtocol.ALPN_HTTP_3` (pre-0.11 spelling)."""
-
-
-# ── Decision functions ─────────────────────────────────────────────────
 
 
 def dispatch_alpn(alpn: String) -> Int:
@@ -88,9 +65,6 @@ def negotiate_alpn(
             if client_advertised[j] == s:
                 return s
     return String("")
-
-
-# ── Reverse mapping (for diagnostics) ──────────────────────────────────
 
 
 def wire_protocol_name(protocol: Int) -> String:

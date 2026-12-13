@@ -8,7 +8,6 @@ from std.memory import unsafe_memcpy
 
 @always_inline
 def _is_valid_utf8(data: Span[UInt8, _]) -> Bool:
-    """Validate that ``data`` is well-formed UTF-8 (RFC 3629)."""
     var n = len(data)
     var i = 0
     while i < n:
@@ -58,16 +57,11 @@ def _is_valid_utf8(data: Span[UInt8, _]) -> Bool:
     return True
 
 
-# ── ByteReader ─────────────────────────────────────────────────────────────
-
-
 struct ByteReader[origin: Origin](Movable):
     """Bounds-checked cursor over a borrowed byte span."""
 
     var buf: Span[UInt8, Self.origin]
-    """Borrowed source buffer. Lifetime tied to ``origin``."""
     var pos: Int
-    """Number of bytes already consumed from the front of ``buf``."""
 
     @always_inline
     def __init__(out self, buf: Span[UInt8, Self.origin]):
@@ -87,7 +81,6 @@ struct ByteReader[origin: Origin](Movable):
 
     @always_inline
     def _need(self, n: Int) raises:
-        """Raise unless ``n`` more bytes are available."""
         if n < 0 or n > len(self.buf) - self.pos:
             raise Error(
                 "ByteReader: read of "
@@ -201,14 +194,10 @@ struct ByteReader[origin: Origin](Movable):
         self.pos += n
 
 
-# ── ByteWriter ─────────────────────────────────────────────────────────────
-
-
 struct ByteWriter(Movable):
     """Owns a growable byte buffer; the inverse of ``ByteReader``."""
 
     var buf: List[UInt8]
-    """Accumulated output bytes."""
 
     @always_inline
     def __init__(out self):

@@ -6,7 +6,6 @@ from std.collections.span import Span
 
 comptime GRPC_COMPRESSION_NONE: UInt8 = 0x00
 comptime GRPC_COMPRESSION_COMPRESSED: UInt8 = 0x01
-"""LPM flag-byte values."""
 
 
 @fieldwise_init
@@ -83,8 +82,6 @@ def _frame_size(buf: Span[UInt8, _]) -> Int:
     """
     if len(buf) < 5:
         return -1
-    # Length is unsigned 32-bit big-endian; Int is 64-bit, so the sum
-    # cannot overflow.
     var length = (
         (Int(buf[1]) << 24)
         | (Int(buf[2]) << 16)

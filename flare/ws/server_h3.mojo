@@ -112,10 +112,6 @@ trait WsH3Handler(Copyable, Deinitable):
         ...
 
 
-# Type erasure, as in server_h2: the HTTP/3 serve loop is generic over
-# the HTTP handler only, so the sidecar travels as a boxed address and
-# monomorphised thunks.
-
 comptime _OpenThunk = def(
     Int, mut WsOverH3ServerStream, mut QuicListener
 ) raises thin -> None

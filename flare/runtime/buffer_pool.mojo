@@ -12,7 +12,6 @@ comptime _SIZE_CLASS_16K: Int = 16 * 1024
 comptime _SIZE_CLASS_64K: Int = 64 * 1024
 comptime _NUM_SIZE_CLASSES: Int = 4
 comptime _OVERSIZE_CLASS: Int = -1
-"""Sentinel size-class value for buffers larger than 64 KiB."""
 
 
 @always_inline
@@ -45,9 +44,6 @@ def _capacity_for_class(idx: Int) -> Int:
     return 0
 
 
-# ── BufferHandle ─────────────────────────────────────────────────────────────
-
-
 struct BufferHandle(Movable):
     """An owned byte buffer with a size-class tag."""
 
@@ -71,9 +67,6 @@ struct BufferHandle(Movable):
     def reset(mut self):
         """Clear the buffer in place without releasing capacity."""
         self.bytes.clear()
-
-
-# ── BufferPool ───────────────────────────────────────────────────────────────
 
 
 struct BufferPool(Movable):
@@ -136,25 +129,13 @@ struct BufferPool(Movable):
     def release(mut self, var handle: BufferHandle) raises:
         """Return a buffer to its size-class bucket."""
         var idx = handle.class_index
-        # Defense-in-depth: any class_index outside the documented
-        # set is silently dropped rather than asserted. A
-        # hand-constructed BufferHandle with a corrupt tag (e.g.
-        # via FFI / unsafe code) shouldn't take the server down.
-        # Under `-D ASSERT=all` the explicit invariant is exercised
         # in tests/test_safety_asserts.mojo. See
-        # `.agent/rules/sanitizers-and-bounds-checking.mdc` §4.7
-        # for when "fault-tolerant" beats "fail-fast" at API
-        # boundaries.
         if idx == _OVERSIZE_CLASS:
             return
         if idx < 0 or idx >= _NUM_SIZE_CLASSES:
             return
         if len(self._buckets[idx]) >= self._class_capacity:
             return
-        # ``bytes`` is public: a caller may have replaced or shrunk it. An
-        # undersized buffer must not be recycled into its class, or a later
-        # ``acquire`` would return less than ``min_capacity`` (RT-05).
-        # Handles that grew past the class capacity are fine.
         if handle.bytes.capacity() < _capacity_for_class(idx):
             return
         var addr = Pool[BufferHandle].alloc_move(handle^)

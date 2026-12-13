@@ -9,7 +9,6 @@ comptime CMD_DEL = 4
 
 comptime ACC_OK = 0
 comptime ACC_SERVER = 1
-"""An error reply to the command; the connection stays in sync."""
 comptime ACC_AUTH = 2
 comptime ACC_PROTOCOL = 3
 

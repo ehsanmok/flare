@@ -37,9 +37,6 @@ comptime _FnPtr1 = def(Int) thin abi("C") -> Int
 comptime _FnVoid1 = def(Int) thin abi("C") -> None
 
 
-# ── Borrow helpers (keep OwnedDLHandle mapped across each FFI call) ──────────
-
-
 def _ptr_to_string(p: Pointer[UInt8, MutUntrackedOrigin]) -> String:
     return String(
         StringSlice(
@@ -114,9 +111,6 @@ def _do_ssl_connect_ex(
 def _do_ssl_session_free(imm lib: OwnedDLHandle, sess: Int) raises:
     if sess != 0:
         dl_sym[_FnVoid1](lib, "flare_ssl_session_free")(sess)
-
-
-# ── Error classification & shared client setup ──────────────────────────────
 
 
 def _classify_tls_error(err: String, host: String) raises:
@@ -310,8 +304,6 @@ struct TlsStream(Movable, PoolableConn, Readable):
     def __enter__(var self) -> TlsStream:
         return self^
 
-    # ── Factories ─────────────────────────────────────────────────────────────
-
     @staticmethod
     def connect(
         host: String, port: UInt16, config: TlsConfig
@@ -441,8 +433,6 @@ struct TlsStream(Movable, PoolableConn, Readable):
     def fd(self) -> c_int:
         return self._tcp.fd()
 
-    # ── Blocking I/O ──────────────────────────────────────────────────────────
-
     def read(mut self, buf: Pointer[UInt8, _], size: Int) raises -> Int:
         if self._ssl == 0:
             raise NetworkError("TLS read on a closed stream")
@@ -495,8 +485,6 @@ struct TlsStream(Movable, PoolableConn, Readable):
                 )
             )
 
-    # ── Introspection & ALPN ──────────────────────────────────────────────────
-
     def tls_version(self) -> String:
         if self._ssl == 0:
             return "unknown"
@@ -545,8 +533,6 @@ struct TlsStream(Movable, PoolableConn, Readable):
             return String("")
         return _ptr_to_string(buf)
 
-    # ── Session resumption ─────────────────────────────────────────────────
-
     def session(self) raises -> TlsSession:
         if self._ctx == 0:
             raise NetworkError("session: stream is closed")
@@ -589,8 +575,6 @@ struct TlsStream(Movable, PoolableConn, Readable):
         )
         _ = session^
         return out^
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def close(mut self):
         if self._ssl != 0:

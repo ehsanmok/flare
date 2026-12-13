@@ -41,7 +41,6 @@ def base64_encode(data: Span[UInt8, _]) -> String:
 
 @always_inline
 def _decode_byte(c: UInt8) raises -> Int:
-    """Return the alphabet index of ``c``, or raise on invalid input."""
     if c >= 65 and c <= 90:
         return Int(c) - 65  # A-Z
     if c >= 97 and c <= 122:
@@ -59,9 +58,6 @@ def base64_decode(s: String) raises -> List[UInt8]:
     """Decode standard RFC 4648 §4 base64 (with or without ``=``)."""
     var n = s.byte_length()
     var src = s.unsafe_ptr()
-    # Padding is optional, but when present it is one or two '=' that
-    # complete the last quantum. Any run of '=' used to be stripped, so
-    # "QQ=====" decoded like "QQ==".
     var total = n
     while n > 0 and src[unsafe_offset=n - 1] == 61:
         n -= 1
@@ -87,8 +83,6 @@ def base64_decode(s: String) raises -> List[UInt8]:
         i += 4
     var rem = n - i
     # The bits past the last whole byte must be zero (RFC 4648 sec 3.5).
-    # They were ignored, so "QR==" and "QQ==" both decoded to "A": two
-    # spellings of one value, which a signed token must not have.
     if rem == 2:
         var b0 = _decode_byte(src[unsafe_offset=i])
         var b1 = _decode_byte(src[unsafe_offset=i + 1])

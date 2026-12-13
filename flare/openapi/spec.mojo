@@ -67,9 +67,6 @@ struct OpenApiSpec(Copyable):
         )
 
 
-# ── JSON emitter ────────────────────────────────────────────────
-
-
 def _json_escape(s: String) -> String:
     var out = String('"')
     var p = s.unsafe_ptr()

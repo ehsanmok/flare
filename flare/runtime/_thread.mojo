@@ -19,46 +19,24 @@ from ._asyncrt import (
 )
 
 
-# ── Start routine signature ──────────────────────────────────────────────────
-
-# C pthread_create expects `void *(*)(void *)`. On both Linux x86_64 and
-# macOS arm64 Mojo's plain ``fn`` type uses the platform C calling
-# convention, so a bare ``fn(Pointer[UInt8, _]) -> Pointer[UInt8, _]``
-# is ABI-compatible with what pthread expects. The function must not
-# raise (pthread has no exception channel); convert any error to a
-# sentinel pointer value before returning.
 comptime _OpaquePtr = Pointer[UInt8, MutUntrackedOrigin]
 
 comptime _KIND_OS: UInt8 = 0
-"""``ThreadHandle`` owns a pthread (``_thread_id`` is a ``pthread_t``)."""
 comptime _KIND_ASYNCRT: UInt8 = 1
-"""``ThreadHandle`` owns an AsyncRT task (``_thread_id`` is its task cell address, see ``flare.runtime._asyncrt``)."""
 
 
-# Shortcut for making a NULL pointer of the flavour we use throughout.
-# Pointer is non-nullable and rejects a comptime-literal address
-# of 0, but pthread genuinely needs a C NULL here (NULL attr arg, NULL
-# retval slot, NULL start-routine return). Build it from a runtime
-# zero so the non-null constraint doesn't fire. A cleaner fix would
-# model these as Optional[Pointer], which marshals as NULL
-# across FFI with identical layout (the null address is the None niche).
 @always_inline
 def _null_ptr() -> _OpaquePtr:
     var null_addr = 0
     return _OpaquePtr(unsafe_from_address=null_addr)
 
 
-# ── ThreadHandle ─────────────────────────────────────────────────────────────
-
-
 struct ThreadHandle(Movable):
     """Owning handle to a live OS thread or AsyncRT task."""
 
     var _thread_id: UInt64
-    """Opaque pthread_t handle, or the AsyncRT task cell address when ``_kind == _KIND_ASYNCRT``."""
 
     var _kind: UInt8
-    """``_KIND_OS`` or ``_KIND_ASYNCRT``."""
 
     def __init__(out self, *, _thread_id: UInt64, _kind: UInt8 = _KIND_OS):
         self._thread_id = _thread_id
@@ -106,8 +84,6 @@ struct ThreadHandle(Movable):
     def join(mut self) raises:
         """Wait for the thread to finish."""
         if self._thread_id == 0:
-            # Already joined (successfully) — redundant call is a
-            # no-op rather than an undefined second pthread_join.
             return
         if self._kind == _KIND_ASYNCRT:
             asyncrt_join(self._thread_id)
@@ -121,9 +97,6 @@ struct ThreadHandle(Movable):
         ](self._thread_id, _null_ptr())
         if rc != c_int(0):
             raise Error("pthread_join failed with rc=" + String(Int(rc)))
-        # Zero out so a second join() on this handle is a no-op.
-        # Without this, the handle is in a "joined" state but a
-        # further pthread_join on the stale id is UB per POSIX.
         self._thread_id = UInt64(0)
 
     def detach(mut self) raises:
@@ -149,16 +122,7 @@ struct ThreadHandle(Movable):
         if self._kind == _KIND_ASYNCRT:
             return
         comptime if CompilationTarget.is_linux():
-            # cpu_set_t on glibc is 1024 bits = 128 bytes by default.
-            # Allocate and zero-fill a 128-byte buffer, then set the bit
-            # for the target CPU.
             comptime _CPUSET_SIZE: Int = 128
-            # Native Mojo allocator (``std.memory.alloc`` / ``.free()``)
-            # instead of libc malloc/free via FFI:
-            # ``external_call["free", ...]`` conflicts with the stdlib's
-            # own ``free`` declaration at MLIR legalization time when
-            # this module is pulled into a fuzz-environment compile
-            # (mozz harness).
             var cpuset_ptr = alloc(
                 Layout[UInt8](count=_CPUSET_SIZE)
             ).unsafe_leak()
@@ -186,10 +150,7 @@ struct ThreadHandle(Movable):
             pass
 
 
-# ── Calling thread's affinity ────────────────────────────────────────────────
-
 comptime _CPUSET_BYTES: Int = 128
-"""glibc's default ``cpu_set_t``: 1024 bits."""
 
 
 def save_thread_affinity() -> Int:
@@ -242,16 +203,10 @@ def pin_target_cpu(worker_idx: Int) -> Int:
     return worker_idx % num_cpus()
 
 
-# ── pthread_self convenience ─────────────────────────────────────────────────
-
-
 @always_inline
 def current_thread_id() -> UInt64:
     """Return the OS thread id of the calling thread (pthread_self)."""
     return external_call["pthread_self", UInt64]()
-
-
-# ── Number of available CPUs ─────────────────────────────────────────────────
 
 
 def num_cpus() -> Int:

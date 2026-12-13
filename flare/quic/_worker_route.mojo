@@ -14,7 +14,6 @@ from flare.runtime.handoff import (
 
 
 comptime _INBOX_MAX_BYTES: Int = 4 * 1024 * 1024
-"""Most forwarded bytes an inbox holds; past it datagrams are dropped (the peer's loss recovery re-sends them)."""
 
 
 def cid_owner(key: List[UInt8], cid: List[UInt8], workers: Int) raises -> Int:

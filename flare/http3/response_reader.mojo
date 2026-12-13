@@ -17,16 +17,10 @@ from .frame import (
 )
 
 
-# ── State tags ─────────────────────────────────────────────────────────────
-
 comptime H3_RESPONSE_STATE_INIT: Int = 0
-"""Awaiting the first HEADERS frame (the response head)."""
 comptime H3_RESPONSE_STATE_BODY: Int = 1
-"""HEADERS received; reading DATA + optional trailers."""
 comptime H3_RESPONSE_STATE_TRAILERS: Int = 2
-"""Trailers received; no further frames are legal."""
 comptime H3_RESPONSE_STATE_DONE: Int = 3
-"""Protocol error or shutdown; further feeds are no-ops."""
 
 
 @fieldwise_init
@@ -175,7 +169,6 @@ struct Http3ResponseReader(Copyable):
         self.error = message
 
     def _drain(mut self) raises:
-        """Consume available DATA/unknown payload bytes and complete HEADERS."""
         var cursor = 0
         while self.state != H3_RESPONSE_STATE_DONE and cursor < len(self.inbox):
             if self._remaining > 0:
@@ -211,8 +204,6 @@ struct Http3ResponseReader(Copyable):
             except:
                 break  # NEEDS_MORE: truncated varint
             if ftype != H3_FRAME_TYPE_HEADERS:
-                # DATA is delivered as it arrives, independently of the
-                # peer's frame size. Unknown frames are skipped likewise.
                 if ftype == H3_FRAME_TYPE_DATA:
                     if self.state != H3_RESPONSE_STATE_BODY or (
                         not self._body_allowed and flen > 0
@@ -231,8 +222,6 @@ struct Http3ResponseReader(Copyable):
             var total = header_size + Int(flen)
             if total > len(view):
                 break  # NEEDS_MORE: frame body not fully buffered
-            # Copy the payload out of the inbox before mutating self
-            # so the frame slice never aliases a mutable self field.
             var payload = List[UInt8](capacity=Int(flen))
             for i in range(header_size, total):
                 payload.append(view[i])
@@ -246,7 +235,6 @@ struct Http3ResponseReader(Copyable):
             self.inbox = keep^
 
     def _consume_frame(mut self, ftype: UInt64, payload: Span[UInt8, _]) raises:
-        """Apply one fully-buffered frame to the accumulators."""
         if ftype == H3_FRAME_TYPE_HEADERS:
             if self.state == H3_RESPONSE_STATE_TRAILERS:
                 self._fail(String("HEADERS after trailers"))
@@ -256,9 +244,6 @@ struct Http3ResponseReader(Copyable):
                 return
             var fields: List[QpackHeader]
             try:
-                # Capped at what is left of the response's header budget,
-                # as lines are decoded: checking the total afterwards (the
-                # loop below) lets a small frame expand in full first.
                 fields = decode_field_section(
                     payload,
                     self.max_field_section_bytes
@@ -311,7 +296,6 @@ struct Http3ResponseReader(Copyable):
             for i in range(len(payload)):
                 self.body.append(payload[i])
             return
-        # Control-stream frame types are illegal on a request
         # stream (RFC 9114 §6.2) -> hard protocol error.
         if (
             ftype == H3_FRAME_TYPE_SETTINGS
@@ -323,7 +307,6 @@ struct Http3ResponseReader(Copyable):
             self._fail(String("control-stream frame type on request stream"))
             return
         # Unknown / grease -- ignore per RFC 9114 §7.2.8 (payload
-        # already skipped by the caller's cursor advance).
 
     def _apply_head(mut self, var fields: List[QpackHeader]) raises:
         """Split the first field section into ``:status`` + the application response headers.
@@ -380,10 +363,6 @@ struct Http3ResponseReader(Copyable):
             self.status = 0
             # SETTINGS_MAX_FIELD_SECTION_SIZE is a *per-section* limit
             # (RFC 9114 sec 4.2), so the interim section's bytes must
-            # come off the books with the rest of its state. Otherwise a
-            # couple of large 103 Early Hints followed by an ordinary
-            # final head trip the 64 KiB default with no single section
-            # anywhere near it.
             self._header_bytes = 0
             return
         if self.status == 204 or self.status == 304:

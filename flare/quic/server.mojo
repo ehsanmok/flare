@@ -199,70 +199,33 @@ from ._server_types import (
 
 
 comptime _NEW_TOKEN_MAX_AGE_MS: UInt64 = 24 * 3600 * 1000
-"""How long a NEW_TOKEN token is honoured."""
 
 
 def _ip_bytes(peer: SocketAddr) -> List[UInt8]:
-    """The client IP a NEW_TOKEN token is bound to (not the port)."""
     return List[UInt8](String(peer.ip).as_bytes())
 
 
 comptime _AEAD_TAG_BYTES: Int = 16
-"""The AEAD tag every QUIC packet carries (RFC 9001 sec 5.3)."""
 comptime _MAX_CLOSING_MS: UInt64 = 10_000
-"""Upper bound on the closing period (RFC 9000 sec 10.2: three PTOs)."""
 comptime _MIN_INITIAL_DATAGRAM: Int = 1200
-"""RFC 9000 sec 14.1: a server discards an Initial carried in a datagram smaller than this."""
 comptime _HANDSHAKE_CHUNK: Int = 1100
-"""Most CRYPTO bytes per Initial / Handshake packet, so every packet fits a 1200-byte datagram with its header and AEAD tag."""
 comptime _LONG_PACKET_OVERHEAD: Int = 80
-"""Upper bound on a long-header packet's bytes beyond its CRYPTO data: header with two 20-byte CIDs, length and packet-number fields, frame"""
 
-# Flow-control grant windows kept ahead of consumption so the peer
 # never blocks mid-run (RFC 9000 sec 19.9 / 19.11). 64 MiB of
-# connection credit and 4096 extra bidi streams comfortably cover a
-# 30 s h2load run at the documented HTTP/3 rate.
 comptime _MAX_DATA_WINDOW: UInt64 = 64 * 1024 * 1024
 comptime _MAX_STREAMS_BIDI_WINDOW: UInt64 = 4096
 comptime _MAX_STREAM_WINDOW: UInt64 = 16 * 1024 * 1024
-"""Cap on the auto-tuned per-stream receive window."""
 comptime _STREAM_PULL_HIGH_WATER: Int = 64 * 1024
-"""A streaming response's source is not pulled while this many bytes are still queued unsent on its stream: flow control or the congestion"""
 comptime _MAX_ISSUED_CIDS: UInt64 = 4
-"""Connection IDs the server keeps issued at once, whatever larger ``active_connection_id_limit`` the peer allows: enough for migration"""
 comptime _H3_REQUEST_CANCELLED: UInt64 = 0x10C
-"""RFC 9114 sec 8.1: the RESET_STREAM code for an abandoned response."""
 comptime _GSO_MIN_DATAGRAMS: Int = 8
-"""Stream bytes a drain must have queued, in datagrams, before it batches its egress for GSO (see :attr:`QuicListener._gso_active`)."""
 comptime _GSO_MAX_SEGMENTS: Int = 16
-"""Most datagrams handed to the kernel in one GSO ``sendmsg``: enough to cut the per-datagram syscall cost, small enough to keep each burst short"""
 comptime _H3_NO_ERROR: UInt64 = 0x100
-"""RFC 9114 sec 8.1: the code for a graceful close."""
 
-# Max datagrams drained per reactor tick. Bounds the time spent in one
-# tick so a single hot connection cannot starve the serve loop's H3
-# pump / timer / egress pass, while amortizing that per-tick work over
-# a burst of inbound datagrams. Measured sweet spot for the -m100 h3
-# workload: draining too aggressively (e.g. 1024) delays egress within
-# a tick and lowers throughput; 64 keeps RX and egress interleaved.
 comptime _RX_BATCH: Int = 64
 
-# Kernel UDP buffer sizes. Default 0 == leave the kernel default in
-# place. Counter-intuitively, raising SO_RCVBUF on the single-reactor
-# loopback h3 bench HURT both throughput and the p99.9 tail: a deeper
-# kernel queue lets the reactor fall further behind during a burst, so
-# queued datagrams age (bufferbloat) and median dropped ~3% while
-# p99.9 doubled. The default-small buffer applies backpressure earlier
-# and keeps the reactor closer to real time. The knob is still exposed
-# for real-network deployments where the default rmem causes genuine
-# drops -- set FLARE_QUIC_RCVBUF / FLARE_QUIC_SNDBUF (bytes) to raise
-# it. The kernel doubles the request and clamps to
-# net.core.{rmem,wmem}_max, so the effective size may be smaller.
 comptime _DEFAULT_QUIC_RCVBUF: Int = 0
 comptime _DEFAULT_QUIC_SNDBUF: Int = 0
-
-
-# -- Listener -----------------------------------------------------------
 
 
 struct QuicListener(Movable):
@@ -271,99 +234,56 @@ struct QuicListener(Movable):
     var config: QuicServerConfig
     var cid_table: ConnectionIdTable
     var connections: List[QuicConnection]
-    """Connection slab."""
     var _next_serial: UInt64
     var _streamed_bodies: List[Http3Tunnel]
-    """Request streams whose bodies are streamed to their handlers."""
     var _dirty: List[Int]
-    """Slots with egress queued outside packet processing, drained by the next :meth:`drain_all_egress`; idle slots are not visited."""
     var _ready: List[Int]
-    """Slots that received request-stream data since the last :meth:`take_ready_slots`."""
     var _slot_marks: List[UInt8]
-    """Per slot: bit 0 set while in ``_dirty``, bit 1 while in ``_ready``."""
     var tls_acceptor: RustlsQuicAcceptor
-    """Long-lived rustls QUIC acceptor built once at :meth:`bind` from :attr:`QuicServerConfig.rustls_config`."""
     var free_slots: List[Int]
-    """Reclaimed slots ready for the next accepted connection; see :meth:`_reclaim_slot`."""
     var slot_free: List[Bool]
-    """Per-slot: on :attr:`free_slots`, so never reclaimed twice."""
     var tls_sessions: List[_SessionSlot]
-    """Parallel slab to :attr:`connections`: one rustls QUIC session carrier per :class:`QuicConnection` slot."""
     var tls_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the INITIAL level."""
     var tls_handshake_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the HANDSHAKE level."""
     var crypto_reasm: List[_CryptoReasm]
-    """Per-slot inbound CRYPTO reassembly state (one per encryption level)."""
     var tls_1rtt_egress_queues: List[List[UInt8]]
-    """Per-slot outbound CRYPTO byte queue at the 1-RTT (APPLICATION) level. Populated by"""
     var peer_addrs: List[SocketAddr]
-    """Per-slot peer UDP address."""
     var migration_probe: List[MigrationProbe]
-    """Per-slot connection-migration path-validation state (RFC 9000 sec 8 / sec 9): the candidate address under validation plus the"""
     var loss: List[LossRecovery]
-    """Per-slot RFC 9002 loss-recovery state."""
     var loss_init: List[LossRecovery]
-    """Per-slot loss recovery for the CRYPTO packets sent in the Initial space (RFC 9002 sec 6, separate packet-number space)."""
     var loss_hs: List[LossRecovery]
-    """The same for the Handshake space."""
     var rx_1rtt_ranges: List[List[UInt64]]
-    """Per-slot received 1-RTT packet numbers, stored as disjoint ranges (flat [low, high] pairs, descending by high)."""
     var rx_1rtt_ack_pending: List[Bool]
-    """Per-slot flag: an ack-eliciting 1-RTT packet arrived and has not yet been acknowledged."""
     var handshake_done_sent: List[Bool]
-    """Per-slot flag: the server has emitted HANDSHAKE_DONE (RFC 9000 sec 19.20) once the 1-RTT keys installed."""
     var next_local_cid_seq: List[UInt64]
-    """Per-slot next NEW_CONNECTION_ID sequence number to issue (RFC 9000 sec 19.15)."""
     var pending_migration_tx: List[List[UInt8]]
-    """Per-slot buffer of already-encoded 1-RTT migration frames (PATH_RESPONSE echoes for inbound PATH_CHALLENGEs) awaiting"""
     var rx_stream_bytes: List[UInt64]
-    """Per-slot cumulative count of inbound stream payload bytes."""
     var rx_bidi_stream_count: List[UInt64]
-    """Per-slot count of client-initiated bidi streams observed (largest ``(stream_id >> 2) + 1``)."""
     var http3_connections: List[Http3Connection]
-    """Per-slot HTTP/3 connection driver."""
     var _drain_deadline_ms: UInt64
-    """Monotonic ms by which a graceful drain closes every connection; 0 when not draining (see :meth:`begin_drain`)."""
     var _open_sources: Int
-    """Streaming responses whose chunk source is still open, across every slot; lets :meth:`pump_http3_streams` return at once when 0."""
     var early_strike: EarlyDataStrikeSet
-    """Listener-level cross-connection 0-RTT replay defense (RFC 9001 sec 9.2)."""
     var timer_wheel: TimerWheel
-    """Per-listener :class:`flare.runtime.timer_wheel.TimerWheel` driving idle timeouts."""
     var _reset_key: List[UInt8]
-    """Listener-wide static key (32 bytes from urandom) for deriving stateless-reset tokens (RFC 9000 sec 10.3.1)."""
     var _retry_key: List[UInt8]
-    """Listener-wide static key (32 bytes from urandom) for HMAC Retry tokens (RFC 9000 sec 8.1 address validation)."""
     var _socket: UdpSocket
     var _local_addr: SocketAddr
     var _pmtu_probing: Bool
-    """Whether this listener's socket carries a don't-fragment control for every family it serves."""
     var _stopping: Bool
-    """Set by :meth:`shutdown`."""
     var _rx_batch: BatchReceiver
-    """Reusable ``recvmmsg`` vector that drains a burst of inbound datagrams in one syscall (RFC-agnostic kernel optimization)."""
     var _gso_ok: Bool
-    """Latched: UDP GSO (``UDP_SEGMENT``) egress is usable."""
     var _gso_active: Bool
-    """GSO batching is on for the drain in progress: set only when the drain has at least :data:`_GSO_MIN_DATAGRAMS` datagrams of stream"""
     var _gso_buf: List[UInt8]
-    """Datagrams queued for one segmented send: equal-size segments, the last one possibly shorter."""
     var _gso_seg: Int
     var _gso_count: Int
     var _gso_peer: SocketAddr
     var _fwd_data: List[UInt8]
     var _fwd_lens: List[Int]
     var _fwd_peers: List[SocketAddr]
-    """Scratch for the datagrams taken from this worker's inbox."""
     var _rcv_timeout_ms: Int
-    """``SO_RCVTIMEO`` currently set on the socket (-1 before the first :meth:`tick`)."""
     var _rx_batch_ok: Bool
-    """Latched capability flag: ``True`` while the batched ``recvmmsg`` drain is usable."""
     var _rx_ecn: Int
-    """ECN codepoint of the datagram being dispatched (0 when unknown)."""
     var _tx_ecn: Int
-    """ECN codepoint for the next :meth:`send_to`; set by the 1-RTT builder for a connection that marks, consumed by the send."""
     var _gso_ecn: Int
 
     def __init__(
@@ -409,13 +329,8 @@ struct QuicListener(Movable):
         self.early_strike = EarlyDataStrikeSet(
             window_ms=config.early_data_strike_window_ms
         )
-        # Anchored at the clock advance_timers is driven by. At 0, the
-        # first advance walked every millisecond since boot (about 10^9
-        # ticks at a day's uptime) and fired every armed timer at once.
         self.timer_wheel = TimerWheel(now_ms=_monotonic_ms())
         self._reset_key = _random_bytes(32)
-        # Workers share the token key, so a NEW_TOKEN token one issued is
-        # honoured by the worker a later connection lands on.
         self._retry_key = _random_bytes(32)
         if len(config.cid_route_key) > 0:
             self._retry_key = hmac_sha256(
@@ -431,10 +346,6 @@ struct QuicListener(Movable):
             capacity=_RX_BATCH,
             max_payload=Int(config.max_udp_payload_size),
         )
-        # Batched recvmmsg drain is on by default on Linux. Operators
-        # can force the per-datagram path (e.g. to A/B the syscall-
-        # batching win, or work around an exotic kernel) by setting
-        # FLARE_QUIC_NO_BATCH=1.
         self._gso_ok = udp_batch_supported() and (
             getenv("FLARE_QUIC_NO_GSO", "0") != "1"
         )
@@ -461,9 +372,6 @@ struct QuicListener(Movable):
             var h = self.tls_sessions[i].handle
             if h != 0:
                 self.tls_acceptor.free_session(h)
-        # Free any HTTP/3 streaming sources still open at teardown (a
-        # connection dropped mid-stream). The ChunkSourceBox boxed in
-        # the pool owns the concrete source; free it exactly once.
         for i in range(len(self.connections)):
             for entry in self.connections[i].h3_tx.items():
                 if entry.value.src_addr != 0:
@@ -481,11 +389,6 @@ struct QuicListener(Movable):
         var ip = IpAddr.parse(config.host)
         var addr = SocketAddr(ip, config.port)
         var sock = UdpSocket.bind(addr, reuse_port=config.num_workers > 1)
-        # UDP buffer sizing is opt-in (default keeps the kernel
-        # default; see _DEFAULT_QUIC_RCVBUF for why raising it hurt the
-        # loopback bench). When the env knob requests a non-zero size we
-        # apply it; the kernel clamps to net.core.{rmem,wmem}_max, so a
-        # failure (or a smaller effective size) is non-fatal.
         var rcvbuf = _bufsize_from_env(
             "FLARE_QUIC_RCVBUF", _DEFAULT_QUIC_RCVBUF
         )
@@ -538,38 +441,12 @@ struct QuicListener(Movable):
         else:
             slot = self._dispatch_short(datagram, peer)
             # Unknown-DCID short-header datagram (RFC 9000 sec 10.3): the
-            # peer thinks a connection exists that we have no state for.
-            # Instead of a silent drop, send a stateless reset so the peer
-            # tears the dead connection down promptly rather than waiting
-            # out its idle timeout. Bounded + loop-safe by
-            # :meth:`_build_stateless_reset`.
             if slot < 0:
                 if not self._forward_foreign(datagram, peer):
                     self._maybe_send_stateless_reset(datagram, peer)
                 return -1
             # Connection migration (RFC 9000 sec 9): a short-header
-            # (1-RTT) packet routed by a known DCID but arriving from
-            # a new source address means the client moved paths (NAT
-            # rebind or an explicit migrate()). Follow it so the
-            # egress + PATH_RESPONSE go back to where the client now
-            # is.
             # RFC 9000 sec 8 / sec 9 path validation: a 1-RTT packet
-            # from a new source means the client moved paths. A strict
-            # egress hold -- do NOT switch the egress address to the new
-            # path yet (the prior "follow immediately" let large 1-RTT
-            # responses reflect off the server to a spoofed source).
-            # Instead start a server-initiated PATH_CHALLENGE probe to
-            # the candidate, keep all non-probe egress on the validated
-            # path (:attr:`peer_addrs`), and only promote the candidate
-            # once the client echoes our challenge (see
-            # :meth:`_process_one_packet`). Probe egress to the
-            # unvalidated candidate is bounded at 3x received bytes
-            # (sec 8.1 / sec 21.5.4) by :meth:`_drain_migration_probe`.
-            #
-            # Only once the datagram has authenticated. The probe
-            # used to start on the header alone, before decryption, so
-            # a spoofed short-header packet with a known DCID restarted
-            # validation and aimed PATH_CHALLENGEs at any address.
             if slot >= 0 and slot < len(self.connections):
                 var authed = self._handle_inbound(slot, datagram)
                 if (
@@ -588,14 +465,8 @@ struct QuicListener(Movable):
     def _handle_inbound(
         mut self, slot: Int, datagram: Span[UInt8, _]
     ) raises -> Bool:
-        """Decrypt + dispatch one inbound datagram by encryption level."""
-        # The real clock. This was 0, so last_activity_us never moved
-        # and the 0-RTT strike set, keyed on now_us // 1000, never let
-        # an entry age out: once it filled, 0-RTT was refused for the
-        # life of the listener.
         var now_us = _monotonic_ms() * UInt64(1000)
         # Closing state (RFC 9000 sec 10.2.1): nothing in the packet is
-        # processed; it is answered with CONNECTION_CLOSE instead.
         if (
             slot >= 0
             and slot < len(self.connections)
@@ -605,21 +476,13 @@ struct QuicListener(Movable):
             return False
         if slot >= 0 and slot < len(self.connections):
             self.connections[slot].amp_rx += len(datagram)
-        # A datagram may carry several coalesced QUIC packets
         # (RFC 9000 sec 12.2): e.g. an Initial-level ACK ahead of a
-        # Handshake packet carrying the client Finished, or a
-        # Handshake packet ahead of the first 1-RTT request. Each
-        # long-header packet's length is self-describing, so walk
-        # the datagram packet by packet; a short-header (1-RTT)
-        # packet is always last and runs to the datagram end.
         var n = len(datagram)
         var offset = 0
         var processed_any = False
         var authed_1rtt = False
         while offset < n:
             var first = Int(datagram[offset])
-            # A zero first byte is PADDING that trails the last real
-            # packet; nothing further to parse.
             if first == 0:
                 break
             var sub = datagram[offset:]
@@ -645,15 +508,8 @@ struct QuicListener(Movable):
                         lvl == QuicEncryptionLevel.EARLY_DATA
                         and len(self.connections[slot].rx_early_secret) != 0
                     ):
-                        # 0-RTT with early keys installed: a long-header
-                        # packet with an explicit Length varint, framed
-                        # like Handshake. Step into it so the inner
-                        # 1-RTT packet (if coalesced after) is still
-                        # reached.
                         packet_len = early_data_packet_len(sub)
                     else:
-                        # 0-RTT without early keys, or Retry: stop the
-                        # coalescing scan.
                         break
                 except:
                     break
@@ -667,9 +523,6 @@ struct QuicListener(Movable):
             if ok and lvl == QuicEncryptionLevel.APPLICATION:
                 authed_1rtt = True
             # RFC 9000 sec 10.1: only a packet that was received and
-            # processed successfully restarts the idle timer. Every
-            # packet used to, so anyone who knew the CID could keep a
-            # dead connection's slot alive with garbage datagrams.
             if ok:
                 processed_any = True
             offset += packet_len
@@ -687,11 +540,6 @@ struct QuicListener(Movable):
     ) raises -> Bool:
         """Decrypt + dispatch a single (already de-coalesced) QUIC packet at ``inbound_lvl``.
         """
-        # Read the local CID length up front so the rustls decrypt
-        # helper (which takes ``mut self``) doesn't have to alias a
-        # held ref into the connection slab. Everything below mutates
-        # ``self.connections[slot]`` in place -- no whole-connection
-        # deep copy on the per-packet hot path.
         var local_cid_len = self.connections[slot].local_cid.length()
         var events = empty_events()
         var ok = True
@@ -723,13 +571,11 @@ struct QuicListener(Movable):
                     )
                     if self.connections[slot].conn.ack_pending:
                         self.connections[slot].lh_ack_pending[1] = True
-                    # The first Handshake packet ends the Initial space
                     # (RFC 9001 sec 4.9.1): stop tracking its packets.
                     if not self.connections[slot].initial_keys_discarded:
                         self.loss_init[slot] = LossRecovery()
                         self.connections[slot].lh_ack_pending[0] = False
                     self.connections[slot].initial_keys_discarded = True
-                    # A Handshake packet proves the peer holds the
                     # address (RFC 9000 sec 8.1).
                     self.connections[slot].addr_validated = True
                 except:
@@ -743,28 +589,16 @@ struct QuicListener(Movable):
                     var dec = self._decrypt_post_initial(
                         slot, packet, inbound_lvl, local_cid_len
                     )
-                    # A packet number already received is a duplicate
                     # (a retransmit that crossed our ACK, or a replay):
-                    # drop it. It was dispatched again, so a request
-                    # in it ran twice.
                     if _ack_contains(self.rx_1rtt_ranges[slot], dec[1]):
                         raise Error("duplicate packet")
-                    # Clear the state-machine ack-eliciting marker so
-                    # it reflects only THIS packet after dispatch.
                     self.connections[slot].conn.ack_pending = False
                     events = self.connections[slot].dispatch_plaintext(
                         Span[UInt8, _](dec[0]), now_us, dec[1]
                     )
-                    # Record the received pn into the ACK ranges so
-                    # the egress ACK reflects exactly what arrived,
                     # gaps and all (RFC 9000 sec 13.2 / 21.4).
                     _ack_record(self.rx_1rtt_ranges[slot], dec[1])
                     self._count_ecn(slot)
-                    # Only owe an ACK for ack-eliciting packets (a
-                    # request's STREAM/CRYPTO frames). Acking the
-                    # peer's pure-ACK packets would, since our ACK
-                    # also carries MAX_DATA/MAX_STREAMS (ack-
-                    # eliciting), provoke an endless ack-of-ack storm
                     # (RFC 9000 sec 13.2.1).
                     if self.connections[slot].conn.ack_pending:
                         self.rx_1rtt_ack_pending[slot] = True
@@ -781,13 +615,6 @@ struct QuicListener(Movable):
                         slot, packet, inbound_lvl, local_cid_len
                     )
                     # Cross-connection replay defense (RFC 9001 sec
-                    # 9.2): on this connection's *first* 0-RTT packet,
-                    # strike its original DCID against the listener-wide
-                    # set. A captured first flight replayed as a fresh
-                    # accept reuses the same ODCID, so a live strike
-                    # means refuse 0-RTT (fall back to 1-RTT). The
-                    # intra-connection guard below then handles replays
-                    # within this same connection.
                     var admit_ok = True
                     if not self.connections[slot].early_guard.any_seen:
                         var now_ms = now_us // UInt64(1000)
@@ -797,9 +624,6 @@ struct QuicListener(Movable):
                         if not self.early_strike.strike(odcid, now_ms):
                             admit_ok = False
                     # Anti-replay + byte-budget admission (RFC 9001
-                    # sec 9.2): a replayed / stale 0-RTT packet number
-                    # or an over-budget flight is dropped before it can
-                    # touch the state machine.
                     if admit_ok and self.connections[slot].early_guard.admit(
                         dec[1], len(dec[0])
                     ):
@@ -821,10 +645,6 @@ struct QuicListener(Movable):
         ):
             return True
         self._dispatch_crypto_frames(slot, events, inbound_lvl)
-        # LossRecovery tracks the 1-RTT packets we send, so only
-        # application-space ACKs name its packet numbers. An Initial or
-        # Handshake ACK counts in its own space and was misread as
-        # acknowledging 1-RTT packets with those numbers.
         if inbound_lvl == QuicEncryptionLevel.APPLICATION:
             self._consume_acks(slot, events)
             self._retire_local_cids(slot, events)
@@ -833,20 +653,13 @@ struct QuicListener(Movable):
         ):
             self._consume_lh_acks(slot, events, inbound_lvl)
         # Requests only from 1-RTT, or 0-RTT the early guard admitted.
-        # Dispatch used to happen at every level, so a request in an
-        # Initial reached the handler before any handshake.
         if (
             inbound_lvl == QuicEncryptionLevel.APPLICATION
             or inbound_lvl == QuicEncryptionLevel.EARLY_DATA
         ):
             self._route_http3_stream_chunks(slot, events)
         self._stash_migration_egress(slot, events)
-        # The client echoed our server-initiated PATH_CHALLENGE: the
         # candidate path is validated (RFC 9000 sec 8.2). Promote it to
-        # the connection's egress address -- this is the strict-hold
-        # release point, the first moment non-probe 1-RTT egress is
-        # allowed to follow the client to the new path -- and lift the
-        # anti-amplification cap.
         if events.path_validated and slot < len(self.migration_probe):
             if self.migration_probe[slot].probing and slot < len(
                 self.peer_addrs
@@ -911,9 +724,7 @@ struct QuicListener(Movable):
         var seq = self.next_local_cid_seq[slot]
         var new_cid = self._new_local_cid()
         var cid_bytes = new_cid.bytes.copy()
-        # Derive the reset token from the CID so a later stateless reset
         # for this CID (RFC 9000 sec 10.3) reproduces the same 16 bytes
-        # the peer stored here.
         var token = self._stateless_reset_token(new_cid)
         encode_new_connection_id(
             NewConnectionIdFrame(
@@ -948,7 +759,6 @@ struct QuicListener(Movable):
                 self.connections[slot].cid_replenish += 1
 
     def _new_local_cid(self) raises -> ConnectionId:
-        """A fresh random CID of the pinned length."""
         while True:
             var b = _random_bytes(self.config.local_cid_length)
             if (
@@ -978,7 +788,6 @@ struct QuicListener(Movable):
         return True
 
     def _take_forwarded(mut self, mut dirty: List[Int]) raises:
-        """Dispatch the datagrams other workers forwarded to this one."""
         if self.config.inbox_table == 0:
             return
         inbox_at(self.config.inbox_table, self.config.worker_id)[].take(
@@ -1012,8 +821,6 @@ struct QuicListener(Movable):
         comptime MIN_RESET_LEN = 21
         if triggering_len <= MIN_RESET_LEN:
             return List[UInt8]()
-        # Largest reset still strictly shorter than the trigger, capped
-        # so we don't echo arbitrarily large datagrams.
         var total = triggering_len - 1
         if total > 64:
             total = 64
@@ -1039,22 +846,13 @@ struct QuicListener(Movable):
         var handle = self.tls_sessions[slot].handle
         if handle == 0:
             raise Error("_decrypt_post_initial: NULL session handle")
-        # pn_offset and packet_end depend on the header form. A
-        # long-header Handshake packet carries a Length varint
-        # after the SCID that bounds the protected payload (so the
-        # AEAD ciphertext stops at packet_end, not end-of-datagram,
-        # which matters when packets are coalesced or padded). A
-        # short-header 1-RTT packet has no Length field and is
         # always last in its datagram (RFC 9000 sec 12.2), so it runs
-        # to the datagram end.
         var pn_offset: Int
         var packet_end: Int
         if (
             level == QuicEncryptionLevel.HANDSHAKE
             or level == QuicEncryptionLevel.EARLY_DATA
         ):
-            # Both are long-header packets carrying a Length varint
-            # after the SCID that bounds the protected payload.
             var lh = parse_long_header(datagram)
             var len_var = decode_varint(datagram[lh.payload_offset :])
             pn_offset = lh.payload_offset + len_var.consumed
@@ -1066,7 +864,6 @@ struct QuicListener(Movable):
         else:
             pn_offset = parse_short_header(datagram, dcid_length).payload_offset
             packet_end = len(datagram)
-        # The HP sample sits 4 bytes past the pn field start
         # (RFC 9001 sec 5.4.2); that window must fit the datagram.
         var sample_offset = pn_offset + 4
         if sample_offset + 16 > len(datagram):
@@ -1076,8 +873,6 @@ struct QuicListener(Movable):
         var sample = List[UInt8]()
         for i in range(16):
             sample.append(datagram[sample_offset + i])
-        # Scratch the first byte + 4 candidate pn bytes; rustls
-        # unmasks first, reads pn_length, XORs only that many.
         var first_local: UInt8 = datagram[0]
         var pn_local = List[UInt8]()
         for i in range(4):
@@ -1102,8 +897,6 @@ struct QuicListener(Movable):
             pn_length,
             self.connections[slot].rx_largest[space],
         )
-        # AAD is the unprotected header: first byte + bytes up to
-        # the pn field + the pn_length real pn bytes.
         var header = List[UInt8](capacity=pn_offset + pn_length)
         header.append(first_local)
         header.extend(datagram[1:pn_offset])
@@ -1113,18 +906,9 @@ struct QuicListener(Movable):
             raise Error("_decrypt_post_initial: pn length exceeds packet end")
         var payload = List[UInt8](capacity=packet_end - ciphertext_start)
         payload.extend(datagram[ciphertext_start:packet_end])
-        # decrypt_in_place verifies + strips the 16-byte AEAD tag,
-        # writing plaintext over the ciphertext prefix of ``payload``.
-        # The FFI also reports the plaintext length, but the QUIC
-        # AEAD suites (AES-GCM / ChaCha20-Poly1305) always use a
         # 16-byte tag (RFC 9001 sec 5.3), so the plaintext is exactly
-        # the leading ``len(payload) - 16`` bytes; we slice that
-        # directly rather than depend on the out-parameter readback.
         if level == QuicEncryptionLevel.APPLICATION:
             # The key phase bit picks the key (RFC 9001 sec 6.3). A
-            # packet that opens under the next generation is the peer's
-            # key update: rustls has rotated, and we answer in the new
-            # phase from the next packet on.
             var phase = (Int(first_local) >> 2) & 1
             if (
                 _do_packet_decrypt_1rtt(
@@ -1167,14 +951,8 @@ struct QuicListener(Movable):
         if handle == 0:
             return
 
-        # Reassemble inbound CRYPTO into a contiguous, in-order
-        # byte stream before feeding rustls. A peer may fragment +
         # reorder CRYPTO frames within a packet (RFC 9000 sec 19.6);
-        # rustls's read_hs consumes the handshake stream strictly
-        # in order, so out-of-order fragments are buffered until
-        # the gap ahead of them fills. All frames in one batch
         # share the parent packet's encryption level (RFC 9001
-        # sec 4.1.3), so the caller supplies that level.
         var fed_crypto = False
         if (
             len(events.crypto_frames) > 0
@@ -1202,20 +980,9 @@ struct QuicListener(Movable):
                 )
                 fed_crypto = True
 
-        # Steady-state fast path: once 1-RTT keys are installed and
-        # this packet fed no new CRYPTO, rustls has nothing to drain
-        # or re-key, so skip the five per-packet FFI crossings below.
-        # The handshake-completing packet always feeds CRYPTO, so the
-        # post-handshake outbound drain (session tickets) still runs
-        # on that turn.
         if not fed_crypto and len(self.connections[slot].rx_1rtt_secret) != 0:
             return
 
-        # Drain rustls's outbound CRYPTO bytes at every level
-        # rustls might have buffered for us. The KeyChange-driven
-        # pump in `flare_rustls_quic_drain_outbound` routes bytes
-        # onto the correct per-level pending queue inside the Rust
-        # shim; we just call take_crypto once per level and append.
         try:
             var out_initial = _do_take_crypto(
                 self.tls_acceptor._lib,
@@ -1247,12 +1014,6 @@ struct QuicListener(Movable):
         except:
             pass
 
-        # After every CRYPTO pump, ask rustls whether the
-        # KeyChange-driven pump just installed Handshake or
-        # 1-RTT keys on this session. The conditional install
-        # below is idempotent (stamping the sentinel twice is a
-        # no-op): once the level flips, every subsequent call
-        # sees `have_keys == True` and we install once.
         var have_hs = (
             _do_have_keys(
                 self.tls_acceptor._lib,
@@ -1269,10 +1030,6 @@ struct QuicListener(Movable):
             )
             == 1
         )
-        # Install once per direction, in place. The guard conditions
-        # stay false after the first install, so post-handshake
-        # packets (where have_1rtt is always true) don't pay a
-        # whole-connection deep copy here.
         if have_hs and len(self.connections[slot].rx_handshake_secret) == 0:
             self.connections[slot].install_handshake_keys(
                 _ready_sentinel(), _ready_sentinel()
@@ -1281,13 +1038,10 @@ struct QuicListener(Movable):
             self.connections[slot].install_1rtt_keys(
                 _ready_sentinel(), _ready_sentinel()
             )
-            # The client's transport parameters are in the ClientHello
             # rustls has just processed (RFC 9000 sec 7.4, 18.2).
             if not self._client_params_ok(slot, handle):
                 return
         # The client's Finished completes the handshake (RFC 9001 sec
-        # 4.1.1); HANDSHAKE_DONE then goes out on the next drain, not on
-        # the client's first ack-eliciting 1-RTT packet.
         if (
             inbound_lvl == QuicEncryptionLevel.HANDSHAKE
             and not self.connections[slot].conn.handshake_complete
@@ -1298,12 +1052,6 @@ struct QuicListener(Movable):
                 self.connections[slot].conn, UInt64(0), hs_events
             )
 
-        # 0-RTT (EarlyData) keys: only when the listener is configured
-        # for early data (budget > 0) and we have not already installed
-        # them. Gated this way, the default (0-RTT off) hot path pays
-        # nothing -- no FFI call, no branch beyond the budget compare.
-        # rustls exposes the resumed-ClientHello early keys after the
-        # Initial CRYPTO feed; install_early_keys returns 1 once they
         # exist and 0-RTT was accepted (RFC 9001 sec 4.1).
         var early_budget = self.config.rustls_config.max_early_data_size
         if (
@@ -1333,7 +1081,6 @@ struct QuicListener(Movable):
         except e:
             self._close_for(slot, QUIC_TRANSPORT_PARAMETER_ERROR, String(e))
             return False
-        # The idle timeout is the minimum of the two advertised values
         # (RFC 9000 sec 10.1): remember the client's and re-arm with it.
         try:
             var tp = decode_transport_parameters(Span[UInt8, _](raw))
@@ -1344,8 +1091,6 @@ struct QuicListener(Movable):
             _ = self.schedule_idle_timeout(slot)
             # The client's flow-control limits on what we send (RFC 9000
             # sec 18.2): its connection limit, and the limit of each
-            # stream it opens. Raised, never lowered, in case a 0-RTT
-            # MAX_DATA / MAX_STREAM_DATA already arrived.
             ref c = self.connections[slot].conn
             var md = tp.initial_max_data.or_else(UInt64(0))
             if md > c.max_data_send:
@@ -1378,8 +1123,6 @@ struct QuicListener(Movable):
             pass
         return True
 
-    # -- H3 dispatch surface ----------------------------------------------
-
     def _route_http3_stream_chunks(
         mut self, slot: Int, events: ConnectionEvents
     ) raises:
@@ -1390,25 +1133,12 @@ struct QuicListener(Movable):
         if len(events.stream_chunks) == 0:
             return
         self._mark(slot, 2)
-        # Pass 1: connection + stream flow-control accounting (RFC
-        # 9000 sec 4). Track total inbound stream bytes for MAX_DATA
-        # and the client bidi-stream high-water mark (id & 3 == 0)
-        # for MAX_STREAMS_BIDI; both are advertised on the next ACK
-        # so the peer never blocks over a long run. Done first so the
-        # in-place H3 feed below can hold one mutable ref into the
-        # slab without aliasing these rx_* counters.
-        #
         # Limits are enforced here too (RFC 9000 sec 4). Any stream id
-        # was accepted, any number of streams, and any amount of data:
-        # the grants below were computed from what the peer had sent,
-        # so its credit grew with its own sending.
         for i in range(len(events.stream_chunks)):
             var sid = Int(events.stream_chunks[i].stream_id)
             var is_uni = (sid & 0x2) != 0
             var plen = len(events.stream_chunks[i].data)
             if (sid & 0x1) != 0:
-                # Server-initiated: we open no bidi streams, and our uni
-                # streams are send-only (sec 19.8).
                 self._close_for(slot, QUIC_STREAM_STATE_ERROR, "stream id")
                 return
             if slot < len(self.rx_stream_bytes):
@@ -1428,7 +1158,6 @@ struct QuicListener(Movable):
                     self.rx_bidi_stream_count[slot] = count
             elif UInt64((sid >> 2) + 1) > qc.conn.adv_max_streams_uni:
                 # RFC 9000 sec 4.6: the unidirectional limit we sent is
-                # enforced like the bidirectional one.
                 self._close_for(
                     slot,
                     QUIC_STREAM_LIMIT_ERROR,
@@ -1447,18 +1176,11 @@ struct QuicListener(Movable):
                     slot, QUIC_FLOW_CONTROL_ERROR, "stream data past MAX_DATA"
                 )
                 return
-        # Pass 2: feed H3 in place. Mutating the slot through a ref
-        # avoids deep-copying the whole Http3Connection (its per-stream
-        # state Dict) on every inbound datagram -- the dominant
-        # per-request CPU cost under stream concurrency.
         ref h3 = self.http3_connections[slot]
         var h3_code = UInt64(0)
         var h3_reason = String("")
         for i in range(len(events.stream_chunks)):
-            # By offset: the reassembler orders, dedupes and holds back
-            # FIN until the stream is whole, and drops frames for a
             # request stream already answered (a retransmit crossing
-            # our ACK used to run the request again).
             try:
                 h3.feed_stream_frame(
                     Int(events.stream_chunks[i].stream_id),
@@ -1467,25 +1189,15 @@ struct QuicListener(Movable):
                     events.stream_chunks[i].fin,
                 )
             except e:
-                # An H3 / QPACK connection error from the driver. It
-                # used to propagate out of ``tick`` and stop the serve
-                # loop; it closes this connection instead.
                 h3_reason = String(e)
                 h3_code = h3_error_code(h3_reason)
                 break
-        # A field section the driver could not decode (QPACK-05): the
-        # request stream is dead and the peer must be told, not left
-        # waiting on a connection that otherwise stays up.
         if h3_code == 0 and h3.connection_error_code != 0:
             h3_code = h3.connection_error_code
             h3_reason = h3.connection_error_reason
         if h3_code != 0:
             self._close_for(slot, h3_code, h3_reason, application=True)
             return
-        # Pass 3: stream credit, from the bytes delivered in order. The
-        # highest offset seen was used, so data past a gap earned more
-        # credit, and the peer could pile up more out-of-order bytes than
-        # the reassembly holds.
         for i in range(len(events.stream_chunks)):
             var sid = Int(events.stream_chunks[i].stream_id)
             if self.http3_connections[slot].body_backlog(sid) >= 0:
@@ -1555,7 +1267,6 @@ struct QuicListener(Movable):
         var head: List[UInt8],
         var rest: List[UInt8],
     ) raises:
-        """Queue ``head`` then ``rest`` on ``stream_id``'s response egress."""
         ref txs = self.connections[slot].h3_tx
         if stream_id not in txs:
             var st = _StreamTx()
@@ -1589,9 +1300,6 @@ struct QuicListener(Movable):
         # Detect streaming before the response is moved into the driver.
         if response.body_stream:
             # Take the source out; pre-encode trailers (emitted after the
-            # final DATA frame, right before FIN). With body_stream gone
-            # the driver frames HEADERS + any inline body prefix only --
-            # no buffered stream body.
             var src = response.body_stream.take()
             var trailer_bytes = List[UInt8]()
             if len(response.trailers._keys) > 0:
@@ -1691,8 +1399,6 @@ struct QuicListener(Movable):
         if st.done and st.src_addr == 0:
             _ = txs.pop(stream_id)
         return out^
-
-    # -- Extended CONNECT tunnels (RFC 9220) -------------------------------
 
     def open_http3_tunnel(
         mut self, slot: Int, stream_id: Int
@@ -1846,8 +1552,6 @@ struct QuicListener(Movable):
                             Span[UInt8, _](chunk.value()), st.buf
                         )
                 else:
-                    # End-of-stream: free the boxed source exactly once;
-                    # the trailers ride right before the FIN.
                     Pool[ChunkSourceBox].free(src_addr)
                     st.src_addr = 0
                     st.buf.extend(Span[UInt8, _](st.trailer_bytes))
@@ -1883,13 +1587,10 @@ struct QuicListener(Movable):
             var retry_odcid = Optional[ConnectionId]()
             if self.config.require_address_validation:
                 if self._new_token_ok(lh, datagram, peer):
-                    # Skips the Retry round trip only: the address stays
                     # unvalidated (3x limit) until the handshake proves
-                    # it, so a replayed token amplifies nothing.
                     return self._accept_initial(lh, peer)
                 retry_odcid = self._retry_gate(lh, datagram, peer)
                 if not retry_odcid:
-                    # A Retry was issued, or the token was absent/invalid:
                     # do not commit handshake state for this datagram.
                     return -1
             return self._accept_initial(lh, peer, retry_odcid)
@@ -1961,8 +1662,6 @@ struct QuicListener(Movable):
             extras = parse_initial_extras(datagram, lh.payload_offset)
         except:
             return None  # malformed Initial -> drop
-        # No token, or a NEW_TOKEN one that did not validate: answer with
-        # a Retry (sec 8.1.3).
         if len(extras.token) == 0 or extras.token[0] == NEW_TOKEN_VERSION:
             try:
                 var token = mint_retry_token(
@@ -2027,7 +1726,6 @@ struct QuicListener(Movable):
     ) raises -> Int:
         """Allocate a new connection slot for an Initial packet with an unknown DCID.
         """
-        # Our own CID, of the length the short-header parser assumes
         # (RFC 9000 sec 7.2). The client's DCID stays registered too,
         # for its Initial retransmits and for Initial keys.
         var local_cid = self._new_local_cid()
@@ -2063,8 +1761,6 @@ struct QuicListener(Movable):
             slot = len(self.connections)
             self.connections.append(qc^)
             self.slot_free.append(False)
-        # After a Retry the client's current DCID is the Retry's SCID;
-        # the original DCID came back in the token.
         var original_dcid = lh.dcid.copy()
         var retry_scid = List[UInt8]()
         if retry_odcid:
@@ -2127,7 +1823,6 @@ struct QuicListener(Movable):
         original_dcid: ConnectionId,
         retry_scid: List[UInt8] = List[UInt8](),
     ) -> _SessionSlot:
-        """Materialize a per-slot rustls QUIC session."""
         if self.tls_acceptor._opaque_handle == 0:
             return _SessionSlot(handle=0)
         var tp_blob: List[UInt8]
@@ -2153,14 +1848,9 @@ struct QuicListener(Movable):
             # One setsockopt per change, not one per loop turn.
             self._socket.set_recv_timeout(timeout_ms)
             self._rcv_timeout_ms = timeout_ms
-        # Drain each touched slot once, after the whole burst: draining
-        # after every datagram sent one ACK packet per packet received
         # (RFC 9000 sec 13.2.1 asks for one per two ack-eliciting).
         var dirty = List[Int]()
         if self._rx_batch_ok:
-            # One recvmmsg waits (up to SO_RCVTIMEO) for the first
-            # datagram and takes the rest of the burst, with each one's
-            # ECN codepoint; the blocking recv_from below saw neither.
             try:
                 var n = self._rx_batch.recv(self._socket.fd(), wait=wait)
                 for i in range(n):
@@ -2179,8 +1869,6 @@ struct QuicListener(Movable):
                 return True
             except e:
                 self._rx_ecn = 0
-                # ENOSYS: latch off and fall through to the per-datagram
-                # path for the rest of the process lifetime.
                 if String(e).startswith("UdpBatchUnsupported"):
                     self._rx_batch_ok = False
                 else:
@@ -2197,11 +1885,6 @@ struct QuicListener(Movable):
             got = pair[0]
             sender = pair[1]
         except e:
-            # ``UdpSocket.recv_from`` raises :class:`Timeout` for
-            # both ``EAGAIN`` and ``EWOULDBLOCK``; the dispatch
-            # loop treats both as "no datagram this tick" but
-            # still drains pending egress so an already-handshaking
-            # session can flush its ServerHello fragments.
             var msg = String(e)
             if msg.startswith("Timeout") or msg.startswith("recvfrom"):
                 var fwd = List[Int]()
@@ -2217,9 +1900,6 @@ struct QuicListener(Movable):
         var slot = self.dispatch_datagram(Span[UInt8, _](buf[:got]), sender)
         if slot >= 0:
             dirty.append(slot)
-        # Drain the rest of the socket queue without blocking so a
-        # high-rate sender's burst is handled in one tick (the path
-        # without recvmmsg).
         for _ in range(_RX_BATCH - 1):
             var nb_got: Int
             var nb_sender: SocketAddr
@@ -2241,7 +1921,6 @@ struct QuicListener(Movable):
         return True
 
     def _drain_slots(mut self, slots: List[Int]) raises:
-        """Flush the egress of every slot a receive burst touched."""
         for i in range(len(slots)):
             _ = self._drain_and_send(slots[i])
 
@@ -2303,7 +1982,6 @@ struct QuicListener(Movable):
         return emitted
 
     def _drain_and_send(mut self, slot: Int) raises -> Bool:
-        """Drain every pending egress queue for ``slot`` onto the wire."""
         if slot < 0 or slot >= len(self.connections):
             return False
         if slot >= len(self.peer_addrs):
@@ -2315,17 +1993,8 @@ struct QuicListener(Movable):
             return False
         var emitted = False
         var peer = self.peer_addrs[slot]
-        # The handshake flight goes out in packets of at most
-        # _HANDSHAKE_CHUNK CRYPTO bytes (a whole certificate chain in
-        # one packet overran any path MTU), and, until the peer's
-        # address is validated, only as far as 3x the bytes received
         # from it (RFC 9000 sec 8.1). What does not fit stays queued
-        # for the next drain, after the peer sends more.
-        # Initial and Handshake CRYPTO, with the ACKs owed at those
         # levels, coalesced into one datagram (RFC 9000 sec 12.2): the
-        # Handshake packet is built first so the Initial ahead of it can
-        # be padded to make an ack-eliciting Initial datagram 1200 bytes
-        # (sec 14.1).
         while True:
             ref qc = self.connections[slot]
             var init_q = len(self.tls_egress_queues[slot])
@@ -2333,7 +2002,6 @@ struct QuicListener(Movable):
             var hs_q = len(self.tls_handshake_egress_queues[slot])
             if not hs_ready:
                 hs_q = 0
-            # Nothing more is sent at a level once its keys are
             # discarded (RFC 9001 sec 4.9).
             var want_init = not qc.initial_keys_discarded and (
                 init_q > 0 or qc.lh_ack_pending[0]
@@ -2379,8 +2047,6 @@ struct QuicListener(Movable):
             self.connections[slot].amp_tx += len(datagram)
             emitted = True
             self._rearm_pto_timer(slot)
-        # 1-RTT-level CRYPTO (rustls post-handshake; gated on
-        # the 1-RTT readiness sentinel).
         if (
             slot < len(self.tls_1rtt_egress_queues)
             and len(self.tls_1rtt_egress_queues[slot]) > 0
@@ -2391,20 +2057,8 @@ struct QuicListener(Movable):
                 self.tls_1rtt_egress_queues[slot] = List[UInt8]()
                 emitted = True
         # 1-RTT ACK (+ HANDSHAKE_DONE once). Only emit once a real
-        # 1-RTT packet has arrived: acking a packet number the peer
         # never sent is a protocol violation (RFC 9000 sec 13.1).
-        # Without the ACK the peer's loss detection stalls and it
         # retransmits forever (sec 13.2). HANDSHAKE_DONE (sec 19.20)
-        # rides the first ACK to confirm the handshake so the peer
-        # discards Handshake keys.
-        # Coalesced 1-RTT egress: the pending ACK (+ HANDSHAKE_DONE
-        # once + flow-control credit) and every ready H3 response
-        # STREAM frame are packed into as few datagrams as the MTU
-        # allows -- one AEAD encrypt + one sendto per datagram
-        # instead of one per response plus a separate ACK packet.
-        # Path-validation probe egress: routed to the candidate
-        # under its own 3x budget, kept off the validated-path drain
-        # below. No-op in steady state (nothing stashed, not probing).
         if self._drain_migration_probe(slot):
             emitted = True
         if self._drain_1rtt_coalesced(slot, peer):
@@ -2412,7 +2066,6 @@ struct QuicListener(Movable):
         return emitted
 
     def _drain_migration_probe(mut self, slot: Int) raises -> Bool:
-        """Strict-hold egress for path-validation frames."""
         if slot < 0 or slot >= len(self.pending_migration_tx):
             return False
         if len(self.pending_migration_tx[slot]) == 0:
@@ -2427,15 +2080,9 @@ struct QuicListener(Movable):
         if probing:
             dest = self.migration_probe[slot].candidate
         else:
-            # A same-path client PATH_CHALLENGE (no migration): echo on
-            # the validated path, no amplification cap.
             dest = self.peer_addrs[slot]
         var frames = self.pending_migration_tx[slot].copy()
         if probing:
-            # Estimate the protected datagram size (frames + short
-            # header + pn + AEAD tag) and refuse to exceed the
-            # unvalidated path's 3x budget. Held frames stay stashed and
-            # flush once inbound bytes grow the budget.
             var est = (
                 len(frames)
                 + self.connections[slot].peer_cid.length()
@@ -2445,11 +2092,7 @@ struct QuicListener(Movable):
             )
             if not self.migration_probe[slot].amplification_allows(est):
                 return False
-        # Not tracked for loss recovery: this goes to the *candidate*
         # address under an anti-amplification budget, and RFC 9002
-        # keeps congestion and loss state per path. Folding probe
-        # packets into the established path's LossRecovery would
-        # conflate two paths' RTT samples.
         var dg = self._build_1rtt_response(slot, frames^)
         if len(dg) == 0:
             return False
@@ -2590,19 +2233,13 @@ struct QuicListener(Movable):
         """
         if not self._has_1rtt_keys(slot):
             return False
-        # Plaintext budget: leave headroom for the short header
-        # (1 + dcid) + packet number + AEAD tag so the protected
         # datagram stays within the validated path size (RFC 9000
-        # sec 14): it used to fill max_udp_payload_size from the first
-        # packet, which a path with a smaller MTU black-holed.
         var budget = self.connections[slot].pmtu.current - 64
         if budget < 64:
             budget = 64
         var plaintext = List[UInt8](capacity=budget + 64)
         var emitted = False
 
-        # ACK (+ HANDSHAKE_DONE once + flow-control credit) leads
-        # the first datagram. These frames are small and always fit.
         var now_us = _monotonic_ms() * UInt64(1000)
         var owe_ack = (
             self.rx_1rtt_ack_pending[slot]
@@ -2629,9 +2266,6 @@ struct QuicListener(Movable):
                 encode_ack(ack, plaintext)
             if not self.handshake_done_sent[slot]:
                 encode_handshake_done(plaintext)
-            # Credit from consumption: at most _MAX_DATA_WINDOW bytes
-            # and _MAX_STREAMS_BIDI_WINDOW streams outstanding beyond
-            # what has been answered. Never lowered (sec 4.1).
             ref qc = self.connections[slot]
             var want_data = qc.fc_consumed + _MAX_DATA_WINDOW
             if want_data > qc.fc_adv_max_data:
@@ -2649,13 +2283,11 @@ struct QuicListener(Movable):
             encode_max_streams(max_streams, plaintext)
             if not self.handshake_done_sent[slot]:
                 # Spare CIDs up to the peer's limit (RFC 9000 sec 5.1.1),
-                # so it can migrate or rotate (sec 9.5).
                 var want = min(
                     self.connections[slot].peer_cid_limit, _MAX_ISSUED_CIDS
                 )
                 for _ in range(1, Int(want)):
                     self._issue_new_connection_id(slot, plaintext)
-                # A token the client may present next time to skip the
                 # Retry round trip (RFC 9000 sec 8.1.3).
                 if self.config.require_address_validation:
                     encode_new_token(
@@ -2669,10 +2301,6 @@ struct QuicListener(Movable):
                         plaintext,
                     )
                 # RFC 9114 sec 6.2.1: each side MUST initiate its control
-                # stream at the beginning of the connection and send
-                # SETTINGS first. The server's is stream 3, the first
-                # server-initiated unidirectional stream; it was never
-                # opened (H3-07). The first 1-RTT flight carries it, once.
                 var control = self.http3_connections[
                     slot
                 ].take_control_stream_start()
@@ -2693,18 +2321,10 @@ struct QuicListener(Movable):
                 self.rx_1rtt_ack_pending[slot] = False
                 note_ack_sent(self.connections[slot].conn)
             if not self.handshake_done_sent[slot] and slot < len(self.loss_hs):
-                # Handshake confirmed: the Handshake space is done
                 # (RFC 9001 sec 4.9.2).
                 self.loss_hs[slot] = LossRecovery()
                 self.connections[slot].lh_ack_pending[1] = False
             self.handshake_done_sent[slot] = True
-
-        # Migration path-validation frames (PATH_CHALLENGE /
-        # PATH_RESPONSE) are NOT coalesced here -- they are routed to the
-        # candidate path under their own anti-amplification budget via
-        # :meth:`_drain_migration_probe`, which runs separately in
-        # :meth:`_drain_and_send`. This drain only ever targets the
-        # validated egress address.
 
         # Control-stream frames (GOAWAY) after the stream's SETTINGS.
         if (
@@ -2775,10 +2395,7 @@ struct QuicListener(Movable):
             if self._drain_datagrams(slot, peer, budget):
                 emitted = True
 
-        # Response bytes, as far as the peer's MAX_STREAM_DATA and
         # MAX_DATA (RFC 9000 sec 4.1) and the congestion window (RFC 9002
-        # sec 7) allow. What does not fit stays queued on the stream and
-        # goes out on a later drain, after the peer's ACKs and grants.
         comptime _STREAM_HDR_MAX = 24
         var sids = List[Int]()
         var queued = 0
@@ -2789,16 +2406,12 @@ struct QuicListener(Movable):
             self._gso_ok and queued >= _GSO_MIN_DATAGRAMS * budget
         )
         var cc_open = True
-        # Whether the datagram being filled already passed the
-        # congestion-window check; reset on every flush.
         var dg_admitted = False
         for i in range(len(sids)):
             var sid = sids[i]
             var st = self.connections[slot].h3_tx.pop(sid)
             var s_opt = self.connections[slot].conn.streams.get(UInt64(sid))
             if not s_opt or s_opt.value().send_reset:
-                # The peer sent STOP_SENDING (or the stream is gone): the
-                # response is abandoned, and STOP_SENDING is answered with
                 # RESET_STREAM (RFC 9000 sec 3.5).
                 if s_opt:
                     if budget - len(plaintext) < 32:
@@ -2860,9 +2473,6 @@ struct QuicListener(Movable):
             st.consume(sent)
             self.connections[slot].fc_tx_sent += UInt64(sent)
             if fin_sent:
-                # The response is complete: reclaim the per-stream
-                # carriers now, or completed streams pile up in the H3
-                # driver's and the QUIC connection's stream Dicts.
                 self._reclaim_http3_stream(slot, sid)
                 continue
             if cc_open and st.pending() > 0:
@@ -2917,7 +2527,6 @@ struct QuicListener(Movable):
             _ = self.send_to(Span[UInt8, _](dg), peer)
         except:
             # A probe is best-effort (RFC 9002 sec 14.4); a local send
-            # failure rules the size out instead of failing the drain.
             self.connections[slot].pmtu.on_probe_failed()
             return False
         return True
@@ -3095,9 +2704,7 @@ struct QuicListener(Movable):
         var frames = plaintext^
         plaintext = List[UInt8](capacity=budget + 64)
         if self._gso_active:
-            # PADDING to the full budget makes every mid-drain datagram
             # the same size, which a GSO send requires (RFC 9000 sec
-            # 19.1: PADDING frames are zero bytes).
             frames.resize(budget, UInt8(0))
         return self._emit_1rtt(slot, frames^, peer)
 
@@ -3130,9 +2737,6 @@ struct QuicListener(Movable):
         if self._gso_count > 0 and (
             self._gso_peer != peer or n > self._gso_seg or ecn != self._gso_ecn
         ):
-            # Another peer, or a size (a longer packet number) or ECN mark
-            # known only once built: send the batch before this datagram
-            # and start a new one with it.
             var dg = List[UInt8](Span[UInt8, _](self._gso_buf)[start:])
             self._gso_buf.resize(start, UInt8(0))
             self._flush_gso()
@@ -3142,8 +2746,6 @@ struct QuicListener(Movable):
             self._gso_peer = peer
             self._gso_ecn = ecn
         self._gso_count += 1
-        # Send now when unbatched, when the batch is full, or when this
-        # datagram is shorter than the rest (it can only be the last).
         if (
             not self._gso_active
             or self._gso_count >= _GSO_MAX_SEGMENTS
@@ -3212,8 +2814,6 @@ struct QuicListener(Movable):
             and self.connections[slot].conn.state == CONN_STATE_DRAINING
         ):
             return List[UInt8]()  # RFC 9000 sec 10.2.2
-        # ``frames`` re-sends CRYPTO from a lost packet; otherwise take
-        # the next ``max_bytes`` of the queue. An ACK for the Initial
         # space leads when one is owed (RFC 9000 sec 13.1).
         var qbytes = List[UInt8]()
         var payload = self._take_lh_ack(slot, 0)
@@ -3235,11 +2835,6 @@ struct QuicListener(Movable):
         var eliciting = len(payload) > ack_len
         var tracked = _copy(Span[UInt8, _](payload)[ack_len:])
         # RFC 9000 sec 14.1: a datagram carrying an ack-eliciting Initial
-        # is at least 1200 bytes. PADDING frames (zero bytes) fill the
-        # packet to ``pad_to``. Beyond the payload a server Initial has
-        # first byte, version, two CID lengths, an empty token, a 2-byte
-        # Length (the payload is >= 64 bytes once padded), the packet
-        # number and the 16-byte tag.
         if eliciting and pad_to > 0:
             var size = (
                 len(payload)
@@ -3264,13 +2859,10 @@ struct QuicListener(Movable):
             conn.local_cid,
             type_specific_bits=first_bits,
         )
-        # Token-length varint (always 0 for server-side Initial
         # responses per RFC 9000 §17.2.2 -- only the client may
-        # echo a NEW_TOKEN-issued token).
         var token_len_var = encode_varint(UInt64(0))
         for i in range(len(token_len_var)):
             prefix.append(token_len_var[i])
-        # Payload length: CRYPTO frame body + pn_length + 16-byte
         # AEAD tag per RFC 9000 §17.2.5.
         var payload_total = UInt64(len(payload) + pn_length + 16)
         var len_var = encode_varint(payload_total)
@@ -3285,7 +2877,6 @@ struct QuicListener(Movable):
             dcid=conn.initial_dcid,
             is_server=True,
         )
-        # Advance the connection's outbound Initial-level
         # counters so the next drain emits a fresh pn + offset.
         conn.tx_initial_pn = pn + UInt64(1)
         conn.tx_initial_offset = conn.tx_initial_offset + UInt64(len(qbytes))
@@ -3295,8 +2886,6 @@ struct QuicListener(Movable):
                 pn, tracked^, _monotonic_ms(), size=UInt64(len(datagram))
             )
         return datagram^
-
-    # -- Handshake + 1-RTT egress via rustls --------------------------------
 
     def _build_handshake_response(
         mut self,
@@ -3320,12 +2909,7 @@ struct QuicListener(Movable):
         ):
             return List[UInt8]()
         var conn = self.connections[slot].copy()
-        # Per-direction sentinel gates the egress: if rustls
         # hasn't yet emitted KeyChange::Handshake then tx_handshake
-        # keys aren't ready.  The pump in `_dispatch_crypto_frames`
-        # stamps both rx + tx sentinels together; checking the tx
-        # side here keeps the egress aligned with the inbound gate
-        # on the same level.
         if len(conn.tx_handshake_secret) == 0:
             return List[UInt8]()
         var handle = self.tls_sessions[slot].handle
@@ -3336,9 +2920,6 @@ struct QuicListener(Movable):
                 "_build_handshake_response: pn_length out of [1, 4]: "
                 + String(pn_length)
             )
-        # 1. The ACK owed for the Handshake space, then CRYPTO: re-sent
-        # ``frames`` from a lost packet, or the next ``max_bytes`` of the
-        # rustls take_crypto output at Handshake level.
         var qbytes = List[UInt8]()
         var payload = self._take_lh_ack(slot, 1)
         var ack_len = len(payload)
@@ -3358,7 +2939,6 @@ struct QuicListener(Movable):
         if len(payload) == 0:
             return List[UInt8]()
         var tracked = _copy(Span[UInt8, _](payload)[ack_len:])
-        # 2. Build the long-header prefix (no token varint at
         # Handshake level per RFC 9000 §17.2.4).
         var first_bits = (pn_length - 1) & 0x3
         var prefix = encode_long_header(
@@ -3380,13 +2960,6 @@ struct QuicListener(Movable):
         for i in range(pn_length):
             var shift = (pn_length - 1 - i) * 8
             unprotected_header.append(UInt8((Int(pn) >> shift) & 0xFF))
-        # 4. AEAD-encrypt the payload via rustls at level 2.
-        # The payload buffer is mutated in place; the returned
-        # tag is appended afterward.  The FFI binding helpers
-        # take `read lib: OwnedDLHandle`, which borrows without
-        # moving, so we pass `self.tls_acceptor._lib` directly
-        # at each callsite (the OwnedDLHandle itself is not
-        # ImplicitlyCopyable and cannot be aliased into a local).
         var encrypted_payload = payload.copy()
         var tag = _do_packet_encrypt(
             self.tls_acceptor._fns,
@@ -3414,8 +2987,6 @@ struct QuicListener(Movable):
         var sample = List[UInt8]()
         for i in range(16):
             sample.append(protected[sample_offset + i])
-        # Stage the first byte + pn bytes on the stack so rustls
-        # can XOR them in place; copy back afterward.
         var first_local: UInt8 = protected[0]
         var pn_local = List[UInt8]()
         for i in range(pn_length):
@@ -3479,14 +3050,9 @@ struct QuicListener(Movable):
         if slot < 0 or slot >= len(self.connections):
             return 0
         # RFC 9000 sec 10.2.2: "An endpoint in the draining state MUST NOT
-        # send any packets." Every 1-RTT egress path (ACKs, responses, PTO
         # retransmits, the delayed-ACK timer) goes through this builder.
         if self.connections[slot].conn.state == CONN_STATE_DRAINING:
             return 0
-        # Read only the fields this builder needs and bump the pn
-        # counter in place at the end -- deep-copying the whole
-        # QuicConnection (its streams Dict) per outbound packet is
-        # the dominant egress-side CPU cost under concurrency.
         if len(self.connections[slot].tx_1rtt_secret) == 0:
             return 0
         if slot >= len(self.tls_sessions):
@@ -3508,13 +3074,9 @@ struct QuicListener(Movable):
                     self.loss[slot].has_largest_acked,
                 ),
             )
-        # The 16-byte header-protection sample starts 4 bytes past the
         # packet number (RFC 9001 sec 5.4.2) and must lie within the
-        # ciphertext and tag.
         if pn_length + len(frames) < 4:
             raise Error("_seal_1rtt_into: ciphertext too short for HP sample")
-        # Start a key update once the current key has protected
-        # ``key_update_interval`` packets and one of them was acked
         # (RFC 9001 sec 6.1, 6.6).
         ref kc = self.connections[slot]
         if (
@@ -3530,9 +3092,6 @@ struct QuicListener(Movable):
         var n = hdr + len(frames) + _AEAD_TAG_BYTES
         var start = len(out)
         try:
-            # The unprotected header (spin bit 0) and pn bytes, the
-            # plaintext, and room for the tag, all at the tail of ``out``,
-            # reserved first so no pointer below outlives a reallocation.
             out.reserve(start + n)
             encode_short_header_into(
                 kc.peer_cid, False, kc.key_phase, pn_length, out
@@ -3542,9 +3101,6 @@ struct QuicListener(Movable):
                 out.append(UInt8((Int(pn) >> shift) & 0xFF))
             out.extend(Span[UInt8, _](frames))
             out.resize(unsafe_uninit_length=start + n)
-            # AEAD-seal the payload in place with the header as AAD and
-            # the tag written after it, then header-protect the first
-            # byte and pn bytes in place.
             var base = Int(out.unsafe_ptr()) + start
             _packet_encrypt_to(
                 self.tls_acceptor._fns,
@@ -3570,29 +3126,19 @@ struct QuicListener(Movable):
         except e:
             out.resize(start, UInt8(0))
             raise e^
-        # Advance the 1-RTT pn counter (no offset counter at 1-RTT --
-        # per-stream offsets live on each STREAM frame encoded into the
-        # plaintext).
         self.connections[slot].tx_1rtt_pn = pn + UInt64(1)
         # RFC 9000 sec 10.1: the first ack-eliciting packet sent after a
-        # received one restarts the idle timer; later sends do not.
         if ack_eliciting and not self.connections[slot].idle_sent_since_rx:
             self.connections[slot].idle_sent_since_rx = True
             _ = self.schedule_idle_timeout(slot)
         # Only ack-eliciting packets are tracked: RFC 9002 sec 2 defines
-        # a packet as ack-eliciting iff it carries anything other than
-        # ACK, PADDING and CONNECTION_CLOSE, and only those are
         # retransmittable.
         if ack_eliciting and slot < len(self.loss):
             if not keep_frames:
                 frames = List[UInt8]()
-            # Account the true on-wire size, not len(frames): the
-            # congestion window is a bound on bytes the path carries.
             self.loss[slot].on_sent(
                 pn, frames^, _monotonic_ms(), size=UInt64(n)
             )
-            # An ACK that retired everything left no PTO armed; without
-            # one, a flight lost whole would hold the congestion window
             # shut for good (RFC 9002 sec 6.2.1: arm on every send).
             if self.connections[slot].pto_timer_id == UInt64(0):
                 self._rearm_pto_timer(slot)
@@ -3610,13 +3156,6 @@ struct QuicListener(Movable):
             return List[UInt8]()
         if slot < 0 or slot >= len(self.connections):
             return List[UInt8]()
-        # Wrap the bytes in a CRYPTO frame -- the offset is
-        # tracked per-stream-id at the 1-RTT level, but for the
-        # CRYPTO frame stream the offset is just a monotonic
-        # counter.  rustls's post-handshake messages are small
-        # and infrequent so a fresh CryptoFrame(offset=0) per
-        # drain is correct as long as the egress queue gets
-        # cleared every flush (which it does in `_drain_and_send`).
         var qbytes = self.tls_1rtt_egress_queues[slot].copy()
         var crypto = CryptoFrame(offset=UInt64(0), data=qbytes^)
         var plaintext = List[UInt8]()
@@ -3643,8 +3182,6 @@ struct QuicListener(Movable):
                 continue
             if self.http3_connections[slot].goaway_emitted:
                 continue
-            # Client request streams are 0, 4, 8, ...: the next unseen
-            # one is 4 x the count seen so far.
             var next_id = UInt64(4) * self.rx_bidi_stream_count[slot]
             var goaway = self.http3_connections[slot].emit_goaway(next_id)
             self.connections[slot].ctrl_tx.extend(Span[UInt8, _](goaway))
@@ -3675,17 +3212,12 @@ struct QuicListener(Movable):
         """Request the event loop to exit."""
         self._stopping = True
 
-    # -- Timer scheduling -----------------------------------------------
-
     def schedule_idle_timeout(mut self, slot: Int) raises -> UInt64:
         """Arm the idle timer for ``slot`` from the current wheel tick."""
         if slot < 0 or slot >= len(self.connections):
             raise Error(
                 "schedule_idle_timeout: slot " + String(slot) + " out of range"
             )
-        # Touch only the idle_timer_id field; this runs once per
-        # inbound datagram, so a whole-connection deep copy here is
-        # pure overhead.
         var old_id = self.connections[slot].idle_timer_id
         if old_id != UInt64(0):
             _ = self.timer_wheel.cancel(old_id)
@@ -3716,9 +3248,6 @@ struct QuicListener(Movable):
             if slot < 0 or slot >= len(self.connections):
                 continue
             # A closing slot (RFC 9000 sec 10.2) is ended by its closing
-            # timer alone -- the TIMER_KIND_IDLE entry _enter_closing
-            # armed. Any other timer of the slot must not cut the closing
-            # period short.
             if (
                 self.connections[slot].closing
                 and decoded.kind != TIMER_KIND_IDLE
@@ -3739,15 +3268,11 @@ struct QuicListener(Movable):
         return len(fired)
 
     def _on_pto_expired(mut self, slot: Int) raises:
-        """RFC 9002 sec 6.2 probe-timeout action for ``slot``."""
         if slot < 0 or slot >= len(self.peer_addrs):
             return
         if slot >= len(self.loss):
             return
-        # A peer that has gone completely dark would otherwise be probed
-        # forever: LossRecovery caps the backoff at 64x but nothing caps
         # the attempt count. Past the configured limit, close the slot
-        # and let the normal retire path reclaim it.
         var probes = self.loss[slot].pto_count
         if slot < len(self.loss_hs):
             probes = max(
@@ -3762,12 +3287,9 @@ struct QuicListener(Movable):
             return
         var peer = self.peer_addrs[slot]
         # The loss-time timer (RFC 9002 sec 6.1.2) shares this one: a
-        # packet past the time threshold is lost, not a probe's business.
-        # A second PTO in a row above the base path size is a black hole
         # (RFC 8899 sec 4.3): fall back so the re-sends get through.
         if self.loss[slot].pto_count >= 1:
             self.connections[slot].pmtu.on_black_hole(_monotonic_ms())
-        # Marked packets that never come back acknowledged with ECN counts
         # may be dropped for the mark (RFC 9000 sec 13.4.2.1): stop.
         if (
             self.loss[slot].pto_count >= 2
@@ -3780,11 +3302,7 @@ struct QuicListener(Movable):
                 self._resend(slot, lost[i], peer)
             self._rearm_pto_timer(slot)
             return
-        # A handshake still in flight re-sends the oldest CRYPTO of every
-        # space with data in flight, not only the one whose timer fired
         # (RFC 9002 sec 6.2.4). The Initial goes first: a client without
-        # the ServerHello cannot read a Handshake packet, and a Handshake
-        # probe sent alone would spend the anti-amplification budget.
         if slot < len(self.loss_hs):
             var di = self.loss_init[slot].pto_deadline()
             var dh = self.loss_hs[slot].pto_deadline()
@@ -3801,20 +3319,15 @@ struct QuicListener(Movable):
         if len(frames) > 0:
             self._resend(slot, frames, peer)
         else:
-            # Nothing tracked to probe with: fall back to re-flushing
-            # whatever 1-RTT egress is still pending, which is what this
-            # handler did before loss recovery was wired.
             _ = self._drain_1rtt_coalesced(slot, peer)
         self._rearm_pto_timer(slot)
 
     def _consume_acks(mut self, slot: Int, events: ConnectionEvents) raises:
-        """Feed inbound ACK ranges to this slot's loss recovery."""
         if slot < 0 or slot >= len(self.loss):
             return
         if len(events.acked_ranges) == 0:
             return
         # RFC 9000 sec 13.1: acknowledging a packet never sent is a
-        # PROTOCOL_VIOLATION. Ranges are newest first, so [1] is the top.
         var next_pn = self.connections[slot].tx_1rtt_pn
         if events.acked_ranges[1] >= next_pn:
             self._close_for(
@@ -3829,7 +3342,6 @@ struct QuicListener(Movable):
         _ = self.loss[slot].on_ack_ranges(events.acked_ranges, now, next_pn)
         self.connections[slot].pmtu.on_acked(events.acked_ranges)
         if self.connections[slot].ecn_mark:
-            # Only an ACK that moves the largest acknowledged is checked
             # (RFC 9000 sec 13.4.2.1): reordered ones carry older counts.
             var advanced = (
                 not had_largest or self.loss[slot].largest_acked > prev_largest
@@ -3900,7 +3412,6 @@ struct QuicListener(Movable):
         self.connections[slot].amp_tx += len(dg)
 
     def _retransmit_lost(mut self, slot: Int) raises:
-        """Re-send the frames of every packet now declared lost."""
         if slot < 0 or slot >= len(self.loss):
             return
         if slot >= len(self.peer_addrs):
@@ -3928,7 +3439,6 @@ struct QuicListener(Movable):
                 _ = self.send_to(Span[UInt8, _](dg), peer)
 
     def _cancel_pto_timer(mut self, slot: Int) raises:
-        """Drop this slot's armed PTO entry, if any."""
         if slot < 0 or slot >= len(self.connections):
             return
         var old_id = self.connections[slot].pto_timer_id
@@ -3937,7 +3447,6 @@ struct QuicListener(Movable):
             self.connections[slot].pto_timer_id = UInt64(0)
 
     def _rearm_pto_timer(mut self, slot: Int) raises:
-        """Re-schedule this slot's PTO from the current deadline."""
         if slot < 0 or slot >= len(self.connections):
             return
         if slot >= len(self.loss):
@@ -3971,8 +3480,6 @@ struct QuicListener(Movable):
         if slot < len(self.slot_free) and self.slot_free[slot]:
             return
         self._retire_slot_cids(slot)
-        # A timer left armed would fire into the next connection given
-        # this slot; the idle one would close it.
         if self.connections[slot].idle_timer_id != UInt64(0):
             _ = self.timer_wheel.cancel(self.connections[slot].idle_timer_id)
             self.connections[slot].idle_timer_id = UInt64(0)
@@ -3982,8 +3489,6 @@ struct QuicListener(Movable):
             if h != 0:
                 self.tls_acceptor.free_session(h)
                 self.tls_sessions[slot] = _SessionSlot(handle=0)
-        # Free streaming sources exactly once; the connection record
-        # itself is replaced when the slot is reused.
         for entry in self.connections[slot].h3_tx.items():
             if entry.value.src_addr != 0:
                 Pool[ChunkSourceBox].free(entry.value.src_addr)
@@ -3994,7 +3499,6 @@ struct QuicListener(Movable):
         self.free_slots.append(slot)
 
     def _retire_slot_cids(mut self, slot: Int) raises:
-        """Drop every CID -> slot mapping that points at this slot."""
         if slot < 0 or slot >= len(self.connections):
             return
         for entry in self.connections[slot].issued_cids.items():
@@ -4021,7 +3525,6 @@ def _queue_prefix(q: List[UInt8], max_bytes: Int) -> List[UInt8]:
 
 
 def _queue_rest(q: List[UInt8], sent: Int) -> List[UInt8]:
-    """``q`` without its first ``sent`` bytes."""
     if sent >= len(q):
         return List[UInt8]()
     return _copy(Span[UInt8, _](q)[sent:])

@@ -28,10 +28,6 @@ struct Pool[T: Deinitable & Movable]:
             p.unsafe_write(value^)
             return Int(p)
         else:
-            # ZST path: alloc a single placeholder byte and
-            # bitcast. ``init_pointee_move`` writes 0 bytes
-            # through the bitcast pointer; reads / dereferences
-            # also touch 0 bytes.
             var raw = alloc(Layout[UInt8](count=1)).unsafe_leak()
             raw.unsafe_bitcast[Self.T]().unsafe_write(value^)
             return Int(raw)
@@ -50,10 +46,6 @@ struct Pool[T: Deinitable & Movable]:
             ptr.unsafe_deinit_pointee()
             ptr.unsafe_free()
         else:
-            # ZST path: free as UInt8 since that's what was
-            # allocated. Still run T's destructor for symmetry —
-            # it touches 0 bytes for a zero-sized type but keeps
-            # the contract identical to the non-ZST case.
             var raw = Pointer[UInt8, MutUntrackedOrigin](
                 unsafe_from_address=addr
             )

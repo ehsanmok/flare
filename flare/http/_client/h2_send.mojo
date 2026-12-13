@@ -20,7 +20,6 @@ from .parse import _parse_http_response
 
 
 comptime _H2_READ_BUF_SIZE: Int = 16384
-"""Per-syscall recv buffer size for the h2 read pump."""
 
 
 def _build_h2_request_headers(
@@ -302,14 +301,6 @@ def _send_h2c_via_upgrade(
                 "HttpClient(h2c-upgrade): peer closed connection mid-response"
                 " on stream 1"
             )
-        # Stricter destructor scheduling: ``buf[:n]`` allocated a
-        # temporary ``List`` whose backing storage was destroyed
-        # before ``feed`` returned, which the kernel /
-        # heap could re-use, doubling the response body on the
-        # next ``read`` slice. Construct the ``Span`` directly
-        # over ``buf``'s backing storage so the lifetime is the
-        # named ``buf`` (which lives across the whole loop), not
-        # the slice's anonymous temporary.
         h2_conn.receive(Span[UInt8, _](unsafe_ptr=buf.unsafe_ptr(), length=n))
         var ack_bytes = h2_conn.drain()
         if len(ack_bytes) > 0:

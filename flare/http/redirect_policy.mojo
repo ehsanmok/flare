@@ -10,32 +10,20 @@ struct RedirectMode:
     """Cross-origin policy as a small enum-shaped namespace."""
 
     comptime FOLLOW_ALL: Int = 0
-    """Follow any 3xx with a Location header, no origin gating."""
 
     comptime SAME_ORIGIN_ONLY: Int = 1
-    """Follow only when the redirect target shares scheme + host + port with the previous request."""
 
     comptime DENY: Int = 2
-    """Never follow."""
-
-
-# ── Action ──────────────────────────────────────────────────────────────────
 
 
 struct RedirectAction:
     """Decision outcome from :meth:`RedirectPolicy.decide`."""
 
     comptime FOLLOW: Int = 0
-    """Follow the redirect; the :class:`RedirectDecision`'s ``next_method`` / ``next_url`` / ``forward_authorization``"""
 
     comptime STOP: Int = 1
-    """Stop following — either max-hops reached, or the policy is :data:`RedirectMode.DENY`."""
 
     comptime REJECT: Int = 2
-    """Reject — the policy is :data:`RedirectMode.SAME_ORIGIN_ONLY` and the target was cross-origin."""
-
-
-# ── Decision ────────────────────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -49,11 +37,7 @@ struct RedirectDecision(Copyable):
     var forward_authorization: Bool
 
 
-# ── Origin helpers ──────────────────────────────────────────────────────────
-
-
 def _remove_dot_segments(path: String) -> String:
-    """RFC 3986 §5.2.4 on an absolute ``path`` (it starts with ``/``)."""
     var stack = List[String]()
     var seg = String()
     var p = path.unsafe_ptr()
@@ -85,7 +69,6 @@ def _remove_dot_segments(path: String) -> String:
 
 
 def _resolve_location(base_url: String, location: String) raises -> String:
-    """Resolve a Location header value to an absolute URL (RFC 3986 §5.2.2)."""
     if location.byte_length() == 0:
         raise Error("RedirectPolicy: empty Location header")
     if location.startswith("http://") or location.startswith("https://"):
@@ -115,7 +98,6 @@ def _resolve_location(base_url: String, location: String) raises -> String:
         tail += chr(Int(lp[unsafe_offset=i]))
     if first == ord("/"):
         return origin + _remove_dot_segments(ref_path) + tail
-    # Relative path: merge with the base path up to and including its last
     # "/" (RFC 3986 §5.2.3). The base query is not part of the path.
     var bp = base.path.unsafe_ptr()
     var slash = base.path.byte_length()
@@ -137,15 +119,11 @@ def _same_origin(a_url: String, b_url: String) raises -> Bool:
     if a.scheme != b.scheme:
         return False
     # Hosts are case-insensitive (RFC 3986 §3.2.2); ``Url.parse`` keeps the
-    # spelling it was given.
     if a.host.lower() != b.host.lower():
         return False
     if a.port != b.port:
         return False
     return True
-
-
-# ── Policy ──────────────────────────────────────────────────────────────────
 
 
 @fieldwise_init
@@ -200,8 +178,6 @@ struct RedirectPolicy(Copyable, Defaultable):
         hops_so_far: Int,
     ) raises -> RedirectDecision:
         """Compute the redirect decision for one 3xx response."""
-        # Hard floor: empty Location means "no redirect target",
-        # caller must STOP.
         if location.byte_length() == 0:
             return RedirectDecision(
                 RedirectAction.STOP, String(""), String(""), False, True
@@ -233,13 +209,6 @@ struct RedirectPolicy(Copyable, Defaultable):
             )
 
         # Method + body handling per RFC 9110 §15.4:
-        # - 301 / 302 / 303 with a non-GET / non-HEAD method:
-        #   degrade to GET, drop body. (303 spec-mandates GET; 301 +
-        #   302 are "historical practice" but every practical client
-        #   does the same to avoid round-tripping POST bodies through
-        #   redirects that point at a results page.)
-        # - 307 / 308: preserve method + body verbatim (the spec's
-        #   reason these codes exist).
         var next_method = current_method
         var body_dropped = False
         var is_safe = current_method == "GET" or current_method == "HEAD"

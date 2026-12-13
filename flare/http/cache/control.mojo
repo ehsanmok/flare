@@ -96,7 +96,6 @@ def _trim(s: String) -> String:
 
 
 comptime _MAX_DELTA_SECONDS: Int = 2_147_483_647
-"""RFC 9111 §1.2.2 delta-seconds saturation ceiling (2^31 - 1)."""
 
 
 def _parse_int(s: String) -> Optional[Int]:
@@ -303,11 +302,6 @@ def is_fresh(
     if rq_max:
         var rq = rq_max.value()
         # RFC 9111 §5.2.1.1: ``max-age=0`` is the canonical
-        # "force revalidation" override (the client is unwilling
-        # to accept a cached response without a successful
-        # validation against the origin). Treat it as a hard miss
-        # so callers don't get a 0-second-old hit on the freshly
-        # populated entry.
         if rq <= 0:
             return False
         if age > rq:

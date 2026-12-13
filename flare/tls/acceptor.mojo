@@ -18,7 +18,6 @@ from ._server_ffi import (
 
 
 def _set_fd_recv_send_timeout(fd: Int, ms: Int):
-    """Best-effort ``SO_RCVTIMEO`` + ``SO_SNDTIMEO`` on a raw fd."""
     if ms <= 0:
         return
     var tv = stack_allocation[16, UInt8]()
@@ -30,9 +29,6 @@ def _set_fd_recv_send_timeout(fd: Int, ms: Int):
     )
     _ = _setsockopt(c_int(fd), SOL_SOCKET, SO_RCVTIMEO, tv, c_uint(16))
     _ = _setsockopt(c_int(fd), SOL_SOCKET, SO_SNDTIMEO, tv, c_uint(16))
-
-
-# ── Server-side errors ─────────────────────────────────────────────────────
 
 
 struct TlsServerError(Copyable, Writable):
@@ -71,9 +67,6 @@ struct TlsServerNotImplemented(Copyable, Writable):
         writer.write(self.message)
 
 
-# ── TlsServerConfig ────────────────────────────────────────────────────────
-
-
 @fieldwise_init
 struct TlsSniCert(Copyable):
     """A certificate served to clients whose SNI matches ``host`` (an exact name, or ``*.example.com`` for one label).
@@ -94,13 +87,9 @@ struct TlsServerConfig(Copyable):
     var client_ca_bundle: String
     var min_protocol: Int
     var enable_session_tickets: Bool
-    """Opt-in; default ``False``."""
     var ticket_lifetime_s: Int
-    """Session ticket lifetime in seconds."""
     var sni_certs: List[TlsSniCert]
-    """Certificates chosen by SNI; a client whose SNI matches none, or that sends none, gets ``cert_file``."""
     var handshake_timeout_ms: Int
-    """Wall-clock cap (milliseconds) on a single blocking ``SSL_accept`` drive in ``TlsAcceptor.handshake_fd``."""
 
     def __init__(
         out self,
@@ -138,14 +127,8 @@ struct TlsServerConfig(Copyable):
         self.sni_certs = sni_certs^
 
 
-# Protocol version constants. Mirror OpenSSL's
-# ``TLS1_VERSION`` / ``TLS1_2_VERSION`` / ``TLS1_3_VERSION``.
-
 comptime TLS_PROTOCOL_TLS12: Int = 0x0303
 comptime TLS_PROTOCOL_TLS13: Int = 0x0304
-
-
-# ── TlsInfo ────────────────────────────────────────────────────────────────
 
 
 struct TlsInfo(Copyable):
@@ -173,24 +156,17 @@ struct TlsInfo(Copyable):
         self.client_cert_subject = client_cert_subject
 
 
-# ── TlsAcceptor ────────────────────────────────────────────────────────────
-
-
 struct TlsAcceptor(Movable):
     """Server-side TLS acceptor."""
 
     var config: TlsServerConfig
-    """The acceptor's policy. Mutable via ``reload()`` for cert rotation without restart."""
 
     var _ctx: ServerCtx
-    """Underlying ``SSL_CTX``. Owned for the acceptor's lifetime."""
 
     def __init__(out self, var config: TlsServerConfig) raises:
         """Construct an acceptor."""
         self._ctx = ServerCtx.new(config.cert_file, config.key_file)
 
-        # ALPN: convert the List[String] into wire format
-        # (len_byte || proto_bytes || ...).
         if len(config.alpn) > 0:
             var alpn_blob = List[UInt8]()
             for i in range(len(config.alpn)):
@@ -204,8 +180,6 @@ struct TlsAcceptor(Movable):
                     alpn_blob.append(b)
             self._ctx.set_alpn(alpn_blob)
 
-        # Minimum protocol version. It was stored and never applied, so a
-        # TLS 1.3-only configuration still accepted TLS 1.2.
         if config.min_protocol != TLS_PROTOCOL_TLS12:
             self._ctx.set_min_protocol(config.min_protocol)
 
@@ -214,9 +188,6 @@ struct TlsAcceptor(Movable):
             self._ctx.set_verify_client_cert(config.client_ca_bundle)
 
         # Session resumption (RFC 5077 / RFC 8446 §4.6.1) is opt-in.
-        # ``ServerCtx.new`` starts every context with tickets and the
-        # server session cache off; enabling is the only way to turn
-        # them on.
         if config.enable_session_tickets:
             self._ctx.enable_session_tickets(config.ticket_lifetime_s)
 
@@ -246,21 +217,7 @@ struct TlsAcceptor(Movable):
         if ssl_addr == 0:
             raise Error("flare_ssl_new_accept failed")
 
-        # Blocking handshake loop. Spec semantics: server_ssl_do_handshake
-        # returns 0 (done) / 1 (WANT_READ) / 2 (WANT_WRITE) / -1
-        # (fatal). For blocking mode we just sleep on WANT_*
-        # since the underlying fd will block in SSL_accept's read
-        # / write anyway — but with explicit yields we don't
-        # peg a CPU on transient EAGAIN.
-        #
-        # Deadline is measured against a monotonic clock (not an
-        # iteration count) so a slow/stalled client cannot hold the
-        # worker past ``handshake_timeout_ms`` even if the 1ms sleeps
-        # dilate under the libc-sleep multiplier. The reactor follow-up
-        # replaces this with poll-driven WANT_*-aware state transitions.
         var timeout_ms = self.config.handshake_timeout_ms
-        # Bound a blocking SSL_accept read/write so a stalled client
-        # cannot pin the worker inside the syscall past the deadline.
         _set_fd_recv_send_timeout(fd, timeout_ms)
         var deadline_ms = monotonic_now_ms() + timeout_ms
         while True:
@@ -270,8 +227,6 @@ struct TlsAcceptor(Movable):
             if rc < 0:
                 server_ssl_free(self._ctx, ssl_addr)
                 raise Error("TLS handshake failed")
-            # WANT_READ or WANT_WRITE — yield and retry until the
-            # deadline (0 disables the cap).
             if timeout_ms > 0 and monotonic_now_ms() >= deadline_ms:
                 server_ssl_free(self._ctx, ssl_addr)
                 raise Error(

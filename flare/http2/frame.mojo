@@ -6,13 +6,10 @@ from std.collections import Optional
 # ── Constants (RFC 9113 §4.2 / §6.5) ─────────────────────────────────────
 
 comptime H2_PREFACE: StaticString = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-"""Fixed connection-preface bytes a client MUST send first."""
 
 comptime H2_DEFAULT_FRAME_SIZE: Int = 16384
-"""``SETTINGS_MAX_FRAME_SIZE`` initial value."""
 
 comptime H2_MAX_FRAME_SIZE: Int = 16777215
-"""24-bit length field upper bound."""
 
 
 struct FrameType(Copyable, Defaultable):
@@ -125,9 +122,6 @@ struct FrameFlags(Copyable, Defaultable):
         return UInt8(0x1)
 
 
-# ── FrameHeader ─────────────────────────────────────────────────────────
-
-
 struct FrameHeader(Copyable, Defaultable):
     """The 9-octet HTTP/2 frame header (RFC 9113 §4.1)."""
 
@@ -143,9 +137,6 @@ struct FrameHeader(Copyable, Defaultable):
         self.stream_id = 0
 
 
-# ── Frame ──────────────────────────────────────────────────────────────
-
-
 struct Frame(Copyable, Defaultable):
     """A complete frame: header + owned payload bytes."""
 
@@ -155,9 +146,6 @@ struct Frame(Copyable, Defaultable):
     def __init__(out self):
         self.header = FrameHeader()
         self.payload = List[UInt8]()
-
-
-# ── parse_frame ─────────────────────────────────────────────────────────
 
 
 def parse_frame(buf: Span[UInt8, _]) raises -> Optional[Frame]:
@@ -184,9 +172,6 @@ def parse_frame(buf: Span[UInt8, _]) raises -> Optional[Frame]:
     for i in range(length):
         f.payload.append(buf[9 + i])
     return Optional[Frame](f^)
-
-
-# ── encode_frame ────────────────────────────────────────────────────────
 
 
 def encode_frame_header_into(
@@ -233,7 +218,4 @@ def encode_frame_into(f: Frame, mut out: List[UInt8]):
     encode_frame_header_into(
         f.header.type, f.header.flags, f.header.stream_id, len(f.payload), out
     )
-    # One copy. A DATA frame's payload is up to SETTINGS_MAX_FRAME_SIZE, and a
-    # large response is nothing but these, so a byte at a time here is a scalar
-    # pass over everything the connection sends.
     out.extend(Span(f.payload))

@@ -30,7 +30,6 @@ from .streaming import (
 )
 
 comptime _GRPC_DIAL_TIMEOUT_MS: Int = 30_000
-"""Connect timeout for a streaming RPC dial."""
 
 
 @fieldwise_init
@@ -94,9 +93,6 @@ struct GrpcClient(Movable):
         var entries = metadata.entries()
         for i in range(len(entries)):
             if entries[i].is_binary:
-                # Binary metadata (``-bin`` key): the wire value is the
-                # raw bytes base64-encoded (gRPC PROTOCOL-HTTP2). The
-                # server's framing layer base64-decodes on ingress.
                 var encoded = base64_encode(Span[UInt8, _](entries[i].value))
                 req.headers.set(entries[i].key, encoded)
             else:
@@ -132,8 +128,6 @@ struct GrpcClient(Movable):
             http_status=resp.status,
             headers=resp.headers.copy(),
         )
-
-    # ── Streaming RPCs ──────────────────────────────────────────────────────
 
     def _normalize_path(self, service_method: String) -> String:
         if service_method.byte_length() == 0 or service_method.unsafe_ptr()[
