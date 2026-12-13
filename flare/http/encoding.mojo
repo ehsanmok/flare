@@ -1,10 +1,10 @@
-"""HTTP content-encoding helpers: gzip and deflate via zlib FFI."""
+"""HTTP content-encoding helpers: gzip, deflate, and brotli via cached FFI."""
 
-from std.os import getenv
-from std.ffi import OwnedDLHandle, c_int
+from std.atomic import Atomic
+from std.ffi import c_int
 from std.memory import Pointer, unsafe_memcpy
 
-from ..utils.dylib import find_flare_lib, dl_sym, pinned_flare_lib
+from ..utils.dylib import find_flare_lib, pinned_dl_sym
 
 
 comptime DEFAULT_MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024
@@ -22,19 +22,12 @@ struct Encoding:
     """HTTP ``Content-Encoding`` / ``Accept-Encoding`` token constants."""
 
     comptime IDENTITY: String = "identity"
-
     comptime GZIP: String = "gzip"
-
     comptime DEFLATE: String = "deflate"
-
     comptime BR: String = "br"
 
 
-def _take_inflated(
-    imm lib: OwnedDLHandle, n: Int64, addr: Int, max_out: Int
-) raises -> List[UInt8]:
-    """Copy ``n`` bytes out of a buffer ``flare_inflate_all`` malloc'ed at ``addr`` and free it, or raise for a negative ``n``.
-    """
+def _take_inflated(n: Int64, addr: Int, max_out: Int) raises -> List[UInt8]:
     if n < 0:
         if n == -100:
             raise Error("compressed body is truncated")
@@ -47,38 +40,20 @@ def _take_inflated(
         if n == -103:
             raise Error("compressed body needs a preset dictionary")
         raise Error("decompression failed: " + String(n))
-    var out = List[UInt8](length=Int(n), fill=0)
-    if n > 0:
+    var count = Int(n)
+    var out = List[UInt8](capacity=count)
+    if count > 0:
+        out.resize(unsafe_uninit_length=count)
         unsafe_memcpy(
             dest=out.unsafe_ptr(),
             src=Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr),
-            count=Int(n),
+            count=count,
         )
-    var fn_free = dl_sym[def(Int) thin abi("C") -> None](lib, "flare_zlib_free")
+    var fn_free = pinned_dl_sym[
+        "zlib", "flare_zlib_free", def(Int) thin abi("C") -> None
+    ]()
     fn_free(addr)
     return out^
-
-
-def _do_decompress(
-    imm lib: OwnedDLHandle,
-    data: Span[UInt8, _],
-    window_bits: c_int,
-    max_out: Int,
-) raises -> List[UInt8]:
-    """Decompress using ``flare_decompress``, growing the output buffer on overflow.
-    """
-    var fn_inflate = dl_sym[
-        def(Int, Int, Int, Int, c_int) thin abi("C") -> Int64
-    ](lib, "flare_inflate_all")
-    var out_ptr = List[Int](length=1, fill=0)
-    var n = fn_inflate(
-        Int(data.unsafe_ptr()),
-        len(data),
-        Int(out_ptr.unsafe_ptr()),
-        max_out,
-        window_bits,
-    )
-    return _take_inflated(lib, n, out_ptr[0], max_out)
 
 
 def _decompress_impl(
@@ -86,63 +61,37 @@ def _decompress_impl(
 ) raises -> List[UInt8]:
     if len(data) == 0:
         return List[UInt8]()
-    ref lib = pinned_flare_lib["zlib"]()[]
-    return _do_decompress(lib, data, window_bits, max_out)
-
-
-def _do_decompress_deflate(
-    imm lib: OwnedDLHandle,
-    data: Span[UInt8, _],
-    max_out: Int,
-) raises -> List[UInt8]:
-    var fn_inflate = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> Int64](
-        lib, "flare_inflate_all_deflate"
-    )
-    var out_ptr = List[Int](length=1, fill=0)
+    var fn_inflate = pinned_dl_sym[
+        "zlib",
+        "flare_inflate_all",
+        def(Int, Int, Int, Int, c_int) thin abi("C") -> Int64,
+    ]()
+    var out_cell = Atomic[Int](0)
     var n = fn_inflate(
-        Int(data.unsafe_ptr()), len(data), Int(out_ptr.unsafe_ptr()), max_out
+        Int(data.unsafe_ptr()),
+        len(data),
+        Int(Pointer(to=out_cell)),
+        max_out,
+        window_bits,
     )
-    return _take_inflated(lib, n, out_ptr[0], max_out)
+    return _take_inflated(n, out_cell.load(), max_out)
 
 
 def _decompress_deflate_impl(
     data: Span[UInt8, _], max_out: Int
 ) raises -> List[UInt8]:
-    """Entry point for deflate decompression (zlib-wrapped with raw fallback).
-    """
     if len(data) == 0:
         return List[UInt8]()
-    ref lib = pinned_flare_lib["zlib"]()[]
-    return _do_decompress_deflate(lib, data, max_out)
-
-
-def _do_compress(
-    imm lib: OwnedDLHandle,
-    data: Span[UInt8, _],
-    level: c_int,
-) raises -> List[UInt8]:
-    var fn_comp = dl_sym[
-        def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int
-    ](lib, "flare_compress_gzip")
-
-    # Worst-case gzip overhead: ~18 bytes header/trailer + 0.1% + 12 bytes.
-    var cap = len(data) + (len(data) >> 10) + 32
-    var out = List[UInt8](capacity=cap)
-    out.resize(cap, 0)
-
-    var written = fn_comp(
-        Int(data.unsafe_ptr()),
-        c_int(len(data)),
-        Int(out.unsafe_ptr()),
-        c_int(cap),
-        level,
+    var fn_inflate = pinned_dl_sym[
+        "zlib",
+        "flare_inflate_all_deflate",
+        def(Int, Int, Int, Int) thin abi("C") -> Int64,
+    ]()
+    var out_cell = Atomic[Int](0)
+    var n = fn_inflate(
+        Int(data.unsafe_ptr()), len(data), Int(Pointer(to=out_cell)), max_out
     )
-
-    if Int(written) < 0:
-        raise Error("flare_compress_gzip failed: " + String(written))
-
-    out.resize(Int(written), 0)
-    return out^
+    return _take_inflated(n, out_cell.load(), max_out)
 
 
 def decompress_gzip(
@@ -165,8 +114,25 @@ def compress_gzip(data: Span[UInt8, _], level: Int = 6) raises -> List[UInt8]:
     """Compress bytes using gzip via zlib."""
     if len(data) == 0:
         return List[UInt8]()
-    ref lib = pinned_flare_lib["zlib"]()[]
-    return _do_compress(lib, data, c_int(level))
+    var fn_comp = pinned_dl_sym[
+        "zlib",
+        "flare_compress_gzip",
+        def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int,
+    ]()
+    var cap = len(data) + (len(data) >> 10) + 32
+    var out = List[UInt8](capacity=cap)
+    out.resize(unsafe_uninit_length=cap)
+    var written = fn_comp(
+        Int(data.unsafe_ptr()),
+        c_int(len(data)),
+        Int(out.unsafe_ptr()),
+        c_int(cap),
+        c_int(level),
+    )
+    if Int(written) < 0:
+        raise Error("flare_compress_gzip failed: " + String(written))
+    out.shrink(Int(written))
+    return out^
 
 
 def decode_content(
@@ -182,39 +148,14 @@ def decode_content(
     elif encoding == Encoding.BR:
         return decompress_brotli(data, max_out)
     elif encoding == Encoding.IDENTITY or encoding == "":
-        var out = List[UInt8](capacity=len(data))
-        for b in data:
-            out.append(b)
+        var n = len(data)
+        var out = List[UInt8](capacity=n)
+        if n > 0:
+            out.resize(unsafe_uninit_length=n)
+            unsafe_memcpy(dest=out.unsafe_ptr(), src=data.unsafe_ptr(), count=n)
         return out^
     else:
         raise Error("decode_content: unsupported encoding '" + encoding + "'")
-
-
-def _do_compress_brotli(
-    imm lib: OwnedDLHandle, data: Span[UInt8, _], quality: c_int
-) raises -> List[UInt8]:
-    var fn_comp = dl_sym[def(Int, Int, Int, Int, c_int) thin abi("C") -> c_int](
-        lib, "flare_brotli_compress"
-    )
-    var cap = max(len(data) * 2 + 64, 1024)
-    while True:
-        var out = List[UInt8](capacity=cap)
-        out.resize(cap, 0)
-        var written = fn_comp(
-            Int(data.unsafe_ptr()),
-            len(data),
-            Int(out.unsafe_ptr()),
-            cap,
-            quality,
-        )
-        var w = Int(written)
-        if w == -2:
-            cap *= 2
-            continue
-        if w < 0:
-            raise Error("flare_brotli_compress failed: " + String(written))
-        out.resize(w, 0)
-        return out^
 
 
 def compress_brotli(
@@ -223,22 +164,50 @@ def compress_brotli(
     """Compress bytes using brotli via ``libflare_brotli``."""
     if len(data) == 0:
         return List[UInt8]()
-    ref lib = pinned_flare_lib["brotli"]()[]
-    return _do_compress_brotli(lib, data, c_int(quality))
+    var fn_comp = pinned_dl_sym[
+        "brotli",
+        "flare_brotli_compress",
+        def(Int, Int, Int, Int, c_int) thin abi("C") -> c_int,
+    ]()
+    var cap = max(len(data) * 2 + 64, 1024)
+    while True:
+        var out = List[UInt8](capacity=cap)
+        out.resize(unsafe_uninit_length=cap)
+        var written = fn_comp(
+            Int(data.unsafe_ptr()),
+            len(data),
+            Int(out.unsafe_ptr()),
+            cap,
+            c_int(quality),
+        )
+        var w = Int(written)
+        if w == -2:
+            cap *= 2
+            continue
+        if w < 0:
+            raise Error("flare_brotli_compress failed: " + String(written))
+        out.shrink(w)
+        return out^
 
 
-def _do_decompress_brotli(
-    imm lib: OwnedDLHandle, data: Span[UInt8, _], max_out: Int
+def decompress_brotli(
+    data: Span[UInt8, _],
+    max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) raises -> List[UInt8]:
-    var fn_dec = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
-        lib, "flare_brotli_decompress"
-    )
+    """Decompress brotli-encoded bytes."""
+    if len(data) == 0:
+        return List[UInt8]()
+    var fn_dec = pinned_dl_sym[
+        "brotli",
+        "flare_brotli_decompress",
+        def(Int, Int, Int, Int) thin abi("C") -> c_int,
+    ]()
     var cap = max(len(data) * 8, 4096)
     if cap > max_out:
         cap = max_out
     while True:
         var out = List[UInt8](capacity=cap)
-        out.resize(cap, 0)
+        out.resize(unsafe_uninit_length=cap)
         var written = fn_dec(
             Int(data.unsafe_ptr()),
             len(data),
@@ -259,16 +228,5 @@ def _do_decompress_brotli(
             continue
         if w < 0:
             raise Error("flare_brotli_decompress failed: " + String(written))
-        out.resize(w, 0)
+        out.shrink(w)
         return out^
-
-
-def decompress_brotli(
-    data: Span[UInt8, _],
-    max_out: Int = DEFAULT_MAX_DECOMPRESSED_BYTES,
-) raises -> List[UInt8]:
-    """Decompress brotli-encoded bytes."""
-    if len(data) == 0:
-        return List[UInt8]()
-    ref lib = pinned_flare_lib["brotli"]()[]
-    return _do_decompress_brotli(lib, data, max_out)

@@ -39,7 +39,7 @@ structure Key where
   deriving DecidableEq, Repr
 
 /-- `key[i & 3]`.
-mirrors flare/ws/frame.mojo#WsFrame.decode_one+_append_masked sha=22438f08078c at=d514a1a3 -/
+mirrors flare/ws/frame.mojo#WsFrame.decode_one+_append_masked sha=19316573f2b8 at=3467b54d -/
 def Key.at (k : Key) (i : Nat) : UInt8 :=
   match i % 4 with
   | 0 => k.k0
@@ -53,7 +53,7 @@ def Key.isZero (k : Key) : Bool := k.k0 == 0 && k.k1 == 0 && k.k2 == 0 && k.k3 =
 
 /-- RFC 6455 §5.3: octet `i` is XOR'd with key octet `i mod 4`. `maskFrom k i p`
 masks `p` as if it started at payload offset `i`.
-mirrors flare/ws/frame.mojo#WsFrame.decode_one+_append_masked sha=22438f08078c at=d514a1a3 (unmask) (scalar tail) -/
+mirrors flare/ws/frame.mojo#WsFrame.decode_one+_append_masked sha=19316573f2b8 at=3467b54d (unmask) (scalar tail) -/
 def maskFrom (k : Key) : Nat → Bytes → Bytes
   | _, [] => []
   | i, b :: bs => (b ^^^ k.at i) :: maskFrom k (i + 1) bs
@@ -96,7 +96,7 @@ theorem Key.eq_zero_of_isZero {k : Key} (h : k.isZero = true) : k = ⟨0, 0, 0, 
 
 /-- `_append_masked`: 32-byte blocks XOR'd with the tiled key
 `tiled[j] = key[j & 3]`, then a scalar tail using the absolute index.
-mirrors flare/ws/frame.mojo#_append_masked sha=a18ec27042ac at=59bda50f -/
+mirrors flare/ws/frame.mojo#_append_masked sha=4ba472ae0483 at=3467b54d -/
 def appendMasked (k : Key) (i : Nat) (rest : Bytes) : Bytes :=
   if 32 ≤ rest.length then maskFrom k 0 (rest.take 32) ++ appendMasked k (i + 32) (rest.drop 32)
   else maskFrom k i rest
@@ -119,7 +119,7 @@ decreasing_by simp only [List.length_drop]; omega
 /-! ## Frames -/
 
 /-- A decoded frame: header fields and the unmasked payload.
-mirrors flare/ws/frame.mojo#WsFrame+WsFrame.__init__+WsFrame.text sha=0d72ec433019 at=59bda50f -/
+mirrors flare/ws/frame.mojo#WsFrame+WsFrame.__init__+WsFrame.text sha=0d72ec433019 at=3467b54d -/
 structure Frame where
   fin : Bool
   rsv1 : Bool
@@ -128,35 +128,35 @@ structure Frame where
   payload : Bytes
   deriving DecidableEq, Repr
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.is_control sha=02949dc3768c at=59bda50f -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.is_control sha=02949dc3768c at=3467b54d -/
 def isControl (op : UInt8) : Bool := op &&& 8 != 0
 
 /-- RFC 6455 §5.2: opcodes with a defined meaning. -/
 def knownOpcode (op : UInt8) : Bool := op == 0 || op == 1 || op == 2 || op == 8 || op == 9 || op == 10
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def be16 (n : Nat) : Bytes := [(n / 256 % 256).toUInt8, (n % 256).toUInt8]
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def be64 (n : Nat) : Bytes :=
   [(n / 2 ^ 56 % 256).toUInt8, (n / 2 ^ 48 % 256).toUInt8, (n / 2 ^ 40 % 256).toUInt8,
    (n / 2 ^ 32 % 256).toUInt8, (n / 2 ^ 24 % 256).toUInt8, (n / 2 ^ 16 % 256).toUInt8,
    (n / 2 ^ 8 % 256).toUInt8, (n % 256).toUInt8]
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def byte0 (f : Frame) : UInt8 :=
   (f.opcode ||| (if f.fin then 0x80 else 0)) ||| (if f.rsv1 then 0x40 else 0)
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def lenCode (plen : Nat) : UInt8 :=
   if plen < 126 then plen.toUInt8 else if plen < 65536 then 126 else 127
 
-/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+/-- mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def extLen (plen : Nat) : Bytes :=
   if 65536 ≤ plen then be64 plen else if 126 ≤ plen then be16 plen else []
 
 /-- `encode_with_key`. With `mask` and an all-zero key the payload is copied.
-mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=d514a1a3 -/
+mirrors flare/ws/frame.mojo#WsFrame.encode_with_key sha=d9c007cd92d3 at=3467b54d -/
 def encode (f : Frame) (mask : Bool) (k : Key) : Bytes :=
   let plen := f.payload.length
   [byte0 f, (if mask then 0x80 else 0) ||| lenCode plen] ++ extLen plen ++
@@ -165,7 +165,7 @@ def encode (f : Frame) (mask : Bool) (k : Key) : Bytes :=
 
 /-- `encode`: refuses RSV1 and an oversized control payload, then
 `encode_with_key`.
-mirrors flare/ws/frame.mojo#WsFrame.encode sha=b313983ff157 at=59bda50f -/
+mirrors flare/ws/frame.mojo#WsFrame.encode sha=b313983ff157 at=3467b54d -/
 def encodeChecked (f : Frame) (mask : Bool) (k : Key) : Option Bytes :=
   if f.rsv1 then none
   else if isControl f.opcode ∧ f.payload.length > 125 then none
@@ -179,7 +179,7 @@ inductive LRes where
   | ok (plen : Nat) (rest : Bytes) (hdr : Nat)
 
 /-- Extended payload length.
-mirrors flare/ws/frame.mojo#WsFrame.decode_one sha=89d7a228aad2 at=d514a1a3 -/
+mirrors flare/ws/frame.mojo#WsFrame.decode_one sha=89d7a228aad2 at=3467b54d -/
 def parseLen (plen7 : Nat) (r : Bytes) : LRes :=
   if plen7 < 126 then .ok plen7 r 2
   else if plen7 = 126 then
@@ -204,7 +204,7 @@ inductive DRes where
 
 /-- The tail of `decode_one` once the header and key are read: control-frame
 checks, then the payload.
-mirrors flare/ws/frame.mojo#WsFrame.decode_one sha=89d7a228aad2 at=d514a1a3 -/
+mirrors flare/ws/frame.mojo#WsFrame.decode_one sha=89d7a228aad2 at=3467b54d -/
 def finish (fin rsv1 : Bool) (op : UInt8) (masked : Bool) (plen hdr : Nat) (key : Key) (r : Bytes) : DRes :=
   if isControl op && (!fin || plen > 125) then .error
   else if r.length < plen then .needMore

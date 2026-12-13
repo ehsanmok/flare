@@ -73,3 +73,36 @@ def pinned_flare_lib[
     return Pointer[OwnedDLHandle, MutUntrackedOrigin](
         unsafe_from_address=Int(p.value())
     )
+
+
+def _sym_init[
+    lib_name: StaticString, sym_name: StaticString
+]() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+    try:
+        ref lib = pinned_flare_lib[lib_name]()[]
+        var opt = lib.get_symbol[NoneType](sym_name)
+        if not opt:
+            return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+        return Pointer[NoneType, UntrackedOrigin[mut=True]](
+            unsafe_from_address=Int(opt.value())
+        )
+    except:
+        return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+
+
+@always_inline
+def pinned_dl_sym[
+    lib_name: StaticString,
+    sym_name: StaticString,
+    FT: TrivialRegisterPassable,
+]() raises -> FT:
+    """Resolve ``sym_name`` in ``libflare_<lib_name>.so`` once per process."""
+    var p = _get_global[
+        "flare_sym_" + lib_name + "_" + sym_name,
+        _sym_init[lib_name, sym_name],
+        _pinned_keep,
+    ]()
+    if not p:
+        raise Error("flare: FFI symbol not found: " + String(sym_name))
+    var addr = Int(p.value())
+    return Pointer(to=addr).unsafe_bitcast[FT]()[]

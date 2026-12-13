@@ -382,22 +382,31 @@ struct WsFrame(Movable, Writable):
 
 def _is_valid_utf8(data: List[UInt8]) -> Bool:
     var n = len(data)
+    var p = data.unsafe_ptr()
     var i = 0
     while i < n:
-        var b = data[i]
+        while i + _SIMD_W <= n:
+            var chunk = p.unsafe_offset(i).unsafe_load[width=_SIMD_W]()
+            if (chunk & SIMD[DType.uint8, _SIMD_W](0x80)).reduce_or() != 0:
+                break
+            i += _SIMD_W
+        if i >= n:
+            break
+        var b = p[unsafe_offset=i]
         if b <= 0x7F:
             i += 1
         elif b >= 0xC2 and b <= 0xDF:
             if i + 1 >= n:
                 return False
-            if data[i + 1] < 0x80 or data[i + 1] > 0xBF:
+            var b1 = p[unsafe_offset=i + 1]
+            if b1 < 0x80 or b1 > 0xBF:
                 return False
             i += 2
         elif b >= 0xE0 and b <= 0xEF:
             if i + 2 >= n:
                 return False
-            var b1 = data[i + 1]
-            var b2 = data[i + 2]
+            var b1 = p[unsafe_offset=i + 1]
+            var b2 = p[unsafe_offset=i + 2]
             if b1 < 0x80 or b1 > 0xBF or b2 < 0x80 or b2 > 0xBF:
                 return False
             if b == 0xE0 and b1 < 0xA0:
@@ -408,9 +417,9 @@ def _is_valid_utf8(data: List[UInt8]) -> Bool:
         elif b >= 0xF0 and b <= 0xF4:
             if i + 3 >= n:
                 return False
-            var b1 = data[i + 1]
-            var b2 = data[i + 2]
-            var b3 = data[i + 3]
+            var b1 = p[unsafe_offset=i + 1]
+            var b2 = p[unsafe_offset=i + 2]
+            var b3 = p[unsafe_offset=i + 3]
             if (
                 b1 < 0x80
                 or b1 > 0xBF
@@ -460,24 +469,24 @@ def _append_masked(
     key: SIMD[DType.uint8, 4],
 ):
     var n = len(payload)
+    if n == 0:
+        return
+    var old = len(out)
+    out.resize(unsafe_uninit_length=old + n)
     var src = payload.unsafe_ptr()
+    var dst = out.unsafe_ptr().unsafe_offset(old)
 
-    # Pre-tile the 4-byte key into a 32-byte SIMD vector
     var tiled = SIMD[DType.uint8, _SIMD_W]()
 
-    comptime for i in range(_SIMD_W):
-        tiled[i] = key[i & 3]
+    comptime for k in range(_SIMD_W):
+        tiled[k] = key[k & 3]
 
-    # SIMD path for large chunks
     var i = 0
     while i + _SIMD_W <= n:
-        var chunk = (src.unsafe_offset(i)).unsafe_load[width=_SIMD_W]()
-        var masked = chunk ^ tiled
-        for j in range(_SIMD_W):
-            out.append(masked[j])
+        var chunk = src.unsafe_offset(i).unsafe_load[width=_SIMD_W]()
+        dst.unsafe_offset(i).unsafe_store[width=_SIMD_W](chunk ^ tiled)
         i += _SIMD_W
 
-    # Scalar tail
     while i < n:
-        out.append(src[unsafe_offset=i] ^ key[i & 3])
+        dst[unsafe_offset=i] = src[unsafe_offset=i] ^ key[i & 3]
         i += 1
