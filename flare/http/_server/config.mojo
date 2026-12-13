@@ -88,6 +88,7 @@ struct ServerConfig(Copyable):
     var request_timeout_ms: Int
     var skip_header_decode_for_short_requests: Bool
     var use_bufring: Bool
+    var use_uring_unified: Bool
     var h1_leniency: H1LeniencyConfig
     var max_connections: Int
     var max_parked_per_conn: Int
@@ -113,6 +114,7 @@ struct ServerConfig(Copyable):
         request_timeout_ms: Int = 60_000,
         skip_header_decode_for_short_requests: Bool = False,
         use_bufring: Bool = False,
+        use_uring_unified: Bool = False,
         var h1_leniency: H1LeniencyConfig = H1LeniencyConfig(),
         max_connections: Int = 0,
         var ws: WsUpgrade = WsUpgrade(),
@@ -137,6 +139,7 @@ struct ServerConfig(Copyable):
             skip_header_decode_for_short_requests
         )
         self.use_bufring = use_bufring
+        self.use_uring_unified = use_uring_unified
         self.h1_leniency = h1_leniency^
         self.max_connections = max_connections
         self.max_parked_per_conn = max_parked_per_conn

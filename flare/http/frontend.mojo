@@ -12,6 +12,7 @@ from flare.http._server_reactor_impl import (
 )
 from flare.http._stream_reactor_impl import run_stream_reactor_loop_shared
 from flare.http._unified_reactor_impl import run_unified_reactor_loop_shared
+from flare.http._unified_uring_impl import run_uring_unified_reactor_loop_shared
 from flare.http.static_response import StaticResponse
 from flare.http.streaming_server import StreamHandler
 from flare.http2.server import Http2Config
@@ -55,7 +56,11 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
         comptime if CompilationTarget.is_linux():
             if (
                 use_uring_backend()
-                and self.config.use_bufring
+                and (
+                    self.config.use_bufring
+                    or self.config.use_uring_unified
+                    or getenv("FLARE_URING_UNIFIED") == "1"
+                )
                 and self.tls_ctx_addr == 0
             ):
                 return True
@@ -71,6 +76,32 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
         """Pick the reactor entry point and run it until ``stopping`` flips."""
         try:
             comptime if CompilationTarget.is_linux():
+                if (
+                    use_uring_backend()
+                    and (
+                        self.config.use_uring_unified
+                        or getenv("FLARE_URING_UNIFIED") == "1"
+                    )
+                    and self.tls_ctx_addr == 0
+                    and len(extra_fds) == 0
+                ):
+                    var ws = Optional[WsH2Hooks](None)
+                    if self.ws_hooks:
+                        ws = self.ws_hooks.value().clone()
+                    try:
+                        run_uring_unified_reactor_loop_shared[Self.H](
+                            listener_fd,
+                            self.config,
+                            self.h2_config.copy(),
+                            self.handler,
+                            stopping,
+                            stats_addr,
+                            ws,
+                        )
+                    finally:
+                        if ws:
+                            ws.value().destroy_thunk(ws.value().addr)
+                    return
                 if (
                     use_uring_backend()
                     and self.config.use_bufring

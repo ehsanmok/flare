@@ -304,6 +304,7 @@ struct Connection(Copyable, Defaultable):
     var header_block_refuse: Int
     var header_block_continuations: Int
     var reset_streams: List[Int]
+    var _header_pool: List[List[HpackHeader]]
 
     def __init__(out self):
         self.streams = StreamSlab[Stream]()
@@ -338,6 +339,19 @@ struct Connection(Copyable, Defaultable):
         self.buffered_request_bytes = 0
         self.withheld_conn_credit = 0
         self.reset_streams = List[Int]()
+        self._header_pool = List[List[HpackHeader]]()
+
+    @always_inline
+    def acquire_header_list(mut self) -> List[HpackHeader]:
+        if len(self._header_pool) > 0:
+            return self._header_pool.pop()
+        return List[HpackHeader](capacity=16)
+
+    @always_inline
+    def recycle_header_list(mut self, var hdrs: List[HpackHeader]):
+        hdrs.clear()
+        if len(self._header_pool) < 128 and hdrs.capacity() <= 64:
+            self._header_pool.append(hdrs^)
 
     def _make_settings(self, ack: Bool) -> Frame:
         var f = Frame()
@@ -637,12 +651,13 @@ struct Connection(Copyable, Defaultable):
         var end_stream = self.header_block_end_stream
         self.header_block_end_stream = False
 
-        var hdrs: List[HpackHeader]
+        var hdrs = self.acquire_header_list()
         try:
-            hdrs = self.hpack_decoder.decode(
-                block, self._header_block_ceiling()
+            self.hpack_decoder.decode_into(
+                block, hdrs, self._header_block_ceiling()
             )
         except e:
+            self.recycle_header_list(hdrs^)
             if HPACK_BUDGET_ERROR in String(e):
                 return self._conn_error(
                     Http2ErrorCode.ENHANCE_YOUR_CALM().value

@@ -412,6 +412,7 @@ struct Http2Connection(Defaultable, Movable):
                 req.headers._append_validated(n^, v^)
         if cookie.byte_length() > 0:
             req.headers._append_validated("cookie", cookie^)
+        self.conn.recycle_header_list(fields^)
         if len(req.body) > 0 or self.conn.withheld_conn_credit > 0:
             var credit = self.conn.release_request_credit(len(req.body))
             for i in range(len(credit)):

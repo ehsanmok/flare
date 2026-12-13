@@ -29,6 +29,7 @@ from flare.runtime.uring_reactor import (
 )
 from ._bufring_ledger import RECV_CLOSE, RECV_STAGE, classify_recv
 from ._reactor import ConnHandle, StepResult, STATE_READING, STATE_WRITING
+from ._reactor.fd_map import FdMap
 from ._server_uring_setup import _probe_bufring_setup_flags
 
 from ._server_reactor_epoll import _conn_free_addr, _conn_ptr_from_int
@@ -203,7 +204,7 @@ def run_uring_reactor_loop_static(
 
 
 comptime _URING_BR_BUF_SIZE: Int = 8192
-comptime _URING_BR_NBUFS: Int = 256
+comptime _URING_BR_NBUFS: Int = 512
 comptime _URING_BR_BGID: UInt16 = 1
 
 # at the kernel's per-process limit (typically 2^20 on a
@@ -262,19 +263,20 @@ def _br_return_buf(ring_addr: Int, pool_addr: Int, bid: Int):
 
 def _cleanup_conn_uring_br(
     conn_id: UInt64,
-    mut conns: Dict[UInt64, Int],
+    mut conns: FdMap[Int],
+    mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
 ):
-    if conn_id in conns:
+    var fd = _br_unpack_fd(conn_id)
+    if conn_ids.get_or_zero(fd) == conn_id:
         try:
             ureactor.cancel_conn(conn_id)
         except:
             pass
-        try:
-            var addr = conns.pop(conn_id)
+        _ = conn_ids.pop(fd)
+        var addr = conns.pop(fd)
+        if addr != 0:
             _conn_free_addr(addr)
-        except:
-            pass
 
 
 def _drive_handler_with_submit_send[
@@ -476,7 +478,8 @@ def run_uring_bufring_reactor_loop_shared[
         setup_flags=_probe_bufring_setup_flags(),
         enable_wakeup=False,
     )
-    var conns = Dict[UInt64, Int]()
+    var conns = FdMap[Int]()
+    var conn_ids = FdMap[UInt64]()
     var next_gen: UInt64 = 1
     var submit_send = getenv("FLARE_SUBMIT_SEND") == "1"
 
@@ -496,14 +499,14 @@ def run_uring_bufring_reactor_loop_shared[
 
     ureactor.arm_listener_multishot(listener_fd, UInt64(0))
 
-    var completions = List[UringCompletion]()
+    var completions = List[UringCompletion](capacity=512)
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     while not load_stop_flag(stopping_addr):
         store_worker_stat(stats_addr, WORKER_STAT_INFLIGHT, len(conns))
         completions.clear()
         try:
-            _ = ureactor.poll(1, completions, 64, URING_STOP_POLL_MS)
+            _ = ureactor.poll(1, completions, 512, URING_STOP_POLL_MS)
         except:
             exit_status = WORKER_STATUS_CRASHED
             break
@@ -523,7 +526,8 @@ def run_uring_bufring_reactor_loop_shared[
                     continue
                 var conn_id = _br_pack_conn_id(client_fd, next_gen)
                 next_gen += 1
-                conns[conn_id] = conn_addr
+                conns[client_fd] = conn_addr
+                conn_ids[client_fd] = conn_id
                 try:
                     ureactor.arm_recv_buffer_select(
                         client_fd,
@@ -532,7 +536,7 @@ def run_uring_bufring_reactor_loop_shared[
                         True,
                     )
                 except:
-                    _cleanup_conn_uring_br(conn_id, conns, ureactor)
+                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
                 continue
 
             if comp.op == URING_OP_PROVIDE_BUFFERS:
@@ -540,10 +544,10 @@ def run_uring_bufring_reactor_loop_shared[
 
             if comp.op == URING_OP_SEND:
                 var send_conn_id = comp.conn_id
-                if send_conn_id not in conns:
-                    continue
                 var send_fd = _br_unpack_fd(send_conn_id)
-                var send_ch_ptr = _conn_ptr_from_int(conns[send_conn_id])
+                if conn_ids.get_or_zero(send_fd) != send_conn_id:
+                    continue
+                var send_ch_ptr = _conn_ptr_from_int(conns[send_fd])
                 var send_done = _on_send_cqe_complete[H](
                     send_fd,
                     send_conn_id,
@@ -554,42 +558,80 @@ def run_uring_bufring_reactor_loop_shared[
                     ureactor,
                 )
                 if send_done:
-                    _cleanup_conn_uring_br(send_conn_id, conns, ureactor)
+                    _cleanup_conn_uring_br(
+                        send_conn_id, conns, conn_ids, ureactor
+                    )
                 continue
 
             if comp.op != URING_OP_RECV:
                 continue
 
             var conn_id = comp.conn_id
+            var fd = _br_unpack_fd(conn_id)
+            var is_live = conn_ids.get_or_zero(fd) == conn_id
             var has_buf = (comp.flags & IORING_CQE_F_BUFFER) != UInt32(0)
             var bid = Int(comp.flags >> UInt32(16))
-            var decision = classify_recv(conn_id in conns, comp.res, has_buf)
+            var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
                     _br_return_buf(ring_addr, pool_addr, bid)
                 if decision.action == RECV_CLOSE:
-                    _cleanup_conn_uring_br(conn_id, conns, ureactor)
+                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
                 continue
 
-            var fd = _br_unpack_fd(conn_id)
             var n = Int(comp.res)
             var pool_ptr = Pointer[UInt8, MutUntrackedOrigin](
                 unsafe_from_address=pool_addr
             )
             var buf = pool_ptr.unsafe_offset((bid * _URING_BR_BUF_SIZE))
-            var ch_ptr = _conn_ptr_from_int(conns[conn_id])
-
-            ch_ptr[].read_buf.extend(Span[UInt8, _](unsafe_ptr=buf, length=n))
-
-            if decision.return_buf:
-                _br_return_buf(ring_addr, pool_addr, bid)
+            var ch_ptr = _conn_ptr_from_int(conns[fd])
 
             var step_done = False
-            var empty_buf = stack_allocation[1, UInt8]()
-            var empty_span = Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
-            if submit_send:
-                if not ch_ptr[].send_in_flight:
+            if len(ch_ptr[].read_buf) == 0 and not ch_ptr[].send_in_flight:
+                var view = Span[UInt8, _](unsafe_ptr=buf, length=n)
+                if submit_send:
                     step_done = _drive_handler_with_submit_send[H](
+                        fd,
+                        conn_id,
+                        view,
+                        config,
+                        handler,
+                        ch_ptr,
+                        ureactor,
+                    )
+                else:
+                    step_done = _drive_handler_after_buf_recv[H](
+                        fd,
+                        conn_id,
+                        view,
+                        config,
+                        handler,
+                        ch_ptr,
+                        ureactor,
+                    )
+                if decision.return_buf:
+                    _br_return_buf(ring_addr, pool_addr, bid)
+            else:
+                ch_ptr[].read_buf.extend(
+                    Span[UInt8, _](unsafe_ptr=buf, length=n)
+                )
+                if decision.return_buf:
+                    _br_return_buf(ring_addr, pool_addr, bid)
+                var empty_buf = stack_allocation[1, UInt8]()
+                var empty_span = Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
+                if submit_send:
+                    if not ch_ptr[].send_in_flight:
+                        step_done = _drive_handler_with_submit_send[H](
+                            fd,
+                            conn_id,
+                            empty_span,
+                            config,
+                            handler,
+                            ch_ptr,
+                            ureactor,
+                        )
+                elif not ch_ptr[].send_in_flight:
+                    step_done = _drive_handler_after_buf_recv[H](
                         fd,
                         conn_id,
                         empty_span,
@@ -598,16 +640,6 @@ def run_uring_bufring_reactor_loop_shared[
                         ch_ptr,
                         ureactor,
                     )
-            elif not ch_ptr[].send_in_flight:
-                step_done = _drive_handler_after_buf_recv[H](
-                    fd,
-                    conn_id,
-                    empty_span,
-                    config,
-                    handler,
-                    ch_ptr,
-                    ureactor,
-                )
 
             if (not step_done) and (not comp.has_more):
                 try:
@@ -621,15 +653,15 @@ def run_uring_bufring_reactor_loop_shared[
                     step_done = True
 
             if step_done:
-                _cleanup_conn_uring_br(conn_id, conns, ureactor)
+                _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
 
-    var leftover = List[UInt64]()
-    for kv in conns.items():
-        leftover.append(kv.key)
+    var leftover = List[Int]()
+    conns.keys_into(leftover)
     for i in range(len(leftover)):
-        _cleanup_conn_uring_br(leftover[i], conns, ureactor)
+        var lfd = leftover[i]
+        _cleanup_conn_uring_br(conn_ids[lfd], conns, conn_ids, ureactor)
     try:
         ureactor.unregister_pbuf_ring(
             _URING_BR_BGID, ring_addr, _URING_BR_NBUFS

@@ -33,6 +33,7 @@ struct WsConnHandle(Movable):
     var notified: Bool
     var peer_gone: Bool
     var last_interest: Int
+    var send_in_flight: Bool
     var idle: IdleDeadline
 
     def __init__(
@@ -54,6 +55,7 @@ struct WsConnHandle(Movable):
         self.notified = False
         self.peer_gone = False
         self.last_interest = INTEREST_READ
+        self.send_in_flight = False
         self.idle = IdleDeadline()
 
     def fd(self) -> c_int:
@@ -70,6 +72,12 @@ struct WsConnHandle(Movable):
     def _fail_handler(mut self):
         self.session.proto.close(WsCloseCode.INTERNAL_ERROR)
         self.close_code = Int(WsCloseCode.INTERNAL_ERROR)
+
+    def on_readable_from_buf(mut self, data: Span[UInt8, _]) -> StepResult:
+        """Process pre-received WebSocket bytes (io_uring path)."""
+        if len(data) > 0:
+            self.session.proto.inbox.extend(data)
+        return self._pump()
 
     def on_readable(mut self) -> StepResult:
         var taken = 0

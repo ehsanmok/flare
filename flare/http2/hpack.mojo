@@ -478,6 +478,18 @@ struct HpackDecoder(Copyable, Defaultable):
     ) raises -> List[HpackHeader]:
         """Decode a HEADERS / CONTINUATION block into header pairs."""
         var headers = List[HpackHeader](capacity=16)
+        self.decode_into(buf, headers, budget)
+        return headers^
+
+    def decode_into(
+        mut self,
+        buf: Span[UInt8, _],
+        mut headers: List[HpackHeader],
+        budget: Int = 0,
+    ) raises:
+        """Decode a HEADERS / CONTINUATION block into a caller-owned ``headers`` list.
+        """
+        headers.clear()
         var off = 0
         var decoded = 0
         var charged = 0
@@ -541,7 +553,6 @@ struct HpackDecoder(Copyable, Defaultable):
                 charged += 1
                 if decoded > budget:
                     raise Error(HPACK_BUDGET_ERROR)
-        return headers^
 
 
 struct HpackEncoder(Copyable, Defaultable):

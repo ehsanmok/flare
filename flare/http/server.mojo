@@ -411,14 +411,34 @@ struct HttpServer(Movable):
         """The single-worker reactor: io_uring buffer ring when opted in, else the unified h1/h2 loop over every bound listener, with the
         """
         from ._server_reactor_impl import run_uring_bufring_reactor_loop
+        from ._unified_uring_impl import run_uring_unified_reactor_loop
         from ._unified_reactor_impl import run_unified_reactor_loop
         from flare.runtime.uring_reactor import use_uring_backend
+        from std.os import getenv
         from std.sys.info import CompilationTarget
 
         self._stopping = False
         park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 0)
         self._resolve_bufring()
         comptime if CompilationTarget.is_linux():
+            if (
+                use_uring_backend()
+                and (
+                    self.config.use_uring_unified
+                    or getenv("FLARE_URING_UNIFIED") == "1"
+                )
+                and len(self._extra_listener_fds) == 0
+                and not self._tls_ctx
+                and not self._ws_h2_hooks
+            ):
+                run_uring_unified_reactor_loop[H](
+                    self._listener,
+                    self.config,
+                    self.config.h2.copy(),
+                    handler,
+                    self._stopping,
+                )
+                return
             if (
                 use_uring_backend()
                 and self.config.use_bufring

@@ -113,6 +113,8 @@ struct Http2ConnHandle(Movable):
 
     var short_read_ok: Bool
 
+    var send_in_flight: Bool
+
     var idle: IdleDeadline
 
     def __init__(
@@ -144,6 +146,7 @@ struct Http2ConnHandle(Movable):
         self._completed_ids = List[Int]()
         self._req = Request(method="GET", url="/", version="HTTP/2")
         self.short_read_ok = False
+        self.send_in_flight = False
         self.idle = IdleDeadline()
 
     def __init__(
@@ -350,6 +353,58 @@ struct Http2ConnHandle(Movable):
             want_write=False,
             idle_timeout_ms=config.idle_timeout_ms,
         )
+
+    def dispatch_fed[
+        H: Handler
+    ](mut self, ref handler: H, config: ServerConfig) raises -> StepResult:
+        """Dispatch completed streams after bytes have already been fed into ``self.h2`` (io_uring buffer-ring path).
+        """
+        if self._ws_hooks:
+            self._ws_dispatch()
+        if len(self.parked) > 0:
+            var resets = self.h2.take_reset_streams()
+            for i in range(len(resets)):
+                if resets[i] in self.parked:
+                    park_table(self.parks)[].cancel(
+                        self.parked.pop(resets[i]),
+                        Int(self.fd()),
+                        resets[i],
+                        CancelReason.PEER_CLOSED,
+                    )
+        self.h2.take_completed_streams_into(self._completed_ids)
+        var has_stream_out = len(self._stream_out) > 0
+        var has_parked = len(self.parked) > 0
+        var has_ws_tunnels = len(self._ws_tunnels) > 0
+        for i in range(len(self._completed_ids)):
+            var sid = self._completed_ids[i]
+            if (has_stream_out and sid in self._stream_out) or (
+                has_parked and sid in self.parked
+            ):
+                continue
+            if has_ws_tunnels and sid in self._ws_tunnels:
+                continue
+            self._req.reset(self.peer, False)
+            self.h2.take_request_into(sid, self._req)
+            var expose_errors = self._req.expose_errors
+            var resp: Response
+            try:
+                resp = handler.serve(self._req).lower()
+            except e:
+                var request_id = self._req.headers.get("x-request-id")
+                log_handler_error(request_id, String(e))
+                var mapped = map_handler_error(String(e), expose_errors)
+                resp = Response(status=mapped.status, reason=mapped.reason)
+            if resp.is_deferred():
+                resp = park_refusal(500)
+            try:
+                if resp.body_stream:
+                    self._begin_stream(sid, resp^)
+                    has_stream_out = True
+                else:
+                    self._emit_buffered(sid, resp^)
+            except:
+                self.should_close = True
+        return self._finish_readable(config)
 
     def on_readable[
         H: Handler
@@ -945,6 +1000,23 @@ struct PendingConnHandle(Movable):
                 # Hard error -> treat as h1 so cleanup runs.
                 return PROTO_HTTP1
         return PROTO_HTTP2
+
+    def feed_bytes(mut self, data: Span[UInt8, _]) -> Int:
+        """Classify protocol from pre-received ``data`` bytes (io_uring path).
+        """
+        var prior = len(self.preface_buf)
+        self.preface_buf.extend(data)
+        var total = len(self.preface_buf)
+        var check_end = (
+            total if total < _H2_PREFACE_BYTES_LEN else _H2_PREFACE_BYTES_LEN
+        )
+        var ptr = self.preface_buf.unsafe_ptr()
+        for pos in range(prior, check_end):
+            if ptr[unsafe_offset=pos] != _h2_preface_byte(pos):
+                return PROTO_HTTP1
+        if total >= _H2_PREFACE_BYTES_LEN:
+            return PROTO_HTTP2
+        return PROTO_NEED_MORE
 
     def take_stream_and_buf(
         mut self,

@@ -35,15 +35,15 @@ namespace Flare.L5.UringShared
 
 open Flare.L5.SharedListener
 
-/-- mirrors flare/http/frontend.mojo#HttpFrontend.requires_per_worker_listener sha=0619b91262d6 at=59bda50f -/
+/-- mirrors flare/http/frontend.mojo#HttpFrontend.requires_per_worker_listener sha=9a3a0dd051aa at=228e3736 -/
 def requiresPerWorker (linux probe bufring : Bool) (tls : Nat) : Bool :=
   linux && probe && bufring && tls == 0
 
-/-- mirrors flare/http/frontend.mojo#HttpFrontend.run_worker sha=f1f9731c4da4 at=69c6fae5 -/
+/-- mirrors flare/http/frontend.mojo#HttpFrontend.run_worker sha=354eefb60084 at=228e3736 -/
 def uringDispatch (linux probe bufring : Bool) (tls extras : Nat) : Bool :=
   linux && probe && bufring && tls == 0 && extras == 0
 
-/-- mirrors flare/runtime/scheduler.mojo#Scheduler.start sha=0bd609184519 at=e7430d69 -/
+/-- mirrors flare/runtime/scheduler.mojo#Scheduler.start sha=0bd609184519 at=228e3736 -/
 def prebind (demands reuseport : Bool) (extras : Nat) : Bool :=
   demands || reuseport || decide (0 < extras)
 
@@ -64,7 +64,7 @@ theorem probe_skew_shared :
 
 /-- The io_uring worker on the shared-listener state: the number is used by
 the arm only.
-mirrors flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=504cca92 -/
+mirrors flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=aff125a2ebc9 at=228e3736 -/
 def uwStep (stop : Bool) (w : W) : Option (W × Bool) :=
   match w.pc with
   | .reg => some ({ w with pc := .check }, true)
@@ -72,8 +72,8 @@ def uwStep (stop : Bool) (w : W) : Option (W × Bool) :=
   | .acc => some ({ w with pc := .check }, false)
   | .done => none
 
-/-- mirrors flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=32d4902a2724 at=504cca92 and
-flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.drain sha=0d9bc4a3ee5b at=504cca92 -/
+/-- mirrors flare/http/_server_reactor_uring.mojo#run_uring_bufring_reactor_loop_shared sha=aff125a2ebc9 at=228e3736 and
+flare/runtime/scheduler.mojo#Scheduler._signal_stop+Scheduler.drain sha=0d9bc4a3ee5b at=228e3736 -/
 def ustep (hard : Bool) (s : St) : Lbl → Option St
   | .w i =>
     match s.ws[i]? with
