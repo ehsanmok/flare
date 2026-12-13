@@ -61,22 +61,14 @@ struct StepResult(Copyable, ImplicitlyCopyable):
         self.ws_upgrade = ws_upgrade
 
 
+@always_inline
 def _monotonic_ms() -> Int:
-    var buf = stack_allocation[16, UInt8]()
-    for i in range(16):
-        buf.unsafe_offset(i).unsafe_write(UInt8(0))
+    var ts = Array[Int64, 2](fill=Int64(0))
     _ = external_call["clock_gettime", c_int](
-        _CLOCK_MONOTONIC, buf.unsafe_bitcast[NoneType]()
+        _CLOCK_MONOTONIC, ts.unsafe_ptr().unsafe_bitcast[NoneType]()
     )
-    var sec: Int64 = 0
-    var nsec: Int64 = 0
-    for i in range(8):
-        sec |= Int64(Int(buf.unsafe_offset(i).unsafe_load())) << Int64(8 * i)
-    for i in range(8):
-        nsec |= Int64(Int(buf.unsafe_offset(8 + i).unsafe_load())) << Int64(
-            8 * i
-        )
-    return Int(sec) * 1000 + Int(nsec) // 1_000_000
+    var p = ts.unsafe_ptr()
+    return Int(p[unsafe_offset=0]) * 1000 + Int(p[unsafe_offset=1]) // 1_000_000
 
 
 @always_inline
@@ -84,6 +76,8 @@ def _is_content_length(k: String) -> Bool:
     if k.byte_length() != 14:
         return False
     var p = k.unsafe_ptr()
+    if (p[unsafe_offset=0] | 32) != 99 or (p[unsafe_offset=8] | 32) != 108:
+        return False
     var target = "content-length"
     var t = target.unsafe_ptr()
     for i in range(14):
@@ -100,15 +94,8 @@ def _is_date(k: String) -> Bool:
     if k.byte_length() != 4:
         return False
     var p = k.unsafe_ptr()
-    var target = "date"
-    var t = target.unsafe_ptr()
-    for i in range(4):
-        var c = p[unsafe_offset=i]
-        if c >= 65 and c <= 90:
-            c = c + 32
-        if c != t[unsafe_offset=i]:
-            return False
-    return True
+    var v = p.unsafe_load[width=4, alignment=1](0) | SIMD[DType.uint8, 4](32)
+    return v[0] == 100 and v[1] == 97 and v[2] == 116 and v[3] == 101  # "date"
 
 
 @always_inline
@@ -192,7 +179,10 @@ def _compact_read_buf_drop_prefix(
         return
     var n = len(read_buf)
     if drop_n >= n:
-        read_buf = List[UInt8]()
+        if read_buf.capacity() <= _READ_RETAINED_BYTES:
+            read_buf.clear()
+        else:
+            read_buf = List[UInt8]()
         return
     var keep = n - drop_n
     var p = read_buf.unsafe_ptr()
@@ -278,11 +268,14 @@ def _has_header_line(
     """
     var np = lower_name.unsafe_ptr()
     var nn = lower_name.byte_length()
+    if nn == 0:
+        return False
+    var first_lc = np[unsafe_offset=0]
     var i = 1
     while i + nn <= header_end:
-        if data[i - 1] == 10:
+        if data[i - 1] == 10 and (data[i] | UInt8(32)) == first_lc:
             var found = True
-            for j in range(nn):
+            for j in range(1, nn):
                 var c = data[i + j]
                 if c >= 65 and c <= 90:
                     c = c + 32

@@ -32,7 +32,7 @@ namespace Flare.L4.ServerConfig
 machine read. Mojo `Int` fields are modelled as `Int` (their values in a
 checked config fit `Int64`; the one place where wrapping matters, the size
 cap, is modelled separately with `Int64`).
-mirrors flare/http/_server/config.mojo#ServerConfig sha=ff0b47549477 at=b3b07675 -/
+mirrors flare/http/_server/config.mojo#ServerConfig sha=ff0b47549477 at=918cb630 -/
 structure Cfg where
   readBufferSize : Int
   maxHeaderSize : Int
@@ -48,7 +48,7 @@ structure Cfg where
   deriving DecidableEq, Repr
 
 /-- Defaults of `ServerConfig.__init__`.
-mirrors flare/http/_server/config.mojo#ServerConfig.__init__ sha=44a66a60ac2d at=b3b07675 -/
+mirrors flare/http/_server/config.mojo#ServerConfig.__init__ sha=44a66a60ac2d at=918cb630 -/
 def default : Cfg where
   readBufferSize := 8192
   maxHeaderSize := 8192
@@ -63,7 +63,7 @@ def default : Cfg where
   requestTimeoutMs := 60000
 
 /-- `ServerConfig.check`: the conjunction of its `comptime assert`s.
-mirrors flare/http/_server/config.mojo#ServerConfig.check sha=b5e246a141f5 at=b3b07675 -/
+mirrors flare/http/_server/config.mojo#ServerConfig.check sha=b5e246a141f5 at=918cb630 -/
 def check (c : Cfg) : Prop :=
   c.readBufferSize > 0 ∧ c.maxHeaderSize > 0 ∧ c.maxUriLength > 0 ∧
   c.maxBodySize ≥ c.maxHeaderSize ∧ c.maxKeepaliveRequests ≥ 1 ∧
@@ -85,22 +85,22 @@ theorem check_maxKA (c : Cfg) (h : check c) : 1 ≤ c.maxKeepaliveRequests := h.
 /-! ## Timer instructions issued by the machine -/
 
 /-- Head still arriving: `idle_timeout_ms`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=85b7b826 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=506c70903bb9 at=918cb630 -/
 def headTimer (c : Cfg) : Int := c.idleTimeoutMs
 
 /-- Body still arriving: `body_timeout_ms if body_timeout_ms > 0 else
 idle_timeout_ms`, with `body_timeout_ms = read_body_timeout_ms` from every
 `on_readable*` reader except the static one.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=85b7b826 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=506c70903bb9 at=918cb630 -/
 def bodyTimer (c : Cfg) : Int :=
   if c.readBodyTimeoutMs > 0 then c.readBodyTimeoutMs else c.idleTimeoutMs
 
 /-- Partial write / stream yield: `write_timeout_ms`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=97ab3b583fa2 at=59bda50f -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=918cb630 -/
 def writeTimer (c : Cfg) : Int := c.writeTimeoutMs
 
 /-- Flushed, back to keep-alive reading: `idle_timeout_ms`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=97ab3b583fa2 at=59bda50f -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=918cb630 -/
 def keepaliveTimer (c : Cfg) : Int := c.idleTimeoutMs
 
 /-- Under `check` no phase issues the "leave unchanged" instruction (`-1`
@@ -139,7 +139,7 @@ with at most `T` ms on every read) closes the connection when it fires. -/
 `last` the previous readable event, and the list the later readable event
 times. Each event either comes after the armed timer fired (close at
 `last + T`), trips the absolute budget (408 at `t`), or re-arms.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=678929f0ed1e at=85b7b826 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=506c70903bb9 at=918cb630 -/
 def closeTime (R T t0 last : Nat) : List Nat → Nat
   | [] => last + T
   | t :: ts =>
@@ -176,7 +176,7 @@ def overCapSpec (len maxH maxB : Int) : Bool := decide (len > maxH + maxB)
 /-- The cap test as shipped (fixed, APP-06): `len(self.read_buf) -
 config.max_header_size > config.max_body_size` at all three sites of
 conn_handle.mojo (and `_parse_http_request`).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv+ConnHandle._drain_recv_tls+ConnHandle._append_pre_recv_bytes sha=fc3d3b7db6bd at=50aa2fae (fixed,
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv+ConnHandle._drain_recv_tls+ConnHandle._append_pre_recv_bytes sha=5ffa09b21b1d at=918cb630 (fixed,
 APP-06) -/
 def overCapImpl (len maxH maxB : Int64) : Bool := len - maxH > maxB
 

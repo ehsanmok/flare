@@ -74,6 +74,25 @@ struct Request(Movable):
             p.unsafe_deinit_pointee()
             p.unsafe_free()
 
+    @always_inline
+    def reset(mut self, peer: SocketAddr, expose_errors: Bool):
+        """Recycle this ``Request`` in place for the next keep-alive request."""
+        self.headers._keys.clear()
+        self.headers._values.clear()
+        if self.body.capacity() > 16384:
+            self.body = List[UInt8]()
+        else:
+            self.body.clear()
+        self.trailers._keys.clear()
+        self.trailers._values.clear()
+        self.body_pipe = None
+        if self._params:
+            self._params.value()[].clear()
+        self.peer = peer
+        self.expose_errors = expose_errors
+        self._h1_no_connection = False
+        self._h1_no_upgrade = False
+
     @staticmethod
     def test_get(url: String) -> Request:
         """Construct a GET request for cookbook examples and unit tests."""

@@ -16,7 +16,7 @@ namespace Flare.L4.ComptimeRouter
 open Flare.L4.Router
 
 /-- `ComptimeRoute`: (method, pattern, handler); the handler is an id here.
-mirrors flare/http/routes.mojo#ComptimeRoute sha=df08d8994867 at=59bda50f -/
+mirrors flare/http/routes.mojo#ComptimeRoute sha=df08d8994867 at=918cb630 -/
 structure CRoute where
   method : Str
   pattern : Str
@@ -26,24 +26,24 @@ structure CRoute where
 /-- `_split_static`, `_split_path` and `_path_only` in routes.mojo are
 byte-for-byte copies of the router.mojo helpers, so the router model's
 `splitPath` / `pathOnly` are reused.
-mirrors flare/http/routes.mojo#_split_static+_path_only+_split_path sha=31186912767f at=59bda50f -/
+mirrors flare/http/routes.mojo#_split_static+_path_only+_split_path sha=31186912767f at=918cb630 -/
 abbrev splitStatic := splitPath
 
-/-- mirrors flare/http/routes.mojo#_seg_is_param sha=95b490d4ddec at=59bda50f -/
+/-- mirrors flare/http/routes.mojo#_seg_is_param sha=95b490d4ddec at=918cb630 -/
 def isParam (s : Str) : Bool :=
   match s with
   | ':' :: _ :: _ => true
   | _ => false
 
-/-- mirrors flare/http/routes.mojo#_seg_is_wildcard sha=8aecd07c80ea at=59bda50f -/
+/-- mirrors flare/http/routes.mojo#_seg_is_wildcard sha=8aecd07c80ea at=918cb630 -/
 def isWild (s : Str) : Bool := s == ['*']
 
-/-- mirrors flare/http/routes.mojo#_param_name sha=37a245974b54 at=59bda50f -/
+/-- mirrors flare/http/routes.mojo#_param_name sha=37a245974b54 at=918cb630 -/
 def paramName (s : Str) : Str := s.drop 1
 
 /-- `_match_one` as shipped (fixed, APP-10): a `*` that is not the last pattern
 segment never matches (`if j != len(pat_segs) - 1: return False`).
-mirrors flare/http/routes.mojo#_match_one sha=840edf3659db at=a4759448 (fixed, APP-10) -/
+mirrors flare/http/routes.mojo#_match_one sha=840edf3659db at=918cb630 (fixed, APP-10) -/
 def matchOne : List Str → List Str → Option Binds
   | us, [] => if us.isEmpty then some [] else none
   | us, seg :: ps =>
@@ -62,7 +62,7 @@ inductive CScan where
   | miss (allowed : List Str)
 
 /-- The unrolled route loop of `ComptimeRouter.serve`.
-mirrors flare/http/routes.mojo#ComptimeRouter.serve+_match_one sha=27d37f29b5e0 at=e767e34c (unchanged by APP-10; the
+mirrors flare/http/routes.mojo#ComptimeRouter.serve+_match_one sha=7983f11f4bd6 at=918cb630 (unchanged by APP-10; the
 fix is in `_match_one`) -/
 def scanCT (segsIn : List Str) (method : Str) : List CRoute → List Str → CScan
   | [], allowed => .miss allowed
@@ -76,7 +76,7 @@ def scanCT (segsIn : List Str) (method : Str) : List CRoute → List Str → CSc
 /-- `ComptimeRouter.serve`. `_not_found` / `_method_not_allowed` in
 routes.mojo build the same responses as `not_found` / router
 `_method_not_allowed`, so the router's `Outcome` is reused.
-mirrors flare/http/routes.mojo#ComptimeRouter.serve sha=0fa6d959d8ed at=e767e34c -/
+mirrors flare/http/routes.mojo#ComptimeRouter.serve sha=acb036d2fd92 at=918cb630 -/
 def serveCT (routes : List CRoute) (req : Req) : Outcome :=
   let segsIn := splitPath (pathOnly req.url)
   match scanCT segsIn req.method routes [] with

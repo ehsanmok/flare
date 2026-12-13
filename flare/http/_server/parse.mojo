@@ -47,7 +47,31 @@ def _check_field_value(v: Span[UInt8, _], accept_obs_text: Bool) raises:
         raise Error("obs-text header value is not valid UTF-8")
 
 
-def _parse_http_request_bytes(
+@always_inline
+def _match_http_version_fast(span: Span[UInt8, _]) -> Optional[String]:
+    """8-byte SIMD match for HTTP/1.1 or HTTP/1.0 (returns interned literal)."""
+    if len(span) != 8:
+        return None
+    var w = span.unsafe_ptr().unsafe_load[width=8, alignment=1](0)
+    # "HTTP/1.1" = [72, 84, 84, 80, 47, 49, 46, 49]
+    if (
+        w[0] == 72
+        and w[1] == 84
+        and w[2] == 84
+        and w[3] == 80
+        and w[4] == 47
+        and w[5] == 49
+        and w[6] == 46
+    ):
+        if w[7] == 49:
+            return Optional[String](String("HTTP/1.1"))
+        if w[7] == 48:
+            return Optional[String](String("HTTP/1.0"))
+    return None
+
+
+def _parse_http_request_bytes_into(
+    mut req: Request,
     data: Span[UInt8, _],
     max_header_size: Int = 8_192,
     max_body_size: Int = 10 * 1024 * 1024,
@@ -55,7 +79,8 @@ def _parse_http_request_bytes(
     peer: SocketAddr = SocketAddr(IpAddr("127.0.0.1", False), UInt16(0)),
     expose_errors: Bool = False,
     leniency: H1LeniencyConfig = H1LeniencyConfig(),
-) raises -> Request:
+) raises:
+    req.reset(peer, expose_errors)
     var pos = 0
     var n = len(data)
 
@@ -78,7 +103,8 @@ def _parse_http_request_bytes(
         raise Error("empty request line")
 
     var sp1 = -1
-    for i in range(len(req_line)):
+    var rl_len = len(req_line)
+    for i in range(rl_len):
         if req_line[i] == 32:
             sp1 = i
             break
@@ -87,14 +113,13 @@ def _parse_http_request_bytes(
             "malformed request line: "
             + _ascii_safe(_ascii_unchecked_string(req_line))
         )
-    # RFC 9110 sec 9.1: a method is a token. Without this a request
+    # RFC 9110 sec 9.1: a method is a token.
     var seen = UInt8(0)
     for i in range(sp1):
         var c = _byte_class(req_line[i])
         if c & _C_TCHAR == 0:
             raise Error("invalid character in request method")
         seen |= c
-    # The intern table covers the RFC 9110 method names, so the common
     var method_bytes = req_line[:sp1]
     var interned = intern_method_bytes(method_bytes)
     var method: String
@@ -103,7 +128,7 @@ def _parse_http_request_bytes(
     else:
         method = _ascii_unchecked_string(method_bytes)
 
-    # RFC 9110 §9.1: methods are case-sensitive tokens. The strict
+    # RFC 9110 §9.1: methods are case-sensitive tokens.
     if seen & _C_LOWER != 0:
         if not leniency.allow_mixed_case_method:
             raise Error(
@@ -126,7 +151,7 @@ def _parse_http_request_bytes(
             method = method.upper()
 
     var sp2 = -1
-    for i in range(sp1 + 1, len(req_line)):
+    for i in range(sp1 + 1, rl_len):
         if req_line[i] == 32:
             sp2 = i
             break
@@ -136,14 +161,19 @@ def _parse_http_request_bytes(
         version = "HTTP/1.1"
     else:
         target = req_line[sp1 + 1 : sp2]
-        version = _ascii_unchecked_string(req_line[sp2 + 1 :])
+        var ver_span = req_line[sp2 + 1 :]
+        var fast_ver = _match_http_version_fast(ver_span)
+        if fast_ver:
+            version = fast_ver.value()
+        else:
+            version = _ascii_unchecked_string(ver_span)
+            if not _is_valid_http_version(version):
+                raise Error(
+                    "malformed HTTP version in request line: "
+                    + _ascii_safe(version)
+                )
 
-    if not _is_valid_http_version(version):
-        raise Error(
-            "malformed HTTP version in request line: " + _ascii_safe(version)
-        )
-
-    # RFC 9112 sec 3.2: the request-target is visible ASCII. A CR, a
+    # RFC 9112 sec 3.2: the request-target is visible ASCII.
     if len(target) == 0:
         raise Error("empty request target")
     for i in range(len(target)):
@@ -160,8 +190,8 @@ def _parse_http_request_bytes(
         )
 
     # 2. Headers with RFC 7230 token validation
-    var headers = HeaderMap()
-    headers.reserve(8)
+    if req.headers._keys.capacity() == 0:
+        req.headers.reserve(8)
     var header_bytes = 0
     var prev_header_name = String("")
     var prev_header_value = String("")
@@ -172,6 +202,7 @@ def _parse_http_request_bytes(
     var host_count = 0
     var saw_connection = False
     var saw_upgrade = False
+    var allow_fold = leniency.allow_obs_fold
 
     while True:
         ls = pos
@@ -180,7 +211,8 @@ def _parse_http_request_bytes(
                 data, pos, leniency.allow_lf_only_line_endings
             )
         ]
-        header_bytes += len(line)
+        var line_len = len(line)
+        header_bytes += line_len
         if (
             not leniency.allow_oversized_header_list
             and header_bytes > max_header_size
@@ -190,32 +222,30 @@ def _parse_http_request_bytes(
                 + String(max_header_size)
                 + " bytes"
             )
-        if len(line) == 0:
+        if line_len == 0:
             if have_prev:
-                headers._append_validated(prev_header_name^, prev_header_value^)
+                req.headers._append_validated(
+                    prev_header_name^, prev_header_value^
+                )
             break
 
-        # RFC 9112 §5.2 obs-fold: a continuation line starts with
-        # Strict rejects (smuggling primitive); the leniency flag
+        # RFC 9112 §5.2 obs-fold: a continuation line starts with SP/HTAB.
         var first = line[0]
         if first == 32 or first == 9:
-            if not leniency.allow_obs_fold or not have_prev:
+            if not allow_fold or not have_prev:
                 raise Error("obs-fold rejected (request smuggling vector)")
-            # (RFC 9112 sec 5.2): it gets the same byte checks.
             _check_field_value(line, leniency.accept_obs_text_in_field_value)
             prev_header_value += " " + _ascii_strip_slice(line)
             continue
 
         var colon = -1
-        for i in range(len(line)):
+        for i in range(line_len):
             if line[i] == 58:
                 colon = i
                 break
         if colon < 0:
-            # A field line with no colon is malformed (RFC 9112 sec 5).
             raise Error("header line without a colon")
 
-        # RFC 9112 §5.1: no whitespace before the colon. Strict
         var name_end = colon
         if leniency.allow_ows_around_colon:
             while name_end > 0:
@@ -237,48 +267,53 @@ def _parse_http_request_bytes(
         var k = _ascii_unchecked_string(line[:name_end])
         var v = _ascii_strip_slice(line[colon + 1 :])
 
-        # RFC 9112 §6.3.5: duplicate ``Content-Length`` headers are
-        if ascii_eq_ignore_case(k, "content-length"):
-            var n = parse_content_length(v)
-            if n < 0:
-                raise Error("malformed Content-Length: " + v)
-            if content_length_seen >= 0 and n != content_length_seen:
-                raise Error(
-                    "duplicate Content-Length headers with conflicting values"
+        # First-byte + length dispatch avoids 5 icase scans on unrelated headers.
+        var f0 = first | UInt8(32)
+        if f0 == UInt8(104):  # 'h'
+            if name_end == 4 and ascii_eq_ignore_case(k, "host"):
+                host_count += 1
+        elif f0 == UInt8(99):  # 'c'
+            if name_end == 14 and ascii_eq_ignore_case(k, "content-length"):
+                var cl_n = parse_content_length(v)
+                if cl_n < 0:
+                    raise Error("malformed Content-Length: " + v)
+                if content_length_seen >= 0 and cl_n != content_length_seen:
+                    raise Error(
+                        "duplicate Content-Length headers with conflicting"
+                        " values"
+                    )
+                if (
+                    content_length_seen >= 0
+                    and not leniency.allow_multiple_content_length
+                ):
+                    raise Error("duplicate Content-Length headers rejected")
+                content_length_seen = cl_n
+            elif name_end == 10 and ascii_eq_ignore_case(k, "connection"):
+                saw_connection = True
+        elif f0 == UInt8(116):  # 't'
+            if name_end == 17 and ascii_eq_ignore_case(k, "transfer-encoding"):
+                if te_seen:
+                    te_joined += ","
+                te_joined += v
+                te_seen = True
+        elif f0 == UInt8(117):  # 'u'
+            if name_end == 7 and ascii_eq_ignore_case(k, "upgrade"):
+                saw_upgrade = True
+
+        if not allow_fold:
+            req.headers._append_validated(k^, v^)
+        else:
+            if have_prev:
+                req.headers._append_validated(
+                    prev_header_name^, prev_header_value^
                 )
-            if (
-                content_length_seen >= 0
-                and not leniency.allow_multiple_content_length
-            ):
-                raise Error("duplicate Content-Length headers rejected")
-            content_length_seen = n
+            prev_header_name = k^
+            prev_header_value = v^
+            have_prev = True
 
-        if ascii_eq_ignore_case(k, "transfer-encoding"):
-            if te_seen:
-                te_joined += ","
-            te_joined += v
-            te_seen = True
-
-        if ascii_eq_ignore_case(k, "host"):
-            host_count += 1
-        elif ascii_eq_ignore_case(k, "connection"):
-            saw_connection = True
-        elif ascii_eq_ignore_case(k, "upgrade"):
-            saw_upgrade = True
-
-        # is committed only now, once this line is not a fold of it. The
-        if have_prev:
-            headers._append_validated(prev_header_name^, prev_header_value^)
-        prev_header_name = k^
-        prev_header_value = v^
-        have_prev = True
-
-    # RFC 9112 sec 3.2: a request with more than one Host field gets a
     if host_count > 1:
         raise Error("more than one Host header")
 
-    # RFC 9112 §6.3: TE + CL is ambiguous. Strict rejects; the leniency
-    # line counts (RFC 9110 sec 5.3): the reactor frames on the same
     if te_seen:
         var framing = classify_transfer_coding(te_joined)
         if framing != TE_CHUNKED:
@@ -291,10 +326,9 @@ def _parse_http_request_bytes(
                     "Transfer-Encoding: chunked + Content-Length is ambiguous"
                 )
             content_length_seen = 0
-            _ = headers.remove("Content-Length")
+            _ = req.headers.remove("Content-Length")
 
     # 3. Body (Content-Length)
-    var body = List[UInt8]()
     if content_length_seen > 0:
         var content_length = content_length_seen
         if content_length > max_body_size:
@@ -303,36 +337,51 @@ def _parse_http_request_bytes(
                 + String(max_body_size)
                 + " bytes"
             )
-        if content_length > 0:
-            var end = pos + content_length
-            if end > len(data):
-                raise Error(
-                    "request body shorter than its Content-Length ("
-                    + String(len(data) - pos)
-                    + " of "
-                    + String(content_length)
-                    + " bytes)"
-                )
-            var n2 = end - pos
-            if n2 > 0:
-                body.resize(unsafe_uninit_length=n2)
-                unsafe_memcpy(
-                    dest=body.unsafe_ptr(),
-                    src=data.unsafe_ptr().unsafe_offset(pos),
-                    count=n2,
-                )
+        var end = pos + content_length
+        if end > len(data):
+            raise Error(
+                "request body shorter than its Content-Length ("
+                + String(len(data) - pos)
+                + " of "
+                + String(content_length)
+                + " bytes)"
+            )
+        var n2 = end - pos
+        if n2 > 0:
+            req.body.resize(unsafe_uninit_length=n2)
+            unsafe_memcpy(
+                dest=req.body.unsafe_ptr(),
+                src=data.unsafe_ptr().unsafe_offset(pos),
+                count=n2,
+            )
 
-    var req = Request(
-        method=method^,
-        url=path^,
-        body=body^,
-        version=version^,
-        peer=peer,
-        expose_errors=expose_errors,
-    )
-    req.headers = headers^
+    req.method = method^
+    req.url = path^
+    req.version = version^
     req._h1_no_connection = not saw_connection
     req._h1_no_upgrade = not saw_upgrade
+
+
+def _parse_http_request_bytes(
+    data: Span[UInt8, _],
+    max_header_size: Int = 8_192,
+    max_body_size: Int = 10 * 1024 * 1024,
+    max_uri_length: Int = 8_192,
+    peer: SocketAddr = SocketAddr(IpAddr("127.0.0.1", False), UInt16(0)),
+    expose_errors: Bool = False,
+    leniency: H1LeniencyConfig = H1LeniencyConfig(),
+) raises -> Request:
+    var req = Request(method="", url="", peer=peer, expose_errors=expose_errors)
+    _parse_http_request_bytes_into(
+        req,
+        data,
+        max_header_size,
+        max_body_size,
+        max_uri_length,
+        peer,
+        expose_errors,
+        leniency,
+    )
     return req^
 
 

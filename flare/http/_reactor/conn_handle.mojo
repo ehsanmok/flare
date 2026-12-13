@@ -64,6 +64,7 @@ from flare.http.response_stream import (
     frame_chunk_into,
     frame_terminator_into,
 )
+from flare.http._server.parse import _parse_http_request_bytes_into
 from flare.http.server import (
     ServerConfig,
     _find_crlfcrlf,
@@ -104,6 +105,7 @@ from flare.http.proto.chunked import (
     TE_UNSUPPORTED,
     decode_chunked_body,
     decode_chunked_trailers,
+    request_te_and_has_cl,
     request_te_framing,
     scan_chunked_resume,
 )
@@ -149,9 +151,9 @@ comptime _WS_ON_REACTOR: Int = 3
 comptime _WS_VERSION_MISMATCH: Int = 4
 """RFC 6455 sec 4.4: a handshake for a version we do not speak gets 426."""
 
-comptime PIPELINE_BATCH_REQUESTS: Int = 32
+comptime PIPELINE_BATCH_REQUESTS: Int = 64
 """Pipelined requests already in ``read_buf`` served before one flush."""
-comptime PIPELINE_BATCH_BYTES: Int = 64 * 1024
+comptime PIPELINE_BATCH_BYTES: Int = 128 * 1024
 """Response bytes a pipelined batch may hold before it is flushed."""
 
 
@@ -340,6 +342,7 @@ struct ConnHandle(Movable):
     to the new HTTP/2 connection state during migration."""
 
     var _date_cache: DateCache
+    var _req: Request
     """Per-connection cached ``Date:`` header (RFC 9110 §6.6.1),
     refreshed by ``_refresh_date`` before a response is serialised:
     once per pipelined pass, at its first response, and for every
@@ -491,6 +494,7 @@ struct ConnHandle(Movable):
         self._h2c_upgrade_request = Optional[Request]()
         self._h2c_upgrade_settings = List[UInt8]()
         self._date_cache = DateCache()
+        self._req = Request(method="", url="")
         self.body_src = Optional[ChunkSourceBox]()
         self.tls = Optional[TlsTransport]()
         self.is_chunked = False
@@ -828,11 +832,14 @@ struct ConnHandle(Movable):
                     )
                 )
             self.headers_end = end
-            var te = request_te_framing(
-                Span[UInt8, _](self.read_buf)[self.read_off :],
+            var req_span = Span[UInt8, _](self.read_buf)[self.read_off :]
+            var te_cl = request_te_and_has_cl(
+                req_span,
                 self.headers_end,
                 config.h1_leniency.allow_te_chunked_when_cl_present,
             )
+            var te = te_cl[0]
+            var has_cl = te_cl[1]
             if te == TE_UNSUPPORTED:
                 self._queue_error(501, "Not Implemented")
                 return Optional[StepResult](self._transition_to_writing())
@@ -851,10 +858,13 @@ struct ConnHandle(Movable):
                 self.chunk_scan_pos = self.headers_end
                 self.chunk_decoded = 0
             else:
-                self.content_length = _scan_content_length(
-                    Span[UInt8, _](self.read_buf)[self.read_off :],
-                    self.headers_end,
-                )
+                if has_cl:
+                    self.content_length = _scan_content_length(
+                        req_span,
+                        self.headers_end,
+                    )
+                else:
+                    self.content_length = 0
                 if self.content_length < 0:
                     self._queue_error(400, "Bad Request")
                     return Optional[StepResult](self._transition_to_writing())
@@ -1152,13 +1162,12 @@ struct ConnHandle(Movable):
         if pending:
             return pending.value()
 
-        # Parse the request. ``skip_header_decode_for_short_requests``
-        # picks the minimal parser that skips HeaderMap construction.
-        var req: Request
+        # Parse the request into the recycled ``self._req`` so keep-alive and
+        # pipelined requests reuse ``HeaderMap`` storage with zero allocs.
         var close_after: Bool
         try:
             if config.skip_header_decode_for_short_requests:
-                req = _parse_http_request_bytes_minimal(
+                self._req = _parse_http_request_bytes_minimal(
                     Span[UInt8, _](self.read_buf)[
                         self.read_off : self.read_off + self.body_total
                     ],
@@ -1174,7 +1183,8 @@ struct ConnHandle(Movable):
                     self.headers_end,
                 )
             else:
-                req = _parse_http_request_bytes(
+                _parse_http_request_bytes_into(
+                    self._req,
                     Span[UInt8, _](self.read_buf)[
                         self.read_off : self.read_off + self.body_total
                     ],
@@ -1185,87 +1195,54 @@ struct ConnHandle(Movable):
                     config.expose_error_messages,
                     config.h1_leniency,
                 )
-                close_after = _close_after_parsed(req)
-            self.head_request = req.method == "HEAD"
+                close_after = _close_after_parsed(self._req)
+            self.head_request = self._req.method == "HEAD"
             if self.is_chunked:
-                # The parsers deliberately do not decode chunked bodies
-                # (they only use TE to resolve the CL/TE ambiguity), so
-                # the framed bytes are decoded here into the body the
-                # handler sees.
-                req.body = List[UInt8]()
+                self._req.body.clear()
                 _ = decode_chunked_body(
                     Span[UInt8, _](self.read_buf)[
                         self.read_off : self.read_off + self.body_total
                     ],
                     self.headers_end,
-                    req.body,
+                    self._req.body,
                 )
                 decode_chunked_trailers(
                     Span[UInt8, _](self.read_buf)[
                         self.read_off : self.read_off + self.body_total
                     ],
                     self.headers_end,
-                    req.trailers,
+                    self._req.trailers,
                 )
         except:
             self._queue_error(400, "Bad Request")
             return self._transition_to_writing()
 
-        # h2c upgrade detection (RFC 7540 §3.2). Hot-path-aware: 99.99 %
-        # of inbound requests don't carry ``Upgrade: h2c`` so we
-        # short-circuit on the first cheap header lookup -- a single
-        # ``HeaderMap.get("upgrade")`` returning the empty string skips
-        # the entire upgrade-handling branch; the parser's hint skips even
-        # that lookup when it stored no Upgrade field.
-        # The upgrade writers replace ``write_buf`` or write to the socket
-        # directly, so a request behind queued answers is served as plain
-        # HTTP (the pass only continues past heads without ``Upgrade:``).
         if (
             self.batch_base == 0
-            and not req._h1_no_upgrade
-            and req.headers.get("upgrade").byte_length() != 0
+            and not self._req._h1_no_upgrade
+            and self._req.headers.get("upgrade").byte_length() != 0
         ):
-            # WebSocket upgrade (RFC 6455), opt-in via
-            # ``config.ws.handler``. Checked inside the same guard the
-            # h2c path already pays for, so non-upgrade traffic is
-            # unaffected. On success the fd belongs to the
-            # WsConnection, so the reactor is told to drop this
-            # connection -- with `ws_offload` set that happens while
-            # the handler is still running on its own thread.
-            #
-            # Never on a TLS connection: ``_handle_ws_upgrade`` detaches
-            # the raw fd and writes the 101 and every frame in cleartext,
-            # and a TLS connection has no upgrade seam (a ``wss://``
-            # handshake is served as plain HTTP/1.1 inside TLS instead).
             var ws_here = (
                 config.ws.handler or config.ws.reactor
             ) and not self.tls
             if ws_here:
                 var upgraded: Int
                 try:
-                    upgraded = self._handle_ws_upgrade(req, config)
+                    var ws_req = Request(method="", url="")
+                    swap(ws_req, self._req)
+                    upgraded = self._handle_ws_upgrade(ws_req, config)
+                    swap(ws_req, self._req)
                 except:
-                    # The handshake or the handler failed after the fd
-                    # may already have been detached; there is nothing
-                    # left to write to, so tear the connection down.
                     self.should_close = True
                     return StepResult(
                         want_read=False, want_write=False, done=True
                     )
                 if upgraded == _WS_VERSION_MISMATCH:
-                    # RFC 6455 sec 4.4: a handshake for a version we do
-                    # not speak gets 426 with the version we do, rather
-                    # than falling through to the HTTP handler as if it
-                    # were a plain GET.
                     var r426 = build_error_response(426, "Upgrade Required")
                     try:
                         r426.headers.set("Sec-WebSocket-Version", "13")
                     except:
                         pass
-                    # The 426 says ``Connection: close``, so the
-                    # connection must close after it (RFC 9112 sec 9.6):
-                    # without this a pipelined request behind it would
-                    # still be served.
                     self.should_close = True
                     return self._finalise_response(r426^, True)
                 if upgraded == _WS_ON_REACTOR:
@@ -1282,20 +1259,20 @@ struct ConnHandle(Movable):
                         done=True,
                         idle_timeout_ms=0,
                     )
-            # RFC 9113 sec 3.1: h2c is never used over TLS. A loop that
-            # cannot migrate the connection would leave it write-armed
-            # forever re-announcing the upgrade (a busy spin), so both
-            # cases serve the request as HTTP/1.1 and ignore Upgrade.
             var settings_payload = Optional[List[UInt8]]()
             if self.h2c_upgrade_allowed and not self.tls:
                 try:
                     settings_payload = self._h2c_upgrade_decode_settings(
-                        req.headers
+                        self._req.headers
                     )
                 except:
                     settings_payload = Optional[List[UInt8]]()
             if settings_payload:
-                self._start_h2c_upgrade(req^, settings_payload.value().copy())
+                var upg_req = Request(method="", url="")
+                swap(upg_req, self._req)
+                self._start_h2c_upgrade(
+                    upg_req^, settings_payload.value().copy()
+                )
                 self._end_request()
                 self.state = STATE_WRITING
                 return StepResult(
@@ -1305,12 +1282,12 @@ struct ConnHandle(Movable):
                 )
 
         var final_close = self._apply_keepalive_policy(config, close_after)
-        var expose_errors = req.expose_errors
+        var expose_errors = self._req.expose_errors
         var resp: Response
         try:
-            resp = handler.serve(req).lower()
+            resp = handler.serve(self._req).lower()
         except e:
-            log_handler_error(req.headers.get("x-request-id"), String(e))
+            log_handler_error(self._req.headers.get("x-request-id"), String(e))
             var mapped = map_handler_error(String(e), expose_errors)
             self._queue_error(mapped.status, mapped.reason)
             return self._transition_to_writing()
@@ -1319,7 +1296,7 @@ struct ConnHandle(Movable):
                 resp^,
                 final_close,
                 expose_errors,
-                req.headers.get("x-request-id"),
+                self._req.headers.get("x-request-id"),
             )
         return self._finalise_response(resp^, final_close)
 

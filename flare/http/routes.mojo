@@ -99,6 +99,50 @@ def _param_name(seg: String) -> String:
     return ascii_unchecked_string(seg.as_bytes()[1 : seg.byte_length()])
 
 
+@always_inline
+def _is_literal_pattern(pat: StaticString) -> Bool:
+    var p = pat.unsafe_ptr()
+    var n = pat.byte_length()
+    for i in range(n):
+        var c = p[unsafe_offset=i]
+        if c == _COLON or c == _STAR:
+            return False
+        if i > 0 and c == _SLASH and p[unsafe_offset=i - 1] == _SLASH:
+            return False
+    return True
+
+
+@always_inline
+def _url_path_end(url: String) -> Int:
+    var n = url.byte_length()
+    var p = url.unsafe_ptr()
+    for i in range(n):
+        if p[unsafe_offset=i] == _QMARK:
+            return i
+    return n
+
+
+@always_inline
+def _eq_static_slice(url: String, path_end: Int, pat: StaticString) -> Bool:
+    comptime pn = pat.byte_length()
+    if path_end != pn:
+        return False
+    var up = url.unsafe_ptr()
+    var pp = pat.unsafe_ptr()
+    for i in range(pn):
+        if up[unsafe_offset=i] != pp[unsafe_offset=i]:
+            return False
+    return True
+
+
+@always_inline
+def _all_literal_routes[routes: List[ComptimeRoute]]() -> Bool:
+    for i in range(len(routes)):
+        if not _is_literal_pattern(routes[i].pattern):
+            return False
+    return True
+
+
 struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
     """A ``Handler`` whose route table is comptime-parametric."""
 
@@ -107,12 +151,27 @@ struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
 
     def serve(self, req: Request) raises -> Response:
         """Dispatch ``req`` by walking the comptime routes table."""
+        comptime n_routes = len(Self.routes)
+        var path_end = _url_path_end(req.url)
+
+        # Zero-allocation fast path for exact literal routes when no
+        # preceding route has dynamic captures.
+        if not req.has_params():
+            comptime for i in range(n_routes):
+                comptime r = Self.routes[i]
+                comptime if _is_literal_pattern(r.pattern):
+                    if r.method == req.method and _eq_static_slice(
+                        req.url, path_end, r.pattern
+                    ):
+                        return r.handler(req)
+                else:
+                    break
+
         var url_path = _path_only(req.url)
         var seg_in = _split_path(url_path)
 
         var allowed = List[String]()
 
-        comptime n_routes = len(Self.routes)
         comptime for i in range(n_routes):
             comptime r = Self.routes[i]
             comptime pat_segs = _split_static(r.pattern)

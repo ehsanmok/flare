@@ -163,6 +163,32 @@ struct _StructHandlerRegistry(Movable):
                 self.destroy_thunks[i](addr)
 
 
+@always_inline
+def _fnv1a_route(method: String, url: String, path_end: Int) -> UInt64:
+    var h: UInt64 = 14695981039346656037
+    var mp = method.unsafe_ptr()
+    var mn = method.byte_length()
+    for i in range(mn):
+        h = (h ^ UInt64(mp[unsafe_offset=i])) * 1099511628211
+    h = (h ^ UInt64(32)) * 1099511628211
+    var up = url.unsafe_ptr()
+    for i in range(path_end):
+        h = (h ^ UInt64(up[unsafe_offset=i])) * 1099511628211
+    return h
+
+
+@always_inline
+def _bytes_eq(
+    a: Pointer[UInt8, _], an: Int, b: Pointer[UInt8, _], bn: Int
+) -> Bool:
+    if an != bn:
+        return False
+    for i in range(an):
+        if a[unsafe_offset=i] != b[unsafe_offset=i]:
+            return False
+    return True
+
+
 struct Router(Copyable, Defaultable, Handler):
     """HTTP router with method dispatch, path parameters, and nesting."""
 
@@ -171,6 +197,10 @@ struct Router(Copyable, Defaultable, Handler):
     var _mounts: List[_Mount]
     var _struct_registry: ArcPointer[_StructHandlerRegistry]
     var _fallback: Optional[FnHandler]
+    var _lit_methods: List[String]
+    var _lit_paths: List[String]
+    var _lit_idx: List[Int]
+    var _lit_count: Int
 
     def __init__(out self):
         """Create an empty router (no routes)."""
@@ -181,6 +211,60 @@ struct Router(Copyable, Defaultable, Handler):
             _StructHandlerRegistry()
         )
         self._fallback = Optional[FnHandler]()
+        self._lit_methods = List[String]()
+        self._lit_paths = List[String]()
+        self._lit_idx = List[Int]()
+        self._lit_count = 0
+
+    def _index_literal(mut self, route_idx: Int):
+        ref r = self._routes[route_idx]
+        if _has_captures(r.segs):
+            return
+        var lit = _segs_to_openapi_template(r.segs)
+        # Preserve registration-order precedence: skip if an earlier route
+        # already matches this literal path (same or different method).
+        var lit_len = lit.byte_length()
+        for j in range(route_idx):
+            if _match(lit, lit_len, self._routes[j].segs):
+                if self._routes[j].method == r.method:
+                    return
+        var cap = len(self._lit_idx)
+        if cap == 0 or (self._lit_count + 1) * 2 > cap:
+            var new_cap = 16 if cap == 0 else cap * 2
+            var old_m = self._lit_methods^
+            var old_p = self._lit_paths^
+            var old_i = self._lit_idx^
+            self._lit_methods = List[String](capacity=new_cap)
+            self._lit_paths = List[String](capacity=new_cap)
+            self._lit_idx = List[Int](capacity=new_cap)
+            for _ in range(new_cap):
+                self._lit_methods.append("")
+                self._lit_paths.append("")
+                self._lit_idx.append(-1)
+            var mask = new_cap - 1
+            for k in range(len(old_i)):
+                if old_i[k] >= 0:
+                    var slot = (
+                        Int(
+                            _fnv1a_route(
+                                old_m[k], old_p[k], old_p[k].byte_length()
+                            )
+                        )
+                        & mask
+                    )
+                    while self._lit_idx[slot] >= 0:
+                        slot = (slot + 1) & mask
+                    self._lit_methods[slot] = old_m[k]
+                    self._lit_paths[slot] = old_p[k]
+                    self._lit_idx[slot] = old_i[k]
+        var mask = len(self._lit_idx) - 1
+        var slot = Int(_fnv1a_route(r.method, lit, lit_len)) & mask
+        while self._lit_idx[slot] >= 0:
+            slot = (slot + 1) & mask
+        self._lit_methods[slot] = r.method
+        self._lit_paths[slot] = lit^
+        self._lit_idx[slot] = route_idx
+        self._lit_count += 1
 
     def get(
         mut self,
@@ -272,6 +356,7 @@ struct Router(Copyable, Defaultable, Handler):
         self._routes.append(
             _Route(method, segs^, _ROUTE_KIND_FN, len(self._handlers) - 1)
         )
+        self._index_literal(len(self._routes) - 1)
 
     def get[
         H: Handler & Copyable
@@ -346,6 +431,7 @@ struct Router(Copyable, Defaultable, Handler):
                 len(reg.addrs) - 1,
             )
         )
+        self._index_literal(len(self._routes) - 1)
 
     def mount(mut self, prefix: String, var sub: Router) raises:
         """Mount ``sub`` under the literal path ``prefix``."""
@@ -399,6 +485,21 @@ struct Router(Copyable, Defaultable, Handler):
     def serve(self, req: Request) raises -> Response:
         """Dispatch ``req`` to the matching handler."""
         var end = _path_end(req.url)
+        if self._lit_count > 0 and not req.has_params():
+            var mask = len(self._lit_idx) - 1
+            var slot = Int(_fnv1a_route(req.method, req.url, end)) & mask
+            while True:
+                var ridx = self._lit_idx[slot]
+                if ridx < 0:
+                    break
+                if self._lit_methods[slot] == req.method and _bytes_eq(
+                    self._lit_paths[slot].unsafe_ptr(),
+                    self._lit_paths[slot].byte_length(),
+                    req.url.unsafe_ptr(),
+                    end,
+                ):
+                    return self._call_route(ridx, req)
+                slot = (slot + 1) & mask
         var allowed = List[String]()
         for i in range(len(self._routes)):
             ref segs = self._routes[i].segs

@@ -62,12 +62,15 @@ def _colon_after_name(buf: Span[UInt8, _], pos: Int, limit: Int) -> Int:
     return -1
 
 
-def request_te_framing(
+def request_te_and_has_cl(
     buf: Span[UInt8, _], headers_end: Int, allow_content_length: Bool = False
-) -> Int:
-    """Decide ``Transfer-Encoding`` framing from the raw header block."""
-    var te_name = String("transfer-encoding").as_bytes()
-    var cl_name = String("content-length").as_bytes()
+) -> Tuple[Int, Bool]:
+    """Decide ``Transfer-Encoding`` framing and whether ``Content-Length`` appeared.
+    """
+    comptime te_name: StaticString = "transfer-encoding"
+    comptime cl_name: StaticString = "content-length"
+    var te_bytes = te_name.as_bytes()
+    var cl_bytes = cl_name.as_bytes()
     var n = headers_end
     var joined = String("")
     var saw_te = False
@@ -85,25 +88,34 @@ def request_te_framing(
         var line_end = e
         if line_end > i and buf[line_end - 1] == UInt8(13):
             line_end -= 1
-        if _matches_at(buf, i, te_name, line_end):
-            var p = _colon_after_name(buf, i + len(te_name), line_end)
-            if p >= 0:
-                saw_te = True
-                var v = String(capacity_bytes=line_end - p)
-                for k in range(p, line_end):
-                    v += chr(Int(buf[k]))
-                if joined.byte_length() > 0:
-                    joined += ","
-                joined += v
-        elif _matches_at(buf, i, cl_name, line_end):
-            if _colon_after_name(buf, i + len(cl_name), line_end) >= 0:
-                saw_cl = True
+        if line_end - i >= 14:
+            var c0 = buf[i] | UInt8(32)
+            if c0 == UInt8(116) and _matches_at(buf, i, te_bytes, line_end):
+                var p = _colon_after_name(buf, i + len(te_bytes), line_end)
+                if p >= 0:
+                    saw_te = True
+                    var v = String(capacity_bytes=line_end - p)
+                    for k in range(p, line_end):
+                        v += chr(Int(buf[k]))
+                    if joined.byte_length() > 0:
+                        joined += ","
+                    joined += v
+            elif c0 == UInt8(99) and _matches_at(buf, i, cl_bytes, line_end):
+                if _colon_after_name(buf, i + len(cl_bytes), line_end) >= 0:
+                    saw_cl = True
         i = e + 1
     if not saw_te:
-        return TE_ABSENT
+        return (TE_ABSENT, saw_cl)
     if saw_cl and not allow_content_length:
-        return TE_INVALID
-    return classify_transfer_coding(joined)
+        return (TE_INVALID, True)
+    return (classify_transfer_coding(joined), saw_cl)
+
+
+def request_te_framing(
+    buf: Span[UInt8, _], headers_end: Int, allow_content_length: Bool = False
+) -> Int:
+    """Decide ``Transfer-Encoding`` framing from the raw header block."""
+    return request_te_and_has_cl(buf, headers_end, allow_content_length)[0]
 
 
 def header_says_chunked(buf: Span[UInt8, _], headers_end: Int) -> Bool:

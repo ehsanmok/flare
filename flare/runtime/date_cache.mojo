@@ -2,11 +2,26 @@
 
 from std.ffi import c_int, external_call
 from std.memory import Pointer, stack_allocation
+from std.sys.info import CompilationTarget
 
 
 comptime _IMF_FIXDATE_LEN: Int = 29
 
 comptime _SECS_PER_DAY: Int = 86400
+
+# Linux CLOCK_REALTIME_COARSE (5) reads the kernel vDSO coarse wall-clock page
+# (~3 ns, ~1-4 ms resolution — far finer than the 1-second HTTP Date header).
+# macOS lacks CLOCK_REALTIME_COARSE, so fall back to CLOCK_REALTIME (0).
+comptime _CLOCK_DATE: c_int = c_int(
+    0
+) if CompilationTarget.is_macos() else c_int(5)
+
+comptime _OK200_DATE_PREFIX: StaticString = "HTTP/1.1 200 OK\r\nDate: "
+comptime _OK200_PREFIX_LEN: Int = 17
+comptime _DATE_HDR_OFFSET: Int = 17
+comptime _DATE_VAL_OFFSET: Int = 23
+comptime _DATE_LINE_LEN: Int = 37  # "Date: " (6) + 29 + "\r\n" (2)
+comptime _OK200_DATE_LEN: Int = 54  # 17 + 37
 
 
 # ── Public civil-date math (single source of truth) ──────────────────────────
@@ -210,19 +225,15 @@ def _write_four_digits(
 
 @always_inline
 def _realtime_seconds() -> Int:
-    var buf = stack_allocation[16, UInt8]()
-    for i in range(16):
-        buf.unsafe_offset(i).unsafe_write(UInt8(0))
+    var ts = Array[Int64, 2](fill=Int64(0))
     var rc = external_call["clock_gettime", c_int](
-        c_int(0), buf.unsafe_bitcast[NoneType]()
+        _CLOCK_DATE,
+        ts.unsafe_ptr().unsafe_bitcast[NoneType](),
     )
     debug_assert[assert_mode="safe"](
-        Int(rc) == 0, "clock_gettime(CLOCK_REALTIME) failed; rc=", Int(rc)
+        Int(rc) == 0, "clock_gettime failed; rc=", Int(rc)
     )
-    var sec: Int64 = 0
-    for i in range(8):
-        sec |= Int64(Int(buf.unsafe_offset(i).unsafe_load())) << Int64(8 * i)
-    return Int(sec)
+    return Int(ts.unsafe_ptr()[unsafe_offset=0])
 
 
 def _format_imf_fixdate(
@@ -262,29 +273,64 @@ def _format_imf_fixdate(
 
 
 struct DateCache(Movable):
-    """Per-worker IMF-fixdate cache."""
+    """Per-worker inline IMF-fixdate cache (zero heap allocation)."""
 
-    var _buf: List[UInt8]
+    # Inline buffer layout (54 bytes used):
+    #   [0..17):  "HTTP/1.1 200 OK\r\n"
+    #   [17..23): "Date: "
+    #   [23..52): "<29-byte IMF-fixdate>"
+    #   [52..54): "\r\n"
+    var _buf: Array[UInt8, 64]
     var _epoch_second: Int
 
     def __init__(out self):
         """Construct a primed cache rendered for the current second."""
-        self._buf = List[UInt8]()
-        self._buf.resize(_IMF_FIXDATE_LEN, UInt8(0))
+        self._buf = Array[UInt8, 64](fill=UInt8(0))
+        var dst = self._buf.unsafe_ptr()
+        var pre = _OK200_DATE_PREFIX.unsafe_ptr()
+        for i in range(_DATE_VAL_OFFSET):
+            dst.unsafe_offset(i).unsafe_write(pre[unsafe_offset=i])
+        dst.unsafe_offset(52).unsafe_write(UInt8(13))
+        dst.unsafe_offset(53).unsafe_write(UInt8(10))
         self._epoch_second = -1
         self.refresh()
 
+    @always_inline
     def refresh(mut self):
         """Re-render the buffer iff the wall-clock second has advanced."""
         var now = _realtime_seconds()
         if now == self._epoch_second:
             return
         self._epoch_second = now
-        _format_imf_fixdate(now, self._buf.unsafe_ptr())
+        _format_imf_fixdate(
+            now, self._buf.unsafe_ptr().unsafe_offset(_DATE_VAL_OFFSET)
+        )
 
+    @always_inline
     def current_bytes(self) -> Span[UInt8, origin_of(self._buf)]:
         """Return a borrow over the cached 29-byte IMF-fixdate buffer."""
-        return Span[UInt8, origin_of(self._buf)](self._buf)
+        return Span[UInt8, origin_of(self._buf)](
+            unsafe_ptr=self._buf.unsafe_ptr().unsafe_offset(_DATE_VAL_OFFSET),
+            length=_IMF_FIXDATE_LEN,
+        )
+
+    @always_inline
+    def date_line_bytes(self) -> Span[UInt8, origin_of(self._buf)]:
+        """Return the pre-assembled 37-byte ``Date: <IMF-fixdate>\\r\\n`` line.
+        """
+        return Span[UInt8, origin_of(self._buf)](
+            unsafe_ptr=self._buf.unsafe_ptr().unsafe_offset(_DATE_HDR_OFFSET),
+            length=_DATE_LINE_LEN,
+        )
+
+    @always_inline
+    def ok200_date_bytes(self) -> Span[UInt8, origin_of(self._buf)]:
+        """Return the pre-assembled 54-byte ``HTTP/1.1 200 OK\\r\\nDate: ...\\r\\n`` prefix.
+        """
+        return Span[UInt8, origin_of(self._buf)](
+            unsafe_ptr=self._buf.unsafe_ptr(),
+            length=_OK200_DATE_LEN,
+        )
 
     def current_string(self) -> String:
         """Return a freshly-allocated ``String`` copy of the cached IMF-fixdate.

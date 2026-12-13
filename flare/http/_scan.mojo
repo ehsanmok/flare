@@ -14,12 +14,8 @@ comptime SIMD_SCAN_WIDTH: Int = 32
 def _check_crlfcrlf(p: Pointer[UInt8, _], pos: Int, n: Int) -> Bool:
     if pos + 3 >= n:
         return False
-    return (
-        p[unsafe_offset=pos] == 13
-        and p[unsafe_offset=pos + 1] == 10
-        and p[unsafe_offset=pos + 2] == 13
-        and p[unsafe_offset=pos + 3] == 10
-    )
+    var w = p.unsafe_offset(pos).unsafe_load[width=4, alignment=1]()
+    return w[0] == 13 and w[1] == 10 and w[2] == 13 and w[3] == 10
 
 
 def find_crlfcrlf[
