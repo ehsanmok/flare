@@ -1,0 +1,11 @@
+diff --git a/flare/http/_client/parse.mojo b/flare/http/_client/parse.mojo
+index 11111111..22222222 100644
+--- a/flare/http/_client/parse.mojo
++++ b/flare/http/_client/parse.mojo
+@@ -118,6 +118,4 @@ def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
+     # ambiguity: every line ends in CRLF.
+-    if _has_bare_lf(head):
+-        raise NetworkError("HTTP response: bare LF in head")
+     var lines = _split_lines(_bytes_to_str(head))
+     if len(lines) == 0:
+         raise NetworkError("HTTP response empty")

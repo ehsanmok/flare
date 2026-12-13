@@ -1,0 +1,14 @@
+diff --git a/flare/http/_reactor/keepalive_scan.mojo b/flare/http/_reactor/keepalive_scan.mojo
+index 11111111..22222222 100644
+--- a/flare/http/_reactor/keepalive_scan.mojo
++++ b/flare/http/_reactor/keepalive_scan.mojo
+@@ -435,8 +435,5 @@ def _compute_close_after(req_headers: HeaderMap, req_version: String) -> Bool:
+     # Slow path: the value is an option list (``keep-alive, close``,
+     # ``TE, close``) or a mixed-case single option. Split on commas.
+-    var mask = _conn_token_mask(conn_hdr.as_bytes(), 0, conn_hdr.byte_length())
+-    if mask & 1 != 0:
+-        return True
+-    if is_http10 and mask & 2 == 0:
++    if is_http10 and conn_hdr != "keep-alive":
+         return True
+     return False

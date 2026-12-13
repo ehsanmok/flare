@@ -46,6 +46,18 @@ PATCH_TESTS: dict[str, str] = {
     "grpc-unary-driver-typed-errors.patch": (
         "tests/grpc/test_grpc_unary_outcome_property.mojo"
     ),
+    "h1-chunked-line-cap-segmentation.patch": (
+        "tests/http/test_h1_framing_invariants_property.mojo"
+    ),
+    "h1-client-bare-lf-head.patch": (
+        "tests/http/test_h1_framing_invariants_property.mojo"
+    ),
+    "h1-client-status-three-digits.patch": (
+        "tests/http/test_h1_framing_invariants_property.mojo"
+    ),
+    "h1-connection-option-list.patch": (
+        "tests/http/test_h1_framing_invariants_property.mojo"
+    ),
     "h2-conn-recv-window.patch": (
         "tests/http2/test_h2_state_machine_property.mojo"
     ),
