@@ -100,7 +100,7 @@ struct EarlyDataReplayGuard(Copyable):
         if payload_len < 0:
             return False
         var add = UInt64(payload_len)
-        if self.accepted_bytes + add > self.max_bytes:
+        if add > self.max_bytes - self.accepted_bytes:
             return False
 
         if not self.any_seen:
@@ -212,7 +212,11 @@ struct EarlyDataStrikeSet(Movable):
             self._prune(now_ms)
             if len(self.seen) >= _STRIKE_MAX_ENTRIES:
                 return False  # fail-closed: capacity reached
-        self.seen[key] = now_ms + self.window_ms
+        var expiry = (
+            UInt64.MAX if now_ms
+            > UInt64.MAX - self.window_ms else now_ms + self.window_ms
+        )
+        self.seen[key] = expiry
         return True
 
 

@@ -1,0 +1,8 @@
+diff --git a/flare/quic/_server_0rtt.mojo b/flare/quic/_server_0rtt.mojo
+--- a/flare/quic/_server_0rtt.mojo
++++ b/flare/quic/_server_0rtt.mojo
+@@ -101,3 +101,3 @@ struct EarlyDataReplayGuard(Copyable):
+         var add = UInt64(payload_len)
+-        if add > self.max_bytes - self.accepted_bytes:
++        if self.accepted_bytes + add > self.max_bytes:
+             return False
