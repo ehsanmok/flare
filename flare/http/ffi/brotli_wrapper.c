@@ -89,7 +89,8 @@ int flare_brotli_compress(const void* src, size_t src_len,
         BrotliEncoderCreateInstance(scratch_alloc, scratch_free, NULL);
     if (!s) return -1;
     BrotliEncoderSetParameter(s, BROTLI_PARAM_QUALITY, (uint32_t)quality);
-    BrotliEncoderSetParameter(s, BROTLI_PARAM_LGWIN, BROTLI_DEFAULT_WINDOW);
+    uint32_t lgwin = (src_len <= 65536) ? 16 : BROTLI_DEFAULT_WINDOW;
+    BrotliEncoderSetParameter(s, BROTLI_PARAM_LGWIN, lgwin);
     BrotliEncoderSetParameter(s, BROTLI_PARAM_MODE, BROTLI_MODE_GENERIC);
     if (src_len < ((size_t)1 << 30))
         BrotliEncoderSetParameter(s, BROTLI_PARAM_SIZE_HINT, (uint32_t)src_len);

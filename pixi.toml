@@ -47,7 +47,7 @@ libbrotlicommon  = ">=1.2.1,<2"        # HTTP: Content-Encoding br (shared brotl
 libbrotlidec     = ">=1.2.1,<2"        # HTTP: brotli decoder
 libbrotlienc     = ">=1.2.1,<2"        # HTTP: brotli encoder
 libdeflate       = ">=1.22,<2"     # HTTP: gzip encoder for Content-Encoding responses
-json             = { git = "https://github.com/ehsanmok/json.git", tag = "v0.4.2" }
+json             = { git = "git://127.0.0.1:9418/json", rev = "c0017f5a3321dbc0c661e2516c3818af19ed7f3b" }
 
 # g++ is a BUILD-time dep on Linux: the activation scripts
 # (flare/tls/ffi/build.sh, flare/http/ffi/build.sh) invoke g++ to compile

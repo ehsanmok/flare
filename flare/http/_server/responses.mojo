@@ -47,26 +47,23 @@ def ok_json(body: String) -> Response:
     return resp^
 
 
-def ok_json_value(value: JsonValue) raises -> Response:
+def ok_json_value(value: JsonValue, capacity: Int = 256) raises -> Response:
     """Create a 200 OK response from a typed :class:`json.Value`."""
-    var w = JsonWriter(capacity=256)
+    var w = JsonWriter(capacity=capacity)
     write_value(w, value)
     return _json_response(w^.finish())
 
 
-def ok_json_of[T: AnyType](value: T) raises -> Response:
+def ok_json_of[T: AnyType](value: T, capacity: Int = 256) raises -> Response:
     """Create a 200 OK response by serialising ``value`` by reflection."""
-    var w = JsonWriter(capacity=256)
+    var w = JsonWriter(capacity=capacity)
     serialize_json_into(w, value)
     return _json_response(w^.finish())
 
 
 def _json_response(var body: List[UInt8]) -> Response:
     var resp = Response(status=Status.OK, reason="OK", body=body^)
-    try:
-        resp.headers.set("Content-Type", "application/json")
-    except:
-        pass
+    resp.headers._append_validated("Content-Type", "application/json")
     return resp^
 
 

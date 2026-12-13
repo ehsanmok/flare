@@ -81,7 +81,7 @@ mkdir -p "$BUILD_DIR"
 
 echo "Building libflare_zlib.so..."
 
-if $CC -O2 -fPIC -shared \
+if $CC -O3 -fPIC -shared \
     -o "$TARGET" \
     "$SOURCE" \
     -I"$CONDA_PREFIX/include" \
@@ -124,7 +124,7 @@ if [ -f "$CONDA_PREFIX/lib/libbrotlienc.so" ] \
     || [ -f "$CONDA_PREFIX/lib/libbrotlienc.dylib" ]; then
     if _brotli_needs_rebuild; then
         echo "Building libflare_brotli.so..."
-        if $CC -O2 -fPIC -shared \
+        if $CC -O3 -fPIC -shared \
             -o "$BROTLI_TARGET" \
             "$BROTLI_SOURCE" \
             -L"$CONDA_PREFIX/lib" \
