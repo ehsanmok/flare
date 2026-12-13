@@ -344,6 +344,9 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         out.body_stream = self.body_stream^
         out.deferred = self.deferred^
         out._shared_body = self._shared_body^
+        if self._inline_len > 0:
+            out._inline_body = self._inline_body.copy()
+            out._inline_len = self._inline_len
         return out^
 
 

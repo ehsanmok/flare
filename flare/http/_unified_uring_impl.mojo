@@ -598,9 +598,7 @@ def run_uring_unified_reactor_loop_shared[
         if park_table(parks)[].active():
             wait_ms = park_table(parks)[].poll_timeout(URING_STOP_POLL_MS)
         try:
-            _ = ureactor.poll(
-                0 if wait_ms == 0 else 1, completions, 512, wait_ms
-            )
+            _ = ureactor.poll(1, completions, 512, wait_ms)
         except:
             exit_status = WORKER_STATUS_CRASHED
             break
