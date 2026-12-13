@@ -46,14 +46,26 @@ PATCH_TESTS: dict[str, str] = {
     "grpc-unary-driver-typed-errors.patch": (
         "tests/grpc/test_grpc_unary_outcome_property.mojo"
     ),
+    "h2-conn-recv-window.patch": (
+        "tests/http2/test_h2_state_machine_property.mojo"
+    ),
     "h2-content-length-conflict.patch": (
         "tests/http2/test_hpack_invariants_property.mojo"
+    ),
+    "h2-goaway-short-frame-size.patch": (
+        "tests/http2/test_h2_state_machine_property.mojo"
     ),
     "h2-header-name-colon-nonascii.patch": (
         "tests/http2/test_hpack_invariants_property.mojo"
     ),
     "h2-hpack-decode-budget-last-field.patch": (
         "tests/http2/test_hpack_invariants_property.mojo"
+    ),
+    "h2-max-concurrent-zero.patch": (
+        "tests/http2/test_h2_state_machine_property.mojo"
+    ),
+    "h2-preface-first-frame-settings.patch": (
+        "tests/http2/test_h2_state_machine_property.mojo"
     ),
     "http-cache-control-delta-seconds-overflow.patch": (
         "tests/http/test_cache_control_delta_seconds_property.mojo"

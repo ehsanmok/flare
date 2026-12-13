@@ -1,0 +1,13 @@
+diff --git a/flare/http2/state.mojo b/flare/http2/state.mojo
+index 11111111..22222222 100644
+--- a/flare/http2/state.mojo
++++ b/flare/http2/state.mojo
+@@ -1498,8 +1498,3 @@ struct Connection(Copyable, Defaultable):
+             # obey the credit it withheld (H2-01).
+-            if plen > self.recv_window:
+-                return self._conn_error(
+-                    Http2ErrorCode.FLOW_CONTROL_ERROR().value
+-                )
+-            self.recv_window -= plen
+             if sid in self.reset_by_us:
+                 # In flight before our RST_STREAM reached the peer:
