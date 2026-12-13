@@ -34,6 +34,7 @@ from flare.http import (
 )
 from flare.http._reactor.tagged_dispatch import KIND_H1, _pack
 from flare.http._server_reactor_epoll import _conn_alloc_addr
+from flare.http._reactor.fd_map import FdMap
 from flare.http._unified_reactor_impl import _drain_remaining_conns_unified
 from flare.net import SocketAddr
 from flare.runtime import Reactor, TimerWheel
@@ -255,8 +256,8 @@ def test_unified_drain_reports_in_flight_and_empties_table() raises:
     var accepted = listener.accept()
 
     var reactor = Reactor()
-    var conns = Dict[Int, Int]()
-    var timers = Dict[Int, UInt64]()
+    var conns = FdMap[Int]()
+    var timers = FdMap[UInt64]()
 
     var fd = Int(accepted._socket.fd)
     conns[fd] = _pack(KIND_H1, _conn_alloc_addr(accepted^))
