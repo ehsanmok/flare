@@ -97,6 +97,9 @@ PATCH_TESTS: dict[str, str] = {
     "http-url-userinfo-last-at.patch": (
         "tests/http/test_http_url_middleware_property.mojo"
     ),
+    "net-ipv6-multicast-ff00.patch": (
+        "tests/runtime/test_runtime_net_tls_invariants_property.mojo"
+    ),
     "qpack-decoded-field-section-cap.patch": (
         "tests/quic/test_quic_qpack_invariants_property.mojo"
     ),
@@ -108,6 +111,18 @@ PATCH_TESTS: dict[str, str] = {
     ),
     "quic-tp-max-streams-bound.patch": (
         "tests/quic/test_quic_qpack_invariants_property.mojo"
+    ),
+    "runtime-bufferpool-undersized-handle.patch": (
+        "tests/runtime/test_runtime_net_tls_invariants_property.mojo"
+    ),
+    "runtime-civil-era-floor-div.patch": (
+        "tests/runtime/test_runtime_net_tls_invariants_property.mojo"
+    ),
+    "runtime-timerwheel-overflow-cap.patch": (
+        "tests/runtime/test_runtime_net_tls_invariants_property.mojo"
+    ),
+    "tls-mtls-ca-bundle-guard.patch": (
+        "tests/runtime/test_runtime_net_tls_invariants_property.mojo"
     ),
     "ws-frame-reserved-opcode.patch": (
         "tests/ws/test_ws_protocol_invariants_property.mojo"

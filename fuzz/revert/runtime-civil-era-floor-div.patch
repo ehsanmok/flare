@@ -1,0 +1,9 @@
+diff --git a/flare/runtime/date_cache.mojo b/flare/runtime/date_cache.mojo
+index 11111111..22222222 100644
+--- a/flare/runtime/date_cache.mojo
++++ b/flare/runtime/date_cache.mojo
+@@ -92,3 +92,3 @@ def civil_to_unix_seconds(
+     var year = y - (1 if m <= 2 else 0)
+-    var era = year // 400  # floor division: no negative-year adjustment
++    var era = (year if year >= 0 else year - 399) // 400
+     var yoe = year - era * 400  # [0, 399]

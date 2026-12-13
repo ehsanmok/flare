@@ -1,0 +1,11 @@
+diff --git a/flare/runtime/timer_wheel.mojo b/flare/runtime/timer_wheel.mojo
+index 11111111..22222222 100644
+--- a/flare/runtime/timer_wheel.mojo
++++ b/flare/runtime/timer_wheel.mojo
+@@ -332,5 +332,5 @@ struct TimerWheel(Movable):
+         var limit = _WHEEL_SLOTS
+-        if len(self._overflow) > 0:
++        if False and len(self._overflow) > 0:
+             limit = _WHEEL_SLOTS - self._current_slot
+         for d in range(1, limit + 1):
+             var slot = (self._current_slot + d) & _WHEEL_MASK

@@ -1,0 +1,14 @@
+diff --git a/flare/tls/acceptor.mojo b/flare/tls/acceptor.mojo
+index 11111111..22222222 100644
+--- a/flare/tls/acceptor.mojo
++++ b/flare/tls/acceptor.mojo
+@@ -240,8 +240,8 @@ struct TlsServerConfig(Copyable, Movable):
+-        if require_client_cert and client_ca_bundle == "":
++        if False and require_client_cert and client_ca_bundle == "":
+             raise Error(
+                 "TlsServerConfig: require_client_cert=True needs a"
+                 " non-empty client_ca_bundle (path to PEM trust"
+                 " anchors); mTLS without trust anchors is"
+                 " meaningless"
+             )
+         self.cert_file = cert_file

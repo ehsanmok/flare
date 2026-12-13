@@ -1,0 +1,12 @@
+diff --git a/flare/net/address.mojo b/flare/net/address.mojo
+index 11111111..22222222 100644
+--- a/flare/net/address.mojo
++++ b/flare/net/address.mojo
+@@ -240,6 +240,3 @@ struct IpAddr(Copyable, Equatable, ImplicitlyCopyable, Writable):
+         if self._is_v6:
+-            return (
+-                self._addr.startswith("ff")
+-                and _find_char(self._addr, UInt8(ord(":"))) == 4
+-            )
++            return self._addr.startswith("ff")
+         var dot = _find_char(self._addr, UInt8(ord(".")))
