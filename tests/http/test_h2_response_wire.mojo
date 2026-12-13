@@ -69,8 +69,8 @@ def _check(mut client: HttpClient, base: String) raises:
     assert_false(h.headers.contains("keep-alive"))
     assert_false(h.headers.contains("upgrade"))
     assert_false(h.headers.contains("proxy-connection"))
-    for i in range(len(h.headers._keys)):
-        var k = h.headers._keys[i]
+    for i in range(h.headers.len()):
+        var k = h.headers.name_at(i)
         assert_equal(k, k.lower())
     var e = client.get(base + "/empty")
     assert_equal(e.status, 204)

@@ -61,7 +61,9 @@ struct RequestBuilder(Movable):
                 url += "?" + self._query
         var req = Request(method=self._method, url=url^, body=self._body.copy())
         for i in range(self._headers.len()):
-            req.headers.append(self._headers._keys[i], self._headers._values[i])
+            req.headers.append(
+                self._headers._key_ref(i), self._headers._val_ref(i)
+            )
         if self._content_type.byte_length() > 0:
             req.headers.set("Content-Type", self._content_type)
         return req^

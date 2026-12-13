@@ -125,8 +125,8 @@ def serialize_streaming_response[
     var content_length_opt = resp.body.content_length()
     var is_chunked = not content_length_opt
 
-    for i in range(len(resp.headers._keys)):
-        var k = resp.headers._keys[i]
+    for i in range(resp.headers.len()):
+        var k = resp.headers._key_ref(i)
         if (
             k == "Content-Length"
             or k == "content-length"
@@ -136,19 +136,19 @@ def serialize_streaming_response[
             or k == "trailer"
         ):
             continue
-        _write_header_line(wire, k, resp.headers._values[i])
+        _write_header_line(wire, k, resp.headers._val_ref(i))
 
     # Framing header.
     if is_chunked:
         _write_header_line(wire, "Transfer-Encoding", "chunked")
         # Auto-emit a ``Trailer:`` header listing the declared
         # trailer field names per RFC 7230 §4.4 so peers know
-        if len(resp.trailers._keys) > 0:
+        if resp.trailers.len() > 0:
             var names = String("")
-            for i in range(len(resp.trailers._keys)):
+            for i in range(resp.trailers.len()):
                 if i > 0:
                     names += ", "
-                names += resp.trailers._keys[i]
+                names += resp.trailers._key_ref(i)
             _write_header_line(wire, "Trailer", names)
     else:
         _write_header_line(
@@ -195,9 +195,9 @@ def serialize_streaming_response[
         wire.append(UInt8(ord("0")))
         wire.append(UInt8(13))
         wire.append(UInt8(10))
-        for i in range(len(resp.trailers._keys)):
+        for i in range(resp.trailers.len()):
             _write_header_line(
-                wire, resp.trailers._keys[i], resp.trailers._values[i]
+                wire, resp.trailers._key_ref(i), resp.trailers._val_ref(i)
             )
         wire.append(UInt8(13))
         wire.append(UInt8(10))

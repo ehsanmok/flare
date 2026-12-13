@@ -377,7 +377,7 @@ def emit_trailing_headers_status(
     var trailers = List[Tuple[String, String]](capacity=fields.len())
     for i in range(fields.len()):
         trailers.append(
-            Tuple[String, String](fields._keys[i], fields._values[i])
+            Tuple[String, String](fields._key_ref(i), fields._val_ref(i))
         )
     return trailers^
 
@@ -500,9 +500,9 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
     var seen_ae = False
     var seen_enc = False
     var meta = GrpcMetadata()
-    for i in range(len(req.headers._keys)):
-        ref key = req.headers._keys[i]
-        ref value = req.headers._values[i]
+    for i in range(req.headers.len()):
+        ref key = req.headers._key_ref(i)
+        ref value = req.headers._val_ref(i)
         if _starts_icase(key, "grpc-"):
             # Reserved keys are framework-managed, never metadata.
             if ascii_eq_ignore_case(key, "grpc-timeout"):

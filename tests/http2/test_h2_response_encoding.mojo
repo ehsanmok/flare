@@ -793,8 +793,8 @@ def test_handler_response_round_trips_over_h2c() raises:
     assert_equal(resp.headers.get("cache-control"), "no-cache")
     assert_false(resp.headers.contains("connection"))
     assert_false(resp.headers.contains("keep-alive"))
-    for i in range(len(resp.headers._keys)):
-        var k = resp.headers._keys[i]
+    for i in range(resp.headers.len()):
+        var k = resp.headers.name_at(i)
         assert_equal(k, k.lower())
     _assert_bytes(resp.body, _pattern(4096, 9))
 

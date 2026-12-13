@@ -35,15 +35,15 @@ abbrev Headers := List (HName × String)
 
 def nameEq (a b : HName) : Bool := a == b
 
-/-- `HeaderMap.set`. mirrors flare/http/headers.mojo#HeaderMap.set sha=bcc289c0b8fb at=84596596 -/
+/-- `HeaderMap.set`. mirrors flare/http/headers.mojo#HeaderMap.set sha=efb1d66c7568 at=ed1f9c86 -/
 def setH (n : HName) (v : String) : Headers → Headers
   | [] => [(n, v)]
   | (k, w) :: hs => if nameEq k n then (n, v) :: hs else (k, w) :: setH n v hs
 
-/-- `HeaderMap.append`. mirrors flare/http/headers.mojo#HeaderMap.append sha=0789fce3b5c8 at=84596596 -/
+/-- `HeaderMap.append`. mirrors flare/http/headers.mojo#HeaderMap.append sha=8a6f3b4f0c93 at=ed1f9c86 -/
 def appendH (n : HName) (v : String) (hs : Headers) : Headers := hs ++ [(n, v)]
 
-/-- `HeaderMap.get` (`none` for flare's `""`). mirrors flare/http/headers.mojo#HeaderMap.get sha=a3f57b6f78ba at=59bda50f -/
+/-- `HeaderMap.get` (`none` for flare's `""`). mirrors flare/http/headers.mojo#HeaderMap.get sha=5def287d229d at=ed1f9c86 -/
 def getH (n : HName) : Headers → Option String
   | [] => none
   | (k, w) :: hs => if nameEq k n then some w else getH n hs
@@ -69,28 +69,28 @@ structure Resp where
 /-- `_origin_allowed`'s scan as shipped (fixed, APP-21): under credentials a
 `*` entry authorises nothing but the scan continues (`continue`), so the
 decision does not depend on list order.
-mirrors flare/http/cors.mojo#_origin_allowed sha=7b4ed2855c49 at=90862154 (fixed, APP-21) -/
+mirrors flare/http/cors.mojo#_origin_allowed sha=7b4ed2855c49 at=ed1f9c86 (fixed, APP-21) -/
 def originAllowedLoop (origin : String) (creds : Bool) : List String → Bool
   | [] => false
   | e :: es => if e = "*" then (if creds then originAllowedLoop origin creds es else true)
                else if e = origin then true
                else originAllowedLoop origin creds es
 
-/-- mirrors flare/http/cors.mojo#_origin_allowed sha=7b4ed2855c49 at=90862154 (fixed, APP-21) -/
+/-- mirrors flare/http/cors.mojo#_origin_allowed sha=7b4ed2855c49 at=ed1f9c86 (fixed, APP-21) -/
 def originAllowed (origin : String) (cfg : Config) : Bool :=
   if origin = "" then false else originAllowedLoop origin cfg.creds cfg.origins
 
-/-- mirrors flare/http/cors.mojo#_join sha=508f93ff8625 at=59bda50f -/
+/-- mirrors flare/http/cors.mojo#_join sha=508f93ff8625 at=ed1f9c86 -/
 def join (parts : List String) (sep : String) : String := sep.intercalate parts
 
-/-- The `Access-Control-Allow-Origin` value. mirrors flare/http/cors.mojo#Cors._attach_origin sha=4356d8e9ee6e at=59bda50f -/
+/-- The `Access-Control-Allow-Origin` value. mirrors flare/http/cors.mojo#Cors._attach_origin sha=4356d8e9ee6e at=ed1f9c86 -/
 def allowValue (cfg : Config) (origin : String) : String :=
   if cfg.creds then origin
   else match cfg.origins with
     | [o] => if o ≠ "*" then o else "*"
     | _ => origin
 
-/-- mirrors flare/http/cors.mojo#Cors._attach_origin sha=4356d8e9ee6e at=59bda50f -/
+/-- mirrors flare/http/cors.mojo#Cors._attach_origin sha=4356d8e9ee6e at=ed1f9c86 -/
 def attachOrigin (cfg : Config) (r : Resp) (origin : String) : Resp :=
   let hs := if cfg.creds then setH .acac "true" r.headers
             else r.headers
@@ -373,7 +373,7 @@ theorem getH_appendH_ne (n m : HName) (v : String) (hs : Headers) (h : nameEq n 
 
 /-- The shipped step: `_ensure_vary_origin` appends `Vary: Origin` unless the
 response already has it.
-mirrors flare/http/cors.mojo#_ensure_vary_origin sha=30359f10baa5 at=a3d3d16a (fixed, APP-22) -/
+mirrors flare/http/cors.mojo#_ensure_vary_origin sha=30359f10baa5 at=ed1f9c86 (fixed, APP-22) -/
 def ensureVary (r : Resp) : Resp :=
   if hasVaryOrigin r then r else { r with headers := appendH .vary "Origin" r.headers }
 
@@ -390,7 +390,7 @@ theorem acao_ensureVary (r : Resp) : acao (ensureVary r) = acao r := by
   · exact getH_appendH_ne _ _ _ _ (by decide)
 
 /-- `Cors.serve`: `serveCore` with `Vary: Origin` ensured on every path.
-mirrors flare/http/cors.mojo#Cors.serve sha=d596d25f6d33 at=a3d3d16a (fixed, APP-22) -/
+mirrors flare/http/cors.mojo#Cors.serve sha=d596d25f6d33 at=ed1f9c86 (fixed, APP-22) -/
 def serve (cfg : Config) (inner : Resp) (req : Req) : Resp :=
   ensureVary (serveCore cfg inner req)
 

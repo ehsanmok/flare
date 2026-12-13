@@ -964,12 +964,13 @@ struct Http3Connection(Copyable, Defaultable):
         if body_len != 0:
             encode_response_data_header(body_len, state.outbox)
             state.outbox.extend(response._body_span())
-        if len(response.trailers._keys) > 0:
+        if response.trailers.len() > 0:
             var tr = List[QpackHeader]()
-            for i in range(len(response.trailers._keys)):
+            for i in range(response.trailers.len()):
                 tr.append(
                     QpackHeader(
-                        response.trailers._keys[i], response.trailers._values[i]
+                        response.trailers._key_ref(i),
+                        response.trailers._val_ref(i),
                     )
                 )
             encode_response_trailers(tr, state.outbox)
@@ -994,12 +995,13 @@ struct Http3Connection(Copyable, Defaultable):
             )
         # Trailers follow the body as a final HEADERS frame (RFC 9114
         var trailers = List[UInt8]()
-        if len(response.trailers._keys) > 0:
+        if response.trailers.len() > 0:
             var tr = List[QpackHeader]()
-            for i in range(len(response.trailers._keys)):
+            for i in range(response.trailers.len()):
                 tr.append(
                     QpackHeader(
-                        response.trailers._keys[i], response.trailers._values[i]
+                        response.trailers._key_ref(i),
+                        response.trailers._val_ref(i),
                     )
                 )
             encode_response_trailers(tr, trailers)

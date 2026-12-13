@@ -26,8 +26,8 @@ def _write_response_buffered(
     var estimated = 64 + body_len
     for i in range(resp.headers.len()):
         estimated += (
-            resp.headers._keys[i].byte_length()
-            + resp.headers._values[i].byte_length()
+            resp.headers._key_ref(i).byte_length()
+            + resp.headers._val_ref(i).byte_length()
             + 4
         )
     var wire = List[UInt8](capacity=estimated)
@@ -39,12 +39,12 @@ def _write_response_buffered(
     _append_str(wire, "\r\n")
 
     for i in range(resp.headers.len()):
-        ref k = resp.headers._keys[i]
+        ref k = resp.headers._key_ref(i)
         if _eq_icase(k, "content-length") or _eq_icase(k, "connection"):
             continue
         _append_str(wire, k)
         _append_str(wire, ": ")
-        _append_str(wire, resp.headers._values[i])
+        _append_str(wire, resp.headers._val_ref(i))
         _append_str(wire, "\r\n")
 
     _append_str(wire, "Content-Length: ")
@@ -182,12 +182,12 @@ def frame_h1_stream_head_into(
     _append_str(out, reason)
     _append_str(out, "\r\n")
     for i in range(resp.headers.len()):
-        ref k = resp.headers._keys[i]
+        ref k = resp.headers._key_ref(i)
         if _eq_icase(k, "connection"):
             continue
         _append_str(out, k)
         _append_str(out, ": ")
-        _append_str(out, resp.headers._values[i])
+        _append_str(out, resp.headers._val_ref(i))
         _append_str(out, "\r\n")
     if not resp.headers.contains(
         "transfer-encoding"

@@ -451,9 +451,9 @@ struct Http2ConnHandle(Movable):
         # end_stream_response lowercases the field names at emit time.
         var tk = List[String]()
         var tv = List[String]()
-        for i in range(len(resp.trailers._keys)):
-            tk.append(resp.trailers._keys[i].copy())
-            tv.append(resp.trailers._values[i].copy())
+        for i in range(resp.trailers.len()):
+            tk.append(resp.trailers._key_ref(i).copy())
+            tv.append(resp.trailers._val_ref(i).copy())
         self.h2.begin_stream_response(sid, resp^)
         var addr = Pool[H2StreamOut].alloc_move(H2StreamOut(src^, tk^, tv^))
         self._stream_out[sid] = addr

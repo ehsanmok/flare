@@ -92,7 +92,7 @@ def encode_response_head(
     out.append(UInt8(0x00))
     _encode_qpack_status(status, out)
     for i in range(headers.len()):
-        ref name = headers._keys[i]
+        ref name = headers._key_ref(i)
         if name.byte_length() > 0 and name.as_bytes()[0] == UInt8(ord(":")):
             out.shrink(len_pos - 1)
             raise Error(
@@ -103,9 +103,9 @@ def encode_response_head(
         if _is_connection_specific(name):
             continue
         if _has_upper(name):
-            encode_field_line(ascii_lower(name), headers._values[i], out)
+            encode_field_line(ascii_lower(name), headers._val_ref(i), out)
         else:
-            encode_field_line(name, headers._values[i], out)
+            encode_field_line(name, headers._val_ref(i), out)
     var plen = len(out) - payload_start
     if plen < 64:
         out[len_pos] = UInt8(plen)

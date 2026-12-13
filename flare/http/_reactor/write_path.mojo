@@ -211,8 +211,8 @@ def _declared_length(resp: Response) -> Int:
     """The handler's own ``Content-Length``, or -1 when it set none (or set one that is not a plain decimal).
     """
     for i in range(resp.headers.len()):
-        if _is_content_length(resp.headers._keys[i]):
-            return parse_content_length(resp.headers._values[i])
+        if _is_content_length(resp.headers._key_ref(i)):
+            return parse_content_length(resp.headers._val_ref(i))
     return -1
 
 
@@ -247,8 +247,8 @@ def serialize_response_into(
         var hdr_est = 0
         for i in range(hdr_n):
             hdr_est += (
-                resp.headers._keys[i].byte_length()
-                + resp.headers._values[i].byte_length()
+                resp.headers._key_ref(i).byte_length()
+                + resp.headers._val_ref(i).byte_length()
                 + 4
             )
         var date_line = date_cache.date_line_bytes()
@@ -266,7 +266,7 @@ def serialize_response_into(
         write_buf.resize(unsafe_uninit_length=off + max_total)
         off = _put_str(write_buf, off, "HTTP/1.1 200 OK\r\n")
         for i in range(hdr_n):
-            ref k = resp.headers._keys[i]
+            ref k = resp.headers._key_ref(i)
             if _is_content_length(k) or _is_connection(k) or _is_date(k):
                 continue
             off = _put_str(write_buf, off, k)
@@ -274,7 +274,7 @@ def serialize_response_into(
             wp[unsafe_offset=off] = 58  # ':'
             wp[unsafe_offset=off + 1] = 32  # ' '
             off += 2
-            off = _put_str(write_buf, off, resp.headers._values[i])
+            off = _put_str(write_buf, off, resp.headers._val_ref(i))
             wp = write_buf.unsafe_ptr()
             wp[unsafe_offset=off] = 13
             wp[unsafe_offset=off + 1] = 10
@@ -319,12 +319,14 @@ def serialize_response_into(
     # the redundant zero-fill -- the bytes emitted are identical.
     var total = 9 + _decimal_digits(status) + 1 + reason_len + 2
     for i in range(resp.headers.len()):
-        ref k = resp.headers._keys[i]
+        ref k = resp.headers._key_ref(i)
         # always emitted by us from the per-connection DateCache
         # (RFC 9110 §6.6.1 mandates a single Date field-line).
         if _is_content_length(k) or _is_connection(k) or _is_date(k):
             continue
-        total += k.byte_length() + 2 + resp.headers._values[i].byte_length() + 2
+        total += (
+            k.byte_length() + 2 + resp.headers._val_ref(i).byte_length() + 2
+        )
     if emit_len:
         total += 16 + _decimal_digits(length_value) + 2
     total += date_line_len
@@ -346,12 +348,12 @@ def serialize_response_into(
     off = _put_str(write_buf, off, "\r\n")
 
     for i in range(resp.headers.len()):
-        ref k = resp.headers._keys[i]
+        ref k = resp.headers._key_ref(i)
         if _is_content_length(k) or _is_connection(k) or _is_date(k):
             continue
         off = _put_str(write_buf, off, k)
         off = _put_str(write_buf, off, ": ")
-        off = _put_str(write_buf, off, resp.headers._values[i])
+        off = _put_str(write_buf, off, resp.headers._val_ref(i))
         off = _put_str(write_buf, off, "\r\n")
 
     if emit_len:
@@ -396,7 +398,7 @@ def serialize_response_headers_chunked_into(
         _append_str(wire, fallback)
     _append_str(wire, "\r\n")
     for i in range(resp.headers.len()):
-        ref k = resp.headers._keys[i]
+        ref k = resp.headers._key_ref(i)
         # Drop caller-supplied framing / hop headers -- we emit the
         if (
             _is_content_length(k)
@@ -407,7 +409,7 @@ def serialize_response_headers_chunked_into(
             continue
         _append_str(wire, k)
         _append_str(wire, ": ")
-        _append_str(wire, resp.headers._values[i])
+        _append_str(wire, resp.headers._val_ref(i))
         _append_str(wire, "\r\n")
     _append_str(wire, "Transfer-Encoding: chunked\r\n")
     _append_str(wire, "Date: ")

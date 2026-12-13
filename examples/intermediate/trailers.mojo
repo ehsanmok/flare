@@ -77,9 +77,9 @@ def main() raises:
     resp.trailers.append("grpc-status", "0")
     resp.trailers.append("grpc-message", "ok")
 
-    print("Server-side: emitting", len(resp.trailers._keys), "trailer fields:")
-    for i in range(len(resp.trailers._keys)):
-        print("  ", resp.trailers._keys[i], "=", resp.trailers._values[i])
+    print("Server-side: emitting", resp.trailers.len(), "trailer fields:")
+    for i in range(resp.trailers.len()):
+        print("  ", resp.trailers.name_at(i), "=", resp.trailers.value_at(i))
     print()
 
     # 2. Render to wire bytes.
@@ -107,9 +107,9 @@ def main() raises:
     var body = _decode_chunked(wire, body_start, seen_trailers)
 
     print("Client-side: decoded body =", String(unsafe_from_utf8=body))
-    print("Client-side: parsed", len(seen_trailers._keys), "trailer fields:")
-    for i in range(len(seen_trailers._keys)):
-        print("  ", seen_trailers._keys[i], "=", seen_trailers._values[i])
+    print("Client-side: parsed", seen_trailers.len(), "trailer fields:")
+    for i in range(seen_trailers.len()):
+        print("  ", seen_trailers.name_at(i), "=", seen_trailers.value_at(i))
     print()
 
     print("=== demo complete ===")

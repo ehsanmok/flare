@@ -556,13 +556,13 @@ struct HttpClient(Movable):
         if auth_header.byte_length() > 0:
             headers.append(QpackHeader("authorization", auth_header))
         for i in range(extra_headers.len()):
-            var k = extra_headers._keys[i]
+            var k = extra_headers._key_ref(i)
             var kl = k.lower()
             if kl == "host":
                 continue  # :authority carries the host in h3
             if kl == "authorization" and auth_header.byte_length() > 0:
                 continue  # stored auth wins, matching the h1/h2 paths
-            headers.append(QpackHeader(kl, extra_headers._values[i]))
+            headers.append(QpackHeader(kl, extra_headers._val_ref(i)))
 
         var authority = u.host
         if u.port != 443:
@@ -1108,7 +1108,7 @@ struct HttpClient(Movable):
         var wire = method.upper() + " " + u.request_target() + " HTTP/1.1\r\n"
         wire += "Host: " + host_header + "\r\n"
         for i in range(headers.len()):
-            wire += headers._keys[i] + ": " + headers._values[i] + "\r\n"
+            wire += headers._key_ref(i) + ": " + headers._val_ref(i) + "\r\n"
         # Exclusive connection: the reader owns it until the body ends.
         wire += "Connection: close\r\n\r\n"
         return wire^
@@ -1211,7 +1211,7 @@ struct HttpClient(Movable):
         var sid = conn.next_stream_id()
         var extra = List[HpackHeader]()
         for i in range(headers.len()):
-            extra.append(HpackHeader(headers._keys[i], headers._values[i]))
+            extra.append(HpackHeader(headers._key_ref(i), headers._val_ref(i)))
         conn.send_request_open(
             sid,
             method.upper(),
@@ -1505,14 +1505,14 @@ struct HttpClient(Movable):
 
         # Forward caller-supplied headers (skip Host — already set)
         for i in range(extra_headers.len()):
-            var k = extra_headers._keys[i]
+            var k = extra_headers._key_ref(i)
             if k.lower() != "host":
                 if (
                     k.lower() == "authorization"
                     and auth_header.byte_length() > 0
                 ):
                     continue
-                wire += k + ": " + extra_headers._values[i] + "\r\n"
+                wire += k + ": " + extra_headers._val_ref(i) + "\r\n"
 
         if len(body) > 0:
             wire += "Content-Length: " + String(len(body)) + "\r\n"

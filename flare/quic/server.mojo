@@ -1322,13 +1322,13 @@ struct QuicListener(Movable):
             # Take the source out; pre-encode trailers (emitted after the
             var src = response.body_stream.take()
             var trailer_bytes = List[UInt8]()
-            if len(response.trailers._keys) > 0:
+            if response.trailers.len() > 0:
                 var tr = List[QpackHeader]()
-                for i in range(len(response.trailers._keys)):
+                for i in range(response.trailers.len()):
                     tr.append(
                         QpackHeader(
-                            String(response.trailers._keys[i]),
-                            String(response.trailers._values[i]),
+                            String(response.trailers._key_ref(i)),
+                            String(response.trailers._val_ref(i)),
                         )
                     )
                 encode_response_trailers(tr, trailer_bytes)

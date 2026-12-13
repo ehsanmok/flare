@@ -84,7 +84,7 @@ def SWITCHING : Bytes :=
 
 abbrev Sha1 := Bytes → Bytes
 
-/-- mirrors flare/ws/client.mojo#_compute_accept sha=2c33f9a2a821 at=193ddcec and flare/ws/server.mojo#_compute_accept_srv sha=3d47541a3a5b at=59bda50f -/
+/-- mirrors flare/ws/client.mojo#_compute_accept sha=2c33f9a2a821 at=ed1f9c86 and flare/ws/server.mojo#_compute_accept_srv sha=3d47541a3a5b at=ed1f9c86 -/
 def acceptOf (sha1 : Sha1) (key : Bytes) : Bytes := encodeStd (sha1 (key ++ GUID))
 
 /-- RFC 6455 §4.1/§11.3.1: base64 of 16 bytes. -/
@@ -99,7 +99,7 @@ theorem keyOk_iff (k : Bytes) : keyOk k = true ↔ KeyOK k := by
   unfold keyOk KeyOK
   cases decode k <;> simp
 
-/-- mirrors flare/ws/client.mojo#_generate_ws_key sha=b556f8c671d0 at=59bda50f (`nonce` = `random_bytes(16)`) -/
+/-- mirrors flare/ws/client.mojo#_generate_ws_key sha=b556f8c671d0 at=ed1f9c86 (`nonce` = `random_bytes(16)`) -/
 def genKey (nonce : Bytes) : Bytes := encodeStd nonce
 
 theorem genKey_valid {nonce : Bytes} (h : nonce.length = 16) : KeyOK (genKey nonce) :=
@@ -113,7 +113,7 @@ def named (k : Bytes) (f : Bytes × Bytes) : Bool := lowerB f.1 == k
 def vals (fs : Fields) (k : Bytes) : List Bytes := (fs.filter (named k)).map Prod.snd
 /-- A repeated field keeps the last value (the `var = v` loops). -/
 def lastVal (fs : Fields) (k : Bytes) : Option Bytes := (vals fs k).getLast?
-/-- `HeaderMap.get`: the first value. mirrors flare/http/headers.mojo#HeaderMap.get sha=a3f57b6f78ba at=59bda50f -/
+/-- `HeaderMap.get`: the first value. mirrors flare/http/headers.mojo#HeaderMap.get sha=5def287d229d at=ed1f9c86 -/
 def firstVal (fs : Fields) (k : Bytes) : Option Bytes := (vals fs k).head?
 
 /-- `needle in haystack`. -/
@@ -146,7 +146,7 @@ def ClientOK (sha1 : Sha1) (key status : Bytes) (fs : Fields) : Prop :=
 /-- The shipped client check (`_UpgradeResponse.verify` after the status-line
 check, both branches) with no subprotocol offered: the whole RFC 6455 §4.1
 list. `clientAcceptsOffer_nil` ties it to the general model.
-mirrors flare/ws/client.mojo#WsClient._connect_impl sha=35fabe595019 at=e4831739 (fixed, WS-04) -/
+mirrors flare/ws/client.mojo#WsClient._connect_impl sha=35fabe595019 at=ed1f9c86 (fixed, WS-04) -/
 def clientAccepts (sha1 : Sha1) (key status : Bytes) (fs : Fields) : Bool :=
   STATUS101.isPrefixOf status &&
   (vals fs UPGRADE).any (fun v => lowerB v == WEBSOCKET) &&
@@ -186,7 +186,7 @@ theorem protoOk_iff (offered ps : List Bytes) :
 
 /-- The shipped client check with the caller's offer (`verify` after the
 status-line check, both branches).
-mirrors flare/ws/client.mojo#WsClient._connect_impl+_UpgradeResponse.selected_protocol+_subprotocol_header sha=971525b29c25 at=e4831739 -/
+mirrors flare/ws/client.mojo#WsClient._connect_impl+_UpgradeResponse.selected_protocol+_subprotocol_header sha=971525b29c25 at=ed1f9c86 -/
 def clientAcceptsOffer (sha1 : Sha1) (key status : Bytes) (offered : List Bytes)
     (fs : Fields) : Bool :=
   STATUS101.isPrefixOf status &&
@@ -237,7 +237,7 @@ def qual (r : Req) (key : Bytes) : Bool :=
 /-- The shipped standalone server (`_UpgradeFields.finish`). Both readers
 refuse a head over 8192 bytes (`_WS_MAX_HEAD_BYTES`) before parsing, so
 every head this decision runs on is within that cap.
-mirrors flare/ws/server.mojo#_parse_ws_upgrade_bytes+_read_upgrade_request sha=4f78cec68149 at=b8925cd4 (fixed, WS-05) -/
+mirrors flare/ws/server.mojo#_parse_ws_upgrade_bytes+_read_upgrade_request sha=4f78cec68149 at=ed1f9c86 (fixed, WS-05) -/
 def srv (r : Req) : Option Bytes :=
   match vals r.fields N_KEY with
   | [key] => if qual r key then some key else none
@@ -270,7 +270,7 @@ inductive ROut where
 
 def hdr (r : Req) (k : Bytes) : Bytes := (firstVal r.fields k).getD []
 
-/-- mirrors flare/ws/server.mojo#_scan_ws_handshake sha=7363ee9fdb3c at=7d4e864e -/
+/-- mirrors flare/ws/server.mojo#_scan_ws_handshake sha=7363ee9fdb3c at=ed1f9c86 -/
 def versionMismatch (r : Req) : Bool :=
   r.method == GET && lowerB (hdr r UPGRADE) == WEBSOCKET && !(hdr r N_KEY).isEmpty &&
   pyStrip (hdr r N_VERSION) != V13
@@ -300,7 +300,7 @@ theorem reactor_ok {r : Req} {key : Bytes} (h : reactor r = .upgrade key) :
 
 /-- What `_handle_ws_upgrade` does with a handshake when every detached
 WebSocket thread is in use (`full`): refused, answered 503.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._handle_ws_upgrade sha=9e16833f2c10 at=d514a1a3 (fixed, WS-07) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._handle_ws_upgrade sha=9e16833f2c10 at=ed1f9c86 (fixed, WS-07) -/
 def reactorCapped (full : Bool) (r : Req) : Option ROut :=
   match reactor r with
   | .upgrade key => if full then none else some (.upgrade key)
@@ -324,7 +324,7 @@ theorem reactorCapped_ok {full : Bool} {r : Req} {key : Bytes}
 /-! ## Pairing flare's client with flare's servers -/
 
 /-- The request with no subprotocol offered (`clientRequestOffer_nil`).
-mirrors flare/ws/client.mojo#WsClient._connect_impl sha=35fabe595019 at=e4831739 -/
+mirrors flare/ws/client.mojo#WsClient._connect_impl sha=35fabe595019 at=ed1f9c86 -/
 def clientRequest (host target key : Bytes) : Req :=
   { method := GET, target := target, version := HTTP11,
     fields := [(HOST_CAP, host), (UPGRADE_CAP, WEBSOCKET), (CONNECTION_CAP, UPGRADE_CAP),
@@ -339,7 +339,7 @@ def joinComma : List Bytes → Bytes
 /-- The request with the caller's offer: the protocol field follows the
 version field only when `offered` is non-empty. Covers offers that
 `_subprotocol_header` accepts (distinct tokens); it raises on any other.
-mirrors flare/ws/client.mojo#WsClient._connect_impl+_UpgradeResponse.selected_protocol+_subprotocol_header sha=971525b29c25 at=e4831739 -/
+mirrors flare/ws/client.mojo#WsClient._connect_impl+_UpgradeResponse.selected_protocol+_subprotocol_header sha=971525b29c25 at=ed1f9c86 -/
 def clientRequestOffer (host target key : Bytes) (offered : List Bytes) : Req :=
   let r := clientRequest host target key
   if offered.isEmpty then r
@@ -348,7 +348,7 @@ def clientRequestOffer (host target key : Bytes) (offered : List Bytes) : Req :=
 theorem clientRequestOffer_nil (host target key : Bytes) :
     clientRequestOffer host target key [] = clientRequest host target key := rfl
 
-/-- mirrors flare/ws/server.mojo#_send_upgrade_response sha=2d5dd3cb7ec9 at=b3b07675 -/
+/-- mirrors flare/ws/server.mojo#_send_upgrade_response sha=2d5dd3cb7ec9 at=ed1f9c86 -/
 def srvResponse (sha1 : Sha1) (key : Bytes) : Fields :=
   [(UPGRADE_CAP, WEBSOCKET), (CONNECTION_CAP, UPGRADE_CAP), (ACCEPT_CAP, acceptOf sha1 key)]
 

@@ -130,10 +130,8 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         self._shared_body.clear()
         self.body_stream = Optional[ChunkSourceBox]()
         self.deferred = PendingBox()
-        self.headers._keys.clear()
-        self.headers._values.clear()
-        self.trailers._keys.clear()
-        self.trailers._values.clear()
+        self.headers.clear()
+        self.trailers.clear()
 
     @always_inline
     def _set_shared_body(

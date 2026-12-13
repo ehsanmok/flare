@@ -51,6 +51,8 @@ def test_reset_preserves_header_capacity_for_keepalive_reuse() raises:
     r.headers.set(String("X-One"), String("1"))
     r.headers.set(String("X-Two"), String("2"))
     r.headers.set(String("X-Three"), String("3"))
+    r.headers.set(String("X-Four"), String("4"))
+    r.headers.set(String("X-Five"), String("5"))
     var keys_cap = r.headers._keys.capacity()
     var vals_cap = r.headers._values.capacity()
     r.reset()

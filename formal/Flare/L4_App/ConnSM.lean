@@ -137,7 +137,7 @@ inductive Ev where
 variable {Req : Type}
 
 /-- `ConnHandle.__init__`: STATE_READING, empty buffers.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=8d29d58e681a at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.__init__ sha=8d29d58e681a at=ed1f9c86 -/
 def init : St Req :=
   { phase := .reading, kq := [], kfin := false, rbuf := [], wbuf := [], wpos := 0,
     ka := 0, shouldClose := false, peerEof := false, done := false,
@@ -149,7 +149,7 @@ def segBytes (s : St Req) : Bytes := (s.segs.map Prod.fst).flatten
 
 /-- `_queue_error` then `_transition_to_writing`: mark close, queue a
 `Connection: close` error response, enter STATE_WRITING.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._queue_error+ConnHandle._transition_to_writing sha=6439713b54ef at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._queue_error+ConnHandle._transition_to_writing sha=6439713b54ef at=ed1f9c86 -/
 def queueError (P : Params Req) (s : St Req) (o : Out Req) : St Req :=
   { s with shouldClose := true, wbuf := P.ser o, wpos := 0, phase := .writing,
            log := s.log ++ [o] }
@@ -157,13 +157,13 @@ def queueError (P : Params Req) (s : St Req) (o : Out Req) : St Req :=
 /-- `_finalise_response` (buffered path): drop the request's bytes from
 `read_buf`, serialise, enter STATE_WRITING. `close_after` only selects the
 `Connection:` header; `should_close` is not touched here.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response+ConnHandle._end_request sha=288f47d00923 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._finalise_response+ConnHandle._end_request sha=288f47d00923 at=ed1f9c86 -/
 def finalise (P : Params Req) (s : St Req) (r : Req) (n : Nat) (o : Out Req) : St Req :=
   { s with rbuf := s.rbuf.drop n, segs := s.segs ++ [(s.rbuf.take n, r)],
            wbuf := P.ser o, wpos := 0, phase := .writing, log := s.log ++ [o] }
 
 /-- `_apply_keepalive_policy`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._apply_keepalive_policy sha=6e7198fb1192 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._apply_keepalive_policy sha=6e7198fb1192 at=ed1f9c86 -/
 def applyKA (P : Params Req) (s : St Req) (closeAfter : Bool) : St Req × Bool :=
   let final := closeAfter || decide (P.maxKA ≤ s.ka + 1) || !P.keepAlive || s.peerEof
   ({ s with ka := s.ka + 1, shouldClose := final }, final)
@@ -172,7 +172,7 @@ def applyKA (P : Params Req) (s : St Req) (closeAfter : Bool) : St Req × Bool :
 version-mismatch branch (426), else keep-alive policy then handler, with a
 raising handler mapped through `_queue_error`. The 426 branch sets
 `should_close = True` (APP-01).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=f5d75d15d0b1 at=918cb630 (fixed, APP-01) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=f5d75d15d0b1 at=ed1f9c86 (fixed, APP-01) -/
 def dispatch (P : Params Req) (s : St Req) (r : Req) (n : Nat) : St Req :=
   if P.wsMismatch r then
     finalise P { s with shouldClose := true } r n ⟨some r, .ws426, false⟩
@@ -186,7 +186,7 @@ def dispatch (P : Params Req) (s : St Req) (r : Req) (n : Nat) : St Req :=
 
 /-- `_check_request_complete` (request budget, then framing) followed by
 dispatch.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=506c70903bb9 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete sha=506c70903bb9 at=ed1f9c86 -/
 def parse (P : Params Req) (late : Bool) (s : St Req) : St Req :=
   if late && !s.rbuf.isEmpty then queueError P s ⟨none, .err 408, false⟩
   else match P.frame s.rbuf with
@@ -195,12 +195,12 @@ def parse (P : Params Req) (late : Bool) (s : St Req) : St Req :=
     | .complete r n => dispatch P s r n
 
 /-- The recv loop of `_drain_recv`: move the kernel queue into `read_buf`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv sha=3b8d2a729fa0 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._drain_recv sha=3b8d2a729fa0 at=ed1f9c86 -/
 @[simp] def drained (s : St Req) : St Req := { s with rbuf := s.rbuf ++ s.kq, kq := [] }
 
 /-- `on_readable`: ignored outside STATE_READING; drain the socket
 (`_drain_recv`: size cap, FIN handling with the half-close rule), then parse.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle._drain_recv sha=aed4b6502ea1 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle._drain_recv sha=aed4b6502ea1 at=ed1f9c86 -/
 def onReadable (P : Params Req) (late : Bool) (s : St Req) : St Req :=
   if s.phase ≠ .reading then s
   else if !s.kq.isEmpty && decide (P.cap < (s.rbuf ++ s.kq).length) then
@@ -216,7 +216,7 @@ def sendN (n : Nat) (s : St Req) : Nat := min n (s.wbuf.length - s.wpos)
 
 /-- `on_writable` (buffered path): send up to `n` bytes (`n = 0` is EAGAIN);
 partial → stay; flushed → close if `should_close`, else back to reading.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=ed1f9c86 -/
 def onWritable (_P : Params Req) (n : Nat) (s : St Req) : St Req :=
   if s.phase ≠ .writing then s
   else if s.wpos + sendN n s < s.wbuf.length then
@@ -229,13 +229,13 @@ def onWritable (_P : Params Req) (n : Nat) (s : St Req) : St Req :=
              phase := .reading }
 
 /-- `on_timeout`: unconditionally STATE_CLOSING, `should_close`, `done`.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_timeout sha=e0ff0b90f83c at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_timeout sha=e0ff0b90f83c at=ed1f9c86 -/
 def onTimeout (s : St Req) : St Req :=
   { s with phase := .closing, shouldClose := true, done := true }
 
 /-- One event delivered to the handle (methods of `ConnHandle`, plus the
 kernel's receive queue).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle.on_writable+ConnHandle.on_timeout sha=2148d5635706 at=918cb630 -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable+ConnHandle.on_writable+ConnHandle.on_timeout sha=2148d5635706 at=ed1f9c86 -/
 def stepCH (P : Params Req) (s : St Req) : Ev → St Req
   | .arrive b => if s.kfin then s else { s with kq := s.kq ++ b, inp := s.inp ++ b }
   | .fin => { s with kfin := true }
@@ -852,19 +852,19 @@ theorem no_request_after_close_header (P : Params Req) (hP : Oracle.WF P) (s : S
 namespace Framing
 
 /-- `_wire_status`: 100-599, else 500.
-mirrors flare/http/_reactor/write_path.mojo#_wire_status sha=8009dcf27848 at=918cb630 -/
+mirrors flare/http/_reactor/write_path.mojo#_wire_status sha=8009dcf27848 at=ed1f9c86 -/
 def wireStatus (st : Int) : Int := if st < 100 ∨ st > 599 then 500 else st
 
 /-- What `serialize_response_into` emits: a `Content-Length` field (and
 its value) and whether the body bytes follow the head.
-mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=3607a23f33af at=918cb630 -/
+mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=12268e08d6d4 at=ed1f9c86 -/
 structure Emitted where
   emitLen : Bool
   lengthValue : Nat
   emitBody : Bool
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=3607a23f33af at=918cb630 -/
+/-- mirrors flare/http/_reactor/write_path.mojo#serialize_response_into sha=12268e08d6d4 at=ed1f9c86 -/
 def serialize (status : Int) (bodyLen : Nat) (declared : Option Nat) (head lengthKnown : Bool) :
     Emitted :=
   let st := wireStatus status
@@ -912,7 +912,7 @@ theorem serialize_spec (status : Int) (bodyLen : Nat) (declared : Option Nat)
 the normal handler path passes `self.head_request`
 (conn_handle.mojo:747-754); `_queue_error` → `_serialize_response` passes
 the flag too (fixed, APP-05).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete+ConnHandle._handle_ws_upgrade sha=68a5416263e4 at=918cb630
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._check_request_complete+ConnHandle._handle_ws_upgrade sha=68a5416263e4 at=ed1f9c86
 (fixed, APP-05) -/
 inductive Path | handler | errorReply
   deriving DecidableEq, Repr
@@ -935,8 +935,8 @@ theorem headFlag_spec : HeadSpec headFlag := by
 /-- The static fast path (fixed, APP-04): `on_readable_static` copies the
 pre-encoded response, but for HEAD only the head (bytes up to the first
 CRLFCRLF).
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_view+ConnHandle.on_readable_static sha=987d18e3e137 at=918cb630 (fixed, APP-04) and
-flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=22aa2e574bfd at=918cb630 (fixed, APP-04) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable_view+ConnHandle.on_readable_static sha=987d18e3e137 at=ed1f9c86 (fixed, APP-04) and
+flare/http/_reactor/write_path.mojo#_head_length+serialize_static_into sha=22aa2e574bfd at=ed1f9c86 (fixed, APP-04) -/
 def staticBytes (head body : Bytes) (isHead : Bool) : Bytes :=
   if isHead then head else head ++ body
 

@@ -28,29 +28,29 @@ Bytes after the encoding (`rest`) never matter, so pipelined data is safe.
 namespace Flare.L3.H1.ChunkedEncode
 open Flare Flare.L3.H1.Chunked Flare.L3.H1.ClientChunked
 
-/-- mirrors flare/http/streaming_serialize.mojo#_hex_digit sha=5487cc8bd0bc at=59bda50f -/
+/-- mirrors flare/http/streaming_serialize.mojo#_hex_digit sha=5487cc8bd0bc at=ed1f9c86 -/
 def hexDigit (d : Nat) : UInt8 := if d < 10 then (48 + d).toUInt8 else (87 + d).toUInt8
 
 /-- Lowercase hex, most significant digit first, no leading zeros.
-mirrors flare/http/streaming_serialize.mojo#_hex_lower sha=a66db31abe33 at=59bda50f
-(and flare/http/client.mojo#_chunk_frame_prefix sha=4249a3de2aad at=59bda50f for `n > 0`) -/
+mirrors flare/http/streaming_serialize.mojo#_hex_lower sha=a66db31abe33 at=ed1f9c86
+(and flare/http/client.mojo#_chunk_frame_prefix sha=4249a3de2aad at=ed1f9c86 for `n > 0`) -/
 def hexLower (n : Nat) : Bytes :=
   if n < 16 then [hexDigit n] else hexLower (n / 16) ++ [hexDigit (n % 16)]
 termination_by n
 decreasing_by omega
 
 /-- One framed chunk.
-mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ecb91a9d6bf1 at=59bda50f -/
+mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ce4c53c0422d at=ed1f9c86 -/
 def encChunk (c : Bytes) : Bytes := hexLower c.length ++ 13 :: 10 :: (c ++ [13, 10])
 
 /-- The chunk loop; an empty write is skipped.
-mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ecb91a9d6bf1 at=59bda50f -/
+mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ce4c53c0422d at=ed1f9c86 -/
 def encChunks : List Bytes → Bytes
   | [] => []
   | c :: cs => (if c = [] then [] else encChunk c) ++ encChunks cs
 
 /-- `_write_header_line` without its CRLF.
-mirrors flare/http/streaming_serialize.mojo#_write_header_line sha=29dc9d7cc897 at=59bda50f -/
+mirrors flare/http/streaming_serialize.mojo#_write_header_line sha=29dc9d7cc897 at=ed1f9c86 -/
 def trailerLine (kv : Bytes × Bytes) : Bytes := kv.1 ++ 58 :: 32 :: kv.2
 
 def encTrailers : List (Bytes × Bytes) → Bytes
@@ -58,12 +58,12 @@ def encTrailers : List (Bytes × Bytes) → Bytes
   | kv :: tr => trailerLine kv ++ 13 :: 10 :: encTrailers tr
 
 /-- The whole body: chunks, `0 CRLF`, trailers, `CRLF`.
-mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ecb91a9d6bf1 at=59bda50f -/
+mirrors flare/http/streaming_serialize.mojo#serialize_streaming_response sha=ce4c53c0422d at=ed1f9c86 -/
 def encodeBody (cs : List Bytes) (tr : List (Bytes × Bytes)) : Bytes :=
   encChunks cs ++ 48 :: 13 :: 10 :: (encTrailers tr ++ [13, 10])
 
 /-- The client upload: no trailers, `0\r\n\r\n`.
-mirrors flare/http/client.mojo#HttpClient._send_chunked_tcp sha=177fb387dc76 at=59bda50f -/
+mirrors flare/http/client.mojo#HttpClient._send_chunked_tcp sha=177fb387dc76 at=ed1f9c86 -/
 abbrev encodeUpload (cs : List Bytes) : Bytes := encodeBody cs []
 
 /-! ## Hex digits -/

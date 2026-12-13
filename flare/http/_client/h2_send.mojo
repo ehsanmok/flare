@@ -31,8 +31,8 @@ def _build_h2_request_headers(
     """
     var extra = List[HpackHeader]()
     for i in range(extra_headers.len()):
-        var k = extra_headers._keys[i]
-        var v = extra_headers._values[i]
+        var k = extra_headers._key_ref(i)
+        var v = extra_headers._val_ref(i)
         var lk = String(capacity_bytes=k.byte_length() + 1)
         var kp = k.unsafe_ptr()
         for j in range(k.byte_length()):
@@ -209,7 +209,7 @@ def _send_h2c_via_upgrade(
     if auth_header.byte_length() > 0:
         wire += "Authorization: " + auth_header + "\r\n"
     for i in range(extra_headers.len()):
-        var k = extra_headers._keys[i]
+        var k = extra_headers._key_ref(i)
         var lk = k.lower()
         if (
             lk == "host"
@@ -221,7 +221,7 @@ def _send_h2c_via_upgrade(
         # Only skip caller's Authorization when _auth_header is already set
         if lk == "authorization" and auth_header.byte_length() > 0:
             continue
-        wire += k + ": " + extra_headers._values[i] + "\r\n"
+        wire += k + ": " + extra_headers._val_ref(i) + "\r\n"
     if len(body) > 0:
         wire += "Content-Length: " + String(len(body)) + "\r\n"
     wire += "\r\n"

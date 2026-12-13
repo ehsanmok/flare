@@ -184,8 +184,8 @@ struct Http2Connection(Defaultable, Movable):
         if host.byte_length() > 0:
             s.headers.append(HpackHeader(":authority", host))
         # ones that don't apply on h2 (RFC 9113 §8.2.2).
-        for j in range(len(req.headers._keys)):
-            var k = req.headers._keys[j]
+        for j in range(req.headers.len()):
+            var k = req.headers._key_ref(j)
             var lk = String("")
             for c in range(k.byte_length()):
                 var ch = Int(k.unsafe_ptr()[unsafe_offset=c])
@@ -203,7 +203,7 @@ struct Http2Connection(Defaultable, Movable):
                 or lk == "proxy-connection"
             ):
                 continue
-            s.headers.append(HpackHeader(lk, req.headers._values[j]))
+            s.headers.append(HpackHeader(lk, req.headers._val_ref(j)))
         s.data.extend(Span(req.body))
         s.initial_header_count = len(s.headers)
         s.headers_complete = True
@@ -414,8 +414,11 @@ struct Http2Connection(Defaultable, Movable):
             )
             if body_len > budget:
                 var body = resp._take_body_into_list()
-                var tk = resp.trailers._keys.copy()
-                var tv = resp.trailers._values.copy()
+                var tk = List[String](capacity=resp.trailers.len())
+                var tv = List[String](capacity=resp.trailers.len())
+                for ti in range(resp.trailers.len()):
+                    tk.append(resp.trailers._key_ref(ti).copy())
+                    tv.append(resp.trailers._val_ref(ti).copy())
                 self.begin_stream_response(sid, resp^)
                 var n = self.queue_stream_data(sid, Span[UInt8, _](body))
                 if n < len(body):
@@ -427,12 +430,11 @@ struct Http2Connection(Defaultable, Movable):
                     return  # open until the remainder drains
                 self.end_stream_response(sid, tk, tv)
                 return
-        var has_trailers = len(resp.trailers._keys) > 0
-        self._queue_header_block(
+        var has_trailers = resp.trailers.len() > 0
+        self._queue_header_map(
             sid,
             resp.status,
-            resp.headers._keys,
-            resp.headers._values,
+            resp.headers,
             drop_hop_by_hop=True,
             end_stream=body_len == 0 and not has_trailers,
         )
@@ -459,11 +461,10 @@ struct Http2Connection(Defaultable, Movable):
                 )
                 off += chunk
         if has_trailers:
-            self._queue_header_block(
+            self._queue_header_map(
                 sid,
                 -1,
-                resp.trailers._keys,
-                resp.trailers._values,
+                resp.trailers,
                 drop_hop_by_hop=False,
                 end_stream=True,
             )
@@ -555,14 +556,68 @@ struct Http2Connection(Defaultable, Movable):
         if sid not in self.conn.streams:
             raise Error("h2: begin_stream_response on unknown stream")
         self._mark_response_started(sid)
-        self._queue_header_block(
+        self._queue_header_map(
             sid,
             resp.status,
-            resp.headers._keys,
-            resp.headers._values,
+            resp.headers,
             drop_hop_by_hop=True,
             end_stream=False,
         )
+
+    def _queue_header_map(
+        mut self,
+        sid: Int,
+        status: Int,
+        headers: HeaderMap,
+        drop_hop_by_hop: Bool,
+        end_stream: Bool,
+    ) raises:
+        var start = len(self.outbox)
+        var flags = FrameFlags.END_HEADERS()
+        if end_stream:
+            flags |= FrameFlags.END_STREAM()
+        encode_frame_header_into(
+            FrameType.HEADERS(), FrameFlags(flags), sid, 0, self.outbox
+        )
+        ref enc = self.conn.hpack_encoder
+        if status >= 0:
+            enc.encode_status_into(status, self.outbox)
+        for i in range(headers.len()):
+            var kb = headers._key_ref(i).as_bytes()
+            var has_upper = False
+            var kp = kb.unsafe_ptr()
+            var kn = len(kb)
+            for j in range(kn):
+                var c = kp[unsafe_offset=j]
+                if c >= 65 and c <= 90:
+                    has_upper = True
+                    break
+            if not has_upper:
+                if drop_hop_by_hop and _is_hop_by_hop(kb):
+                    continue
+                enc.encode_field_into(
+                    kb, headers._val_ref(i).as_bytes(), self.outbox
+                )
+            else:
+                self._hdr_scratch.clear()
+                self._hdr_scratch.resize(unsafe_uninit_length=kn)
+                var dp = self._hdr_scratch.unsafe_ptr()
+                for j in range(kn):
+                    var c = kp[unsafe_offset=j]
+                    dp[unsafe_offset=j] = (
+                        c | 0x20 if (c >= 65 and c <= 90) else c
+                    )
+                var low = Span[UInt8, _](self._hdr_scratch)
+                if drop_hop_by_hop and _is_hop_by_hop(low):
+                    continue
+                enc.encode_field_into(
+                    low, headers._val_ref(i).as_bytes(), self.outbox
+                )
+        try:
+            patch_frame_length(self.outbox, start, len(self.outbox) - start - 9)
+        except e:
+            self.outbox.shrink(start)
+            raise e^
 
     def _queue_header_block(
         mut self,

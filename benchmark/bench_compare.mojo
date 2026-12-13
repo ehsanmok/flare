@@ -110,8 +110,8 @@ def bench_request_encode(mut b: Bencher) raises:
         for i in range(line.byte_length()):
             wire.append(line.unsafe_ptr()[i])
         for i in range(req.headers.len()):
-            var k = req.headers._keys[i]
-            var v = req.headers._values[i]
+            var k = req.headers._key_ref(i)
+            var v = req.headers._val_ref(i)
             for j in range(k.byte_length()):
                 wire.append(k.unsafe_ptr()[j])
             wire.append(58)
@@ -166,8 +166,8 @@ def bench_response_encode(mut b: Bencher) raises:
         for i in range(status_line.byte_length()):
             wire.append(status_line.unsafe_ptr()[i])
         for i in range(resp.headers.len()):
-            var k = resp.headers._keys[i]
-            var v = resp.headers._values[i]
+            var k = resp.headers._key_ref(i)
+            var v = resp.headers._val_ref(i)
             for j in range(k.byte_length()):
                 wire.append(k.unsafe_ptr()[j])
             wire.append(58)

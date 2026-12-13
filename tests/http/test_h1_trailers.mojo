@@ -138,7 +138,7 @@ def test_decode_chunked_no_trailers_returns_empty_trailer_map() raises:
     var trailers = HeaderMap()
     var body = _decode_chunked(raw, 0, trailers)
     assert_equal(len(body), 5)
-    assert_equal(len(trailers._keys), 0)
+    assert_equal(trailers.len(), 0)
 
 
 def test_decode_chunked_with_trailers_populates_map() raises:

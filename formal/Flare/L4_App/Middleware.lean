@@ -42,23 +42,23 @@ def ieq (a b : String) : Bool := a.toLower == b.toLower
 theorem ieq_self (a : String) : ieq a a = true := by simp [ieq]
 
 /-- `HeaderMap.set`.
-mirrors flare/http/headers.mojo#HeaderMap.set sha=bcc289c0b8fb at=84596596 -/
+mirrors flare/http/headers.mojo#HeaderMap.set sha=efb1d66c7568 at=ed1f9c86 -/
 def setH : Hdrs → String → String → Hdrs
   | [], k, v => [(k, v)]
   | (k', v') :: t, k, v => if ieq k' k then (k, v) :: t else (k', v') :: setH t k v
 
 /-- `HeaderMap.append`.
-mirrors flare/http/headers.mojo#HeaderMap.append sha=0789fce3b5c8 at=84596596 -/
+mirrors flare/http/headers.mojo#HeaderMap.append sha=8a6f3b4f0c93 at=ed1f9c86 -/
 def appendH (h : Hdrs) (k v : String) : Hdrs := h ++ [(k, v)]
 
 /-- `HeaderMap.get`.
-mirrors flare/http/headers.mojo#HeaderMap.get sha=a3f57b6f78ba at=59bda50f -/
+mirrors flare/http/headers.mojo#HeaderMap.get sha=5def287d229d at=ed1f9c86 -/
 def getH : Hdrs → String → String
   | [], _ => ""
   | (k', v') :: t, k => if ieq k' k then v' else getH t k
 
 /-- `HeaderMap.contains`.
-mirrors flare/http/headers.mojo#HeaderMap.contains sha=d6a0c21a2f41 at=59bda50f -/
+mirrors flare/http/headers.mojo#HeaderMap.contains sha=2e3bbf36da29 at=ed1f9c86 -/
 def hasH (h : Hdrs) (k : String) : Bool := h.any (fun p => ieq p.1 k)
 
 theorem getH_setH_self (h : Hdrs) (k v : String) : getH (setH h k v) k = v := by
@@ -109,7 +109,7 @@ abbrev Handler := Req → Except String Resp
 
 /-- `Logger.serve`: log and pass through; on `raise`, log and re-raise the
 same message.
-mirrors flare/http/middleware.mojo#Logger.serve sha=f0c1dc422d8b at=59bda50f -/
+mirrors flare/http/middleware.mojo#Logger.serve sha=f0c1dc422d8b at=ed1f9c86 -/
 def logger (h : Handler) : Handler := fun r =>
   match h r with
   | .ok x => .ok x
@@ -120,7 +120,7 @@ def panic500 (body : List UInt8) : Resp :=
   ⟨500, [("Content-Type", "text/plain; charset=utf-8")], body⟩
 
 /-- `CatchPanic.serve`.
-mirrors flare/http/middleware.mojo#CatchPanic.serve sha=9ada3b7b5325 at=59bda50f -/
+mirrors flare/http/middleware.mojo#CatchPanic.serve sha=9ada3b7b5325 at=ed1f9c86 -/
 def catchPanic (body : List UInt8) (h : Handler) : Handler := fun r =>
   match h r with
   | .ok x => .ok x
@@ -132,7 +132,7 @@ def ridOf (gen : String) (r : Req) : String :=
   if (getH r.hdrs "x-request-id").isEmpty then gen else getH r.hdrs "x-request-id"
 
 /-- `RequestId.serve`.
-mirrors flare/http/middleware.mojo#RequestId.serve sha=5bd119a1d6d1 at=59bda50f -/
+mirrors flare/http/middleware.mojo#RequestId.serve sha=5bd119a1d6d1 at=ed1f9c86 -/
 def requestId (gen : String) (h : Handler) : Handler := fun r =>
   match h r with
   | .ok x => .ok { x with hdrs := setH x.hdrs "X-Request-Id" (ridOf gen r) }
@@ -214,7 +214,7 @@ structure CCfg where
 
 /-- The encoding branch: append `Vary: Accept-Encoding`, replace the body,
 set Content-Encoding and Content-Length.
-mirrors flare/http/middleware.mojo#Compress.serve sha=8a5d02ee9ee0 at=b3b07675 -/
+mirrors flare/http/middleware.mojo#Compress.serve sha=a923427902b8 at=ed1f9c86 -/
 def encodeAs (c : CCfg) (e : Enc) (x : Resp) : Resp :=
   let b := c.encode e x.body
   { x with body := b,
@@ -227,7 +227,7 @@ def isPartial (x : Resp) : Bool := x.status == 206 || hasH x.hdrs "content-range
 
 /-- `Compress.serve` after the APP-26 fix but before the APP-27 one: partial
 responses pass through, the identity branches still lack `Vary`.
-mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=7dfcf60ca42d at=b3b07675 (APP-26 fixed, APP-27 not) -/
+mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=917d4fabbd93 at=ed1f9c86 (APP-26 fixed, APP-27 not) -/
 def compressNoVary (c : CCfg) (x : Resp) : Resp :=
   if c.pick.q == 0 then x
   else if x.body.length < c.minSize then x
@@ -245,7 +245,7 @@ too small, already encoded or partial pass through untouched; every other
 response carries `Vary: Accept-Encoding`, whether it is encoded or left as
 identity (no usable `Accept-Encoding`, identity preferred, every coding
 refused, brotli unavailable).
-mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=7dfcf60ca42d at=b3b07675 (fixed, APP-26, APP-27) -/
+mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=917d4fabbd93 at=ed1f9c86 (fixed, APP-26, APP-27) -/
 def compress (c : CCfg) (x : Resp) : Resp :=
   if x.body.length < c.minSize then x
   else if hasH x.hdrs "content-encoding" then x

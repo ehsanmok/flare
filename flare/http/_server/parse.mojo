@@ -102,53 +102,83 @@ def _parse_http_request_bytes_into(
     if len(req_line) == 0:
         raise Error("empty request line")
 
-    var sp1 = -1
     var rl_len = len(req_line)
-    for i in range(rl_len):
-        if req_line[i] == 32:
-            sp1 = i
-            break
-    if sp1 <= 0:
-        raise Error(
-            "malformed request line: "
-            + _ascii_safe(_ascii_unchecked_string(req_line))
-        )
-    # RFC 9110 sec 9.1: a method is a token.
-    var seen = UInt8(0)
-    for i in range(sp1):
-        var c = _byte_class(req_line[i])
-        if c & _C_TCHAR == 0:
-            raise Error("invalid character in request method")
-        seen |= c
-    var method_bytes = req_line[:sp1]
-    var interned = intern_method_bytes(method_bytes)
+    var sp1 = -1
     var method: String
-    if interned:
-        method = interned.value()
+    if (
+        rl_len >= 4
+        and req_line[0] == 71
+        and req_line[1] == 69
+        and req_line[2] == 84
+        and req_line[3] == 32
+    ):
+        sp1 = 3
+        method = "GET"
+    elif (
+        rl_len >= 5
+        and req_line[0] == 80
+        and req_line[1] == 79
+        and req_line[2] == 83
+        and req_line[3] == 84
+        and req_line[4] == 32
+    ):
+        sp1 = 4
+        method = "POST"
+    elif (
+        rl_len >= 5
+        and req_line[0] == 72
+        and req_line[1] == 69
+        and req_line[2] == 65
+        and req_line[3] == 68
+        and req_line[4] == 32
+    ):
+        sp1 = 4
+        method = "HEAD"
     else:
-        method = _ascii_unchecked_string(method_bytes)
-
-    # RFC 9110 §9.1: methods are case-sensitive tokens.
-    if seen & _C_LOWER != 0:
-        if not leniency.allow_mixed_case_method:
-            raise Error(
-                "method '"
-                + _ascii_safe(method)
-                + "' has lowercase letters (RFC 9110 §9.1"
-                " methods are case-sensitive); set"
-                " H1LeniencyConfig.allow_mixed_case_method to accept"
-            )
-        var all_letters = method.byte_length() > 0
-        for i in range(method.byte_length()):
-            var mc = method.unsafe_ptr()[unsafe_offset=i]
-            if not (
-                (mc >= UInt8(ord("A")) and mc <= UInt8(ord("Z")))
-                or (mc >= UInt8(ord("a")) and mc <= UInt8(ord("z")))
-            ):
-                all_letters = False
+        for i in range(rl_len):
+            if req_line[i] == 32:
+                sp1 = i
                 break
-        if all_letters:
-            method = method.upper()
+        if sp1 <= 0:
+            raise Error(
+                "malformed request line: "
+                + _ascii_safe(_ascii_unchecked_string(req_line))
+            )
+        # RFC 9110 sec 9.1: a method is a token.
+        var seen = UInt8(0)
+        for i in range(sp1):
+            var c = _byte_class(req_line[i])
+            if c & _C_TCHAR == 0:
+                raise Error("invalid character in request method")
+            seen |= c
+        var method_bytes = req_line[:sp1]
+        var interned = intern_method_bytes(method_bytes)
+        if interned:
+            method = interned.value()
+        else:
+            method = _ascii_unchecked_string(method_bytes)
+
+        # RFC 9110 §9.1: methods are case-sensitive tokens.
+        if seen & _C_LOWER != 0:
+            if not leniency.allow_mixed_case_method:
+                raise Error(
+                    "method '"
+                    + _ascii_safe(method)
+                    + "' has lowercase letters (RFC 9110 §9.1"
+                    " methods are case-sensitive); set"
+                    " H1LeniencyConfig.allow_mixed_case_method to accept"
+                )
+            var all_letters = method.byte_length() > 0
+            for i in range(method.byte_length()):
+                var mc = method.unsafe_ptr()[unsafe_offset=i]
+                if not (
+                    (mc >= UInt8(ord("A")) and mc <= UInt8(ord("Z")))
+                    or (mc >= UInt8(ord("a")) and mc <= UInt8(ord("z")))
+                ):
+                    all_letters = False
+                    break
+            if all_letters:
+                method = method.upper()
 
     var sp2 = -1
     for i in range(sp1 + 1, rl_len):
@@ -190,8 +220,6 @@ def _parse_http_request_bytes_into(
         )
 
     # 2. Headers with RFC 7230 token validation
-    if req.headers._keys.capacity() == 0:
-        req.headers.reserve(8)
     var header_bytes = 0
     var prev_header_name = String("")
     var prev_header_value = String("")

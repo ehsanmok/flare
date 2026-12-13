@@ -107,10 +107,11 @@ struct H2cTestClient[H: Handler](Deinitable, Movable):
         var server = Http2Connection()
         var sid = client.next_stream_id()
         var extra = List[HpackHeader]()
-        for i in range(len(headers._keys)):
+        for i in range(headers.len()):
             extra.append(
                 HpackHeader(
-                    ascii_lower(headers._keys[i]), headers._values[i].copy()
+                    ascii_lower(headers._key_ref(i)),
+                    headers._val_ref(i).copy(),
                 )
             )
         client.send_request(

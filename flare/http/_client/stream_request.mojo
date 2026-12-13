@@ -74,8 +74,8 @@ def prepare_stream_headers(
     var saw_accept_encoding = False
 
     for i in range(extra.len()):
-        var raw = extra._keys[i]
-        var value = extra._values[i]
+        var raw = extra._key_ref(i)
+        var value = extra._val_ref(i)
         var name = raw.lower()
         if not _is_token(name):
             raise Error("streaming request: header name is not a token: " + raw)

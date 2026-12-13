@@ -378,9 +378,11 @@ struct ParkTable(Movable):
         if resp:
             for i in range(placeholder.len()):
                 try:
-                    if not resp.value().headers.contains(placeholder._keys[i]):
+                    if not resp.value().headers.contains(
+                        placeholder._key_ref(i)
+                    ):
                         resp.value().headers.append(
-                            placeholder._keys[i], placeholder._values[i]
+                            placeholder._key_ref(i), placeholder._val_ref(i)
                         )
                 except:
                     pass
