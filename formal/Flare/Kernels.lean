@@ -7,3 +7,8 @@ import Flare.Kernels.PgPool
 import Flare.Kernels.PgSession
 import Flare.Kernels.RateTable
 import Flare.Kernels.RedisSession
+import Flare.Kernels.FsConfinement
+import Flare.Kernels.TlsHandoff
+import Flare.Kernels.StreamSlab
+import Flare.Kernels.IoUringSqe
+import Flare.Kernels.SharedCache
