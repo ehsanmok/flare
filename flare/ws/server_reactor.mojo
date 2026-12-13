@@ -29,9 +29,17 @@ struct WsSession(Movable):
         """Queue a TEXT message."""
         self.proto.send_text(msg)
 
+    def send_text_bytes(mut self, data: Span[UInt8, _]) raises:
+        """Queue a UTF-8 TEXT message from a byte span without copying."""
+        self.proto.send_text_bytes(data)
+
     def send_binary(mut self, data: List[UInt8]) raises:
         """Queue a BINARY message; raises as :meth:`send_text` does."""
         self.proto.send_binary(data)
+
+    def send_binary_bytes(mut self, data: Span[UInt8, _]) raises:
+        """Queue a BINARY message from a byte span without copying."""
+        self.proto.send_binary_bytes(data)
 
     def close(mut self, code: UInt16 = WsCloseCode.NORMAL):
         """Start the closing handshake."""

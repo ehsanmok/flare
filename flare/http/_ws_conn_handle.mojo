@@ -2,18 +2,19 @@
 
 from std.collections import Dict
 from std.ffi import ErrNo, c_int, c_size_t, get_errno
-from std.memory import Pointer
+from std.memory import Pointer, unsafe_memcpy
 
 from flare.net import RawSocket, SocketAddr
 from flare.net._libc import AF_INET, MSG_NOSIGNAL, SOCK_STREAM, _recv, _send
 from flare.runtime import INTEREST_READ, INTEREST_WRITE, Reactor, TimerWheel
 from flare.runtime.pool import Pool
 from flare.tcp import TcpStream
-from flare.ws.client import WsMessage
+from flare.ws.client import WsMessage, _WS_MSG_INLINE_CAP
 from flare.ws.frame import WsCloseCode
 from flare.ws.protocol import WS_EVENT_MESSAGE
 from flare.ws.server_reactor import WsReactorHooks, WsSession
 
+from ._reactor.idle_deadline import IdleDeadline
 from ._reactor.keepalive_scan import StepResult
 from ._reactor.lifecycle import _conn_free_addr, _conn_ptr_from_int
 from ._reactor.tagged_dispatch import KIND_WS, _addr, _pack
@@ -31,7 +32,7 @@ struct WsConnHandle(Movable):
     var notified: Bool
     var peer_gone: Bool
     var last_interest: Int
-    var armed_at_ms: UInt64
+    var idle: IdleDeadline
 
     def __init__(
         out self,
@@ -52,7 +53,7 @@ struct WsConnHandle(Movable):
         self.notified = False
         self.peer_gone = False
         self.last_interest = INTEREST_READ
-        self.armed_at_ms = 0
+        self.idle = IdleDeadline()
 
     def fd(self) -> c_int:
         return self._stream._socket.fd
@@ -104,7 +105,45 @@ struct WsConnHandle(Movable):
         return self._step()
 
     def _pump(mut self) -> StepResult:
+        var is_text = False
+        var off = 0
+        var plen = 0
         while True:
+            var st = self.session.proto.try_next_unfrag_message(
+                is_text, off, plen
+            )
+            if st == 1:
+                var msg: WsMessage
+                if plen <= _WS_MSG_INLINE_CAP:
+                    msg = WsMessage._from_inline(
+                        is_text,
+                        self.session.proto.inbox.unsafe_ptr().unsafe_offset(
+                            off
+                        ),
+                        plen,
+                    )
+                else:
+                    var payload = List[UInt8](capacity=plen)
+                    payload.resize(unsafe_uninit_length=plen)
+                    unsafe_memcpy(
+                        dest=payload.unsafe_ptr(),
+                        src=self.session.proto.inbox.unsafe_ptr().unsafe_offset(
+                            off
+                        ),
+                        count=plen,
+                    )
+                    msg = WsMessage._take_payload(is_text, payload^)
+                try:
+                    self.hooks.msg_thunk(self.handler_addr, self.session, msg^)
+                except:
+                    self._fail_handler()
+                    break
+                continue
+            if st == 0:
+                break
+            if st == 3:
+                self.close_code = Int(WsCloseCode.INVALID_PAYLOAD)
+                break
             var next = self.session.proto.next_event()
             if not next:
                 break
@@ -120,6 +159,7 @@ struct WsConnHandle(Movable):
             except:
                 self._fail_handler()
                 break
+        self.session.proto.compact_inbox()
         return self._step()
 
     def _flush(mut self) -> Bool:
@@ -206,15 +246,10 @@ def _apply_step_ws(
         except:
             pass
     if step.idle_timeout_ms > 0:
-        var now = wheel.now_ms()
-        var slack = UInt64(min(step.idle_timeout_ms // 8, 1000))
-        var old = timers.get(fd)
-        if old and now - h[].armed_at_ms <= slack:
-            return
-        if old:
-            _ = wheel.cancel(old.value())
-        timers[fd] = wheel.schedule(step.idle_timeout_ms, UInt64(fd))
-        h[].armed_at_ms = now
+        if h[].idle.extend(wheel.now_ms(), step.idle_timeout_ms):
+            if fd in timers:
+                _ = wheel.cancel(timers[fd])
+            timers[fd] = wheel.schedule(step.idle_timeout_ms, UInt64(fd))
 
 
 def _drive_ws(

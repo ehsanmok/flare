@@ -55,31 +55,31 @@ structure St where
 
 /-- `on_writable` on the h1 handle: flush everything queued; with the
 upgrade pending and nothing left, report `h2c_upgrade` and no interest.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=97ab3b583fa2 at=59bda50f -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_writable sha=6e0845ab2a53 at=334c8bde -/
 def onWritable (s : St) : St × Bool :=
   let s := { s with queued := 0 }
   (s, s.pending)
 
 /-- `_migrate_h1_to_h2` followed by the first `_drive_h2`: the h2 handle
 queues its SETTINGS frame and arms write interest.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=0cb723f97518 at=fa35843f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=87796a70dab9 at=334c8bde -/
 def migrate (s : St) : St := { s with kind := .h2, pending := false, armedW := true }
 
 /-- `_drive_h1` on a connection whose request is already parsed: the
 inline `on_writable`, then migration on the `h2c_upgrade` cue.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=0cb723f97518 at=fa35843f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1 sha=87796a70dab9 at=334c8bde -/
 def driveH1 (s : St) : St :=
   let (s', up) := onWritable s
   if up then migrate s' else s'
 
 /-- `_drive_h1_writable`: `on_writable`, then `_apply_step`, which with no
 interest bits keeps the armed write interest.
-mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1_writable sha=2454d2dd98b9 at=59bda50f -/
+mirrors flare/http/_unified_reactor_impl.mojo#_drive_h1_writable sha=2454d2dd98b9 at=334c8bde -/
 def driveH1Writable (s : St) : St := (onWritable s).1
 
 /-- Routing of a writable edge on a `KIND_H1` connection: while an upgrade is
 pending the edge goes to `_drive_h1`.
-mirrors flare/http/_unified_reactor_impl.mojo#_unified_handle_conn_event sha=bba7c346f73a at=98b092d2 (fixed, APP-47) -/
+mirrors flare/http/_unified_reactor_impl.mojo#_unified_handle_conn_event sha=9137dd345fbc at=334c8bde (fixed, APP-47) -/
 def route (s : St) : St :=
   match s.kind with
   | .h2 => s
@@ -124,14 +124,14 @@ inductive Wire | tls | cleartext
 
 /-- `on_readable` takes the WebSocket branch: a handler is configured, the
 connection is not TLS, and the request is a version-13 handshake.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=5f85dfb8b98a at=98b092d2 (fixed, APP-48) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle.on_readable sha=f5d75d15d0b1 at=334c8bde (fixed, APP-48) -/
 def upgradeTaken (wsHandler tls isWs : Bool) : Bool :=
   wsHandler && !tls && isWs
 
 /-- Where the answer goes, given the branch condition: `_handle_ws_upgrade`
 writes on the detached raw fd; every other path goes through the
 connection's (TLS or plain) stream.
-mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._start_h2c_upgrade+ConnHandle._handle_ws_upgrade sha=0f4782f52356 at=d514a1a3 (fixed, APP-48) -/
+mirrors flare/http/_reactor/conn_handle.mojo#ConnHandle._start_h2c_upgrade+ConnHandle._handle_ws_upgrade sha=0f4782f52356 at=334c8bde (fixed, APP-48) -/
 def wire (wsHandler tls isWs : Bool) : Wire :=
   if upgradeTaken wsHandler tls isWs then .cleartext
   else if tls then .tls else .cleartext

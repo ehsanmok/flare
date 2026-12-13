@@ -1,7 +1,9 @@
 """WebSocket client (RFC 6455)."""
 
 from std.builtin.debug_assert import debug_assert
+from std.collections import Array
 from std.ffi import OwnedDLHandle, c_int
+from std.memory import Pointer, unsafe_memcpy
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
     WS_TOO_BIG_MARKER,
@@ -304,6 +306,9 @@ def _dummy_tls_stream() raises -> TlsStream:
     return TlsStream(tcp^, 0, 0)
 
 
+comptime _WS_MSG_INLINE_CAP: Int = 64
+
+
 struct WsMessage(Movable):
     """A high-level WebSocket message (Text or Binary)."""
 
@@ -311,20 +316,40 @@ struct WsMessage(Movable):
     var _text: String
     var _binary: List[UInt8]
     var _text_bytes: List[UInt8]
+    var _inline: Array[UInt8, _WS_MSG_INLINE_CAP]
+    var _inline_len: Int  # >= 0 when payload lives in ``_inline``, else -1
 
+    @always_inline
     def __init__(out self, text: String):
         """Initialise a text ``WsMessage``."""
         self.is_text = True
         self._text = text
         self._binary = List[UInt8]()
         self._text_bytes = List[UInt8]()
+        self._inline = Array[UInt8, _WS_MSG_INLINE_CAP](uninitialized=True)
+        self._inline_len = -1
 
+    @always_inline
     def __init__(out self, binary: List[UInt8]):
         """Initialise a binary ``WsMessage``."""
         self.is_text = False
         self._text = ""
         self._binary = binary.copy()
         self._text_bytes = List[UInt8]()
+        self._inline = Array[UInt8, _WS_MSG_INLINE_CAP](uninitialized=True)
+        self._inline_len = -1
+
+    @always_inline
+    @staticmethod
+    def _from_inline(
+        is_text: Bool, ptr: Pointer[UInt8, _], length: Int
+    ) -> WsMessage:
+        var m = WsMessage("")
+        m.is_text = is_text
+        m._inline_len = length
+        if length > 0:
+            unsafe_memcpy(dest=m._inline.unsafe_ptr(), src=ptr, count=length)
+        return m^
 
     @staticmethod
     def _take_payload(is_text: Bool, var data: List[UInt8]) -> WsMessage:
@@ -336,19 +361,62 @@ struct WsMessage(Movable):
             var m = WsMessage("")
             m._text_bytes = data^
             return m^
-        var none = List[UInt8]()
-        var m = WsMessage(none^)
+        var m = WsMessage("")
+        m.is_text = False
         m._binary = data^
         return m^
 
+    @always_inline
+    def as_bytes(self) -> Span[UInt8, ImmutAnyOrigin]:
+        """Return a zero-copy byte view over the message payload."""
+        if self._inline_len >= 0:
+            return Span[UInt8, ImmutAnyOrigin](
+                unsafe_ptr=self._inline.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[ImmutAnyOrigin](),
+                length=self._inline_len,
+            )
+        if self.is_text:
+            if len(self._text_bytes) > 0:
+                return Span[UInt8, ImmutAnyOrigin](
+                    unsafe_ptr=self._text_bytes.unsafe_ptr()
+                    .unsafe_mut_cast[False]()
+                    .unsafe_origin_cast[ImmutAnyOrigin](),
+                    length=len(self._text_bytes),
+                )
+            return Span[UInt8, ImmutAnyOrigin](
+                unsafe_ptr=self._text.unsafe_ptr().unsafe_origin_cast[
+                    ImmutAnyOrigin
+                ](),
+                length=self._text.byte_length(),
+            )
+        return Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=self._binary.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmutAnyOrigin](),
+            length=len(self._binary),
+        )
+
     def as_text(self) -> String:
         """Return the message payload as a UTF-8 string."""
+        if self._inline_len >= 0:
+            return String(unsafe_from_utf8=self.as_bytes())
         if self.is_text and len(self._text_bytes) > 0:
             return String(unsafe_from_utf8=Span[UInt8, _](self._text_bytes))
         return self._text
 
     def as_binary(self) -> List[UInt8]:
         """Return the message payload as raw bytes."""
+        if self._inline_len >= 0:
+            var out = List[UInt8](capacity=self._inline_len)
+            out.resize(unsafe_uninit_length=self._inline_len)
+            if self._inline_len > 0:
+                unsafe_memcpy(
+                    dest=out.unsafe_ptr(),
+                    src=self._inline.unsafe_ptr(),
+                    count=self._inline_len,
+                )
+            return out^
         return self._binary.copy()
 
 

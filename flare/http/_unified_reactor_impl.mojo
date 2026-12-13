@@ -178,9 +178,7 @@ def _drive_h1[
                 fd, config.ws.reactor.value(), conns, reactor, wheel, timers
             )
         if last_step.h2c_upgrade and not step_done:
-            var migrated = _migrate_h1_to_h2(
-                fd, h2_config, conns, ws_hooks.copy()
-            )
+            var migrated = _migrate_h1_to_h2(fd, h2_config, conns, ws_hooks)
             if not migrated:
                 return True  # migration failed; caller cleans up
             if fd in conns:
@@ -800,7 +798,7 @@ def _unified_handle_conn_event[
                 reactor,
                 wheel,
                 timers,
-                ws_hooks.copy(),
+                ws_hooks,
             )
         elif is_writable:
             done3 = _drive_h1_writable(
@@ -832,7 +830,7 @@ def _unified_handle_conn_event[
                     reactor,
                     wheel,
                     timers,
-                    ws_hooks.copy(),
+                    ws_hooks,
                 )
         if done3:
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
@@ -884,7 +882,7 @@ def _unified_handle_conn_event[
                 timers[fd] = wheel.schedule(config.idle_timeout_ms, UInt64(fd))
             return
         # Handshake complete: ALPN decides the protocol handle.
-        if not _migrate_tls(fd, h2_config, conns, ws_hooks.copy(), parks):
+        if not _migrate_tls(fd, h2_config, conns, ws_hooks, parks):
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
             return
         if fd not in conns:
@@ -913,7 +911,7 @@ def _unified_handle_conn_event[
                 reactor,
                 wheel,
                 timers,
-                ws_hooks.copy(),
+                ws_hooks,
             ):
                 _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
         return
@@ -928,9 +926,7 @@ def _unified_handle_conn_event[
         decision = PROTO_HTTP1
     if decision == PROTO_NEED_MORE:
         return
-    var ok = _migrate_pending(
-        fd, decision, h2_config, conns, ws_hooks.copy(), parks
-    )
+    var ok = _migrate_pending(fd, decision, h2_config, conns, ws_hooks, parks)
     if not ok:
         _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
         return
@@ -962,7 +958,7 @@ def _unified_handle_conn_event[
             reactor,
             wheel,
             timers,
-            ws_hooks.copy(),
+            ws_hooks,
         )
         if done2:
             _cleanup_conn_unified(fd, conns, timers, reactor, wheel)
@@ -1046,7 +1042,7 @@ def _park_deliver_unified[
         reactor,
         wheel,
         timers,
-        ws_hooks.copy(),
+        ws_hooks,
         parks=parks,
     )
 
@@ -1259,7 +1255,7 @@ def _run_unified_loop_for_fd[
                 reactor,
                 wheel,
                 timers,
-                ws_hooks.copy(),
+                ws_hooks,
                 peer_hup=evt.is_hup(),
                 parks=parks,
             )

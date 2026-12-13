@@ -380,9 +380,102 @@ struct WsFrame(Movable, Writable):
         )
 
 
-def _is_valid_utf8(data: List[UInt8]) -> Bool:
-    var n = len(data)
-    var p = data.unsafe_ptr()
+@always_inline
+def _unmask_in_place(
+    ptr: Pointer[UInt8, MutAnyOrigin],
+    plen: Int,
+    key: SIMD[DType.uint8, 4],
+):
+    """XOR-unmask ``ptr[:plen]`` in place using SIMD-32/16/8/4 + scalar tail."""
+    var i = 0
+    if plen >= _SIMD_W:
+        var tiled = SIMD[DType.uint8, _SIMD_W]()
+        comptime for t in range(_SIMD_W):
+            tiled[t] = key[t & 3]
+        while i + _SIMD_W <= plen:
+            ptr.unsafe_offset(i).unsafe_store(
+                ptr.unsafe_offset(i).unsafe_load[width=_SIMD_W]() ^ tiled
+            )
+            i += _SIMD_W
+    if i + 16 <= plen:
+        var k16 = SIMD[DType.uint8, 16]()
+        comptime for t in range(16):
+            k16[t] = key[t & 3]
+        ptr.unsafe_offset(i).unsafe_store(
+            ptr.unsafe_offset(i).unsafe_load[width=16]() ^ k16
+        )
+        i += 16
+    if i + 8 <= plen:
+        var k8 = SIMD[DType.uint8, 8](
+            key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3]
+        )
+        ptr.unsafe_offset(i).unsafe_store(
+            ptr.unsafe_offset(i).unsafe_load[width=8]() ^ k8
+        )
+        i += 8
+    if i + 4 <= plen:
+        ptr.unsafe_offset(i).unsafe_store(
+            ptr.unsafe_offset(i).unsafe_load[width=4]() ^ key
+        )
+        i += 4
+    while i < plen:
+        ptr[unsafe_offset=i] ^= key[i & 3]
+        i += 1
+
+
+@always_inline
+def _unmask_and_check_utf8_in_place(
+    ptr: Pointer[UInt8, MutAnyOrigin],
+    plen: Int,
+    key: SIMD[DType.uint8, 4],
+) -> Bool:
+    """XOR-unmask ``ptr[:plen]`` in place and validate UTF-8 in a single pass for ASCII.
+    """
+    var i = 0
+    var hi = UInt8(0)
+    if plen >= _SIMD_W:
+        var tiled = SIMD[DType.uint8, _SIMD_W]()
+        comptime for t in range(_SIMD_W):
+            tiled[t] = key[t & 3]
+        var hi_v = SIMD[DType.uint8, _SIMD_W](0)
+        while i + _SIMD_W <= plen:
+            var v = ptr.unsafe_offset(i).unsafe_load[width=_SIMD_W]() ^ tiled
+            ptr.unsafe_offset(i).unsafe_store(v)
+            hi_v |= v
+            i += _SIMD_W
+        hi |= (hi_v & SIMD[DType.uint8, _SIMD_W](0x80)).reduce_or()
+    if i + 16 <= plen:
+        var k16 = SIMD[DType.uint8, 16]()
+        comptime for t in range(16):
+            k16[t] = key[t & 3]
+        var v16 = ptr.unsafe_offset(i).unsafe_load[width=16]() ^ k16
+        ptr.unsafe_offset(i).unsafe_store(v16)
+        hi |= (v16 & SIMD[DType.uint8, 16](0x80)).reduce_or()
+        i += 16
+    if i + 8 <= plen:
+        var k8 = SIMD[DType.uint8, 8](
+            key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3]
+        )
+        var v8 = ptr.unsafe_offset(i).unsafe_load[width=8]() ^ k8
+        ptr.unsafe_offset(i).unsafe_store(v8)
+        hi |= (v8 & SIMD[DType.uint8, 8](0x80)).reduce_or()
+        i += 8
+    if i + 4 <= plen:
+        var v4 = ptr.unsafe_offset(i).unsafe_load[width=4]() ^ key
+        ptr.unsafe_offset(i).unsafe_store(v4)
+        hi |= (v4 & SIMD[DType.uint8, 4](0x80)).reduce_or()
+        i += 4
+    while i < plen:
+        var b = ptr[unsafe_offset=i] ^ key[i & 3]
+        ptr[unsafe_offset=i] = b
+        hi |= b
+        i += 1
+    if (hi & 0x80) == 0:
+        return True
+    return _is_valid_utf8_ptr(ptr.unsafe_mut_cast[False](), plen)
+
+
+def _is_valid_utf8_ptr(p: Pointer[UInt8, _], n: Int) -> Bool:
     var i = 0
     while i < n:
         while i + _SIMD_W <= n:
@@ -437,6 +530,10 @@ def _is_valid_utf8(data: List[UInt8]) -> Bool:
         else:
             return False
     return True
+
+
+def _is_valid_utf8(data: List[UInt8]) -> Bool:
+    return _is_valid_utf8_ptr(data.unsafe_ptr(), len(data))
 
 
 def ws_frame_length(data: Span[UInt8, _]) -> Int:
