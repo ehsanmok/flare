@@ -104,6 +104,8 @@ struct Http2ConnHandle(Movable):
 
     var parked: Dict[Int, Int]
 
+    var _recv_buf: List[UInt8]
+
     def __init__(
         out self,
         var stream: TcpStream,
@@ -111,7 +113,6 @@ struct Http2ConnHandle(Movable):
         var ws_hooks: Optional[WsH2Hooks] = None,
     ) raises:
         """Construct an Http2ConnHandle that owns ``stream``."""
-        # Snapshot the peer address before moving the stream.
         self.peer = stream.peer_addr()
         self._stream = stream^
         self.cancel_cell = CancelCell()
@@ -122,7 +123,7 @@ struct Http2ConnHandle(Movable):
         self.write_pos = 0
         self.should_close = False
         self.idle_timer_id = UInt64(0)
-        self.last_interest = 1  # INTEREST_READ
+        self.last_interest = 1
         self._stream_out = Dict[Int, Int]()
         self._ws_hooks = ws_hooks^
         self._ws_tunnels = Dict[Int, WsOverH2ServerStream]()
@@ -130,6 +131,7 @@ struct Http2ConnHandle(Movable):
         self.tls_cross_interest = False
         self.parks = 0
         self.parked = Dict[Int, Int]()
+        self._recv_buf = List[UInt8]()
 
     def __init__(
         out self,
@@ -141,26 +143,13 @@ struct Http2ConnHandle(Movable):
     ) raises:
         """Construct an Http2ConnHandle from a successful h2c-via-Upgrade switch (RFC 7540 §3.2).
         """
-        self.peer = stream.peer_addr()
-        self._stream = stream^
-        self.cancel_cell = CancelCell()
-        self.stream_cells = Dict[Int, Int]()
-        self.state = STATE_WRITING  # server preface is queued; flush first
+        self = Http2ConnHandle(stream^, config.copy(), ws_hooks^)
+        self.state = STATE_WRITING
         self.h2 = Http2Connection.from_h2c_upgrade(
             config^, req, settings_payload
         )
         self.write_buf = self.h2.drain()
-        self.write_pos = 0
-        self.should_close = False
-        self.idle_timer_id = UInt64(0)
-        self.last_interest = 2  # INTEREST_WRITE
-        self._stream_out = Dict[Int, Int]()
-        self._ws_hooks = ws_hooks^
-        self._ws_tunnels = Dict[Int, WsOverH2ServerStream]()
-        self.tls = Optional[TlsTransport]()
-        self.tls_cross_interest = False
-        self.parks = 0
-        self.parked = Dict[Int, Int]()
+        self.last_interest = 2
 
     def attach_tls(mut self, var transport: TlsTransport):
         """Adopt the ``SSL*`` of a connection whose ALPN selected ``h2``."""
@@ -176,12 +165,12 @@ struct Http2ConnHandle(Movable):
         """Return the underlying fd (fast accessor)."""
         return self._stream._socket.fd
 
-    def _tls_fill_inbound(mut self, mut inbound: List[UInt8]) raises -> Int:
+    def _tls_fill_inbound(mut self) raises -> Int:
         while True:
-            var got = self.tls.value().recv(inbound, 8192)
+            var got = self.tls.value().recv(self._recv_buf, 8192)
             if got > 0:
                 if (
-                    got < 8192 or len(inbound) >= _INBOUND_BOUND
+                    got < 8192 or len(self._recv_buf) >= _INBOUND_BOUND
                 ) and not self.tls.value().has_pending():
                     return TLS_FILL_DRAINED
                 continue
@@ -232,6 +221,105 @@ struct Http2ConnHandle(Movable):
         self.h2.feed(bytes)
         self._take_outbox()
 
+    def _drain_inbound(
+        mut self, cancel_on_close: Bool
+    ) raises -> Optional[StepResult]:
+        """Read available bytes into ``self._recv_buf`` (zero per-call alloc).
+        """
+        self._recv_buf.clear()
+        if self.tls:
+            var fill = self._tls_fill_inbound()
+            if fill == TLS_FILL_CROSS:
+                return Optional[StepResult](
+                    StepResult(want_read=True, want_write=True)
+                )
+            if fill == TLS_FILL_CLOSED:
+                if cancel_on_close:
+                    self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
+                self.should_close = True
+                return Optional[StepResult](
+                    StepResult(
+                        want_read=False,
+                        want_write=len(self.write_buf) > self.write_pos,
+                        done=len(self.write_buf) == self.write_pos,
+                    )
+                )
+        else:
+            while True:
+                var old_len = len(self._recv_buf)
+                var avail = _INBOUND_BOUND - old_len
+                if avail <= 0:
+                    break
+                var req_n = 8192 if avail >= 8192 else avail
+                self._recv_buf.resize(unsafe_uninit_length=old_len + req_n)
+                var got = _recv(
+                    self.fd(),
+                    self._recv_buf.unsafe_ptr().unsafe_offset(old_len),
+                    c_size_t(req_n),
+                    c_int(0),
+                )
+                if got > 0:
+                    var got_int = Int(got)
+                    debug_assert[assert_mode="safe"](
+                        got_int <= req_n,
+                        "Http2ConnHandle._recv: returned > buf size; got ",
+                        got_int,
+                    )
+                    self._recv_buf.shrink(old_len + got_int)
+                    if len(self._recv_buf) >= _INBOUND_BOUND:
+                        break
+                elif got == 0:
+                    self._recv_buf.shrink(old_len)
+                    if cancel_on_close:
+                        self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
+                    self.should_close = True
+                    return Optional[StepResult](
+                        StepResult(
+                            want_read=False,
+                            want_write=len(self.write_buf) > self.write_pos,
+                            done=len(self.write_buf) == self.write_pos,
+                        )
+                    )
+                else:
+                    self._recv_buf.shrink(old_len)
+                    var e = get_errno()
+                    if e == ErrNo.EINTR:
+                        continue
+                    if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
+                        break
+                    if cancel_on_close:
+                        self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
+                    self.should_close = True
+                    return Optional[StepResult](
+                        StepResult(want_read=False, want_write=False, done=True)
+                    )
+        if len(self._recv_buf) > 0:
+            self.h2.feed(Span[UInt8, _](self._recv_buf))
+            _reset_retained(self._recv_buf)
+        return Optional[StepResult]()
+
+    def _finish_readable(mut self, config: ServerConfig) raises -> StepResult:
+        if len(self._stream_out) > 0:
+            try:
+                self._stream_pump()
+            except:
+                self.should_close = True
+        self._take_outbox()
+        if self.h2.conn.goaway_received or self.h2.conn.goaway_sent:
+            self.should_close = True
+        if len(self.write_buf) > self.write_pos:
+            self.state = STATE_WRITING
+            return StepResult(
+                want_read=False,
+                want_write=True,
+                idle_timeout_ms=config.write_timeout_ms,
+            )
+        return StepResult(
+            want_read=True,
+            want_write=False,
+            idle_timeout_ms=config.idle_timeout_ms,
+        )
+
     def on_readable[
         H: Handler
     ](mut self, ref handler: H, config: ServerConfig) raises -> StepResult:
@@ -245,54 +333,9 @@ struct Http2ConnHandle(Movable):
             "Http2ConnHandle.on_readable: fd must be non-negative; got ",
             Int(self.fd()),
         )
-        var chunk = stack_allocation[8192, UInt8]()
-        var inbound = List[UInt8]()
-        if self.tls:
-            var fill = self._tls_fill_inbound(inbound)
-            if fill == TLS_FILL_CROSS:
-                return StepResult(want_read=True, want_write=True)
-            if fill == TLS_FILL_CLOSED:
-                self.should_close = True
-                return StepResult(
-                    want_read=False,
-                    want_write=len(self.write_buf) > self.write_pos,
-                    done=len(self.write_buf) == self.write_pos,
-                )
-        else:
-            while True:
-                var got = _recv(self.fd(), chunk, c_size_t(8192), c_int(0))
-                if got > 0:
-                    var got_int = Int(got)
-                    debug_assert[assert_mode="safe"](
-                        got_int <= 8192,
-                        "Http2ConnHandle._recv: returned > buf size; got ",
-                        got_int,
-                    )
-                    for i in range(got_int):
-                        inbound.append(chunk[unsafe_offset=i])
-                    if len(inbound) >= _INBOUND_BOUND:
-                        break
-                elif got == 0:
-                    self.should_close = True
-                    return StepResult(
-                        want_read=False,
-                        want_write=len(self.write_buf) > self.write_pos,
-                        done=len(self.write_buf) == self.write_pos,
-                    )
-                else:
-                    var e = get_errno()
-                    if e == ErrNo.EINTR:
-                        continue
-                    if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
-                        break
-                    # Hard read error -- close.
-                    self.should_close = True
-                    return StepResult(
-                        want_read=False, want_write=False, done=True
-                    )
-        if len(inbound) > 0:
-            self.h2.feed(Span[UInt8, _](inbound))
-        # WebSocket-over-h2 sidecar (RFC 8441): accept Extended CONNECT
+        var early = self._drain_inbound(False)
+        if early:
+            return early.value()
         if self._ws_hooks:
             self._ws_dispatch()
         if len(self.parked) > 0:
@@ -305,7 +348,6 @@ struct Http2ConnHandle(Movable):
                         resets[i],
                         CancelReason.PEER_CLOSED,
                     )
-        # Dispatch any newly-completed streams.
         var ids = self.h2.take_completed_streams()
         for i in range(len(ids)):
             var sid = ids[i]
@@ -345,31 +387,7 @@ struct Http2ConnHandle(Movable):
                     self._emit_buffered(sid, resp^)
             except:
                 self.should_close = True
-        if len(self._stream_out) > 0:
-            try:
-                self._stream_pump()
-            except:
-                self.should_close = True
-        # Everything the driver wants to send.
-        self._take_outbox()
-        if self.h2.conn.goaway_received:
-            self.should_close = True
-        if self.h2.conn.goaway_sent:
-            # RFC 9113 sec 5.4.1: a connection error is GOAWAY *and*
-            self.should_close = True
-        var has_outbound = len(self.write_buf) > self.write_pos
-        if has_outbound:
-            self.state = STATE_WRITING
-            return StepResult(
-                want_read=False,
-                want_write=True,
-                idle_timeout_ms=config.write_timeout_ms,
-            )
-        return StepResult(
-            want_read=True,
-            want_write=False,
-            idle_timeout_ms=config.idle_timeout_ms,
-        )
+        return self._finish_readable(config)
 
     def _ws_dispatch(mut self) raises:
         var hooks = self._ws_hooks.value().copy()
@@ -580,54 +598,12 @@ struct Http2ConnHandle(Movable):
             "Http2ConnHandle.on_readable_cancel: fd must be non-negative; got ",
             Int(self.fd()),
         )
-        var chunk = stack_allocation[8192, UInt8]()
-        var inbound = List[UInt8]()
-        if self.tls:
-            var fill = self._tls_fill_inbound(inbound)
-            if fill == TLS_FILL_CROSS:
-                return StepResult(want_read=True, want_write=True)
-            if fill == TLS_FILL_CLOSED:
-                self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
-                self.should_close = True
-                return StepResult(
-                    want_read=False,
-                    want_write=len(self.write_buf) > self.write_pos,
-                    done=len(self.write_buf) == self.write_pos,
-                )
-        else:
-            while True:
-                var got = _recv(self.fd(), chunk, c_size_t(8192), c_int(0))
-                if got > 0:
-                    var got_int = Int(got)
-                    for i in range(got_int):
-                        inbound.append(chunk[unsafe_offset=i])
-                    if len(inbound) >= _INBOUND_BOUND:
-                        break
-                elif got == 0:
-                    self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
-                    self.should_close = True
-                    return StepResult(
-                        want_read=False,
-                        want_write=len(self.write_buf) > self.write_pos,
-                        done=len(self.write_buf) == self.write_pos,
-                    )
-                else:
-                    var e = get_errno()
-                    if e == ErrNo.EINTR:
-                        continue
-                    if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
-                        break
-                    self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
-                    self.should_close = True
-                    return StepResult(
-                        want_read=False, want_write=False, done=True
-                    )
-        if len(inbound) > 0:
-            self.h2.feed(Span[UInt8, _](inbound))
+        var early = self._drain_inbound(True)
+        if early:
+            return early.value()
         var resets = self.h2.take_reset_streams()
         for i in range(len(resets)):
             self._flip_stream_cell(resets[i], CancelReason.PEER_CLOSED)
-        # GOAWAY -> connection-level cell + every live cell.
         if self.h2.goaway_received_flag():
             self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
             self.should_close = True
@@ -662,29 +638,7 @@ struct Http2ConnHandle(Movable):
             except:
                 self.should_close = True
             self._free_stream_cell(sid)
-        if len(self._stream_out) > 0:
-            try:
-                self._stream_pump()
-            except:
-                self.should_close = True
-        self._take_outbox()
-        if self.h2.conn.goaway_received:
-            self.should_close = True
-        if self.h2.conn.goaway_sent:
-            self.should_close = True
-        var has_outbound = len(self.write_buf) > self.write_pos
-        if has_outbound:
-            self.state = STATE_WRITING
-            return StepResult(
-                want_read=False,
-                want_write=True,
-                idle_timeout_ms=config.write_timeout_ms,
-            )
-        return StepResult(
-            want_read=True,
-            want_write=False,
-            idle_timeout_ms=config.idle_timeout_ms,
-        )
+        return self._finish_readable(config)
 
     def signal_drain(mut self) raises -> None:
         """Flip every live cell with :data:`CancelReason.SHUTDOWN`."""

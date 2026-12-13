@@ -271,28 +271,31 @@ def _do_is_handshake_complete(
     return Int(f(session)) == 1
 
 
-def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
+def _do_bytes_out_call(
+    imm lib: OwnedDLHandle,
+    session: Int,
+    sym: StaticString,
+    cap: Int,
+) raises -> List[UInt8]:
     if session == 0:
-        raise Error(
-            "flare_rustls_quic_alpn: NULL session (the rustls"
-            " session handle is zero -- typically because the"
-            " acceptor failed to construct with the supplied PEM)"
-        )
-    var f = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
-        lib, "flare_rustls_quic_alpn"
-    )
-    var buf = List[UInt8](capacity=256)
-    for _ in range(256):
-        buf.append(UInt8(0))
+        raise Error(String(sym) + ": NULL session")
+    var f = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](lib, sym)
+    var buf = List[UInt8](capacity=cap)
+    buf.resize(unsafe_uninit_length=cap)
     var written: Int = 0
     var written_addr = Int(Pointer(to=written))
-    var rc = Int(f(session, Int(buf.unsafe_ptr()), 256, written_addr))
+    var rc = Int(f(session, Int(buf.unsafe_ptr()), cap, written_addr))
     if rc < 0:
-        raise Error(String("flare_rustls_quic_alpn returned ") + String(rc))
-    if rc == 0:
+        raise Error(String(sym) + " returned " + String(rc))
+    buf.shrink(rc)
+    return buf^
+
+
+def _do_alpn(imm lib: OwnedDLHandle, session: Int) raises -> String:
+    var buf = _do_bytes_out_call(lib, session, "flare_rustls_quic_alpn", 256)
+    if len(buf) == 0:
         return String("")
-    # (RFC 7301 §3.1 -- "Protocols are named by IANA-registered
-    return String(unsafe_from_utf8=Span[UInt8, _](buf[:rc]))
+    return String(unsafe_from_utf8=Span[UInt8, _](buf))
 
 
 def _do_peer_transport_params(
@@ -300,27 +303,9 @@ def _do_peer_transport_params(
 ) raises -> List[UInt8]:
     """Copy the peer's raw ``quic_transport_parameters`` extension out of the rustls session.
     """
-    if session == 0:
-        raise Error("flare_rustls_quic_peer_transport_params: NULL session")
-    var f = dl_sym[def(Int, Int, Int, Int) thin abi("C") -> c_int](
-        lib, "flare_rustls_quic_peer_transport_params"
+    return _do_bytes_out_call(
+        lib, session, "flare_rustls_quic_peer_transport_params", 1024
     )
-    var cap = 1024
-    var buf = List[UInt8](capacity=cap)
-    for _ in range(cap):
-        buf.append(UInt8(0))
-    var written: Int = 0
-    var written_addr = Int(Pointer(to=written))
-    var rc = Int(f(session, Int(buf.unsafe_ptr()), cap, written_addr))
-    if rc < 0:
-        raise Error(
-            String("flare_rustls_quic_peer_transport_params returned ")
-            + String(rc)
-        )
-    var out = List[UInt8]()
-    for i in range(rc):
-        out.append(buf[i])
-    return out^
 
 
 def _do_have_keys(
@@ -498,8 +483,9 @@ def _do_key_update(imm lib: OwnedDLHandle, session: Int) raises -> Int:
     return rc
 
 
-def _do_header_encrypt(
-    fns: RustlsQuicPacketFns,
+def _do_header_protect(
+    addr: Int,
+    sym: StaticString,
     session: Int,
     level: Int,
     sample: Span[UInt8, _],
@@ -507,10 +493,8 @@ def _do_header_encrypt(
     pn_addr: Int,
     pn_len: Int,
 ) raises:
-    """``flare_rustls_quic_header_encrypt``: apply QUIC header protection (RFC 9001 §5.4) to the packet's first byte +
-    """
-    _need(fns.header_encrypt, "flare_rustls_quic_header_encrypt")
-    var f = _as_fn[_HeaderProtectFn](fns.header_encrypt)
+    _need(addr, sym)
+    var f = _as_fn[_HeaderProtectFn](addr)
     var rc = Int(
         f(
             session,
@@ -523,9 +507,28 @@ def _do_header_encrypt(
         )
     )
     if rc != 0:
-        raise Error(
-            String("flare_rustls_quic_header_encrypt returned ") + String(rc)
-        )
+        raise Error(String(sym) + " returned " + String(rc))
+
+
+def _do_header_encrypt(
+    fns: RustlsQuicPacketFns,
+    session: Int,
+    level: Int,
+    sample: Span[UInt8, _],
+    first_byte_addr: Int,
+    pn_addr: Int,
+    pn_len: Int,
+) raises:
+    _do_header_protect(
+        fns.header_encrypt,
+        "flare_rustls_quic_header_encrypt",
+        session,
+        level,
+        sample,
+        first_byte_addr,
+        pn_addr,
+        pn_len,
+    )
 
 
 def _do_header_decrypt(
@@ -537,25 +540,16 @@ def _do_header_decrypt(
     pn_addr: Int,
     pn_len: Int,
 ) raises:
-    """``flare_rustls_quic_header_decrypt``: remove QUIC header protection from the packet's first byte + packet-number
-    """
-    _need(fns.header_decrypt, "flare_rustls_quic_header_decrypt")
-    var f = _as_fn[_HeaderProtectFn](fns.header_decrypt)
-    var rc = Int(
-        f(
-            session,
-            c_int(level),
-            Int(sample.unsafe_ptr()),
-            len(sample),
-            first_byte_addr,
-            pn_addr,
-            pn_len,
-        )
+    _do_header_protect(
+        fns.header_decrypt,
+        "flare_rustls_quic_header_decrypt",
+        session,
+        level,
+        sample,
+        first_byte_addr,
+        pn_addr,
+        pn_len,
     )
-    if rc != 0:
-        raise Error(
-            String("flare_rustls_quic_header_decrypt returned ") + String(rc)
-        )
 
 
 def _do_last_error(imm lib: OwnedDLHandle) raises -> String:
