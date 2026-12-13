@@ -1,9 +1,10 @@
 diff --git a/flare/http/url.mojo b/flare/http/url.mojo
-index 11111111..22222222 100644
 --- a/flare/http/url.mojo
 +++ b/flare/http/url.mojo
-@@ -165,5 +165,5 @@ struct Url(Movable):
-         # ``http://a@evil.com@good.com/`` has host ``good.com`` (APP-25).
+@@ -106,7 +106,7 @@
+             path = "/"
+
+         # (RFC 3986 sec 3.2.2; WHATWG and curl split at the last ``@``), so
 -        var at_pos = _rfind(authority, "@")
 +        var at_pos = _find(authority, "@")
          if at_pos >= 0:

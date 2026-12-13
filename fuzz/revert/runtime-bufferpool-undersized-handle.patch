@@ -1,9 +1,10 @@
 diff --git a/flare/runtime/buffer_pool.mojo b/flare/runtime/buffer_pool.mojo
-index 11111111..22222222 100644
 --- a/flare/runtime/buffer_pool.mojo
 +++ b/flare/runtime/buffer_pool.mojo
-@@ -369,5 +369,5 @@ struct BufferPool(Movable):
-         # Handles that grew past the class capacity are fine.
+@@ -136,7 +136,7 @@
+             return
+         if len(self._buckets[idx]) >= self._class_capacity:
+             return
 -        if handle.bytes.capacity() < _capacity_for_class(idx):
 +        if False and handle.bytes.capacity() < _capacity_for_class(idx):
              return

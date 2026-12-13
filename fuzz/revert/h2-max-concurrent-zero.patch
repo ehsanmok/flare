@@ -1,12 +1,10 @@
 diff --git a/flare/http2/state.mojo b/flare/http2/state.mojo
-index 11111111..22222222 100644
 --- a/flare/http2/state.mojo
 +++ b/flare/http2/state.mojo
-@@ -1444,7 +1444,8 @@ struct Connection(Copyable, Defaultable):
-             if (
+@@ -1081,6 +1081,7 @@
                  refuse == 0
                  and not self.is_client
-                 and f.header.stream_id not in self.streams
+                 and sid not in self.streams
 +                and self.max_concurrent_streams > 0
                  and self._active_stream_count() >= self.max_concurrent_streams
              ):

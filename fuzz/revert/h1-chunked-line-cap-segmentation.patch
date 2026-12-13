@@ -1,12 +1,12 @@
 diff --git a/flare/http/proto/chunked.mojo b/flare/http/proto/chunked.mojo
-index 11111111..22222222 100644
 --- a/flare/http/proto/chunked.mojo
 +++ b/flare/http/proto/chunked.mojo
-@@ -295,6 +295,6 @@ def scan_chunked_resume(
-             # accepts it), so the verdict cannot depend on the cut.
+@@ -156,7 +156,7 @@
+                 break
+             i += 1
+         if line_end < 0:
 -            if n - pos > CHUNK_LINE_MAX + 1:
 +            if n - pos > CHUNK_LINE_MAX:
                  return CHUNKED_MALFORMED
              return CHUNKED_INCOMPLETE
          if line_end - pos > CHUNK_LINE_MAX:
-             return CHUNKED_MALFORMED

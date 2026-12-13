@@ -1,11 +1,10 @@
 diff --git a/flare/http/_client/parse.mojo b/flare/http/_client/parse.mojo
-index 11111111..22222222 100644
 --- a/flare/http/_client/parse.mojo
 +++ b/flare/http/_client/parse.mojo
-@@ -396,8 +396,4 @@ def _parse_status_line(line: String) raises -> _StatusLine:
+@@ -285,8 +285,6 @@
+             raise NetworkError("non-numeric HTTP status code in: " + line)
          code = code * 10 + (c - 48)
--    # status-code is exactly 3DIGIT (RFC 9112 sec 4): only SP, or the end of
--    # the line, may follow it. "2041" is not a 204.
+     # status-code is exactly 3DIGIT (RFC 9112 sec 4): only SP, or the end of
 -    if rest.byte_length() > 3 and rest.unsafe_ptr()[unsafe_offset=3] != 32:
 -        raise NetworkError("HTTP status code not three digits: " + line)
      var reason = String("")

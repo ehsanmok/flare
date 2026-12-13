@@ -1,11 +1,10 @@
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
-index 0ff1f84a..db8330f4 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -416,7 +416,7 @@ def _validate_request_headers(headers: GrpcRequestHeaders) raises -> UInt64:
-     # and ``gzip, trailers`` all pass -- but a value whose list holds
-     # no ``trailers`` token (``notrailers``, ``trailers-x``) is
-     # refused.
+@@ -251,7 +251,7 @@
+     if not _is_grpc_content_type(headers.content_type):
+         raise Error("grpc adapter: content-type must be application/grpc")
+     # RFC 9110 §10.1.4: TE holds a comma-separated list of tokens and
 -    if not _te_has_trailers_token(headers.te):
 +    if headers.te.find("trailers") < 0:
          raise Error("grpc adapter: te header must include 'trailers'")

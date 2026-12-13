@@ -1,38 +1,17 @@
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
-index 0ff1f84a..a613db1b 100644
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -669,11 +669,11 @@ def run_unary_call[
-     H: GrpcUnary
- ](
-     mut handler: H,
-     headers: GrpcRequestHeaders,
+@@ -424,3 +424,3 @@
      request_data: Span[UInt8, _],
 -) -> GrpcCallOutcome:
 +) raises -> GrpcCallOutcome:
-     """End-to-end driver: validate headers, stitch LPM, invoke
-     the user handler, encode the response.
-
-     The HTTP/2 driver calls this once per stream; success
-     produces a :class:`GrpcCallOutcome` whose bytes go on the
-@@ -702,11 +702,11 @@ def _run_unary_call[
-     H: GrpcUnary
- ](
-     mut handler: H,
-     var headers: GrpcRequestHeaders,
+     """End-to-end driver: validate headers, stitch LPM, invoke the user handler, encode the response.
+@@ -436,3 +436,3 @@
      request_data: Span[UInt8, _],
 -) -> GrpcCallOutcome:
 +) raises -> GrpcCallOutcome:
-     """:func:`run_unary_call` on owned headers: the path, metadata and
-     accept-encoding move into the call context instead of being copied.
-     """
-     var accept = String("")
-     if Bool(headers.accept_encoding):
-@@ -726,35 +726,20 @@ def _run_unary_call[
-             deadline_us=deadline_us,
-             initial_metadata=metadata^,
-             accept_encoding=accept,
-         )
+     """:func:`run_unary_call` on owned headers: the path, metadata and accept-encoding move into the call context instead of being copied.
+@@ -459,8 +459,3 @@
      except e:
 -        return _outcome_from_reply(
 -            GrpcUnaryReply.err(
@@ -42,8 +21,7 @@ index 0ff1f84a..a613db1b 100644
 -        )
 +        raise Error(String(e))
      var request_bytes: List[UInt8]
-     try:
-         request_bytes = stitch_request_data(request_data, req_encoding)
+@@ -469,8 +464,3 @@
      except e:
 -        return _outcome_from_reply(
 -            GrpcUnaryReply.err(
@@ -53,8 +31,7 @@ index 0ff1f84a..a613db1b 100644
 -        )
 +        raise Error(String(e))
      var reply: GrpcUnaryReply
-     try:
-         reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
+@@ -479,8 +469,3 @@
      except e:
 -        return _outcome_from_reply(
 -            GrpcUnaryReply.err(
@@ -64,6 +41,3 @@ index 0ff1f84a..a613db1b 100644
 -        )
 +        raise Error(String(e))
      return _outcome_from_reply(reply^, accept)
-
-
- # ── Reactor-mounted unary service (HttpServer H2) ─────────────────────────────

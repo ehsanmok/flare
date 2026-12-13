@@ -1,23 +1,22 @@
 diff --git a/flare/http2/server.mojo b/flare/http2/server.mojo
-index 11111111..22222222 100644
 --- a/flare/http2/server.mojo
 +++ b/flare/http2/server.mojo
-@@ -439,17 +439,4 @@ struct Http2Connection(Defaultable, Movable):
-             off += 9 + frame.header.length
+@@ -244,17 +244,7 @@
+             var hdr = got.take()
+             var payload = buf[off + 9 : off + 9 + hdr.length]
+             off += 9 + hdr.length
 -            var reply: List[Frame]
 -            if not self.peer_settings_seen and not (
--                frame.header.type.value == FrameType.SETTINGS().value
--                and not frame.header.flags.has(FrameFlags.ACK())
+-                hdr.type.value == FrameType.SETTINGS().value
+-                and not hdr.flags.has(FrameFlags.ACK())
 -            ):
--                # sec 3.4: the preface must be followed by a SETTINGS
--                # frame (an ACK answers ours, which the peer cannot have
--                # seen yet); anything else first is an invalid preface.
 -                reply = self.conn._conn_error(
 -                    Http2ErrorCode.PROTOCOL_ERROR().value
 -                )
 -            else:
 -                self.peer_settings_seen = True
--                reply = self.conn.handle_frame(frame^)
-+            var reply = self.conn.handle_frame(frame^)
+-                reply = self.conn.handle_frame_span(hdr, payload)
++            var reply = self.conn.handle_frame_span(hdr, payload)
              for i in range(len(reply)):
                  encode_frame_into(reply[i], self.outbox)
+             if len(self.pending_body) > 0:
