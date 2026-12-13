@@ -12,6 +12,7 @@ import Flare.L3_Protocol.Ws.Frame
 import Flare.L3_Protocol.Ws.Recv
 import Flare.L3_Protocol.Ws.Handshake
 import Flare.L3_Protocol.Ws.Close
+import Flare.L3_Protocol.Ws.PermessageDeflate
 
 /-!
 # L3: HTTP/1.1 framing and WebSocket

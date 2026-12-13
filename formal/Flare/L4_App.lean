@@ -21,3 +21,4 @@ import Flare.L4_App.ConnLive
 import Flare.L4_App.ConnStream
 import Flare.L4_App.Continue
 import Flare.L4_App.Policies
+import Flare.L4_App.CacheControl

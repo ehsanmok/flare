@@ -22,6 +22,7 @@ import Flare.L3_Protocol.H2.RefineFrame
 import Flare.L3_Protocol.H2.RefineLocal
 import Flare.L3_Protocol.H2.RefineRun
 import Flare.L3_Protocol.H2.Streaming
+import Flare.L3_Protocol.H2.GoawayDrain
 
 /-!
 # L3: HTTP/2 and HPACK
