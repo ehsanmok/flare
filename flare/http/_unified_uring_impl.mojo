@@ -404,7 +404,7 @@ def run_uring_unified_reactor_loop_shared[
     var conns = FdMap[Int]()
     var conn_ids = FdMap[UInt64]()
     var next_gen: UInt64 = 1
-    var submit_send = getenv("FLARE_SUBMIT_SEND") == "1"
+    var submit_send = getenv("FLARE_SUBMIT_SEND") != "0"
     var cqe_batch = _parse_cqe_batch_cap()
     var buf_pool = buf_pool_new()
 
