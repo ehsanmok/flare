@@ -32,6 +32,52 @@ comptime POLL_WRITABLE: Int = 2
 comptime POLL_WOKEN: Int = 3
 comptime POLL_AFTER_MS: Int = 4
 
+comptime _FlushFn = def(Int) thin -> None
+comptime _BATCH_FLUSH_CAP: Int = 8
+
+
+def _noop_flush(_ctx: Int):
+    pass
+
+
+struct BatchFlusher(Movable):
+    """Zero-allocation per-batch deferred flush registry for coalesced I/O.
+
+    Owned by ``ParkTable`` and passed via address inside ``Park._flusher``
+    during a reactor park-drain batch so pool drivers (e.g. ``PgPool``) can
+    coalesce multiple pipelined requests queued onto the same backend socket
+    into a single ``send(2)``.
+    """
+
+    var _fns: Array[_FlushFn, _BATCH_FLUSH_CAP]
+    var _ctxs: Array[Int, _BATCH_FLUSH_CAP]
+    var _len: Int
+
+    @always_inline
+    def __init__(out self):
+        self._fns = Array[_FlushFn, _BATCH_FLUSH_CAP](fill=_noop_flush)
+        self._ctxs = Array[Int, _BATCH_FLUSH_CAP](fill=0)
+        self._len = 0
+
+    @always_inline
+    def register(mut self, f: _FlushFn, ctx: Int) -> Bool:
+        for i in range(self._len):
+            if self._ctxs[i] == ctx:
+                return True
+        if self._len >= _BATCH_FLUSH_CAP:
+            return False
+        self._fns[self._len] = f
+        self._ctxs[self._len] = ctx
+        self._len += 1
+        return True
+
+    @always_inline
+    def flush_all(mut self):
+        var n = self._len
+        self._len = 0
+        for i in range(n):
+            self._fns[i](self._ctxs[i])
+
 
 struct Poll(Movable):
     """What ``Pending.poll`` reports."""
@@ -39,11 +85,13 @@ struct Poll(Movable):
     var kind: Int
     var fd: Int
     var resp: Optional[Response]
+    var persistent: Bool
 
-    def __init__(out self, kind: Int, fd: Int):
+    def __init__(out self, kind: Int, fd: Int, persistent: Bool = False):
         self.kind = kind
         self.fd = fd
         self.resp = Optional[Response]()
+        self.persistent = persistent
 
     @staticmethod
     def ready(var resp: Response) -> Poll:
@@ -53,9 +101,15 @@ struct Poll(Movable):
         return out^
 
     @staticmethod
-    def readable(fd: c_int) -> Poll:
-        """Park until ``fd`` is readable (or hung up / errored)."""
-        return Poll(POLL_READABLE, Int(fd))
+    def readable(fd: c_int, persistent: Bool = False) -> Poll:
+        """Park until ``fd`` is readable (or hung up / errored).
+
+        Set ``persistent=True`` only when ``fd`` is a long-lived pooled socket
+        that will not be closed and immediately reassigned to a new readable fd
+        within the same ``poll()`` call; the park table may then keep ``fd``
+        registered across consecutive park steps to avoid ``epoll_ctl`` churn.
+        """
+        return Poll(POLL_READABLE, Int(fd), persistent)
 
     @staticmethod
     def writable(fd: c_int) -> Poll:
@@ -106,12 +160,21 @@ struct Park:
     var _ledger: Int
     var _slot: Int
     var _gen: Int
+    var _flusher: Int
 
-    def __init__(out self, cell: Int, ledger: Int, slot: Int, gen: Int):
+    def __init__(
+        out self,
+        cell: Int,
+        ledger: Int,
+        slot: Int,
+        gen: Int,
+        flusher: Int = 0,
+    ):
         self._cell = cell
         self._ledger = ledger
         self._slot = slot
         self._gen = gen
+        self._flusher = flusher
 
     def cancel(self) -> Cancel:
         """This request's cancel token: ``SHUTDOWN`` once a drain has started, so ``poll`` can answer early.
@@ -121,6 +184,17 @@ struct Park:
     def waker(self) -> Waker:
         """A handle that resumes this request (see :struct:`Waker`)."""
         return Waker(self._ledger, self._slot, self._gen)
+
+    @always_inline
+    def defer_flush(mut self, flush_fn: _FlushFn, ctx: Int) -> Bool:
+        """Register a batch-end flush callback if the reactor is draining a
+        batch; returns ``False`` when the caller must flush immediately."""
+        if self._flusher == 0:
+            return False
+        var fl = Pointer[BatchFlusher, MutUntrackedOrigin](
+            unsafe_from_address=self._flusher
+        )
+        return fl[].register(flush_fn, ctx)
 
 
 comptime _ReleaseFn = def(Int, Int) thin -> None

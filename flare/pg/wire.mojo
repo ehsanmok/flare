@@ -287,6 +287,36 @@ def decode_data_row(
         raise _protocol("bytes after DataRow")
 
 
+@always_inline
+def decode_data_row_at(
+    body: Span[UInt8, _], ncols: Int, mut cells: List[Int], base: Int
+) raises PgError:
+    """Like ``decode_data_row``, adding ``base`` directly to each cell offset
+    so callers skip a separate rebasing pass."""
+    if len(body) < 2:
+        raise _protocol("short DataRow")
+    var n = get_i16(body, 0)
+    if n != ncols:
+        raise _protocol("DataRow column count does not match RowDescription")
+    var i = 2
+    for _ in range(n):
+        if i + 4 > len(body):
+            raise _protocol("truncated DataRow cell length")
+        var l = get_i32(body, i)
+        i += 4
+        if l == -1:
+            cells.append(base)
+            cells.append(-1)
+            continue
+        if l < 0 or l > len(body) - i:
+            raise _protocol("DataRow cell past the body")
+        cells.append(base + i)
+        cells.append(l)
+        i += l
+    if i != len(body):
+        raise _protocol("bytes after DataRow")
+
+
 @fieldwise_init
 struct PgErrorFields(Copyable):
     """Validated ErrorResponse / NoticeResponse fields: ``fatal`` for severity FATAL or PANIC, the ``C`` code, and the ``M`` message as

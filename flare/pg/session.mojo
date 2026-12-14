@@ -10,6 +10,7 @@ from .wire import (
     _eq,
     decode_command_complete,
     decode_data_row,
+    decode_data_row_at,
     decode_error_fields,
     decode_row_description,
     encode_bind,
@@ -346,10 +347,12 @@ struct PgSession(Movable):
             raise _protocol("pipelined statement is not prepared")
         if params.count > MAX_PARAMS:
             raise _limit("more than 65535 parameters")
-        var name = String("s", stmt_idx)
+        var nbuf = Array[UInt8, 4](fill=0)
+        var nlen = _format_stmt_name(stmt_idx, nbuf)
+        var name = Span[UInt8, _](unsafe_ptr=nbuf.unsafe_ptr(), length=nlen)
         var mark = len(out)
         try:
-            encode_bind(name.as_bytes(), params, out)
+            encode_bind(name, params, out)
         except e:
             out.resize(unsafe_uninit_length=mark)
             raise e^
@@ -381,13 +384,15 @@ struct PgSession(Movable):
             raise _limit("statement index out of range")
         if params.count > MAX_PARAMS:
             raise _limit("more than 65535 parameters")
-        var name = String("s", stmt_idx)
+        var nbuf = Array[UInt8, 4](fill=0)
+        var nlen = _format_stmt_name(stmt_idx, nbuf)
+        var name = Span[UInt8, _](unsafe_ptr=nbuf.unsafe_ptr(), length=nlen)
         var parse = not self._prepared[stmt_idx]
         if parse:
             if len(sql) == 0 or find_nul(sql, 0, len(sql)) >= 0:
                 raise _protocol("SQL is empty or contains NUL")
-            encode_parse(name.as_bytes(), sql, out)
-        encode_bind(name.as_bytes(), params, out)
+            encode_parse(name, sql, out)
+        encode_bind(name, params, out)
         encode_describe_portal(out)
         encode_execute(out)
         encode_sync(out)
@@ -455,6 +460,23 @@ struct PgSession(Movable):
             if not f.complete:
                 break
             self._used += f.body_end - pos
+            if self._node == _B_ROWS and f.tag == UInt8(ord("D")):
+                var body = data[f.body_start : f.body_end]
+                var base = len(self._res._buf)
+                decode_data_row_at(
+                    body, self._res._ncols, self._res._cells, base
+                )
+                var blen = len(body)
+                if blen > 0:
+                    self._res._buf.resize(unsafe_uninit_length=base + blen)
+                    unsafe_memcpy(
+                        dest=self._res._buf.unsafe_ptr().unsafe_offset(base),
+                        src=body.unsafe_ptr(),
+                        count=blen,
+                    )
+                self._res._nrows += 1
+                pos = f.body_end
+                continue
             var was = self._node
             self._message(f.tag, data[f.body_start : f.body_end], out)
             pos = f.body_end
@@ -532,10 +554,8 @@ struct PgSession(Movable):
                     count=blen,
                 )
         elif tag == UInt8(ord("D")):
-            var at = len(self._res._cells)
             var base = len(self._res._buf)
-            decode_data_row(body, self._res._ncols, self._res._cells)
-            _rebase(self._res._cells, at, base)
+            decode_data_row_at(body, self._res._ncols, self._res._cells, base)
             var blen = len(body)
             if blen > 0:
                 self._res._buf.resize(unsafe_uninit_length=base + blen)
@@ -576,6 +596,23 @@ struct PgSession(Movable):
             raise _protocol("bad AuthenticationOk")
         else:
             self._scram.forget()
+
+
+@always_inline
+def _format_stmt_name(stmt_idx: Int, mut buf: Array[UInt8, 4]) -> Int:
+    """Write ``"s" + decimal(stmt_idx)`` (0 <= stmt_idx < 256) into ``buf``."""
+    buf[0] = UInt8(ord("s"))
+    if stmt_idx < 10:
+        buf[1] = UInt8(48 + stmt_idx)
+        return 2
+    if stmt_idx < 100:
+        buf[1] = UInt8(48 + stmt_idx // 10)
+        buf[2] = UInt8(48 + stmt_idx % 10)
+        return 3
+    buf[1] = UInt8(48 + stmt_idx // 100)
+    buf[2] = UInt8(48 + (stmt_idx // 10) % 10)
+    buf[3] = UInt8(48 + stmt_idx % 10)
+    return 4
 
 
 def _rebase(mut pairs: List[Int], start: Int, base: Int):

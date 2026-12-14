@@ -18,6 +18,7 @@ from flare.runtime._thread import current_thread_id
 
 from .cancel import CancelCell, CancelReason
 from .deferred import (
+    BatchFlusher,
     POLL_AFTER_MS,
     POLL_READY,
     POLL_WOKEN,
@@ -99,6 +100,7 @@ struct ParkTable(Movable):
     var serial: List[UInt64]
     var wait_fd: List[Int]
     var wait_w: List[Bool]
+    var wait_persist: List[Bool]
     var kill: List[Int]
     var timer: List[UInt64]
     var wake_timer: List[UInt64]
@@ -108,6 +110,8 @@ struct ParkTable(Movable):
 
     var waiters: Dict[Int, List[Int]]
     var interest: Dict[Int, Int]
+    var _stale_fds: List[Int]
+    var _flusher: BatchFlusher
     var wheel: TimerWheel
     var _fired_scratch: List[UInt64]
     var published: List[Int]
@@ -133,6 +137,7 @@ struct ParkTable(Movable):
         self.serial = List[UInt64]()
         self.wait_fd = List[Int]()
         self.wait_w = List[Bool]()
+        self.wait_persist = List[Bool]()
         self.kill = List[Int]()
         self.timer = List[UInt64]()
         self.wake_timer = List[UInt64]()
@@ -141,6 +146,8 @@ struct ParkTable(Movable):
         self.headers = List[HeaderMap]()
         self.waiters = Dict[Int, List[Int]]()
         self.interest = Dict[Int, Int]()
+        self._stale_fds = List[Int]()
+        self._flusher = BatchFlusher()
         self.wheel = TimerWheel(now_ms=UInt64(monotonic_now_ms()))
         self._fired_scratch = List[UInt64](capacity=64)
         self.published = List[Int](length=PARK_CTL_STATS, fill=0)
@@ -232,6 +239,7 @@ struct ParkTable(Movable):
             self.serial.append(0)
             self.wait_fd.append(-1)
             self.wait_w.append(False)
+            self.wait_persist.append(False)
             self.kill.append(0)
             self.timer.append(0)
             self.wake_timer.append(0)
@@ -257,6 +265,7 @@ struct ParkTable(Movable):
         self.sid[slot] = sid
         self.serial[slot] = serial
         self.wait_fd[slot] = -1
+        self.wait_persist[slot] = False
         self.kill[slot] = 0
         self.wake_timer[slot] = 0
         self.expose[slot] = expose
@@ -286,16 +295,19 @@ struct ParkTable(Movable):
         if fd not in self.waiters:
             return
         var l = self._l()
-        var cur = self.waiters.get(fd, List[Int]())
-        for i in range(len(cur)):
-            var slot = cur[i]
-            if l[].queued[slot]:
-                continue  # already woken; it leaves the list when polled
-            if (self.wait_w[slot] and writable) or (
-                not self.wait_w[slot] and readable
-            ):
-                _ = l[].mark_ready(slot, l[].gen[slot])
-                return
+        try:
+            ref cur = self.waiters[fd]
+            for i in range(len(cur)):
+                var slot = cur[i]
+                if l[].queued[slot]:
+                    continue  # already woken; it leaves the list when polled
+                if (self.wait_w[slot] and writable) or (
+                    not self.wait_w[slot] and readable
+                ):
+                    _ = l[].mark_ready(slot, l[].gen[slot])
+                    return
+        except:
+            pass
 
     def cancel(mut self, slot: Int, conn: Int, sid: Int, reason: Int):
         """Queue the release of one parked stream (h2 RST_STREAM, an h3 reset); the park phase performs it.
@@ -326,39 +338,91 @@ struct ParkTable(Movable):
             if l[].live[slot]:
                 self.cells[slot].flip(CancelReason.SHUTDOWN)
 
-    def _detach(mut self, slot: Int, mut reactor: Reactor):
+    def _detach(
+        mut self, slot: Int, mut reactor: Reactor, defer_unreg: Bool = False
+    ):
         """Stop watching the slot's wait fd before it is polled or released, so the ``Pending`` may close the fd in either call.
+
+        When ``defer_unreg`` is set and the slot registered a persistent pooled
+        fd, keep the kernel registration alive across the active drain batch and
+        reclaim it in :meth:`flush_detached` if no waiter re-attaches.
         """
         var fd = self.wait_fd[slot]
         if fd < 0:
             return
+        var persist = self.wait_persist[slot]
         self.wait_fd[slot] = -1
-        var cur = self.waiters.get(fd, List[Int]())
-        var rest = List[Int]()
+        self.wait_persist[slot] = False
+        var rem_len: Int
         var want = 0
-        for i in range(len(cur)):
-            if cur[i] != slot:
-                rest.append(cur[i])
-                want |= INTEREST_WRITE if self.wait_w[cur[i]] else INTEREST_READ
         try:
-            if len(rest) == 0:
-                reactor.unregister(c_int(fd))
-            elif want != self.interest.get(fd, 0):
-                reactor.modify(c_int(fd), want)
+            ref cur = self.waiters[fd]
+            var n = len(cur)
+            var out_i = 0
+            for i in range(n):
+                var s = cur[i]
+                if s != slot:
+                    cur[out_i] = s
+                    out_i += 1
+                    want |= INTEREST_WRITE if self.wait_w[s] else INTEREST_READ
+            cur.resize(unsafe_uninit_length=out_i)
+            rem_len = out_i
         except:
-            pass
-        if len(rest) == 0:
+            return
+        if rem_len == 0:
+            if defer_unreg and persist:
+                self._stale_fds.append(fd)
+                return
+            try:
+                reactor.unregister(c_int(fd))
+            except:
+                pass
             try:
                 _ = self.waiters.pop(fd)
                 _ = self.interest.pop(fd)
             except:
                 pass
         else:
-            self.waiters[fd] = rest^
-            self.interest[fd] = want
+            if want != self.interest.get(fd, 0):
+                try:
+                    reactor.modify(c_int(fd), want)
+                except:
+                    pass
+                self.interest[fd] = want
+
+    def flush_detached(mut self, mut reactor: Reactor):
+        """Unregister any persistent wait fds that ended a drain batch with zero
+        waiters."""
+        if len(self._stale_fds) == 0:
+            return
+        for i in range(len(self._stale_fds)):
+            var fd = self._stale_fds[i]
+            if fd not in self.waiters:
+                continue
+            var empty: Bool
+            try:
+                empty = len(self.waiters[fd]) == 0
+            except:
+                empty = True
+            if empty:
+                try:
+                    reactor.unregister(c_int(fd))
+                except:
+                    pass
+                try:
+                    _ = self.waiters.pop(fd)
+                    _ = self.interest.pop(fd)
+                except:
+                    pass
+        self._stale_fds.clear()
 
     def _attach(
-        mut self, slot: Int, fd: Int, writable: Bool, mut reactor: Reactor
+        mut self,
+        slot: Int,
+        fd: Int,
+        writable: Bool,
+        mut reactor: Reactor,
+        persistent: Bool = False,
     ) raises:
         if fd < 0:
             raise Error("invalid wait fd")
@@ -366,19 +430,22 @@ struct ParkTable(Movable):
         if fd in self.waiters:
             var had = self.interest.get(fd, 0)
             if (had | want) != had:
-                reactor.modify(c_int(fd), had | want)
-                self.interest[fd] = had | want
-            var cur = self.waiters.get(fd, List[Int]())
-            cur.append(slot)
-            self.waiters[fd] = cur^
+                try:
+                    reactor.modify(c_int(fd), had | want)
+                    self.interest[fd] = had | want
+                except:
+                    reactor.register(c_int(fd), PARK_TOKEN | UInt64(fd), want)
+                    self.interest[fd] = want
+            self.waiters[fd].append(slot)
         else:
             reactor.register(c_int(fd), PARK_TOKEN | UInt64(fd), want)
-            var one = List[Int]()
+            var one = List[Int](capacity=4)
             one.append(slot)
             self.waiters[fd] = one^
             self.interest[fd] = want
         self.wait_fd[slot] = fd
         self.wait_w[slot] = writable
+        self.wait_persist[slot] = persistent and not writable
 
     def _released(
         mut self, slot: Int, reason: Int, var resp: Optional[Response]
@@ -430,15 +497,25 @@ struct ParkTable(Movable):
             )
         )
 
+    @always_inline
+    def flush_batch(mut self):
+        """Flush any coalesced deferred I/O registered during ``step(..., batch=True)``.
+        """
+        self._flusher.flush_all()
+
     def step(
-        mut self, slot: Int, gen: Int, mut reactor: Reactor
+        mut self,
+        slot: Int,
+        gen: Int,
+        mut reactor: Reactor,
+        batch: Bool = False,
     ) -> Optional[ParkDone]:
         """Run one queued entry: release it if a reason is queued, else poll it.
         """
         var l = self._l()
         if not l[].begin_poll(slot, gen):
             return Optional[ParkDone]()
-        self._detach(slot, reactor)
+        self._detach(slot, reactor, batch)
         if self.wake_timer[slot] != 0:
             try:
                 _ = self.wheel.cancel(self.wake_timer[slot])
@@ -454,7 +531,14 @@ struct ParkTable(Movable):
                     Response(status=504, reason="Gateway Timeout")
                 )
             return Optional[ParkDone](self._released(slot, why, gone^))
-        var park = Park(self.cells[slot].handle()._addr, self.ledger, slot, gen)
+        var flusher_addr = Int(Pointer(to=self._flusher)) if batch else 0
+        var park = Park(
+            self.cells[slot].handle()._addr,
+            self.ledger,
+            slot,
+            gen,
+            flusher_addr,
+        )
         var out: Poll
         try:
             out = pending_poll(self.box[slot], park)
@@ -496,7 +580,13 @@ struct ParkTable(Movable):
                 return self._fail(slot, gen)
             return Optional[ParkDone]()
         try:
-            self._attach(slot, out.fd, out.kind == POLL_WRITABLE, reactor)
+            self._attach(
+                slot,
+                out.fd,
+                out.kind == POLL_WRITABLE,
+                reactor,
+                out.persistent,
+            )
         except:
             return self._fail(slot, gen)
         return Optional[ParkDone]()
@@ -510,6 +600,7 @@ struct ParkTable(Movable):
             _ = self._released(
                 slots[i], CancelReason.PEER_CLOSED, Optional[Response]()
             )
+        self.flush_detached(reactor)
 
     def drain_deadline(mut self, mut reactor: Reactor) -> List[ParkDone]:
         """The drain window is over: release everything still parked with ``SHUTDOWN``; each gets a 503 to write, best effort.
@@ -527,6 +618,7 @@ struct ParkTable(Movable):
                     ),
                 )
             )
+        self.flush_detached(reactor)
         return out^
 
 

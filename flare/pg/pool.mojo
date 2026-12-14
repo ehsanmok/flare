@@ -498,6 +498,9 @@ struct _SubPool(Movable):
     var pipe_depth: Int
     var pipe_done: Dict[Int, PgResult]
     var pipe_err: Dict[Int, PgError]
+    var dirty_slots: List[Int]
+    var dirty_marked: List[Bool]
+    var dirty_wakers: List[Waker]
 
     def __init__(
         out self,
@@ -522,6 +525,20 @@ struct _SubPool(Movable):
         self.pipe_depth = pipe_depth
         self.pipe_done = Dict[Int, PgResult]()
         self.pipe_err = Dict[Int, PgError]()
+        self.dirty_slots = List[Int](capacity=cap)
+        self.dirty_marked = List[Bool](length=cap, fill=False)
+        self.dirty_wakers = List[Waker](length=cap, fill=Waker(0, 0, 0))
+
+    @always_inline
+    def mark_dirty_write(mut self, slot: Int, owner_waker: Waker):
+        while len(self.dirty_marked) <= slot:
+            self.dirty_marked.append(False)
+            self.dirty_wakers.append(Waker(0, 0, 0))
+        if owner_waker._ledger != 0:
+            self.dirty_wakers[slot] = owner_waker
+        if not self.dirty_marked[slot]:
+            self.dirty_marked[slot] = True
+            self.dirty_slots.append(slot)
 
     def pick_pipeline_slot(self, stmt: Int) -> Int:
         """Least-loaded querying connection with ``stmt`` already prepared."""
@@ -924,6 +941,40 @@ comptime _S_FAILED = 4
 comptime _S_PIPELINED = 5
 
 
+def _pg_sub_flush_dirty(sub: Int):
+    """Batch-end callback: flush coalesced pipelined writes for all dirty slots
+    in one ``send(2)`` per PG connection."""
+    var sp = _sub(sub)
+    var n = len(sp[].dirty_slots)
+    if n == 0:
+        return
+    for i in range(n):
+        var s = sp[].dirty_slots[i]
+        if s >= 0 and s < len(sp[].conns):
+            var conn = Pointer(to=sp[].conns[s])
+            if conn[].stage == _C_QUERY and len(conn[].wbuf) > conn[].wpos:
+                var rc = 0
+                var broken = False
+                try:
+                    rc = conn[].write()
+                except:
+                    broken = True
+                if rc != 0 or broken:
+                    if (
+                        s < len(sp[].dirty_wakers)
+                        and sp[].dirty_wakers[s]._ledger != 0
+                    ):
+                        try:
+                            _ = sp[].dirty_wakers[s].wake()
+                        except:
+                            pass
+            if s < len(sp[].dirty_marked):
+                sp[].dirty_marked[s] = False
+            if s < len(sp[].dirty_wakers):
+                sp[].dirty_wakers[s] = Waker(0, 0, 0)
+    sp[].dirty_slots.clear()
+
+
 struct PgCall(Movable):
     """One execution of one statement bound to the creating thread's sub-pool.
     """
@@ -938,6 +989,7 @@ struct PgCall(Movable):
     var _id: Int
     var _wait_fd: c_int
     var _wait_w: Bool
+    var _wait_persist: Bool
     var _result: PgResult
     var _want: Int
 
@@ -952,6 +1004,7 @@ struct PgCall(Movable):
         self._id = 0
         self._wait_fd = c_int(-1)
         self._wait_w = False
+        self._wait_persist = False
         self._result = PgResult()
         self._want = 0
 
@@ -972,7 +1025,7 @@ struct PgCall(Movable):
             return Poll.woken()
         if self._wait_w:
             return Poll.writable(self._wait_fd)
-        return Poll.readable(self._wait_fd)
+        return Poll.readable(self._wait_fd, self._wait_persist)
 
     def take_result(mut self) -> PgResult:
         var out = PgResult()
@@ -1012,8 +1065,10 @@ struct PgCall(Movable):
         self._state = _S_FAILED
 
     def _park(mut self, want: Int) -> Bool:
-        self._wait_fd = _sub(self._sub)[].conns[self._slot].fd()
+        ref c = _sub(self._sub)[].conns[self._slot]
+        self._wait_fd = c.fd()
         self._wait_w = want == POOL_WANT_WRITE
+        self._wait_persist = want == POOL_WANT_READ and c.stage == _C_QUERY
         return False
 
     def _advance(mut self, mut park: Park, now: Int) raises PgError -> Bool:
@@ -1042,7 +1097,7 @@ struct PgCall(Movable):
             if sp[].ledger.owns(self._slot, self._id):
                 sp[].waiters.forget(self._id)
                 self._state = _S_ACTIVE
-                return self._drive(now)
+                return self._drive(park, now)
             return False
         if self._state == _S_QUEUED:
             sp[].sweep(now, self._id)
@@ -1072,15 +1127,21 @@ struct PgCall(Movable):
                     )
                     conn[].pipe_push(self._id, self._stmt)
                     if len(conn[].wbuf) > 0:
-                        try:
-                            _ = conn[].write()
-                        except:
-                            pass
+                        if len(conn[].wbuf) < 16384 and park.defer_flush(
+                            _pg_sub_flush_dirty, self._sub
+                        ):
+                            sp[].mark_dirty_write(pslot, Waker(0, 0, 0))
+                        else:
+                            try:
+                                _ = conn[].write()
+                            except:
+                                pass
                     sp[].waiters.wakers[self._id] = park.waker()
                     self._slot = pslot
                     self._state = _S_PIPELINED
                     self._wait_fd = c_int(-1)
                     self._wait_w = False
+                    self._wait_persist = False
                     return False
             var r = sp[].take(self._id, now)
             if r == ACQ_REFUSED:
@@ -1092,12 +1153,13 @@ struct PgCall(Movable):
                 sp[].rearm(now)
                 self._wait_fd = sp[].waiters.timer.value().fd()
                 self._wait_w = False
+                self._wait_persist = False
                 return False
             self._slot = r
             self._state = _S_ACTIVE
             if not self._adopt(park, now):
                 self._state = _S_NEW
-        return self._drive(now)
+        return self._drive(park, now)
 
     def _adopt(mut self, mut park: Park, now: Int) raises PgError -> Bool:
         var sp = _sub(self._sub)
@@ -1166,7 +1228,7 @@ struct PgCall(Movable):
             raise _unavailable("TLS to the database failed")
         conn[].stage = _C_TLS_HS
 
-    def _drive(mut self, now: Int) raises PgError -> Bool:
+    def _drive(mut self, mut park: Park, now: Int) raises PgError -> Bool:
         var sp = _sub(self._sub)
         var conn = Pointer(to=sp[].conns[self._slot])
         while True:
@@ -1175,6 +1237,7 @@ struct PgCall(Movable):
                 if sp[].lookups_done < self._want:
                     self._wait_fd = sp[].resolver.value().fd()
                     self._wait_w = False
+                    self._wait_persist = False
                     return False
                 if len(sp[].last_addrs) == 0:
                     sp[].end(self._slot, self._id, False, OUT_FAILED, now)
@@ -1233,6 +1296,9 @@ struct PgCall(Movable):
                 conn[].stage = _C_STARTUP
                 continue
             if conn[].stage == _C_READY:
+                var was_prepared = (
+                    conn[].session.value().is_prepared(self._stmt)
+                )
                 conn[].session.value().begin(
                     self._stmt,
                     pool_text(self._pool._shared, _P_STMTS + 2 * self._stmt),
@@ -1240,6 +1306,13 @@ struct PgCall(Movable):
                     conn[].wbuf,
                 )
                 conn[].stage = _C_QUERY
+                if (
+                    was_prepared
+                    and len(conn[].wbuf) < 16384
+                    and park.defer_flush(_pg_sub_flush_dirty, self._sub)
+                ):
+                    sp[].mark_dirty_write(self._slot, park.waker())
+                    return self._park(POOL_WANT_READ)
                 continue
             var querying = conn[].stage == _C_QUERY
             var want: Int
@@ -1284,6 +1357,8 @@ struct PgCall(Movable):
                 return self._park(want)
             if not querying:
                 sp[].ledger.connect_ok()
+                if conn[].rbuf.capacity() < 64 * 1024:
+                    conn[].rbuf.reserve(64 * 1024)
                 conn[].stage = _C_READY
                 continue
             if conn[].drop_head:

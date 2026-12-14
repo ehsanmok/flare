@@ -1,6 +1,7 @@
 """Tiny tag-based template engine."""
 
 from std.format import Writable, Writer
+from std.memory import unsafe_memcpy
 
 from .proto.utf8 import utf8_lossy_string
 
@@ -105,21 +106,35 @@ def _escapable(b: UInt8) -> Bool:
     return b == 0x26 or b == 0x3C or b == 0x3E or b == 0x22 or b == 0x27
 
 
+@always_inline
+def _append_span_fast(
+    bytes: Span[UInt8, _], mut out: List[UInt8], mut remaining: Int
+) -> Bool:
+    var n = len(bytes)
+    if n > remaining:
+        return False
+    if n > 0:
+        var start = len(out)
+        out.resize(unsafe_uninit_length=start + n)
+        unsafe_memcpy(
+            dest=out.unsafe_ptr().unsafe_offset(start),
+            src=bytes.unsafe_ptr(),
+            count=n,
+        )
+        remaining -= n
+    return True
+
+
 def _append_raw(
     value: String, mut out: List[UInt8], mut remaining: Int
 ) -> Bool:
-    var n = value.byte_length()
-    if n > remaining:
-        return False
-    out.extend(value.as_bytes())
-    remaining -= n
-    return True
+    return _append_span_fast(value.as_bytes(), out, remaining)
 
 
 def _append_escaped_span(
     bytes: Span[UInt8, _], mut out: List[UInt8], mut remaining: Int
 ) -> Bool:
-    """Append ``bytes`` HTML-escaped using SIMD-32 scanning for the five
+    """Append ``bytes`` HTML-escaped using SIMD-32/16 scanning for the five
     OWASP XSS bytes ``& < > " '``."""
     var n = len(bytes)
     if n == 0:
@@ -130,6 +145,11 @@ def _append_escaped_span(
     var v_gt = SIMD[DType.uint8, 32](0x3E)
     var v_quot = SIMD[DType.uint8, 32](0x22)
     var v_apos = SIMD[DType.uint8, 32](0x27)
+    var v16_amp = SIMD[DType.uint8, 16](0x26)
+    var v16_lt = SIMD[DType.uint8, 16](0x3C)
+    var v16_gt = SIMD[DType.uint8, 16](0x3E)
+    var v16_quot = SIMD[DType.uint8, 16](0x22)
+    var v16_apos = SIMD[DType.uint8, 16](0x27)
     var i = 0
     while i < n:
         var run_start = i
@@ -145,13 +165,30 @@ def _append_escaped_span(
             if hit.reduce_or():
                 break
             i += 32
+        if i + 16 <= n:
+            var c16 = p.unsafe_load[width=16, alignment=1](i)
+            var h16 = (
+                c16.eq(v16_amp)
+                | c16.eq(v16_lt)
+                | c16.eq(v16_gt)
+                | c16.eq(v16_quot)
+                | c16.eq(v16_apos)
+            )
+            if not h16.reduce_or():
+                i += 16
         while i < n and not _escapable(p[unsafe_offset=i]):
             i += 1
         if i > run_start:
             var run_len = i - run_start
             if run_len > remaining:
                 return False
-            out.extend(bytes[run_start:i])
+            var start = len(out)
+            out.resize(unsafe_uninit_length=start + run_len)
+            unsafe_memcpy(
+                dest=out.unsafe_ptr().unsafe_offset(start),
+                src=p.unsafe_offset(run_start),
+                count=run_len,
+            )
             remaining -= run_len
         if i < n:
             var b = p[unsafe_offset=i]
@@ -958,11 +995,8 @@ struct TemplateFieldWriter[o: MutOrigin]:
         """Append ``bytes``, HTML-escaped unless the template used ``| safe``.
         """
         if self.safe:
-            var n = len(bytes)
-            if n > self.remaining:
+            if not _append_span_fast(bytes, self.out[], self.remaining):
                 raise TemplateError(_variant=16, detail=String(""))
-            self.out[].extend(bytes)
-            self.remaining -= n
         else:
             if not _append_escaped_span(bytes, self.out[], self.remaining):
                 raise TemplateError(_variant=16, detail=String(""))
@@ -1069,6 +1103,142 @@ def _render_nodes_rows[
 
 
 @fieldwise_init
+struct _RowsPlan(Copyable):
+    """Pre-compiled flat loop plan for single-``FOR`` ``render_rows_into`` templates.
+
+    Stores static prefix/suffix bytes and alternating per-row literal byte
+    segments + field names so rendering ``N`` rows avoids recursive AST walks
+    and repeated ``List[UInt8]`` reallocations while preserving full HTML
+    auto-escaping and output-size bounds.
+    """
+
+    var valid: Bool
+    var iterable: String
+    var prefix: List[UInt8]
+    var suffix: List[UInt8]
+    var row_lits: List[List[UInt8]]
+    var row_fields: List[String]
+    var row_safe: List[Bool]
+    var row_lit_total: Int
+
+    @staticmethod
+    def empty() -> _RowsPlan:
+        return _RowsPlan(
+            False,
+            String(""),
+            List[UInt8](),
+            List[UInt8](),
+            List[List[UInt8]](),
+            List[String](),
+            List[Bool](),
+            0,
+        )
+
+
+def _compile_rows_plan(nodes: List[TemplateNode]) -> _RowsPlan:
+    """Compile a flat loop plan if ``nodes`` is ``TEXT* FOR(TEXT|VAR)* TEXT*``.
+    """
+    var prefix = List[UInt8]()
+    var suffix = List[UInt8]()
+    var seen_for = False
+    var for_idx = -1
+    for i in range(len(nodes)):
+        ref node = nodes[i]
+        if node.kind == _NODE_TEXT:
+            if not seen_for:
+                prefix.extend(node.text.as_bytes())
+            else:
+                suffix.extend(node.text.as_bytes())
+        elif node.kind == _NODE_FOR and not seen_for:
+            seen_for = True
+            for_idx = i
+        else:
+            return _RowsPlan.empty()
+    if not seen_for:
+        return _RowsPlan.empty()
+
+    ref loop = nodes[for_idx]
+    var row_lits = List[List[UInt8]]()
+    var row_fields = List[String]()
+    var row_safe = List[Bool]()
+    var cur_lit = List[UInt8]()
+    var lit_total = 0
+    for j in range(len(loop.children)):
+        ref child = loop.children[j]
+        if child.kind == _NODE_TEXT:
+            var cb = child.text.as_bytes()
+            cur_lit.extend(cb)
+            lit_total += len(cb)
+        elif (
+            (child.kind == _NODE_VAR or child.kind == _NODE_VAR_SAFE)
+            and child.loop_var.byte_length() > 0
+            and child.name == loop.loop_var
+        ):
+            row_lits.append(cur_lit^)
+            cur_lit = List[UInt8]()
+            row_fields.append(child.loop_var.copy())
+            row_safe.append(child.kind == _NODE_VAR_SAFE)
+        else:
+            return _RowsPlan.empty()
+    row_lits.append(cur_lit^)
+    return _RowsPlan(
+        True,
+        loop.name.copy(),
+        prefix^,
+        suffix^,
+        row_lits^,
+        row_fields^,
+        row_safe^,
+        lit_total,
+    )
+
+
+def _render_rows_plan[
+    R: TemplateRows
+](
+    plan: _RowsPlan,
+    rows: R,
+    mut out: List[UInt8],
+    mut remaining: Int,
+) raises TemplateError:
+    var count = rows.row_count()
+    var est = (
+        len(out)
+        + len(plan.prefix)
+        + len(plan.suffix)
+        + count * (plan.row_lit_total + 56)
+    )
+    var cap_hint = (
+        est if est < _MAX_OUTPUT_BYTES + 4096 else _MAX_OUTPUT_BYTES + 4096
+    )
+    if out.capacity() < cap_hint:
+        out.reserve(cap_hint)
+    if not _append_span_fast(Span[UInt8, _](plan.prefix), out, remaining):
+        raise TemplateError(_variant=16, detail=String(""))
+    var n_fields = len(plan.row_fields)
+    var w = TemplateFieldWriter(Pointer(to=out), remaining, False)
+    for k in range(count):
+        for s in range(n_fields):
+            ref lit = plan.row_lits[s]
+            if len(lit) > 0:
+                if not _append_span_fast(
+                    Span[UInt8, _](lit), w.out[], w.remaining
+                ):
+                    raise TemplateError(_variant=16, detail=String(""))
+            w.safe = plan.row_safe[s]
+            rows.write_field(k, plan.row_fields[s], w)
+        ref tail = plan.row_lits[n_fields]
+        if len(tail) > 0:
+            if not _append_span_fast(
+                Span[UInt8, _](tail), w.out[], w.remaining
+            ):
+                raise TemplateError(_variant=16, detail=String(""))
+    remaining = w.remaining
+    if not _append_span_fast(Span[UInt8, _](plan.suffix), out, remaining):
+        raise TemplateError(_variant=16, detail=String(""))
+
+
+@fieldwise_init
 struct Template(Copyable):
     """Compiled template ready to render against a :class:`TemplateContext`."""
 
@@ -1081,6 +1251,8 @@ struct Template(Copyable):
     var extends_target: String
 
     var blocks: Dict[String, List[TemplateNode]]
+
+    var _rows_plan: _RowsPlan
 
     @staticmethod
     def compile(
@@ -1099,7 +1271,8 @@ struct Template(Copyable):
         _validate_fields(nodes, fields)
         var blocks = Dict[String, List[TemplateNode]]()
         _collect_blocks(nodes, blocks)
-        return Template(nodes^, extends_target^, blocks^)
+        var rows_plan = _compile_rows_plan(nodes)
+        return Template(nodes^, extends_target^, blocks^, rows_plan^)
 
     def render(self, mut ctx: TemplateContext) raises TemplateError -> String:
         """Walk the parsed tree against ``ctx``, returning the rendered output as a ``String``.
@@ -1138,9 +1311,12 @@ struct Template(Copyable):
         var start = len(out)
         try:
             var remaining = _MAX_OUTPUT_BYTES
-            _render_nodes_rows(
-                self.nodes, iterable, rows, String(""), -1, out, remaining
-            )
+            if self._rows_plan.valid and self._rows_plan.iterable == iterable:
+                _render_rows_plan(self._rows_plan, rows, out, remaining)
+            else:
+                _render_nodes_rows(
+                    self.nodes, iterable, rows, String(""), -1, out, remaining
+                )
         except e:
             out.shrink(start)
             raise e

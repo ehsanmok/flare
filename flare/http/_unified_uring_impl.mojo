@@ -447,7 +447,7 @@ def run_uring_unified_reactor_loop_shared[
             wait_ms = park_table(parks)[].poll_timeout(URING_STOP_POLL_MS)
             if not park_poll_armed and park_table(parks)[].has_fd_waiters():
                 try:
-                    ureactor.arm_poll_oneshot(
+                    ureactor.arm_poll_readable_multishot(
                         Int(park_reactor._fd),
                         _URING_PARK_EPOLL_CONN_ID,
                         POLLIN,
@@ -507,7 +507,8 @@ def run_uring_unified_reactor_loop_shared[
                 if comp.conn_id == _URING_INOTIFY_CONN_ID:
                     _fs_drain_inotify()
                 elif comp.conn_id == _URING_PARK_EPOLL_CONN_ID:
-                    park_poll_armed = False
+                    if not comp.has_more:
+                        park_poll_armed = False
                     park_fd_ready = True
                 continue
 
@@ -842,7 +843,10 @@ def run_uring_unified_reactor_loop_shared[
                 var park_sends = 0
                 for pi in range(len(p_slots)):
                     var done = park_table(parks)[].step(
-                        p_slots[pi], p_gens[pi], park_reactor
+                        p_slots[pi],
+                        p_gens[pi],
+                        park_reactor,
+                        True,
                     )
                     if not done:
                         continue
@@ -929,6 +933,8 @@ def run_uring_unified_reactor_loop_shared[
                             park_reactor,
                             buf_pool,
                         )
+                park_table(parks)[].flush_batch()
+            park_table(parks)[].flush_detached(park_reactor)
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
     if inotify_fd >= 0:
