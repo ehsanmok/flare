@@ -68,6 +68,67 @@ def detect_h2c_upgrade(headers: HeaderMap) -> Bool:
     return _proto_detect_h2c_upgrade(headers)
 
 
+@always_inline
+def _eq_ascii_lower(a: Span[UInt8, _], b: StaticString) -> Bool:
+    var bb = b.as_bytes()
+    var n = len(bb)
+    if len(a) != n:
+        return False
+    var ap = a.unsafe_ptr()
+    var bp = bb.unsafe_ptr()
+    for i in range(n):
+        var c = ap[unsafe_offset=i]
+        if c >= 65 and c <= 90:
+            c += 32
+        if c != bp[unsafe_offset=i]:
+            return False
+    return True
+
+
+@always_inline
+def _fast_static_response_header_idx(kb: Span[UInt8, _]) -> Int:
+    """Case-insensitive match for hot RFC 7541 Appendix A response headers
+    whose static-table entries have empty values (never hop-by-hop)."""
+    var n = len(kb)
+    if n == 12:
+        if _eq_ascii_lower(kb, "content-type"):
+            return 31
+        return 0
+    if n == 14:
+        if _eq_ascii_lower(kb, "content-length"):
+            return 28
+        return 0
+    if n == 13:
+        var b0 = kb.unsafe_ptr()[unsafe_offset=0] | 0x20
+        if b0 == UInt8(ord("l")) and _eq_ascii_lower(kb, "last-modified"):
+            return 44
+        if b0 == UInt8(ord("a")) and _eq_ascii_lower(kb, "accept-ranges"):
+            return 18
+        if b0 == UInt8(ord("c")):
+            if _eq_ascii_lower(kb, "cache-control"):
+                return 24
+            if _eq_ascii_lower(kb, "content-range"):
+                return 30
+        return 0
+    if n == 16:
+        if _eq_ascii_lower(kb, "content-encoding"):
+            return 26
+        return 0
+    if n == 4:
+        var b0 = kb.unsafe_ptr()[unsafe_offset=0] | 0x20
+        if b0 == UInt8(ord("e")) and _eq_ascii_lower(kb, "etag"):
+            return 34
+        if b0 == UInt8(ord("v")) and _eq_ascii_lower(kb, "vary"):
+            return 59
+        if b0 == UInt8(ord("d")) and _eq_ascii_lower(kb, "date"):
+            return 33
+        return 0
+    if n == 6:
+        if _eq_ascii_lower(kb, "server"):
+            return 54
+    return 0
+
+
 struct Http2Connection(Defaultable, Movable):
     """Synchronous HTTP/2 driver with separate I/O sides."""
 
@@ -475,10 +536,12 @@ struct Http2Connection(Defaultable, Movable):
                 encode_frame_header_into(
                     FrameType.DATA(), df, sid, chunk, self.outbox
                 )
-                self.outbox.extend(
-                    Span[UInt8, ImmutAnyOrigin](
-                        unsafe_ptr=body_ptr.unsafe_offset(off), length=chunk
-                    )
+                var base = len(self.outbox)
+                self.outbox.resize(unsafe_uninit_length=base + chunk)
+                unsafe_memcpy(
+                    dest=self.outbox.unsafe_ptr().unsafe_offset(base),
+                    src=body_ptr.unsafe_offset(off),
+                    count=chunk,
                 )
                 off += chunk
         if has_trailers:
@@ -605,6 +668,12 @@ struct Http2Connection(Defaultable, Movable):
             enc.encode_status_into(status, self.outbox)
         for i in range(headers.len()):
             var kb = headers._key_ref(i).as_bytes()
+            var fast_idx = _fast_static_response_header_idx(kb)
+            if fast_idx > 0:
+                self.outbox.append(UInt8(0x0F))
+                self.outbox.append(UInt8(fast_idx - 15))
+                enc._encode_string(self.outbox, headers._val_ref(i).as_bytes())
+                continue
             var has_upper = False
             var kp = kb.unsafe_ptr()
             var kn = len(kb)

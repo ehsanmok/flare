@@ -574,7 +574,14 @@ struct HpackEncoder(Copyable, Defaultable):
                 huffman_encode(s, out_buf)
                 return
         encode_integer(out_buf, n, 7, UInt8(0))
-        out_buf.extend(s)
+        if n > 0:
+            var old = len(out_buf)
+            out_buf.resize(unsafe_uninit_length=old + n)
+            unsafe_memcpy(
+                dest=out_buf.unsafe_ptr().unsafe_offset(old),
+                src=s.unsafe_ptr(),
+                count=n,
+            )
 
     @always_inline
     def _name_index(self, name: Span[UInt8, _]) -> Int:

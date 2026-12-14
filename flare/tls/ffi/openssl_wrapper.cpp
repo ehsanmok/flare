@@ -621,15 +621,24 @@ flare_ssl_ctx_t flare_ssl_ctx_new_server(
     }
     SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) { capture_openssl_errors(); return nullptr; }
-    /* TLS 1.2+ floor + forward-secret AEAD ciphers. */
+    /* Enforce TLS 1.2+ floor + forward-secret AEAD ciphers. */
     if (SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;
     }
     SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3
-                            | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+                            | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1
+                            | SSL_OP_CIPHER_SERVER_PREFERENCE);
     if (SSL_CTX_set_cipher_list(ctx, FORWARD_SECRET_CIPHERS) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;
     }
+    (void)SSL_CTX_set_ciphersuites(
+        ctx,
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
+    );
+    SSL_CTX_set_mode(
+        ctx,
+        SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
+    );
     /* Cert + key. */
     if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;

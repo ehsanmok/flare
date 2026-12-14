@@ -791,7 +791,7 @@ def send (c : Conn) (k n : Nat) : Conn × List Out :=
 
 /-- One-shot response: only when the body fits both windows, otherwise
 flare takes the `queue_stream_data` path (modelled by `send`).
-mirrors flare/http2/server.mojo#Http2Connection.emit_response sha=622daf3bfd00 at=228e3736 -/
+mirrors flare/http2/server.mojo#Http2Connection.emit_response sha=9f23620a9150 at=5a477d6a -/
 def respond (c : Conn) (k n : Nat) : Conn × List Out :=
   match get c k with
   | none => (c, [])
