@@ -311,6 +311,7 @@ struct _PgConn(Movable):
     var session: Optional[PgSession]
     var stage: Int
     var rbuf: List[UInt8]
+    var rpos: Int
     var wbuf: List[UInt8]
     var wpos: Int
     var addrs: List[SocketAddr]
@@ -324,6 +325,7 @@ struct _PgConn(Movable):
         self.session = Optional[PgSession]()
         self.stage = _C_CLOSED
         self.rbuf = List[UInt8]()
+        self.rpos = 0
         self.wbuf = List[UInt8]()
         self.wpos = 0
         self.addrs = List[SocketAddr]()
@@ -365,6 +367,7 @@ struct _PgConn(Movable):
         self.session = Optional[PgSession]()
         self.stage = _C_CLOSED
         self.rbuf = List[UInt8]()
+        self.rpos = 0
         self.wbuf = List[UInt8]()
         self.wpos = 0
         self.addrs = List[SocketAddr]()
@@ -397,6 +400,7 @@ struct _PgConn(Movable):
 
     def release(mut self):
         self.stage = _C_READY
+        self.rpos = 0
         self.wpos = 0
         pool_retain_buf(self.rbuf)
         pool_retain_buf(self.wbuf)
@@ -404,8 +408,27 @@ struct _PgConn(Movable):
     def fd(self) -> c_int:
         return self.io.fd()
 
+    def _compact_rbuf(mut self):
+        if self.rpos == 0:
+            return
+        var total = len(self.rbuf)
+        if self.rpos >= total:
+            self.rbuf.clear()
+            self.rpos = 0
+            return
+        var rem = total - self.rpos
+        var ptr = self.rbuf.unsafe_ptr()
+        unsafe_memmove(
+            dest=ptr,
+            src=ptr.unsafe_offset(self.rpos).unsafe_origin_cast[MutAnyOrigin](),
+            count=rem,
+        )
+        self.rbuf.resize(unsafe_uninit_length=rem)
+        self.rpos = 0
+
     def read(mut self, limit: Int = POOL_CHUNK) raises PgError -> Int:
         """Read directly into ``rbuf`` (zero scratch copy)."""
+        self._compact_rbuf()
         try:
             return self.io.read_into(self.rbuf, limit)
         except:
@@ -423,38 +446,30 @@ struct _PgConn(Movable):
         return 0
 
     def feed(mut self) raises PgError:
-        """Feed ``rbuf`` to the session and compact unconsumed tail in-place."""
+        """Feed ``rbuf[rpos:]`` to the session; advance cursor without memmove.
+        """
         var total = len(self.rbuf)
+        var slice = Span[UInt8, _](self.rbuf)[self.rpos : total]
         var used: Int
         try:
-            used = self.session.value().feed(
-                Span[UInt8, _](self.rbuf), self.wbuf
-            )
+            used = self.session.value().feed(slice, self.wbuf)
         except e:
             if (
                 e.kind != PgErrorKind.SERVER
                 or not self.session.value().reusable()
             ):
                 raise e^
-            used = self.session.value().feed(
-                Span[UInt8, _](self.rbuf), self.wbuf
-            )
-            self._compact(used, total)
+            used = self.session.value().feed(slice, self.wbuf)
+            self._advance_rpos(used, total)
             raise e^
-        self._compact(used, total)
+        self._advance_rpos(used, total)
 
-    def _compact(mut self, used: Int, total: Int):
-        if used == total:
+    @always_inline
+    def _advance_rpos(mut self, used: Int, total: Int):
+        self.rpos += used
+        if self.rpos >= total:
             self.rbuf.clear()
-        elif used > 0:
-            var rem = total - used
-            var ptr = self.rbuf.unsafe_ptr()
-            unsafe_memmove(
-                dest=ptr,
-                src=ptr.unsafe_offset(used).unsafe_origin_cast[MutAnyOrigin](),
-                count=rem,
-            )
-            self.rbuf.resize(unsafe_uninit_length=rem)
+            self.rpos = 0
 
     def is_idle(mut self) -> Bool:
         return self.stage == _C_READY and self.io.is_idle_ready()
@@ -464,7 +479,7 @@ struct _PgConn(Movable):
             return False
         return (
             self.session.value().reusable()
-            and len(self.rbuf) == 0
+            and self.rpos >= len(self.rbuf)
             and len(self.wbuf) == 0
         )
 
@@ -558,7 +573,7 @@ struct _SubPool(Movable):
             var it = conn[].pipe_pop()
             conn[].session.value().resume_pipelined(it.stmt)
             var server_err = Optional[PgError]()
-            if len(conn[].rbuf) > 0:
+            if conn[].rpos < len(conn[].rbuf):
                 try:
                     conn[].feed()
                 except e:
@@ -1300,6 +1315,11 @@ struct PgCall(Movable):
                 return w
             if conn[].session.value().state() == ST_IDLE:
                 return 0
+            if conn[].rpos < len(conn[].rbuf):
+                var before = conn[].rpos
+                conn[].feed()
+                if conn[].rpos > before:
+                    continue
             var n = conn[].read()
             if n < 0:
                 return n

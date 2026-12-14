@@ -1,5 +1,7 @@
 """``PgSession``: one PostgreSQL v3 connection as a state machine (sans-I/O)."""
 
+from std.memory import unsafe_memcpy
+
 from .error import PgError, PgErrorKind, _auth, _limit, _protocol
 from .scram import ScramClient
 from .wire import (
@@ -518,14 +520,30 @@ struct PgSession(Movable):
         elif tag == UInt8(ord("N")):
             _ = decode_error_fields(body)
         elif tag == UInt8(ord("T")):
+            var base = len(self._res._buf)
             self._res._ncols = decode_row_description(body, self._res._names)
-            _rebase(self._res._names, 0, len(self._res._buf))
-            self._res._buf.extend(body)
+            _rebase(self._res._names, 0, base)
+            var blen = len(body)
+            if blen > 0:
+                self._res._buf.resize(unsafe_uninit_length=base + blen)
+                unsafe_memcpy(
+                    dest=self._res._buf.unsafe_ptr().unsafe_offset(base),
+                    src=body.unsafe_ptr(),
+                    count=blen,
+                )
         elif tag == UInt8(ord("D")):
             var at = len(self._res._cells)
+            var base = len(self._res._buf)
             decode_data_row(body, self._res._ncols, self._res._cells)
-            _rebase(self._res._cells, at, len(self._res._buf))
-            self._res._buf.extend(body)
+            _rebase(self._res._cells, at, base)
+            var blen = len(body)
+            if blen > 0:
+                self._res._buf.resize(unsafe_uninit_length=base + blen)
+                unsafe_memcpy(
+                    dest=self._res._buf.unsafe_ptr().unsafe_offset(base),
+                    src=body.unsafe_ptr(),
+                    count=blen,
+                )
             self._res._nrows += 1
         elif tag == UInt8(ord("C")):
             self._res._affected = decode_command_complete(body)
