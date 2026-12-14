@@ -32,6 +32,9 @@ struct TlsConnHandle(Movable):
     var alpn: String
     var sni: String
     var last_interest: Int
+    var wire_buf: List[UInt8]
+    var wire_pos: Int
+    var send_in_flight: Bool
 
     def __init__(out self, var stream: TcpStream, ctx: ServerCtx) raises:
         """Construct a handle owning ``stream``, with a fresh accept-state ``SSL`` bound to ``stream``'s fd.
@@ -44,6 +47,27 @@ struct TlsConnHandle(Movable):
         self.alpn = ""
         self.sni = ""
         self.last_interest = 1  # INTEREST_READ, matching accept-time arm
+        self.wire_buf = List[UInt8]()
+        self.wire_pos = 0
+        self.send_in_flight = False
+
+    def __init__(
+        out self,
+        var stream: TcpStream,
+        ctx: ServerCtx,
+        mem_bio: Bool,
+    ) raises:
+        """Construct a memory-BIO handle for the unified ``io_uring`` reactor.
+        """
+        self.peer = stream.peer_addr()
+        self._stream = stream^
+        self.transport = TlsTransport.new_mem(ctx)
+        self.alpn = ""
+        self.sni = ""
+        self.last_interest = 1
+        self.wire_buf = List[UInt8]()
+        self.wire_pos = 0
+        self.send_in_flight = False
 
     @always_inline
     def fd(self) -> c_int:
@@ -96,6 +120,17 @@ def _tls_conn_alloc_addr(var stream: TcpStream, ctx: ServerCtx) raises -> Int:
     debug_assert[assert_mode="safe"](
         addr != 0,
         "_tls_conn_alloc_addr: Pool returned 0",
+    )
+    return addr
+
+
+def _tls_conn_alloc_addr_mem(
+    var stream: TcpStream, ctx: ServerCtx
+) raises -> Int:
+    var addr = Pool[TlsConnHandle].alloc_move(TlsConnHandle(stream^, ctx, True))
+    debug_assert[assert_mode="safe"](
+        addr != 0,
+        "_tls_conn_alloc_addr_mem: Pool returned 0",
     )
     return addr
 

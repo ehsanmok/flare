@@ -74,6 +74,7 @@ from ._reactor.tagged_dispatch import (
     KIND_H1,
     KIND_H2,
     KIND_PENDING,
+    KIND_TLS,
     KIND_WS,
     _addr,
     _kind,
@@ -96,11 +97,22 @@ from ._ws_conn_handle import (
     _ws_conn_free_addr,
     _ws_conn_ptr_from_int,
 )
+from ._uring_tls_helpers import (
+    _TLS_PT_CHUNK,
+    _alloc_tls_mem_from_fd,
+    _uring_tls_drive_h1,
+    _uring_tls_drive_h2,
+    _uring_tls_drive_handshake,
+    _uring_tls_flush_parked_h1,
+    _uring_tls_flush_parked_h2,
+    _uring_tls_on_send_complete,
+)
 from ._uring_unified_helpers import (
     _alloc_pending_from_fd,
     _parse_cqe_batch_cap,
     _stage_pbuf_return,
     _uring_cleanup_unified,
+    _uring_drive_h1,
     _uring_flush_h2,
     _uring_migrate_h1_to_h2,
     _uring_migrate_h1_to_ws,
@@ -110,116 +122,6 @@ from .fs import _fs_drain_inotify, _fs_inotify_fd, _fs_set_reactor_managed
 
 comptime _URING_INOTIFY_CONN_ID: UInt64 = 0x00FF_FFFF_FFFF_FFFF
 comptime _URING_PARK_EPOLL_CONN_ID: UInt64 = 0x00FF_FFFF_FFFF_FFFE
-
-
-def _uring_drive_h1[
-    H: Handler
-](
-    fd: Int,
-    conn_id: UInt64,
-    bytes: Span[UInt8, _],
-    config: ServerConfig,
-    h2_config: Http2Config,
-    ref handler: H,
-    mut conns: FdMap[Int],
-    mut ureactor: UringReactor,
-    ws_hooks: Optional[WsH2Hooks],
-    submit_send: Bool,
-    buf_pool: Int = 0,
-) raises -> Bool:
-    var h1_addr = _addr(conns[fd])
-    var ch_ptr = _conn_ptr_from_int(h1_addr)
-    var step_done: Bool
-    try:
-        buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
-        var last_step = ch_ptr[].on_readable_from_buf(bytes, handler, config)
-        step_done = last_step.done
-        while not step_done:
-            if ch_ptr[]._ws_upgrade_pending:
-                if (
-                    last_step.want_write
-                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                ):
-                    last_step = ch_ptr[].on_writable(config)
-                    step_done = last_step.done
-                    if step_done or last_step.want_write:
-                        break
-                if ch_ptr[]._ws_upgrade_pending:
-                    return _uring_migrate_h1_to_ws(
-                        fd, conn_id, config, conns, ureactor
-                    )
-                break
-            if ch_ptr[]._h2c_upgrade_pending:
-                if (
-                    last_step.want_write
-                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                ):
-                    last_step = ch_ptr[].on_writable(config)
-                    step_done = last_step.done
-                    if step_done or last_step.want_write:
-                        break
-                if ch_ptr[]._h2c_upgrade_pending:
-                    if not _uring_migrate_h1_to_h2(
-                        fd, h2_config, conns, ws_hooks
-                    ):
-                        return True
-                    var h2_addr = _addr(conns[fd])
-                    var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
-                    _ = h2_ptr[].dispatch_fed(handler, config)
-                    return _uring_flush_h2(
-                        fd, conn_id, config, h2_addr, submit_send, ureactor
-                    )
-                break
-            if submit_send and not ch_ptr[].body_src:
-                if last_step.want_read and ch_ptr[].has_buffered_request():
-                    var empty_buf = stack_allocation[1, UInt8]()
-                    last_step = ch_ptr[].on_readable_from_buf(
-                        Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
-                        handler,
-                        config,
-                    )
-                    step_done = last_step.done
-                else:
-                    break
-            else:
-                if (
-                    last_step.want_write
-                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                ):
-                    last_step = ch_ptr[].on_writable(config)
-                    step_done = last_step.done
-                    if (not step_done) and last_step.want_write:
-                        if ch_ptr[].body_src:
-                            step_done = True
-                            break
-                        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
-                        break
-                elif last_step.want_read and ch_ptr[].has_buffered_request():
-                    var empty_buf = stack_allocation[1, UInt8]()
-                    last_step = ch_ptr[].on_readable_from_buf(
-                        Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
-                        handler,
-                        config,
-                    )
-                    step_done = last_step.done
-                else:
-                    break
-        if (
-            submit_send
-            and (not ch_ptr[].body_src)
-            and (not step_done)
-            and ch_ptr[].state == STATE_WRITING
-            and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-        ):
-            _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
-        if not step_done and not ch_ptr[].send_in_flight:
-            if len(ch_ptr[].write_buf) == 0:
-                buf_pool_release(buf_pool, ch_ptr[].write_buf)
-            if len(ch_ptr[].read_buf) == 0:
-                buf_pool_release(buf_pool, ch_ptr[].read_buf)
-    except:
-        step_done = True
-    return step_done
 
 
 def _uring_on_send_complete[
@@ -235,6 +137,7 @@ def _uring_on_send_complete[
     mut ureactor: UringReactor,
     ws_hooks: Optional[WsH2Hooks],
     submit_send: Bool,
+    mut tls_pt_buf: List[UInt8],
     buf_pool: Int = 0,
 ) raises -> Bool:
     if res <= 0:
@@ -244,8 +147,34 @@ def _uring_on_send_complete[
         return False
     var k = _kind(packed)
     var a = _addr(packed)
+    if k == KIND_TLS:
+        return _uring_tls_on_send_complete[H](
+            fd,
+            conn_id,
+            res,
+            k,
+            a,
+            config,
+            handler,
+            ureactor,
+            tls_pt_buf,
+            buf_pool,
+        )
     if k == KIND_H1:
         var ch_ptr = _conn_ptr_from_int(a)
+        if ch_ptr[].tls:
+            return _uring_tls_on_send_complete[H](
+                fd,
+                conn_id,
+                res,
+                k,
+                a,
+                config,
+                handler,
+                ureactor,
+                tls_pt_buf,
+                buf_pool,
+            )
         ch_ptr[].write_pos += res
         var rest = len(ch_ptr[].write_buf) - ch_ptr[].write_pos
         if rest > 0:
@@ -293,6 +222,19 @@ def _uring_on_send_complete[
         return False
     if k == KIND_H2:
         var h2_ptr = _h2_conn_ptr_from_int(a)
+        if h2_ptr[].tls:
+            return _uring_tls_on_send_complete[H](
+                fd,
+                conn_id,
+                res,
+                k,
+                a,
+                config,
+                handler,
+                ureactor,
+                tls_pt_buf,
+                buf_pool,
+            )
         h2_ptr[].write_pos += res
         var rest = len(h2_ptr[].write_buf) - h2_ptr[].write_pos
         if rest > 0:
@@ -353,8 +295,10 @@ def run_uring_unified_reactor_loop[
     ref handler: H,
     ref stopping: Bool,
     ws_hooks: Optional[WsH2Hooks] = None,
+    tls_ctx_addr: Int = 0,
 ) raises:
-    """Single-worker unified plaintext io_uring buffer-ring reactor loop."""
+    """Single-worker unified io_uring buffer-ring reactor loop (H1/H2/WS/TLS).
+    """
     listener._socket.set_nonblocking(True)
     run_uring_unified_reactor_loop_shared[H](
         Int(listener._socket.fd),
@@ -363,6 +307,7 @@ def run_uring_unified_reactor_loop[
         handler,
         stopping,
         ws_hooks=ws_hooks,
+        tls_ctx_addr=tls_ctx_addr,
     )
 
 
@@ -376,9 +321,9 @@ def run_uring_unified_reactor_loop_shared[
     ref stopping: Bool,
     stats_addr: Int = 0,
     ws_hooks: Optional[WsH2Hooks] = None,
+    tls_ctx_addr: Int = 0,
 ) raises:
-    """Multi-worker unified plaintext io_uring buffer-ring reactor loop (H1 + H2C + WS).
-    """
+    """Multi-worker unified io_uring buffer-ring reactor loop (H1/H2/WS/TLS)."""
     comptime if not CompilationTarget.is_linux():
         raise Error(
             "run_uring_unified_reactor_loop_shared: io_uring path is Linux-only"
@@ -407,6 +352,9 @@ def run_uring_unified_reactor_loop_shared[
     var submit_send = getenv("FLARE_SUBMIT_SEND") != "0"
     var cqe_batch = _parse_cqe_batch_cap()
     var buf_pool = buf_pool_new()
+    var tls_pt_buf = List[UInt8]()
+    if tls_ctx_addr != 0:
+        tls_pt_buf.resize(unsafe_uninit_length=_TLS_PT_CHUNK)
 
     var pool_addr = _alloc_recv_buffer_pool()
     var ring_addr = ureactor.register_pbuf_ring(_URING_BR_BGID, _URING_BR_NBUFS)
@@ -474,16 +422,24 @@ def run_uring_unified_reactor_loop_shared[
                 if comp.is_error():
                     continue
                 var client_fd = Int(comp.res)
-                var pending_addr: Int
+                var packed_conn: Int
                 try:
-                    pending_addr = _alloc_pending_from_fd(client_fd)
+                    if tls_ctx_addr != 0:
+                        packed_conn = _pack(
+                            KIND_TLS,
+                            _alloc_tls_mem_from_fd(client_fd, tls_ctx_addr),
+                        )
+                    else:
+                        packed_conn = _pack(
+                            KIND_PENDING, _alloc_pending_from_fd(client_fd)
+                        )
                 except:
                     var c = c_int(client_fd)
                     _ = _close(c)
                     continue
                 var conn_id = _br_pack_conn_id(client_fd, next_gen)
                 next_gen += 1
-                conns[client_fd] = _pack(KIND_PENDING, pending_addr)
+                conns[client_fd] = packed_conn
                 conn_ids[client_fd] = conn_id
                 try:
                     ureactor.arm_recv_buffer_select(
@@ -533,6 +489,7 @@ def run_uring_unified_reactor_loop_shared[
                         ureactor,
                         ws_hooks,
                         submit_send,
+                        tls_pt_buf,
                         buf_pool,
                     )
                 except:
@@ -589,7 +546,25 @@ def run_uring_unified_reactor_loop_shared[
 
             if k == KIND_H1:
                 var ch_ptr = _conn_ptr_from_int(a)
-                if len(ch_ptr[].read_buf) == 0 and not ch_ptr[].send_in_flight:
+                if ch_ptr[].tls:
+                    step_done = _uring_tls_drive_h1[H](
+                        fd,
+                        conn_id,
+                        view,
+                        ch_ptr,
+                        config,
+                        handler,
+                        ureactor,
+                        tls_pt_buf,
+                        buf_pool,
+                    )
+                    if decision.return_buf:
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
+                        )
+                elif (
+                    len(ch_ptr[].read_buf) == 0 and not ch_ptr[].send_in_flight
+                ):
                     step_done = _uring_drive_h1[H](
                         fd,
                         conn_id,
@@ -630,30 +605,66 @@ def run_uring_unified_reactor_loop_shared[
                         )
             elif k == KIND_H2:
                 var h2_ptr = _h2_conn_ptr_from_int(a)
-                try:
-                    h2_ptr[].h2.feed(view)
-                except:
-                    step_done = True
+                if h2_ptr[].tls:
+                    step_done = _uring_tls_drive_h2[H](
+                        fd,
+                        conn_id,
+                        view,
+                        h2_ptr,
+                        config,
+                        handler,
+                        ureactor,
+                        tls_pt_buf,
+                    )
+                    if decision.return_buf:
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
+                        )
+                else:
+                    try:
+                        h2_ptr[].h2.feed(view)
+                    except:
+                        step_done = True
+                    if decision.return_buf:
+                        _stage_pbuf_return(
+                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
+                        )
+                    if not step_done and not h2_ptr[].send_in_flight:
+                        try:
+                            var st = h2_ptr[].dispatch_fed(handler, config)
+                            if st.done:
+                                step_done = True
+                            else:
+                                step_done = _uring_flush_h2(
+                                    fd,
+                                    conn_id,
+                                    config,
+                                    a,
+                                    submit_send,
+                                    ureactor,
+                                )
+                        except:
+                            step_done = True
+            elif k == KIND_TLS:
+                step_done = _uring_tls_drive_handshake[H](
+                    fd,
+                    conn_id,
+                    a,
+                    view,
+                    config,
+                    h2_config,
+                    handler,
+                    conns,
+                    ureactor,
+                    ws_hooks,
+                    parks,
+                    tls_pt_buf,
+                    buf_pool,
+                )
                 if decision.return_buf:
                     _stage_pbuf_return(
                         ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                if not step_done and not h2_ptr[].send_in_flight:
-                    try:
-                        var st = h2_ptr[].dispatch_fed(handler, config)
-                        if st.done:
-                            step_done = True
-                        else:
-                            step_done = _uring_flush_h2(
-                                fd,
-                                conn_id,
-                                config,
-                                a,
-                                submit_send,
-                                ureactor,
-                            )
-                    except:
-                        step_done = True
             elif k == KIND_WS:
                 var ws_ptr = _ws_conn_ptr_from_int(a)
                 if ws_ptr[].send_in_flight:
@@ -864,7 +875,13 @@ def run_uring_unified_reactor_loop_shared[
                         buf_pool_acquire(buf_pool, pch[].write_buf)
                         _ = pch[].finish_parked(d.resp.take(), d.close)
                         try:
-                            if (
+                            if pch[].tls:
+                                pdone = _uring_tls_flush_parked_h1(
+                                    pfd, pcid, pch, ureactor
+                                )
+                                if len(pch[].write_buf) == 0:
+                                    buf_pool_release(buf_pool, pch[].write_buf)
+                            elif (
                                 submit_send
                                 and not pch[].body_src
                                 and len(pch[].write_buf) > pch[].write_pos
@@ -918,7 +935,11 @@ def run_uring_unified_reactor_loop_shared[
                         var ph2 = _h2_conn_ptr_from_int(pa)
                         ph2[].finish_parked(d.sid, d.resp.take())
                         try:
-                            if not ph2[].send_in_flight:
+                            if ph2[].tls:
+                                pdone = _uring_tls_flush_parked_h2(
+                                    pfd, pcid, ph2, ureactor
+                                )
+                            elif not ph2[].send_in_flight:
                                 pdone = _uring_flush_h2(
                                     pfd, pcid, config, pa, submit_send, ureactor
                                 )

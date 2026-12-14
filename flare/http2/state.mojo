@@ -18,6 +18,7 @@ from .frame import (
     FrameType,
     H2_DEFAULT_FRAME_SIZE,
     encode_frame,
+    encode_frame_into,
 )
 from .hpack import (
     HPACK_BUDGET_ERROR,
@@ -26,6 +27,47 @@ from .hpack import (
     HpackHeader,
 )
 from .stream_slab import SlabEntry, StreamSlab
+
+
+@always_inline
+def _append_window_update(mut outbox: List[UInt8], sid: Int, credit: Int):
+    """Write a 13-byte HTTP/2 WINDOW_UPDATE frame straight into ``outbox``."""
+    var n = len(outbox)
+    outbox.resize(unsafe_uninit_length=n + 13)
+    var p = outbox.unsafe_ptr().unsafe_offset(n)
+    p[unsafe_offset=0] = UInt8(0)
+    p[unsafe_offset=1] = UInt8(0)
+    p[unsafe_offset=2] = UInt8(4)
+    p[unsafe_offset=3] = UInt8(8)  # WINDOW_UPDATE
+    p[unsafe_offset=4] = UInt8(0)
+    p[unsafe_offset=5] = UInt8((sid >> 24) & 0x7F)
+    p[unsafe_offset=6] = UInt8((sid >> 16) & 0xFF)
+    p[unsafe_offset=7] = UInt8((sid >> 8) & 0xFF)
+    p[unsafe_offset=8] = UInt8(sid & 0xFF)
+    p[unsafe_offset=9] = UInt8((credit >> 24) & 0x7F)
+    p[unsafe_offset=10] = UInt8((credit >> 16) & 0xFF)
+    p[unsafe_offset=11] = UInt8((credit >> 8) & 0xFF)
+    p[unsafe_offset=12] = UInt8(credit & 0xFF)
+
+
+@always_inline
+def _append_ping_ack(mut outbox: List[UInt8], payload: Span[UInt8, _]):
+    """Write a 17-byte HTTP/2 PING ACK frame straight into ``outbox``."""
+    var n = len(outbox)
+    outbox.resize(unsafe_uninit_length=n + 17)
+    var p = outbox.unsafe_ptr().unsafe_offset(n)
+    p[unsafe_offset=0] = UInt8(0)
+    p[unsafe_offset=1] = UInt8(0)
+    p[unsafe_offset=2] = UInt8(8)
+    p[unsafe_offset=3] = UInt8(6)  # PING
+    p[unsafe_offset=4] = UInt8(1)  # ACK
+    p[unsafe_offset=5] = UInt8(0)
+    p[unsafe_offset=6] = UInt8(0)
+    p[unsafe_offset=7] = UInt8(0)
+    p[unsafe_offset=8] = UInt8(0)
+    var sp = payload.unsafe_ptr()
+    for i in range(8):
+        p[unsafe_offset=9 + i] = sp[unsafe_offset=i]
 
 
 comptime _MAX_BUFFERED_REQUEST_BYTES: Int = 64 * 1024 * 1024
@@ -493,6 +535,24 @@ struct Connection(Copyable, Defaultable):
             self.withheld_conn_credit = 0
         return out^
 
+    @always_inline
+    def release_request_credit_into(
+        mut self, released: Int, mut outbox: List[UInt8]
+    ):
+        """Zero-alloc variant of ``release_request_credit`` writing straight to ``outbox``.
+        """
+        self.buffered_request_bytes -= released
+        if self.buffered_request_bytes < 0:
+            self.buffered_request_bytes = 0
+        if (
+            self.withheld_conn_credit > 0
+            and self.buffered_request_bytes <= _MAX_BUFFERED_REQUEST_BYTES
+        ):
+            var credit = self.withheld_conn_credit
+            self.recv_window += credit
+            self.withheld_conn_credit = 0
+            _append_window_update(outbox, 0, credit)
+
     def _conn_window_update(mut self, credit: Int) -> Frame:
         """WINDOW_UPDATE(0, credit), adding ``credit`` back to ``recv_window``.
         """
@@ -858,6 +918,332 @@ struct Connection(Copyable, Defaultable):
     def handle_frame(mut self, var f: Frame) raises -> List[Frame]:
         """Apply ``f`` to the connection state, return reply frames."""
         return self.handle_frame_span(f.header, Span[UInt8, _](f.payload))
+
+    def _emit_frames_into(self, frames: List[Frame], mut outbox: List[UInt8]):
+        for i in range(len(frames)):
+            encode_frame_into(frames[i], outbox)
+
+    def _commit_server_header_span_into(
+        mut self,
+        sid: StreamId,
+        block: Span[UInt8, _],
+        mut outbox: List[UInt8],
+    ) raises:
+        """Zero-alloc server-side HEADERS commit writing any error frame to ``outbox``.
+        """
+        var end_stream = self.header_block_end_stream
+        self.header_block_end_stream = False
+
+        var hdrs = self.acquire_header_list()
+        try:
+            self.hpack_decoder.decode_into(
+                block, hdrs, self._header_block_ceiling()
+            )
+        except e:
+            self.recycle_header_list(hdrs^)
+            if HPACK_BUDGET_ERROR in String(e):
+                self._emit_frames_into(
+                    self._conn_error(Http2ErrorCode.ENHANCE_YOUR_CALM().value),
+                    outbox,
+                )
+            else:
+                self._emit_frames_into(
+                    self._conn_error(Http2ErrorCode.COMPRESSION_ERROR().value),
+                    outbox,
+                )
+            return
+
+        var refuse = self.header_block_refuse
+        self.header_block_refuse = 0
+        if refuse != 0:
+            encode_frame_into(self._rst_stream_frame(sid, refuse), outbox)
+            if sid in self.streams:
+                self.streams.edit(sid).state = StreamState.CLOSED()
+            self.recycle_header_list(hdrs^)
+            return
+
+        if sid not in self.streams:
+            self._put_stream(self._ensure_stream(sid))
+        var is_trailers = self.streams[sid].headers_complete
+        var cap = self._header_list_cap()
+        var valid = self._validate_request_headers(hdrs, is_trailers)
+        ref s = self.streams.edit(sid)
+
+        var declared_cl = -1
+        var cl_bad = False
+        var nh = len(hdrs)
+        for j in range(nh):
+            var nlen = hdrs[j].name.byte_length()
+            var vlen = hdrs[j].value.byte_length()
+            s.header_list_bytes += nlen + vlen + 32
+            if s.header_list_bytes > cap:
+                s.state = StreamState.CLOSED()
+                encode_frame_into(
+                    self._rst_stream_frame(
+                        sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                    ),
+                    outbox,
+                )
+                self.recycle_header_list(hdrs^)
+                return
+            if nlen == 9 and hdrs[j].name == ":protocol":
+                s.extended_connect_protocol = hdrs[j].value
+            elif (
+                not is_trailers
+                and not cl_bad
+                and nlen == 14
+                and hdrs[j].name == "content-length"
+            ):
+                if vlen == 0:
+                    cl_bad = True
+                else:
+                    var acc = 0
+                    var p = hdrs[j].value.unsafe_ptr()
+                    for k in range(vlen):
+                        var c = Int(p[unsafe_offset=k])
+                        if c < 48 or c > 57 or acc > (Int.MAX - (c - 48)) // 10:
+                            cl_bad = True
+                            break
+                        acc = acc * 10 + (c - 48)
+                    if not cl_bad:
+                        if declared_cl >= 0 and acc != declared_cl:
+                            cl_bad = True
+                        else:
+                            declared_cl = acc
+
+        if not valid:
+            s.state = StreamState.CLOSED()
+            encode_frame_into(
+                self._rst_stream_frame(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
+                ),
+                outbox,
+            )
+            self.recycle_header_list(hdrs^)
+            return
+
+        if not is_trailers:
+            s.content_length = -2 if cl_bad else declared_cl
+        if len(s.headers) == 0:
+            s.headers = hdrs^
+        else:
+            s.headers.extend(hdrs^)
+        if not is_trailers:
+            s.initial_header_count = len(s.headers)
+        s.headers_complete = True
+
+        if s.content_length == -2:
+            s.state = StreamState.CLOSED()
+            s.data = List[UInt8]()
+            s.headers = List[HpackHeader]()
+            encode_frame_into(
+                self._rst_stream_frame(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
+                ),
+                outbox,
+            )
+            return
+
+        if end_stream:
+            if (
+                s.content_length >= 0
+                and s.received_body_bytes != s.content_length
+            ):
+                s.state = StreamState.CLOSED()
+                encode_frame_into(
+                    self._rst_stream_frame(
+                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
+                    ),
+                    outbox,
+                )
+                return
+            s.data_complete = True
+            s.state = StreamState.HALF_CLOSED_REMOTE()
+        else:
+            s.state = StreamState.OPEN()
+
+    def handle_frame_span_into(
+        mut self,
+        hdr: FrameHeader,
+        payload: Span[UInt8, _],
+        mut outbox: List[UInt8],
+    ) raises:
+        """Zero-alloc frame dispatch writing reply frames directly into ``outbox``.
+        """
+        var ft = hdr.type.value
+        var sid = hdr.stream_id
+        var plen = len(payload)
+
+        # Fast-path the 99.9% common server frames without allocating List[Frame].
+        if (
+            self.continuing_stream == 0
+            and not self.is_client
+            and plen <= self.local_max_frame_size
+        ):
+            if (
+                ft == FrameType.HEADERS().value
+                and sid > 0
+                and (sid & 1) == 1
+                and hdr.flags.has(FrameFlags.END_HEADERS())
+                and not hdr.flags.has(FrameFlags.PADDED())
+                and not hdr.flags.has(FrameFlags.PRIORITY())
+                and (
+                    self.last_peer_stream_id == 0
+                    or sid > self.last_peer_stream_id
+                    or sid in self.streams
+                )
+            ):
+                if sid > self.last_peer_stream_id:
+                    self.last_peer_stream_id = sid
+                var refuse = 0
+                var known = sid in self.streams
+                if known:
+                    ref st_ref = self.streams[sid]
+                    var st = st_ref.state.value
+                    if (
+                        st == StreamState.CLOSED().value
+                        or st == StreamState.HALF_CLOSED_REMOTE().value
+                    ):
+                        self._emit_frames_into(
+                            self._conn_error(
+                                Http2ErrorCode.STREAM_CLOSED().value
+                            ),
+                            outbox,
+                        )
+                        return
+                    if st_ref.headers_complete and not hdr.flags.has(
+                        FrameFlags.END_STREAM()
+                    ):
+                        refuse = Http2ErrorCode.PROTOCOL_ERROR().value
+                elif self._active_stream_count() >= self.max_concurrent_streams:
+                    refuse = Http2ErrorCode.REFUSED_STREAM().value
+                self.header_block_end_stream = hdr.flags.has(
+                    FrameFlags.END_STREAM()
+                )
+                self.header_block_refuse = refuse
+                self.header_block_continuations = 0
+                if refuse == 0:
+                    if not known:
+                        self._put_stream(self._ensure_stream(sid))
+                    self.streams.edit(sid).continuation_count = 0
+                self._commit_server_header_span_into(sid, payload, outbox)
+                return
+
+            if (
+                ft == FrameType.DATA().value
+                and sid > 0
+                and plen <= self.recv_window
+                and not hdr.flags.has(FrameFlags.PADDED())
+                and sid not in self.reset_by_us
+                and sid in self.streams
+            ):
+                var st = self.streams[sid].state.value
+                if (
+                    st != StreamState.CLOSED().value
+                    and st != StreamState.HALF_CLOSED_REMOTE().value
+                ):
+                    self.recv_window -= plen
+                    var end_stream = hdr.flags.has(FrameFlags.END_STREAM())
+                    var credit = plen
+                    var stream_err = 0
+                    var clear_body = False
+                    var clear_headers = False
+                    ref s = self.streams.edit(sid)
+                    s.recv_window -= plen
+                    if s.recv_window < 0:
+                        stream_err = Http2ErrorCode.FLOW_CONTROL_ERROR().value
+                        s.state = StreamState.CLOSED()
+                    elif plen > (self.max_request_body_size - len(s.data)):
+                        stream_err = Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                        clear_body = True
+                        clear_headers = True
+                        s.state = StreamState.CLOSED()
+                    else:
+                        if plen > 0:
+                            s.data.extend(payload)
+                        s.received_body_bytes += plen
+                        if (
+                            s.content_length >= 0
+                            and s.received_body_bytes > s.content_length
+                        ):
+                            stream_err = Http2ErrorCode.PROTOCOL_ERROR().value
+                            clear_body = True
+                            s.state = StreamState.CLOSED()
+                        else:
+                            if s.defer_body_credit:
+                                credit -= plen
+                                s.pending_body_credit += plen
+                            s.recv_window += credit
+                            if end_stream:
+                                if (
+                                    s.content_length >= 0
+                                    and s.received_body_bytes
+                                    != s.content_length
+                                ):
+                                    stream_err = (
+                                        Http2ErrorCode.PROTOCOL_ERROR().value
+                                    )
+                                    s.state = StreamState.CLOSED()
+                                else:
+                                    s.data_complete = True
+                                    s.state = StreamState.HALF_CLOSED_REMOTE()
+                    if clear_body:
+                        s.data = List[UInt8]()
+                    if clear_headers:
+                        s.headers = List[HpackHeader]()
+                    if stream_err != 0:
+                        encode_frame_into(
+                            self._rst_stream_frame(sid, stream_err), outbox
+                        )
+                        if plen > 0:
+                            self.recv_window += plen
+                            _append_window_update(outbox, 0, plen)
+                        return
+                    self.buffered_request_bytes += plen
+                    if plen > 0:
+                        if credit > 0 and not end_stream:
+                            _append_window_update(outbox, sid, credit)
+                        if (
+                            self.buffered_request_bytes
+                            > _MAX_BUFFERED_REQUEST_BYTES
+                        ):
+                            _ = self._recount_buffered_request_bytes()
+                        self.withheld_conn_credit += plen
+                    return
+
+            if ft == FrameType.WINDOW_UPDATE().value and plen == 4:
+                var inc = (
+                    (Int(payload[0]) << 24)
+                    | (Int(payload[1]) << 16)
+                    | (Int(payload[2]) << 8)
+                    | Int(payload[3])
+                ) & 0x7FFFFFFF
+                if inc > 0:
+                    if sid == 0 and self.send_window + inc <= _MAX_WINDOW:
+                        self.send_window += inc
+                        return
+                    if sid > 0 and sid in self.streams:
+                        ref s = self.streams.edit(sid)
+                        if s.send_window + inc <= _MAX_WINDOW:
+                            s.send_window += inc
+                            return
+
+            if ft == FrameType.PING().value and sid == 0 and plen == 8:
+                if not hdr.flags.has(FrameFlags.ACK()):
+                    _append_ping_ack(outbox, payload)
+                return
+
+            if (
+                ft == FrameType.SETTINGS().value
+                and sid == 0
+                and hdr.flags.has(FrameFlags.ACK())
+                and plen == 0
+            ):
+                self.settings_acked = True
+                return
+
+        var reply = self.handle_frame_span(hdr, payload)
+        self._emit_frames_into(reply, outbox)
 
     def handle_frame_span(
         mut self, hdr: FrameHeader, payload: Span[UInt8, _]

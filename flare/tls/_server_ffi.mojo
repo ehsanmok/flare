@@ -1,11 +1,11 @@
 """Mojo bindings for the server-side TLS FFI helpers."""
 
-from std.ffi import c_int, OwnedDLHandle
-from std.memory import Pointer
+from std.ffi import c_int, OwnedDLHandle, _get_global
+from std.memory import Layout, OptionalPointer, Pointer, alloc
 
 from ..net import _find_flare_lib
 from ..net.cstr import EMPTY_PASS, EMPTY_REJECT, c_str_addr
-from ..utils.dylib import dl_sym
+from ..utils.dylib import dl_sym, pinned_flare_lib
 
 
 # ── FFI handle wrappers ────────────────────────────────────────────────────
@@ -221,25 +221,71 @@ def _do_ssl_free(imm lib: OwnedDLHandle, ssl_addr: Int) raises:
 comptime _FnSslIoEx = def(Int, Int, c_int) thin abi("C") -> c_int
 comptime _FnSslInt = def(Int) thin abi("C") -> c_int
 comptime _FnSslFree = def(Int) thin abi("C") -> None
+comptime _FnSslNewAccept = def(Int, c_int) thin abi("C") -> Int
+comptime _FnSslNewAcceptMem = def(Int) thin abi("C") -> Int
 
 
-struct _TlsHotFns(Copyable, Movable):
-    """Cached OpenSSL C-shim pointers resolved once per ``TlsTransport``."""
+struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
+    """Cached OpenSSL C-shim pointers resolved once per process."""
 
+    var new_accept: _FnSslNewAccept
+    var new_accept_mem: _FnSslNewAcceptMem
     var read_ex: _FnSslIoEx
     var write_ex: _FnSslIoEx
+    var rbio_write: _FnSslIoEx
+    var wbio_pending: _FnSslInt
+    var wbio_read: _FnSslIoEx
     var pending: _FnSslInt
     var has_pending: _FnSslInt
     var do_handshake: _FnSslInt
+    var get_alpn: _FnSslIoEx
+    var get_sni: _FnSslIoEx
     var free: _FnSslFree
 
     def __init__(out self, imm lib: OwnedDLHandle) raises:
+        self.new_accept = dl_sym[_FnSslNewAccept](lib, "flare_ssl_new_accept")
+        self.new_accept_mem = dl_sym[_FnSslNewAcceptMem](
+            lib, "flare_ssl_new_accept_mem"
+        )
         self.read_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_read_ex")
         self.write_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_write_ex")
+        self.rbio_write = dl_sym[_FnSslIoEx](lib, "flare_ssl_rbio_write")
+        self.wbio_pending = dl_sym[_FnSslInt](lib, "flare_ssl_wbio_pending")
+        self.wbio_read = dl_sym[_FnSslIoEx](lib, "flare_ssl_wbio_read")
         self.pending = dl_sym[_FnSslInt](lib, "flare_ssl_pending")
         self.has_pending = dl_sym[_FnSslInt](lib, "flare_ssl_has_pending")
         self.do_handshake = dl_sym[_FnSslInt](lib, "flare_ssl_do_handshake")
+        self.get_alpn = dl_sym[_FnSslIoEx](lib, "flare_ssl_get_alpn_selected")
+        self.get_sni = dl_sym[_FnSslIoEx](lib, "flare_ssl_get_sni_host")
         self.free = dl_sym[_FnSslFree](lib, "flare_ssl_free")
+
+
+def _tls_hot_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+    try:
+        var fns = _TlsHotFns(pinned_flare_lib["tls"]()[])
+        var cell = alloc(Layout[_TlsHotFns](count=1)).unsafe_leak()
+        cell.unsafe_write(fns^)
+        return Pointer[NoneType, UntrackedOrigin[mut=True]](
+            unsafe_from_address=Int(cell)
+        )
+    except:
+        return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+
+
+def _tls_hot_fns_keep(p: OptionalPointer[NoneType, UntrackedOrigin[mut=True]]):
+    pass
+
+
+def _tls_hot_fns() raises -> Pointer[_TlsHotFns, MutUntrackedOrigin]:
+    """Process-wide cached OpenSSL hot-path FFI table (resolved once)."""
+    var p = _get_global[
+        "flare_tls_hot_fns", _tls_hot_fns_init, _tls_hot_fns_keep
+    ]()
+    if not p:
+        raise Error("flare: cannot load libflare_tls.so")
+    return Pointer[_TlsHotFns, MutUntrackedOrigin](
+        unsafe_from_address=Int(p.value())
+    )
 
 
 struct ServerCtx(Movable):

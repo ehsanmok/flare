@@ -367,6 +367,12 @@ struct ConnHandle(Movable):
     A single ``Optional`` test guards each -- the cleartext path is
     one predictable branch away from what it was."""
 
+    var tls_wire_buf: List[UInt8]
+    """Outbound TLS ciphertext buffer owned while ``IORING_OP_SEND`` is in flight."""
+
+    var tls_wire_pos: Int
+    """Bytes already transmitted from ``tls_wire_buf``."""
+
     var is_chunked: Bool
     """The current request declared ``Transfer-Encoding: chunked``, so
     its length comes from the chunk framing rather than
@@ -499,6 +505,8 @@ struct ConnHandle(Movable):
         self._req = Request(method="", url="")
         self.body_src = Optional[ChunkSourceBox]()
         self.tls = Optional[TlsTransport]()
+        self.tls_wire_buf = List[UInt8]()
+        self.tls_wire_pos = 0
         self.is_chunked = False
         self.tls_cross_interest = False
         self.parks = 0

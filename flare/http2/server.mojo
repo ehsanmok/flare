@@ -305,19 +305,18 @@ struct Http2Connection(Defaultable, Movable):
             var hdr = got.take()
             var payload = buf[off + 9 : off + 9 + hdr.length]
             off += 9 + hdr.length
-            var reply: List[Frame]
             if not self.peer_settings_seen and not (
                 hdr.type.value == FrameType.SETTINGS().value
                 and not hdr.flags.has(FrameFlags.ACK())
             ):
-                reply = self.conn._conn_error(
+                var reply = self.conn._conn_error(
                     Http2ErrorCode.PROTOCOL_ERROR().value
                 )
+                for i in range(len(reply)):
+                    encode_frame_into(reply[i], self.outbox)
             else:
                 self.peer_settings_seen = True
-                reply = self.conn.handle_frame_span(hdr, payload)
-            for i in range(len(reply)):
-                encode_frame_into(reply[i], self.outbox)
+                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
             if len(self.pending_body) > 0:
                 self.pump_pending()
         return off
@@ -449,25 +448,25 @@ struct Http2Connection(Defaultable, Movable):
             swap(v, fields[i].value)
             var nb = n.as_bytes()
             var nlen = len(nb)
-            if nlen > 0 and nb[0] == UInt8(ord(":")):
-                if n == ":method":
+            if nlen > 0 and nb[0] == UInt8(58):  # ':'
+                if nlen == 7 and nb[1] == UInt8(109) and n == ":method":
                     req.method = v^
-                elif n == ":path":
+                elif nlen == 5 and n == ":path":
                     req.url = v^
-                elif n == ":authority":
+                elif nlen == 10 and n == ":authority":
                     saw_authority = True
                     if saw_host:
                         req.headers.set("Host", v^)
                     else:
                         req.headers._append_validated("Host", v^)
-                elif n == ":protocol":
+                elif nlen == 9 and n == ":protocol":
                     req.headers._append_validated(n^, v^)
                 # :scheme is known by the reactor already
-            elif n == "cookie":
+            elif nlen == 6 and nb[0] == UInt8(99) and n == "cookie":
                 if cookie.byte_length() > 0:
                     cookie += "; "
                 cookie += v
-            elif n == "host":
+            elif nlen == 4 and nb[0] == UInt8(104) and n == "host":
                 if not saw_authority:
                     saw_host = True
                     req.headers._append_validated(n^, v^)
@@ -477,9 +476,7 @@ struct Http2Connection(Defaultable, Movable):
             req.headers._append_validated("cookie", cookie^)
         self.conn.recycle_header_list(fields^)
         if len(req.body) > 0 or self.conn.withheld_conn_credit > 0:
-            var credit = self.conn.release_request_credit(len(req.body))
-            for i in range(len(credit)):
-                encode_frame_into(credit[i], self.outbox)
+            self.conn.release_request_credit_into(len(req.body), self.outbox)
 
     def emit_response(mut self, sid: Int, var resp: Response) raises:
         """Encode + queue the response for ``sid``."""

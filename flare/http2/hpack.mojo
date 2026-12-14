@@ -442,17 +442,26 @@ struct HpackDecoder(Copyable, Defaultable):
             raise Error("hpack: dynamic index out of range")
         return self.dynamic[d].name.copy()
 
+    @always_inline
     def _decode_str(
         mut self, buf: Span[UInt8, _], mut off: Int
     ) raises -> String:
-        if off >= len(buf):
+        var n = len(buf)
+        if off >= n:
             raise Error("hpack: string header byte missing")
         var b0 = Int(buf[off])
         var huffman = (b0 & 0x80) != 0
-        var lenpair = decode_integer(buf, off, 7)
-        var slen = lenpair.value
-        var start = lenpair.offset
-        if start + slen > len(buf):
+        var low7 = b0 & 0x7F
+        var slen: Int
+        var start: Int
+        if low7 < 127:
+            slen = low7
+            start = off + 1
+        else:
+            var lenpair = decode_integer(buf, off, 7)
+            slen = lenpair.value
+            start = lenpair.offset
+        if start + slen > n:
             raise Error("hpack: literal string truncated")
         off = start + slen
         if huffman:
@@ -490,69 +499,79 @@ struct HpackDecoder(Copyable, Defaultable):
         """Decode a HEADERS / CONTINUATION block into a caller-owned ``headers`` list.
         """
         headers.clear()
+        var n = len(buf)
         var off = 0
         var decoded = 0
-        var charged = 0
-        while off < len(buf):
-            if budget > 0:
-                while charged < len(headers):
-                    decoded += (
-                        headers[charged].name.byte_length()
-                        + headers[charged].value.byte_length()
-                        + 32
-                    )
-                    charged += 1
-                    if decoded > budget:
-                        raise Error(HPACK_BUDGET_ERROR)
+        while off < n:
             var b0 = Int(buf[off])
             if (b0 & 0x80) != 0:
-                var pair = decode_integer(buf, off, 7)
-                off = pair.offset
-                var h = self._lookup(pair.value)
+                var idx = b0 & 0x7F
+                if idx < 127:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 7)
+                    off = pair.offset
+                    idx = pair.value
+                var h = self._lookup(idx)
+                if budget > 0:
+                    decoded += h.name.byte_length() + h.value.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
                 headers.append(h^)
             elif (b0 & 0x40) != 0:
-                var pair = decode_integer(buf, off, 6)
-                off = pair.offset
-                var idx = pair.value
+                var idx = b0 & 0x3F
+                if idx < 63:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 6)
+                    off = pair.offset
+                    idx = pair.value
                 var name: String
                 if idx == 0:
                     name = self._decode_str(buf, off)
                 else:
                     name = self._lookup_name(idx)
                 var val = self._decode_str(buf, off)
+                if budget > 0:
+                    decoded += name.byte_length() + val.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
                 var h = HpackHeader(name^, val^)
                 self._insert(h)
                 headers.append(h^)
             elif (b0 & 0x20) != 0:
-                var pair = decode_integer(buf, off, 5)
-                off = pair.offset
-                if pair.value > self.settings_max_size:
+                var val_sz = b0 & 0x1F
+                if val_sz < 31:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 5)
+                    off = pair.offset
+                    val_sz = pair.value
+                if val_sz > self.settings_max_size:
                     raise Error("hpack: size update exceeds settings cap")
                 if len(headers) > 0:
                     raise Error("hpack: size update after a header field")
-                self.max_size = pair.value
+                self.max_size = val_sz
                 self._evict_to_fit(0)
             else:
-                var pair = decode_integer(buf, off, 4)
-                off = pair.offset
-                var idx = pair.value
+                var idx = b0 & 0x0F
+                if idx < 15:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 4)
+                    off = pair.offset
+                    idx = pair.value
                 var name: String
                 if idx == 0:
                     name = self._decode_str(buf, off)
                 else:
                     name = self._lookup_name(idx)
                 var val = self._decode_str(buf, off)
+                if budget > 0:
+                    decoded += name.byte_length() + val.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
                 headers.append(HpackHeader(name^, val^))
-        if budget > 0:
-            while charged < len(headers):
-                decoded += (
-                    headers[charged].name.byte_length()
-                    + headers[charged].value.byte_length()
-                    + 32
-                )
-                charged += 1
-                if decoded > budget:
-                    raise Error(HPACK_BUDGET_ERROR)
 
 
 struct HpackEncoder(Copyable, Defaultable):

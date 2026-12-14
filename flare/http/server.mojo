@@ -428,7 +428,6 @@ struct HttpServer(Movable):
                     or getenv("FLARE_URING_UNIFIED") == "1"
                 )
                 and len(self._extra_listener_fds) == 0
-                and not self._tls_ctx
                 and not self._ws_h2_hooks
             ):
                 run_uring_unified_reactor_loop[H](
@@ -437,6 +436,7 @@ struct HttpServer(Movable):
                     self.config.h2.copy(),
                     handler,
                     self._stopping,
+                    tls_ctx_addr=self._tls_ctx_addr(),
                 )
                 return
             if (

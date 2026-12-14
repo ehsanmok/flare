@@ -1,0 +1,708 @@
+"""OpenSSL memory-BIO TLS drivers for the unified ``io_uring`` reactor loop."""
+
+from std.collections import Optional
+from std.ffi import c_int
+from std.memory import Pointer, stack_allocation
+
+from flare.http.handler import Handler
+from flare.http.proto.h2_config import Http2Config
+from flare.http.server import ServerConfig
+from flare.net import RawSocket, SocketAddr
+from flare.net._libc import AF_INET, SOCK_STREAM
+from flare.runtime.uring_reactor import UringReactor
+from flare.tcp import TcpStream
+from flare.tls._server_ffi import (
+    SSL_IO_CLOSED,
+    SSL_IO_FATAL,
+    SSL_IO_WANT_READ,
+    SSL_IO_WANT_WRITE,
+    ServerCtx,
+)
+from flare.ws.server_h2 import WsH2Hooks
+
+from ._h2_conn_handle import (
+    Http2ConnHandle,
+    _h2_conn_alloc_addr,
+    _h2_conn_ptr_from_int,
+)
+from ._reactor.conn_handle import ConnHandle
+from ._reactor.keepalive_scan import STATE_PARKED, STATE_READING, STATE_WRITING
+from ._reactor.buf_pool import buf_pool_acquire, buf_pool_release
+from ._reactor.fd_map import FdMap
+from ._reactor.lifecycle import _conn_alloc_addr, _conn_ptr_from_int
+from ._reactor.tagged_dispatch import KIND_H1, KIND_H2, KIND_TLS, _pack
+from ._reactor.tls_conn_handle import (
+    _tls_conn_alloc_addr_mem,
+    _tls_conn_free_addr,
+    _tls_conn_ptr_from_int,
+)
+from ._reactor.tls_transport import HS_DONE, TLS_ESTABLISHED, TlsTransport
+
+comptime _TLS_PT_CHUNK: Int = 32 * 1024
+comptime _TLS_STREAM_CHUNK_CAP: Int = 256 * 1024
+
+
+def _alloc_tls_mem_from_fd(fd: Int, tls_ctx_addr: Int) raises -> Int:
+    """Wrap an accepted fd in a memory-BIO ``TlsConnHandle``."""
+    var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, True)
+    raw.set_tcp_nodelay(True)
+    var stream = TcpStream(raw^, SocketAddr.localhost(0))
+    ref ctx = Pointer[ServerCtx, ImmutAnyOrigin](
+        unsafe_from_address=tls_ctx_addr
+    )[]
+    return _tls_conn_alloc_addr_mem(stream^, ctx)
+
+
+@always_inline
+def _uring_tls_flush_wbio(
+    fd: Int,
+    conn_id: UInt64,
+    mut tls: TlsTransport,
+    mut wire_buf: List[UInt8],
+    mut wire_pos: Int,
+    mut send_in_flight: Bool,
+    mut ureactor: UringReactor,
+) raises:
+    """Drain OpenSSL ``wbio`` ciphertext and submit ``IORING_OP_SEND`` if idle.
+
+    Never mutates ``wire_buf`` while an ``IORING_OP_SEND`` holds its pointer;
+    newly encrypted ciphertext stays safely inside OpenSSL's memory BIO until
+    the in-flight send completes.
+    """
+    if send_in_flight:
+        return
+    wire_buf.clear()
+    wire_pos = 0
+    var got = tls.drain_wbio_into(wire_buf)
+    if got > 0:
+        ureactor.submit_send(fd, wire_buf.unsafe_ptr(), got, conn_id)
+        send_in_flight = True
+
+
+def _uring_tls_encrypt_span(
+    mut tls: TlsTransport, buf: Span[UInt8, _], mut pos: Int
+) raises -> Bool:
+    """Encrypt ``buf[pos:]`` into ``tls``'s memory ``wbio``."""
+    var total = len(buf)
+    while pos < total:
+        var n = tls.send(buf, pos)
+        if n > 0:
+            pos += n
+            continue
+        return False
+    return True
+
+
+def _uring_tls_encrypt_h1_pending(
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+) raises -> Bool:
+    """Encrypt ``ch_ptr[].write_buf`` and pump streaming ``body_src`` up to cap.
+    """
+    if len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
+        var ok = _uring_tls_encrypt_span(
+            ch_ptr[].tls.value(),
+            Span[UInt8, _](ch_ptr[].write_buf),
+            ch_ptr[].write_pos,
+        )
+        if not ok:
+            ch_ptr[].should_close = True
+            return False
+        ch_ptr[].write_buf.clear()
+        ch_ptr[].write_pos = 0
+
+    while (
+        ch_ptr[].body_src
+        and ch_ptr[].tls.value().wbio_pending() < _TLS_STREAM_CHUNK_CAP
+    ):
+        var queued = ch_ptr[]._stream_refill()
+        if len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
+            var ok = _uring_tls_encrypt_span(
+                ch_ptr[].tls.value(),
+                Span[UInt8, _](ch_ptr[].write_buf),
+                ch_ptr[].write_pos,
+            )
+            if not ok:
+                ch_ptr[].should_close = True
+                return False
+            ch_ptr[].write_buf.clear()
+            ch_ptr[].write_pos = 0
+        if not queued:
+            break
+    return True
+
+
+def _uring_tls_encrypt_h2_pending(
+    h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
+) raises -> Bool:
+    """Encrypt ``h2_ptr[].write_buf`` and pump streaming ``_stream_out`` up to cap.
+    """
+    if len(h2_ptr[].write_buf) > h2_ptr[].write_pos:
+        var ok = _uring_tls_encrypt_span(
+            h2_ptr[].tls.value(),
+            Span[UInt8, _](h2_ptr[].write_buf),
+            h2_ptr[].write_pos,
+        )
+        if not ok:
+            h2_ptr[].should_close = True
+            return False
+        h2_ptr[].write_buf.clear()
+        h2_ptr[].write_pos = 0
+
+    while (
+        len(h2_ptr[]._stream_out) > 0
+        and h2_ptr[].tls.value().wbio_pending() < _TLS_STREAM_CHUNK_CAP
+    ):
+        h2_ptr[]._stream_pump()
+        h2_ptr[]._take_outbox()
+        if len(h2_ptr[].write_buf) <= h2_ptr[].write_pos:
+            break
+        var ok = _uring_tls_encrypt_span(
+            h2_ptr[].tls.value(),
+            Span[UInt8, _](h2_ptr[].write_buf),
+            h2_ptr[].write_pos,
+        )
+        if not ok:
+            h2_ptr[].should_close = True
+            return False
+        h2_ptr[].write_buf.clear()
+        h2_ptr[].write_pos = 0
+    return True
+
+
+def _uring_tls_drive_h1_post_rbio[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    config: ServerConfig,
+    ref handler: H,
+    mut ureactor: UringReactor,
+    mut tls_pt_buf: List[UInt8],
+    buf_pool: Int = 0,
+) raises -> Bool:
+    """Decrypt all records currently buffered in ``rbio``, drive H1, and flush ``wbio``.
+    """
+    var closed_by_tls = False
+    var step_done = False
+    var pt_addr = Int(tls_pt_buf.unsafe_ptr())
+    var pt_ptr = (
+        tls_pt_buf.unsafe_ptr()
+        .unsafe_mut_cast[False]()
+        .unsafe_origin_cast[ImmutAnyOrigin]()
+    )
+    try:
+        buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
+        var empty_buf = stack_allocation[1, UInt8]()
+        var empty_span = Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
+        while (
+            not step_done
+            and not ch_ptr[].should_close
+            and not ch_ptr[].body_src
+            and not ch_ptr[].park_resume
+            and ch_ptr[].has_buffered_request()
+        ):
+            var buffered_step = ch_ptr[].on_readable_from_buf(
+                empty_span, handler, config
+            )
+            step_done = buffered_step.done
+            if not _uring_tls_encrypt_h1_pending(ch_ptr):
+                step_done = True
+                break
+            if (
+                ch_ptr[].state == STATE_WRITING
+                and not ch_ptr[].body_src
+                and not ch_ptr[].park_resume
+                and not ch_ptr[].should_close
+            ):
+                ch_ptr[].state = STATE_READING
+
+        while (
+            not step_done
+            and not ch_ptr[].should_close
+            and not ch_ptr[].body_src
+            and not ch_ptr[].park_resume
+            and ch_ptr[].state == STATE_READING
+        ):
+            var n = ch_ptr[].tls.value().read_raw(pt_addr, _TLS_PT_CHUNK)
+            if n > 0:
+                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                    unsafe_ptr=pt_ptr, length=n
+                )
+                var last_step = ch_ptr[].on_readable_from_buf(
+                    pt_span, handler, config
+                )
+                step_done = last_step.done
+                while not step_done:
+                    if not _uring_tls_encrypt_h1_pending(ch_ptr):
+                        step_done = True
+                        break
+                    if (
+                        ch_ptr[].state == STATE_WRITING
+                        and not ch_ptr[].body_src
+                        and not ch_ptr[].park_resume
+                        and not ch_ptr[].should_close
+                    ):
+                        ch_ptr[].state = STATE_READING
+                    if ch_ptr[].has_buffered_request():
+                        last_step = ch_ptr[].on_readable_from_buf(
+                            empty_span, handler, config
+                        )
+                        step_done = last_step.done
+                    else:
+                        break
+            elif n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
+                break
+            else:
+                closed_by_tls = True
+                break
+
+        if not _uring_tls_encrypt_h1_pending(ch_ptr):
+            step_done = True
+        if (
+            ch_ptr[].state == STATE_WRITING
+            and not ch_ptr[].body_src
+            and not ch_ptr[].park_resume
+            and not ch_ptr[].should_close
+        ):
+            ch_ptr[].state = STATE_READING
+        _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            ch_ptr[].tls.value(),
+            ch_ptr[].tls_wire_buf,
+            ch_ptr[].tls_wire_pos,
+            ch_ptr[].send_in_flight,
+            ureactor,
+        )
+        if len(ch_ptr[].write_buf) == 0:
+            buf_pool_release(buf_pool, ch_ptr[].write_buf)
+        if len(ch_ptr[].read_buf) == 0:
+            buf_pool_release(buf_pool, ch_ptr[].read_buf)
+    except:
+        return True
+
+    if closed_by_tls or step_done:
+        ch_ptr[].should_close = True
+    if ch_ptr[].should_close:
+        return (
+            not ch_ptr[].send_in_flight
+            and ch_ptr[].tls.value().wbio_pending() == 0
+        )
+    return False
+
+
+def _uring_tls_drive_h1[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    bytes: Span[UInt8, _],
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    config: ServerConfig,
+    ref handler: H,
+    mut ureactor: UringReactor,
+    mut tls_pt_buf: List[UInt8],
+    buf_pool: Int = 0,
+) raises -> Bool:
+    """Feed ciphertext ``bytes`` into ``rbio`` and drive TLS H1."""
+    if len(bytes) > 0:
+        if ch_ptr[].tls.value().rbio_write(bytes) < 0:
+            return True
+    return _uring_tls_drive_h1_post_rbio[H](
+        fd, conn_id, ch_ptr, config, handler, ureactor, tls_pt_buf, buf_pool
+    )
+
+
+def _uring_tls_drive_h2_post_rbio[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
+    config: ServerConfig,
+    ref handler: H,
+    mut ureactor: UringReactor,
+    mut tls_pt_buf: List[UInt8],
+) raises -> Bool:
+    """Decrypt all records currently buffered in ``rbio``, drive H2, and flush ``wbio``.
+    """
+    var closed_by_tls = False
+    var pt_addr = Int(tls_pt_buf.unsafe_ptr())
+    var pt_ptr = (
+        tls_pt_buf.unsafe_ptr()
+        .unsafe_mut_cast[False]()
+        .unsafe_origin_cast[ImmutAnyOrigin]()
+    )
+    try:
+        while True:
+            var n = h2_ptr[].tls.value().read_raw(pt_addr, _TLS_PT_CHUNK)
+            if n > 0:
+                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                    unsafe_ptr=pt_ptr, length=n
+                )
+                h2_ptr[].h2.feed(pt_span)
+                if h2_ptr[].h2.conn.goaway_sent:
+                    break
+            elif n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
+                break
+            else:
+                closed_by_tls = True
+                break
+
+        var step = h2_ptr[].dispatch_fed(handler, config)
+        if step.done:
+            h2_ptr[].should_close = True
+        if not _uring_tls_encrypt_h2_pending(h2_ptr):
+            h2_ptr[].should_close = True
+        if not h2_ptr[].should_close and len(h2_ptr[]._stream_out) == 0:
+            h2_ptr[].state = STATE_READING
+        _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            h2_ptr[].tls.value(),
+            h2_ptr[].tls_wire_buf,
+            h2_ptr[].tls_wire_pos,
+            h2_ptr[].send_in_flight,
+            ureactor,
+        )
+    except:
+        return True
+
+    if closed_by_tls:
+        h2_ptr[].should_close = True
+    if h2_ptr[].should_close:
+        return (
+            not h2_ptr[].send_in_flight
+            and h2_ptr[].tls.value().wbio_pending() == 0
+        )
+    return False
+
+
+def _uring_tls_drive_h2[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    bytes: Span[UInt8, _],
+    h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
+    config: ServerConfig,
+    ref handler: H,
+    mut ureactor: UringReactor,
+    mut tls_pt_buf: List[UInt8],
+) raises -> Bool:
+    """Feed ciphertext ``bytes`` into ``rbio`` and drive TLS H2."""
+    if len(bytes) > 0:
+        if h2_ptr[].tls.value().rbio_write(bytes) < 0:
+            return True
+    return _uring_tls_drive_h2_post_rbio[H](
+        fd, conn_id, h2_ptr, config, handler, ureactor, tls_pt_buf
+    )
+
+
+def _uring_tls_drive_handshake[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    tls_addr: Int,
+    bytes: Span[UInt8, _],
+    config: ServerConfig,
+    h2_config: Http2Config,
+    ref handler: H,
+    mut conns: FdMap[Int],
+    mut ureactor: UringReactor,
+    ws_hooks: Optional[WsH2Hooks],
+    parks: Int,
+    mut tls_pt_buf: List[UInt8],
+    buf_pool: Int = 0,
+) raises -> Bool:
+    """Advance OpenSSL memory-BIO handshake and promote to H1 or H2 on completion.
+    """
+    var tls_ptr = _tls_conn_ptr_from_int(tls_addr)
+    if len(bytes) > 0:
+        if tls_ptr[].transport.rbio_write(bytes) < 0:
+            return True
+
+    var rc: Int
+    try:
+        rc = tls_ptr[].transport.do_handshake()
+    except:
+        return True
+
+    if rc < 0:
+        return True
+
+    if rc != HS_DONE:
+        try:
+            _uring_tls_flush_wbio(
+                fd,
+                conn_id,
+                tls_ptr[].transport,
+                tls_ptr[].wire_buf,
+                tls_ptr[].wire_pos,
+                tls_ptr[].send_in_flight,
+                ureactor,
+            )
+        except:
+            return True
+        return False
+
+    var alpn = tls_ptr[].transport.read_alpn()
+    var inherited_fd = tls_ptr[]._stream._socket.fd
+    var inherited_peer = tls_ptr[].peer
+    var ssl_addr = tls_ptr[].transport.release()
+    var wire_buf = List[UInt8]()
+    swap(wire_buf, tls_ptr[].wire_buf)
+    var wire_pos = tls_ptr[].wire_pos
+    var send_in_flight = tls_ptr[].send_in_flight
+    tls_ptr[]._stream._socket.fd = c_int(-1)
+    _tls_conn_free_addr(tls_addr)
+
+    var raw = RawSocket(inherited_fd, AF_INET, SOCK_STREAM, _wrap=True)
+    var stream = TcpStream(raw^, inherited_peer)
+
+    if alpn == "h2":
+        var h2_addr: Int
+        try:
+            h2_addr = _h2_conn_alloc_addr(
+                stream^, h2_config.copy(), ws_hooks.copy()
+            )
+        except:
+            _ = conns.pop(fd)
+            return True
+        conns[fd] = _pack(KIND_H2, h2_addr)
+        var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
+        h2_ptr[].parks = parks
+        h2_ptr[].attach_tls(
+            TlsTransport.adopt(ssl_addr, TLS_ESTABLISHED, is_mem_bio=True)
+        )
+        h2_ptr[].tls_wire_buf = wire_buf^
+        h2_ptr[].tls_wire_pos = wire_pos
+        h2_ptr[].send_in_flight = send_in_flight
+        return _uring_tls_drive_h2_post_rbio[H](
+            fd, conn_id, h2_ptr, config, handler, ureactor, tls_pt_buf
+        )
+
+    var h1_addr: Int
+    try:
+        h1_addr = _conn_alloc_addr(stream^)
+    except:
+        _ = conns.pop(fd)
+        return True
+    conns[fd] = _pack(KIND_H1, h1_addr)
+    var ch_ptr = _conn_ptr_from_int(h1_addr)
+    ch_ptr[].parks = parks
+    ch_ptr[].attach_tls(
+        TlsTransport.adopt(ssl_addr, TLS_ESTABLISHED, is_mem_bio=True)
+    )
+    ch_ptr[].tls_wire_buf = wire_buf^
+    ch_ptr[].tls_wire_pos = wire_pos
+    ch_ptr[].send_in_flight = send_in_flight
+    return _uring_tls_drive_h1_post_rbio[H](
+        fd, conn_id, ch_ptr, config, handler, ureactor, tls_pt_buf, buf_pool
+    )
+
+
+def _uring_tls_on_send_complete[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    res: Int,
+    k: Int,
+    a: Int,
+    config: ServerConfig,
+    ref handler: H,
+    mut ureactor: UringReactor,
+    mut tls_pt_buf: List[UInt8],
+    buf_pool: Int = 0,
+) raises -> Bool:
+    """Handle ``IORING_OP_SEND`` completion for memory-BIO TLS handles."""
+    if res <= 0:
+        return True
+
+    if k == KIND_TLS:
+        var tls_ptr = _tls_conn_ptr_from_int(a)
+        tls_ptr[].wire_pos += res
+        var rest = len(tls_ptr[].wire_buf) - tls_ptr[].wire_pos
+        if rest > 0:
+            ureactor.submit_send(
+                fd,
+                tls_ptr[]
+                .wire_buf.unsafe_ptr()
+                .unsafe_offset(tls_ptr[].wire_pos),
+                rest,
+                conn_id,
+            )
+            return False
+        tls_ptr[].send_in_flight = False
+        tls_ptr[].wire_buf.clear()
+        tls_ptr[].wire_pos = 0
+        _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            tls_ptr[].transport,
+            tls_ptr[].wire_buf,
+            tls_ptr[].wire_pos,
+            tls_ptr[].send_in_flight,
+            ureactor,
+        )
+        return False
+
+    if k == KIND_H1:
+        var ch_ptr = _conn_ptr_from_int(a)
+        ch_ptr[].tls_wire_pos += res
+        var rest = len(ch_ptr[].tls_wire_buf) - ch_ptr[].tls_wire_pos
+        if rest > 0:
+            ureactor.submit_send(
+                fd,
+                ch_ptr[]
+                .tls_wire_buf.unsafe_ptr()
+                .unsafe_offset(ch_ptr[].tls_wire_pos),
+                rest,
+                conn_id,
+            )
+            return False
+        ch_ptr[].send_in_flight = False
+        ch_ptr[].tls_wire_buf.clear()
+        ch_ptr[].tls_wire_pos = 0
+        if ch_ptr[].body_src or len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
+            if not _uring_tls_encrypt_h1_pending(ch_ptr):
+                return True
+        if ch_ptr[].park_resume and not ch_ptr[].body_src:
+            ch_ptr[].park_resume = False
+            if ch_ptr[].park_done:
+                _ = ch_ptr[]._finalise_response(
+                    ch_ptr[].park_done.take(), ch_ptr[].should_close
+                )
+                if not _uring_tls_encrypt_h1_pending(ch_ptr):
+                    return True
+            else:
+                ch_ptr[].state = STATE_PARKED
+        _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            ch_ptr[].tls.value(),
+            ch_ptr[].tls_wire_buf,
+            ch_ptr[].tls_wire_pos,
+            ch_ptr[].send_in_flight,
+            ureactor,
+        )
+        if ch_ptr[].send_in_flight:
+            return False
+        if ch_ptr[].should_close:
+            return True
+        if ch_ptr[].state != STATE_PARKED:
+            ch_ptr[].state = STATE_READING
+        if len(ch_ptr[].read_buf) > 0:
+            return _uring_tls_drive_h1_post_rbio[H](
+                fd,
+                conn_id,
+                ch_ptr,
+                config,
+                handler,
+                ureactor,
+                tls_pt_buf,
+                buf_pool,
+            )
+        return False
+
+    if k == KIND_H2:
+        var h2_ptr = _h2_conn_ptr_from_int(a)
+        h2_ptr[].tls_wire_pos += res
+        var rest = len(h2_ptr[].tls_wire_buf) - h2_ptr[].tls_wire_pos
+        if rest > 0:
+            ureactor.submit_send(
+                fd,
+                h2_ptr[]
+                .tls_wire_buf.unsafe_ptr()
+                .unsafe_offset(h2_ptr[].tls_wire_pos),
+                rest,
+                conn_id,
+            )
+            return False
+        h2_ptr[].send_in_flight = False
+        h2_ptr[].tls_wire_buf.clear()
+        h2_ptr[].tls_wire_pos = 0
+        if (
+            len(h2_ptr[]._stream_out) > 0
+            or len(h2_ptr[].write_buf) > h2_ptr[].write_pos
+        ):
+            if not _uring_tls_encrypt_h2_pending(h2_ptr):
+                return True
+        _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            h2_ptr[].tls.value(),
+            h2_ptr[].tls_wire_buf,
+            h2_ptr[].tls_wire_pos,
+            h2_ptr[].send_in_flight,
+            ureactor,
+        )
+        if h2_ptr[].send_in_flight:
+            return False
+        if h2_ptr[].should_close:
+            return True
+        h2_ptr[].state = STATE_READING
+        return False
+
+    return False
+
+
+def _uring_tls_flush_parked_h1(
+    fd: Int,
+    conn_id: UInt64,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    mut ureactor: UringReactor,
+) raises -> Bool:
+    """Encrypt and flush a parked H1 response over memory-BIO TLS."""
+    if not _uring_tls_encrypt_h1_pending(ch_ptr):
+        return True
+    if (
+        ch_ptr[].state == STATE_WRITING
+        and not ch_ptr[].body_src
+        and not ch_ptr[].should_close
+    ):
+        ch_ptr[].state = STATE_READING
+    _uring_tls_flush_wbio(
+        fd,
+        conn_id,
+        ch_ptr[].tls.value(),
+        ch_ptr[].tls_wire_buf,
+        ch_ptr[].tls_wire_pos,
+        ch_ptr[].send_in_flight,
+        ureactor,
+    )
+    return (
+        ch_ptr[].should_close
+        and not ch_ptr[].send_in_flight
+        and ch_ptr[].tls.value().wbio_pending() == 0
+    )
+
+
+def _uring_tls_flush_parked_h2(
+    fd: Int,
+    conn_id: UInt64,
+    h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
+    mut ureactor: UringReactor,
+) raises -> Bool:
+    """Encrypt and flush a parked H2 response over memory-BIO TLS."""
+    if not _uring_tls_encrypt_h2_pending(h2_ptr):
+        return True
+    if not h2_ptr[].should_close and len(h2_ptr[]._stream_out) == 0:
+        h2_ptr[].state = STATE_READING
+    _uring_tls_flush_wbio(
+        fd,
+        conn_id,
+        h2_ptr[].tls.value(),
+        h2_ptr[].tls_wire_buf,
+        h2_ptr[].tls_wire_pos,
+        h2_ptr[].send_in_flight,
+        ureactor,
+    )
+    return (
+        h2_ptr[].should_close
+        and not h2_ptr[].send_in_flight
+        and h2_ptr[].tls.value().wbio_pending() == 0
+    )

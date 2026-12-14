@@ -99,6 +99,10 @@ struct Http2ConnHandle(Movable):
 
     var tls: Optional[TlsTransport]
 
+    var tls_wire_buf: List[UInt8]
+
+    var tls_wire_pos: Int
+
     var tls_cross_interest: Bool
 
     var parks: Int
@@ -139,12 +143,15 @@ struct Http2ConnHandle(Movable):
         self._ws_hooks = ws_hooks^
         self._ws_tunnels = Dict[Int, WsOverH2ServerStream]()
         self.tls = Optional[TlsTransport]()
+        self.tls_wire_buf = List[UInt8]()
+        self.tls_wire_pos = 0
         self.tls_cross_interest = False
         self.parks = 0
         self.parked = Dict[Int, Int]()
         self._recv_buf = List[UInt8]()
         self._completed_ids = List[Int]()
         self._req = Request(method="GET", url="/", version="HTTP/2")
+        self._req.peer = self.peer
         self.short_read_ok = False
         self.send_in_flight = False
         self.idle = IdleDeadline()
@@ -220,6 +227,7 @@ struct Http2ConnHandle(Movable):
             self.should_close
             or self.write_pos < len(self.write_buf)
             or len(self.h2.outbox) < 128 * 1024
+            or (self.tls and self.tls.value().is_mem_bio)
         ):
             return
         var total = len(self.h2.outbox)
@@ -446,7 +454,7 @@ struct Http2ConnHandle(Movable):
                 continue
             if has_ws_tunnels and sid in self._ws_tunnels:
                 continue
-            self._req.reset(self.peer, False)
+            self._req._reset_keepalive_fast(False)
             self.h2.take_request_into(sid, self._req)
             var expose_errors = self._req.expose_errors
             var resp: Response
@@ -458,7 +466,24 @@ struct Http2ConnHandle(Movable):
                 var mapped = map_handler_error(String(e), expose_errors)
                 resp = Response(status=mapped.status, reason=mapped.reason)
             if resp.is_deferred():
-                resp = park_refusal(500)
+                if self.parks != 0:
+                    var request_id = self._req.headers.get("x-request-id")
+                    var slot = park_admit(
+                        self.parks,
+                        Int(self.fd()),
+                        sid,
+                        UInt64(0),
+                        resp,
+                        expose_errors,
+                        request_id,
+                    )
+                    if slot >= 0:
+                        self.parked[sid] = slot
+                        has_parked = True
+                        continue
+                    resp = park_refusal(-slot)
+                else:
+                    resp = park_refusal(500)
             try:
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
@@ -511,7 +536,7 @@ struct Http2ConnHandle(Movable):
                 continue
             if has_ws_tunnels and sid in self._ws_tunnels:
                 continue
-            self._req.reset(self.peer, False)
+            self._req._reset_keepalive_fast(False)
             self.h2.take_request_into(sid, self._req)
             var expose_errors = self._req.expose_errors
             var resp: Response
@@ -778,7 +803,7 @@ struct Http2ConnHandle(Movable):
             if self._stream_cell_cancelled(sid):
                 self._free_stream_cell(sid)
                 continue
-            self._req.reset(self.peer, False)
+            self._req._reset_keepalive_fast(False)
             self.h2.take_request_into(sid, self._req)
             var cancel = Cancel(addr)
             var expose_errors = self._req.expose_errors

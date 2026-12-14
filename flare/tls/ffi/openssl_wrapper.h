@@ -314,6 +314,29 @@ int flare_ssl_ctx_set_verify_client_cert(
 flare_ssl_t flare_ssl_new_accept(flare_ssl_ctx_t ctx, int fd);
 
 /**
+ * Create an ``SSL`` for an accepted server-side connection backed by
+ * OpenSSL memory BIOs (``BIO_s_mem``) instead of a socket fd, so an
+ * async ``io_uring`` loop can feed received ciphertext via
+ * ``flare_ssl_rbio_write`` and drain encrypted output via
+ * ``flare_ssl_wbio_pending`` / ``flare_ssl_wbio_read``.
+ *
+ * Uses the exact same ``SSL_CTX`` policy (TLS 1.2+/1.3, AEAD ciphers,
+ * ALPN, SNI, mTLS, ticket settings) as ``flare_ssl_new_accept``.
+ *
+ * @return Opaque handle; NULL on failure.
+ */
+flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx);
+
+/** Feed ``len`` ciphertext bytes from the network into the SSL's read BIO. */
+int flare_ssl_rbio_write(flare_ssl_t ssl, const uint8_t* buf, int len);
+
+/** Return number of ciphertext bytes buffered in the SSL's write BIO. */
+int flare_ssl_wbio_pending(flare_ssl_t ssl);
+
+/** Drain up to ``len`` ciphertext bytes from the SSL's write BIO into ``buf``. */
+int flare_ssl_wbio_read(flare_ssl_t ssl, uint8_t* buf, int len);
+
+/**
  * Drive ``SSL_accept`` (server side) or ``SSL_connect`` (client
  * side, equivalent to ``flare_ssl_connect``) one step.
  *

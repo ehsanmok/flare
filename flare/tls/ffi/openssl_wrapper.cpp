@@ -9,6 +9,7 @@
  */
 
 #include "openssl_wrapper.h"
+#include <openssl/bio.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509.h>
@@ -909,6 +910,56 @@ flare_ssl_t flare_ssl_new_accept(flare_ssl_ctx_t ctx, int fd) {
     }
     SSL_set_accept_state(ssl);
     return static_cast<void*>(ssl);
+}
+
+flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx) {
+    flare_sigpipe_guard();
+    ERR_clear_error();
+    SSL* ssl = SSL_new(static_cast<SSL_CTX*>(ctx));
+    if (!ssl) { capture_openssl_errors(); return nullptr; }
+    BIO* rbio = BIO_new(BIO_s_mem());
+    BIO* wbio = BIO_new(BIO_s_mem());
+    if (!rbio || !wbio) {
+        if (rbio) BIO_free(rbio);
+        if (wbio) BIO_free(wbio);
+        capture_openssl_errors();
+        SSL_free(ssl);
+        return nullptr;
+    }
+    BIO_set_mem_eof_return(rbio, -1);
+    BIO_set_mem_eof_return(wbio, -1);
+    SSL_set_bio(ssl, rbio, wbio);
+    SSL_set_mode(
+        ssl,
+        SSL_MODE_ENABLE_PARTIAL_WRITE
+            | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
+            | SSL_MODE_RELEASE_BUFFERS
+    );
+    SSL_set_accept_state(ssl);
+    return static_cast<void*>(ssl);
+}
+
+int flare_ssl_rbio_write(flare_ssl_t ssl, const uint8_t* buf, int len) {
+    if (!ssl || !buf || len <= 0) return 0;
+    BIO* rbio = SSL_get_rbio(static_cast<SSL*>(ssl));
+    if (!rbio) return -1;
+    return BIO_write(rbio, buf, len);
+}
+
+int flare_ssl_wbio_pending(flare_ssl_t ssl) {
+    if (!ssl) return 0;
+    BIO* wbio = SSL_get_wbio(static_cast<SSL*>(ssl));
+    if (!wbio) return 0;
+    size_t n = BIO_ctrl_pending(wbio);
+    return n > 0x7fffffffU ? 0x7fffffff : static_cast<int>(n);
+}
+
+int flare_ssl_wbio_read(flare_ssl_t ssl, uint8_t* buf, int len) {
+    if (!ssl || !buf || len <= 0) return 0;
+    BIO* wbio = SSL_get_wbio(static_cast<SSL*>(ssl));
+    if (!wbio) return 0;
+    int n = BIO_read(wbio, buf, len);
+    return n > 0 ? n : 0;
 }
 
 int flare_ssl_do_handshake(flare_ssl_t ssl) {

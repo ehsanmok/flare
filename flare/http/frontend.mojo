@@ -54,14 +54,10 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
     def requires_per_worker_listener(self) -> Bool:
         """The io_uring buffer-ring path needs per-worker listeners."""
         comptime if CompilationTarget.is_linux():
-            if (
-                use_uring_backend()
-                and (
-                    self.config.use_bufring
-                    or self.config.use_uring_unified
-                    or getenv("FLARE_URING_UNIFIED") == "1"
-                )
-                and self.tls_ctx_addr == 0
+            if use_uring_backend() and (
+                self.config.use_uring_unified
+                or getenv("FLARE_URING_UNIFIED") == "1"
+                or (self.config.use_bufring and self.tls_ctx_addr == 0)
             ):
                 return True
         return False
@@ -82,7 +78,6 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
                         self.config.use_uring_unified
                         or getenv("FLARE_URING_UNIFIED") == "1"
                     )
-                    and self.tls_ctx_addr == 0
                     and len(extra_fds) == 0
                 ):
                     var ws = Optional[WsH2Hooks](None)
@@ -97,6 +92,7 @@ struct HttpFrontend[H: Handler & Copyable](Copyable, Frontend):
                             stopping,
                             stats_addr,
                             ws,
+                            self.tls_ctx_addr,
                         )
                     finally:
                         if ws:

@@ -2,9 +2,10 @@
 
 from std.collections import Optional
 from std.ffi import c_int
-from std.memory import Pointer
+from std.memory import Pointer, stack_allocation
 from std.os import getenv
 
+from flare.http.handler import Handler
 from flare.http.proto.h2_config import Http2Config
 from flare.http.server import ServerConfig
 from flare.net import RawSocket, SocketAddr
@@ -22,19 +23,21 @@ from ._h2_conn_handle import (
     _pending_conn_free_addr,
 )
 from ._park import park_table
-from ._reactor import ConnHandle
-from ._reactor.buf_pool import buf_pool_release
+from ._reactor import ConnHandle, STATE_WRITING
+from ._reactor.buf_pool import buf_pool_acquire, buf_pool_release
 from ._reactor.fd_map import FdMap
 from ._reactor.lifecycle import _conn_free_addr, _conn_ptr_from_int
 from ._reactor.tagged_dispatch import (
     KIND_H1,
     KIND_H2,
     KIND_PENDING,
+    KIND_TLS,
     KIND_WS,
     _addr,
     _kind,
     _pack,
 )
+from ._reactor.tls_conn_handle import _tls_conn_free_addr
 from ._server_reactor_uring import (
     _URING_BR_BUF_SIZE,
     _URING_BR_NBUFS,
@@ -150,6 +153,8 @@ def _uring_cleanup_unified(
         _h2_conn_free_addr(a)
     elif k == KIND_WS:
         _ws_conn_free_addr(a)
+    elif k == KIND_TLS:
+        _tls_conn_free_addr(a)
 
 
 def _uring_flush_h2(
@@ -256,3 +261,113 @@ def _uring_migrate_h1_to_ws(
         ureactor.submit_send(fd, out.unsafe_ptr(), len(out), conn_id)
         h[].send_in_flight = True
     return False
+
+
+def _uring_drive_h1[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    bytes: Span[UInt8, _],
+    config: ServerConfig,
+    h2_config: Http2Config,
+    ref handler: H,
+    mut conns: FdMap[Int],
+    mut ureactor: UringReactor,
+    ws_hooks: Optional[WsH2Hooks],
+    submit_send: Bool,
+    buf_pool: Int = 0,
+) raises -> Bool:
+    var h1_addr = _addr(conns[fd])
+    var ch_ptr = _conn_ptr_from_int(h1_addr)
+    var step_done: Bool
+    try:
+        buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
+        var last_step = ch_ptr[].on_readable_from_buf(bytes, handler, config)
+        step_done = last_step.done
+        while not step_done:
+            if ch_ptr[]._ws_upgrade_pending:
+                if (
+                    last_step.want_write
+                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+                ):
+                    last_step = ch_ptr[].on_writable(config)
+                    step_done = last_step.done
+                    if step_done or last_step.want_write:
+                        break
+                if ch_ptr[]._ws_upgrade_pending:
+                    return _uring_migrate_h1_to_ws(
+                        fd, conn_id, config, conns, ureactor
+                    )
+                break
+            if ch_ptr[]._h2c_upgrade_pending:
+                if (
+                    last_step.want_write
+                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+                ):
+                    last_step = ch_ptr[].on_writable(config)
+                    step_done = last_step.done
+                    if step_done or last_step.want_write:
+                        break
+                if ch_ptr[]._h2c_upgrade_pending:
+                    if not _uring_migrate_h1_to_h2(
+                        fd, h2_config, conns, ws_hooks
+                    ):
+                        return True
+                    var h2_addr = _addr(conns[fd])
+                    var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
+                    _ = h2_ptr[].dispatch_fed(handler, config)
+                    return _uring_flush_h2(
+                        fd, conn_id, config, h2_addr, submit_send, ureactor
+                    )
+                break
+            if submit_send and not ch_ptr[].body_src:
+                if last_step.want_read and ch_ptr[].has_buffered_request():
+                    var empty_buf = stack_allocation[1, UInt8]()
+                    last_step = ch_ptr[].on_readable_from_buf(
+                        Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
+                        handler,
+                        config,
+                    )
+                    step_done = last_step.done
+                else:
+                    break
+            else:
+                if (
+                    last_step.want_write
+                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+                ):
+                    last_step = ch_ptr[].on_writable(config)
+                    step_done = last_step.done
+                    if (not step_done) and last_step.want_write:
+                        if ch_ptr[].body_src:
+                            step_done = True
+                            break
+                        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+                        break
+                elif last_step.want_read and ch_ptr[].has_buffered_request():
+                    var empty_buf = stack_allocation[1, UInt8]()
+                    last_step = ch_ptr[].on_readable_from_buf(
+                        Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
+                        handler,
+                        config,
+                    )
+                    step_done = last_step.done
+                else:
+                    break
+        if (
+            submit_send
+            and (not ch_ptr[].body_src)
+            and (not step_done)
+            and ch_ptr[].state == STATE_WRITING
+            and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+        ):
+            _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+        if not step_done and not ch_ptr[].send_in_flight:
+            if len(ch_ptr[].write_buf) == 0:
+                buf_pool_release(buf_pool, ch_ptr[].write_buf)
+            if len(ch_ptr[].read_buf) == 0:
+                buf_pool_release(buf_pool, ch_ptr[].read_buf)
+    except:
+        step_done = True
+    return step_done
