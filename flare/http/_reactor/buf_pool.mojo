@@ -11,7 +11,7 @@ from std.memory import Layout, Pointer, alloc
 
 
 comptime _BUF_POOL_MAX_SLOTS: Int = 256
-comptime _BUF_POOL_MAX_CAP: Int = 65_536
+comptime _BUF_POOL_MAX_CAP: Int = 131_072
 
 
 struct BufferPool(Movable):
