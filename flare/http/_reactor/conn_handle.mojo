@@ -1334,6 +1334,7 @@ struct ConnHandle(Movable):
         ):
             self.batch_pass = True
             self.date_read_in_pass = False
+            self._req.peer = self.peer
             var pos = 0
             var total = len(bytes)
             var served = 0

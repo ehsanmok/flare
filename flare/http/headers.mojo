@@ -110,8 +110,6 @@ struct HeaderMap(Movable, Writable):
     var _v3: String
     var _k4: String
     var _v4: String
-    var _k5: String
-    var _v5: String
     var _keys: List[String]
     var _values: List[String]
 
@@ -128,8 +126,6 @@ struct HeaderMap(Movable, Writable):
         self._v3 = ""
         self._k4 = ""
         self._v4 = ""
-        self._k5 = ""
-        self._v5 = ""
         self._keys = List[String]()
         self._values = List[String]()
 
@@ -151,9 +147,6 @@ struct HeaderMap(Movable, Writable):
                         if self._inline_n > 4:
                             self._k4 = ""
                             self._v4 = ""
-                            if self._inline_n > 5:
-                                self._k5 = ""
-                                self._v5 = ""
             self._inline_n = 0
         if len(self._keys) > 0:
             self._keys.clear()
@@ -162,9 +155,9 @@ struct HeaderMap(Movable, Writable):
     @always_inline
     def reserve(mut self, n: Int):
         """Make room for ``n`` fields without regrowing."""
-        if n > 6:
-            self._keys.reserve(n - 6)
-            self._values.reserve(n - 6)
+        if n > 5:
+            self._keys.reserve(n - 5)
+            self._values.reserve(n - 5)
 
     @always_inline
     def _key_ref(
@@ -176,7 +169,6 @@ struct HeaderMap(Movable, Writable):
             self._k2,
             self._k3,
             self._k4,
-            self._k5,
             self._keys[0],
         )
     ] String:
@@ -190,9 +182,7 @@ struct HeaderMap(Movable, Writable):
             return self._k3
         if i == 4:
             return self._k4
-        if i == 5:
-            return self._k5
-        return self._keys[i - 6]
+        return self._keys[i - 5]
 
     @always_inline
     def _val_ref(
@@ -204,7 +194,6 @@ struct HeaderMap(Movable, Writable):
             self._v2,
             self._v3,
             self._v4,
-            self._v5,
             self._values[0],
         )
     ] String:
@@ -218,9 +207,7 @@ struct HeaderMap(Movable, Writable):
             return self._v3
         if i == 4:
             return self._v4
-        if i == 5:
-            return self._v5
-        return self._values[i - 6]
+        return self._values[i - 5]
 
     @always_inline
     def _set_at(mut self, i: Int, var key: String, var value: String):
@@ -239,17 +226,14 @@ struct HeaderMap(Movable, Writable):
         elif i == 4:
             self._k4 = key^
             self._v4 = value^
-        elif i == 5:
-            self._k5 = key^
-            self._v5 = value^
         else:
-            self._keys[i - 6] = key^
-            self._values[i - 6] = value^
+            self._keys[i - 5] = key^
+            self._values[i - 5] = value^
 
     @always_inline
     def _push(mut self, var key: String, var value: String):
         var n = self._inline_n
-        if n < 6:
+        if n < 5:
             if n == 0:
                 self._k0 = key^
                 self._v0 = value^
@@ -262,12 +246,9 @@ struct HeaderMap(Movable, Writable):
             elif n == 3:
                 self._k3 = key^
                 self._v3 = value^
-            elif n == 4:
+            else:
                 self._k4 = key^
                 self._v4 = value^
-            else:
-                self._k5 = key^
-                self._v5 = value^
             self._inline_n = n + 1
             return
         self._keys.append(key^)
@@ -286,7 +267,7 @@ struct HeaderMap(Movable, Writable):
         """Return a deep copy of this ``HeaderMap``."""
         var out = HeaderMap()
         var total = self.len()
-        if total > 6:
+        if total > 5:
             out.reserve(total)
         for i in range(total):
             out._push(self._key_ref(i), self._val_ref(i))
@@ -363,7 +344,6 @@ struct HeaderMap(Movable, Writable):
             self._k2,
             self._k3,
             self._k4,
-            self._k5,
             self._keys[0],
         )
     ] String:
@@ -381,7 +361,6 @@ struct HeaderMap(Movable, Writable):
             self._v2,
             self._v3,
             self._v4,
-            self._v5,
             self._values[0],
         )
     ] String:

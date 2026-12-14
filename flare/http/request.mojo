@@ -91,6 +91,26 @@ struct Request(Movable):
         self._h1_no_connection = False
         self._h1_no_upgrade = False
 
+    @always_inline
+    def _reset_keepalive_fast(mut self, expose_errors: Bool):
+        """Recycle ``self`` inside a connection batch without re-copying ``peer``.
+        """
+        self.headers.clear()
+        if len(self.body) > 0:
+            if self.body.capacity() > 16384:
+                self.body = List[UInt8]()
+            else:
+                self.body.clear()
+        if self.trailers.len() > 0:
+            self.trailers.clear()
+        if self.body_pipe:
+            self.body_pipe = None
+        if self._params:
+            self._params.value()[].clear()
+        self.expose_errors = expose_errors
+        self._h1_no_connection = False
+        self._h1_no_upgrade = False
+
     @staticmethod
     def test_get(url: String) -> Request:
         """Construct a GET request for cookbook examples and unit tests."""

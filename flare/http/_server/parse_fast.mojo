@@ -169,7 +169,7 @@ def _parse_h1_fast_from_span(
         return _FastParseResult(_FP_FALLBACK, 0, False, False)
     var is_http10 = vw[7] == 48
 
-    req.reset(peer, expose_errors)
+    req._reset_keepalive_fast(expose_errors)
     req.method = method^
     req.url = _ascii_unchecked_string(data[target_start:sp2])
     req.version = "HTTP/1.0" if is_http10 else "HTTP/1.1"

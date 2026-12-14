@@ -330,24 +330,51 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         """Return an iterator that yields the body in chunks."""
         return _BytesIter(self.body, chunk_size)
 
+    @always_inline
+    def __init__(
+        out self,
+        *,
+        _move_status: Int,
+        var _reason: String,
+        var _headers: HeaderMap,
+        var _body: List[UInt8],
+        var _version: String,
+        var _trailers: HeaderMap,
+        var _body_stream: Optional[ChunkSourceBox],
+        var _deferred: PendingBox,
+        var _shared_body: _SharedBody,
+        var _inline_body: Array[UInt8, _RESPONSE_INLINE_CAP],
+        _inline_len: Int,
+    ):
+        self.status = _move_status
+        self.reason = _reason^
+        self.headers = _headers^
+        self.body = _body^
+        self.version = _version^
+        self.trailers = _trailers^
+        self.body_stream = _body_stream^
+        self.deferred = _deferred^
+        self._shared_body = _shared_body^
+        self._inline_body = _inline_body^
+        self._inline_len = _inline_len
+
+    @always_inline
     def lower(deinit self) -> ResponseImpl[InlineBody]:
         """Erase the phantom body type, yielding the concrete ``Response`` (``ResponseImpl[InlineBody]``) that every wire driver consumes.
         """
-        var out = ResponseImpl[InlineBody](
-            status=self.status,
-            reason=self.reason^,
-            body=self.body^,
-            version=self.version^,
+        return ResponseImpl[InlineBody](
+            _move_status=self.status,
+            _reason=self.reason^,
+            _headers=self.headers^,
+            _body=self.body^,
+            _version=self.version^,
+            _trailers=self.trailers^,
+            _body_stream=self.body_stream^,
+            _deferred=self.deferred^,
+            _shared_body=self._shared_body^,
+            _inline_body=self._inline_body^,
+            _inline_len=self._inline_len,
         )
-        out.headers = self.headers^
-        out.trailers = self.trailers^
-        out.body_stream = self.body_stream^
-        out.deferred = self.deferred^
-        out._shared_body = self._shared_body^
-        if self._inline_len > 0:
-            out._inline_body = self._inline_body.copy()
-            out._inline_len = self._inline_len
-        return out^
 
 
 comptime Response = ResponseImpl[InlineBody]
