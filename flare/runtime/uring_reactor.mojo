@@ -322,6 +322,20 @@ struct UringReactor(Movable):
         )
         self._driver.commit_sqe()
 
+    def arm_poll_oneshot(
+        mut self,
+        fd: Int,
+        conn_id: UInt64,
+        poll_mask: UInt32 = POLLIN | POLLRDHUP,
+    ) raises -> None:
+        """Submit a single-shot ``IORING_OP_POLL_ADD`` against ``fd``."""
+        var slot = self._driver.next_sqe()
+        if Int(slot) == 0:
+            raise Error("UringReactor.arm_poll_oneshot: SQ is full")
+        var ud = pack_user_data(URING_OP_POLL, conn_id)
+        prep_poll_add(slot, fd, poll_mask, ud, False)
+        self._driver.commit_sqe()
+
     def arm_poll_readable_multishot(
         mut self,
         fd: Int,

@@ -484,6 +484,7 @@ def _app(
     max_waiters: Int = 64,
     allow_trust: Bool = False,
     host: String = "",
+    pipeline_depth: Int = 1,
 ) raises -> App:
     """``host`` empty: ``addr=``; else ``host=`` and ``port=``."""
     var cfg = PgConfig(
@@ -495,6 +496,7 @@ def _app(
         max_connections=k,
         max_result_bytes=1 << 20,
         allow_trust=allow_trust,
+        pipeline_depth=pipeline_depth,
     )
     if host.byte_length() > 0:
         cfg = PgConfig(
@@ -507,6 +509,7 @@ def _app(
             max_connections=k,
             max_result_bytes=1 << 20,
             allow_trust=allow_trust,
+            pipeline_depth=pipeline_depth,
         )
     cfg.max_wait_ms = max_wait_ms
     cfg.max_waiters = max_waiters
@@ -690,6 +693,8 @@ struct _Env(Movable):
         timeout_ms: Int = 5_000,
         allow_trust: Bool = False,
         host: String = "",
+        pipeline_depth: Int = 1,
+        use_uring: Bool = False,
     ) raises:
         var listener = TcpListener.bind(SocketAddr.localhost(0))
         var db_port = listener.local_addr().port
@@ -698,9 +703,9 @@ struct _Env(Movable):
         self.backend = _Backend(listener, mode, self.marker)
         listener.close()
         self.serving = False
-        self.srv = HttpServer.bind(
-            SocketAddr.localhost(0), ServerConfig(handler_timeout_ms=timeout_ms)
-        )
+        var scfg = ServerConfig(handler_timeout_ms=timeout_ms)
+        scfg.use_uring_unified = use_uring
+        self.srv = HttpServer.bind(SocketAddr.localhost(0), scfg^)
         self.run = _Run(
             Int(Pointer[HttpServer, _](to=self.srv)),
             _app(
@@ -711,6 +716,7 @@ struct _Env(Movable):
                 max_waiters,
                 allow_trust,
                 host,
+                pipeline_depth,
             ),
         )
         self.th = _start(self.run)
@@ -1223,6 +1229,71 @@ def test_tls_refused_sends_no_plaintext_startup() raises:
     assert_false(
         Path(e.marker).exists(), "plaintext was sent after TLS was refused"
     )
+    e.stop()
+
+
+def test_pipeline_concurrent_queries_and_error_isolation() raises:
+    var e = _Env(M_PLAIN, 1, pipeline_depth=8)
+    assert_equal(_get(e.base, "ok-0").text(), "0")
+    var c0 = _raw(e.port, "sleep-120-h")
+    _ = libc_nanosleep_ms(20)
+    var c1 = _raw(e.port, "ok-1")
+    var c2 = _raw(e.port, "ok-2")
+    var c3 = _raw(e.port, "error")
+    var c4 = _raw(e.port, "ok-3")
+    var c5 = _raw(e.port, "ok-4")
+    assert_equal(_raw_reply(c0), "200 h")
+    assert_equal(_raw_reply(c1), "200 1")
+    assert_equal(_raw_reply(c2), "200 2")
+    var r3 = _raw_reply(c3)
+    assert_true(r3.startswith("500 "), "pipelined server error is 500: " + r3)
+    assert_equal(_raw_reply(c4), "200 3")
+    assert_equal(_raw_reply(c5), "200 4")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "all pipelined queries shared 1 PG connection")
+    assert_equal(st.closed, 0, "server error kept the pipelined connection")
+    assert_equal(st.calls_ok, 6)
+    assert_equal(st.calls_failed, 1)
+    e.stop()
+
+
+def test_pipeline_follower_cancel_preserves_siblings() raises:
+    var e = _Env(M_PLAIN, 1, pipeline_depth=8)
+    assert_equal(_get(e.base, "ok-0").text(), "0")
+    var c0 = _raw(e.port, "sleep-150-h")
+    _ = libc_nanosleep_ms(20)
+    var c1 = _raw(e.port, "ok-drop")
+    var c2 = _raw(e.port, "ok-keep")
+    _ = libc_nanosleep_ms(20)
+    c1.close()
+    assert_equal(_raw_reply(c0), "200 h")
+    assert_equal(_raw_reply(c2), "200 keep")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1)
+    assert_equal(st.closed, 0, "cancelled follower did not drop connection")
+    e.stop()
+
+
+def test_pipeline_on_unified_uring() raises:
+    var e = _Env(M_PLAIN, 1, pipeline_depth=8, use_uring=True)
+    assert_equal(_get(e.base, "ok-0").text(), "0")
+    var c0 = _raw(e.port, "sleep-120-h")
+    _ = libc_nanosleep_ms(20)
+    var c1 = _raw(e.port, "ok-1")
+    var c2 = _raw(e.port, "error")
+    var c3 = _raw(e.port, "ok-2")
+    var c4 = _raw(e.port, "ok-3")
+    assert_equal(_raw_reply(c0), "200 h")
+    assert_equal(_raw_reply(c1), "200 1")
+    var r2 = _raw_reply(c2)
+    assert_true(r2.startswith("500 "), "uring pipelined server error: " + r2)
+    assert_equal(_raw_reply(c3), "200 2")
+    assert_equal(_raw_reply(c4), "200 3")
+    var st = _settle(e.base, 1)
+    assert_equal(st.opened, 1, "uring pipeline shared 1 PG connection")
+    assert_equal(st.closed, 0, "uring pipeline kept connection clean")
+    assert_equal(st.calls_ok, 5)
+    assert_equal(st.calls_failed, 1)
     e.stop()
 
 
