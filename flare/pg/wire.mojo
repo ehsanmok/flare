@@ -377,32 +377,50 @@ def decode_command_complete(body: Span[UInt8, _]) raises PgError -> Int:
     var t = body[: len(body) - 1]
     if find_nul(t, 0, len(t)) >= 0:
         raise _protocol("bad command tag")
-    # split on single spaces
-    var words = List[Int]()  # (start, end) pairs
+    # Split on single spaces without heap allocation (fast path for <= 3 words,
+    # validated identically for any word count).
+    var w0s = 0
+    var w0e = 0
+    var w1s = 0
+    var w1e = 0
+    var wls = 0
+    var wle = 0
+    var nw = 0
     var s = 0
-    for i in range(len(t) + 1):
-        if i == len(t) or t[i] == 32:
+    var tn = len(t)
+    var all_upper_words = True
+    for i in range(tn + 1):
+        if i == tn or t[i] == 32:
             if i == s:
                 raise _protocol("bad command tag")
-            words.append(s)
-            words.append(i)
+            if nw == 0:
+                w0s = s
+                w0e = i
+            elif nw == 1:
+                w1s = s
+                w1e = i
+            wls = s
+            wle = i
+            nw += 1
+            for k in range(s, i):
+                var ck = t[k]
+                if ck < 65 or ck > 90:
+                    all_upper_words = False
+                    break
             s = i + 1
-    var nw = len(words) // 2
-    var last = t[words[2 * nw - 2] : words[2 * nw - 1]]
-    var first = t[words[0] : words[1]]
+    var first = t[w0s:w0e]
     for c in first:
         if c < 65 or c > 90:
             raise _protocol("bad command tag")
+    var last = t[wls:wle]
     if last[0] < 48 or last[0] > 57:
         if last[0] == 43 or last[0] == 45:
             raise _protocol("bad command tag")
-        for w in range(nw):
-            for c in t[words[2 * w] : words[2 * w + 1]]:
-                if c < 65 or c > 90:
-                    raise _protocol("bad command tag")
+        if not all_upper_words:
+            raise _protocol("bad command tag")
         return -1
     if _eq(first, "INSERT"):
-        if nw != 3 or not _eq(t[words[2] : words[3]], "0"):
+        if nw != 3 or not _eq(t[w1s:w1e], "0"):
             raise _protocol("bad INSERT tag")
         return _digits(last)
     if nw != 2:

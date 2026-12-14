@@ -241,6 +241,8 @@ struct PgSession(Movable):
     var _err: PgError
     var _skip: Int
     var _allow_trust: Bool
+    var _last_buf_cap: Int
+    var _last_cells_cap: Int
 
     def __init__(
         out self,
@@ -269,6 +271,26 @@ struct PgSession(Movable):
         self._err = PgError(PgErrorKind.SERVER, "")
         self._skip = 0
         self._allow_trust = allow_trust
+        self._last_buf_cap = 0
+        self._last_cells_cap = 0
+
+    def is_prepared(self, stmt_idx: Int) -> Bool:
+        return (
+            stmt_idx >= 0
+            and stmt_idx < MAX_STATEMENTS
+            and self._prepared[stmt_idx]
+        )
+
+    def in_ready_tx(self) -> Bool:
+        """True when the connection's last ReadyForQuery was idle ('I')."""
+        return self._status == UInt8(ord("I"))
+
+    def _fresh_result(mut self):
+        self._res = PgResult()
+        if self._last_buf_cap > 0:
+            self._res._buf.reserve(self._last_buf_cap)
+        if self._last_cells_cap > 0:
+            self._res._cells.reserve(self._last_cells_cap)
 
     def state(self) -> Int:
         return self._node if self._node < ST_BUSY else ST_BUSY
@@ -303,9 +325,44 @@ struct PgSession(Movable):
         self._node = ST_STARTUP
 
     def take_result(mut self) -> PgResult:
+        var blen = len(self._res._buf)
+        if blen > self._last_buf_cap and blen <= 128 * 1024:
+            self._last_buf_cap = blen
+        var clen = len(self._res._cells)
+        if clen > self._last_cells_cap and clen <= 16 * 1024:
+            self._last_cells_cap = clen
         var out = PgResult()
         swap(out, self._res)
         return out^
+
+    def begin_pipelined(
+        self, stmt_idx: Int, params: PgParams, mut out: List[UInt8]
+    ) raises PgError:
+        """Append Bind+Describe+Execute+Sync for an already-prepared statement
+        while another query is already in flight on this connection."""
+        if not self.is_prepared(stmt_idx):
+            raise _protocol("pipelined statement is not prepared")
+        if params.count > MAX_PARAMS:
+            raise _limit("more than 65535 parameters")
+        var name = String("s", stmt_idx)
+        var mark = len(out)
+        try:
+            encode_bind(name.as_bytes(), params, out)
+        except e:
+            out.resize(unsafe_uninit_length=mark)
+            raise e^
+        encode_describe_portal(out)
+        encode_execute(out)
+        encode_sync(out)
+
+    def resume_pipelined(mut self, stmt_idx: Int):
+        """Advance an idle session to receive the next already-sent pipelined
+        query's BindComplete..ReadyForQuery sequence."""
+        self._stmt = stmt_idx
+        self._used = 0
+        self._fresh_result()
+        self._has_err = False
+        self._node = _B_BIND
 
     def begin(
         mut self,
@@ -334,7 +391,7 @@ struct PgSession(Movable):
         encode_sync(out)
         self._stmt = stmt_idx
         self._used = 0
-        self._res = PgResult()
+        self._fresh_result()
         self._has_err = False
         self._node = _B_PARSE if parse else _B_BIND
 

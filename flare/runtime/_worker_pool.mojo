@@ -13,8 +13,8 @@ from flare.tls import TlsStream
 from flare.tls._server_ffi import SSL_IO_WANT_READ, SSL_IO_WANT_WRITE
 
 comptime MAX_POOL_THREADS = 256
-comptime POOL_RETAIN_BYTES = 64 * 1024
-comptime POOL_CHUNK = 16 * 1024
+comptime POOL_RETAIN_BYTES = 256 * 1024
+comptime POOL_CHUNK = 64 * 1024
 comptime POOL_WANT_READ = -1
 comptime POOL_WANT_WRITE = -2
 

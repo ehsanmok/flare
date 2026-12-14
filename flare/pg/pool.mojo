@@ -1,9 +1,9 @@
 """``PgPool`` and ``PgCall``: the I/O driver of ``flare.pg``."""
 
 from std.atomic import Atomic
-from std.collections import Optional
+from std.collections import Dict, Optional
 from std.ffi import c_int
-from std.memory import Pointer
+from std.memory import Pointer, unsafe_memmove
 
 from flare.crypto.base64 import base64_encode
 from flare.crypto.random import random_bytes
@@ -65,7 +65,8 @@ comptime _P_TRUST = 9
 comptime _P_IDLE = 10
 comptime _P_LIFE = 11
 comptime _P_PORT = 12
-comptime _P_TEXT = 13
+comptime _P_PIPE = 13
+comptime _P_TEXT = 14
 comptime _T_ADDR = 0
 comptime _T_USER = 1
 comptime _T_PASSWORD = 2
@@ -115,6 +116,7 @@ struct PgConfig(Copyable):
     var allow_trust: Bool
     var idle_timeout_ms: Int
     var max_lifetime_ms: Int
+    var pipeline_depth: Int
 
     def __init__(
         out self,
@@ -131,6 +133,7 @@ struct PgConfig(Copyable):
         allow_trust: Bool = False,
         idle_timeout_ms: Int = 0,
         max_lifetime_ms: Int = 0,
+        pipeline_depth: Int = 1,
     ):
         self.addr = addr
         self.host = String()
@@ -147,6 +150,7 @@ struct PgConfig(Copyable):
         self.allow_trust = allow_trust
         self.idle_timeout_ms = idle_timeout_ms
         self.max_lifetime_ms = max_lifetime_ms
+        self.pipeline_depth = pipeline_depth
 
     def __init__(
         out self,
@@ -164,6 +168,7 @@ struct PgConfig(Copyable):
         allow_trust: Bool = False,
         idle_timeout_ms: Int = 0,
         max_lifetime_ms: Int = 0,
+        pipeline_depth: Int = 1,
     ):
         self = Self(
             addr=SocketAddr.unspecified(port),
@@ -178,6 +183,7 @@ struct PgConfig(Copyable):
             allow_trust=allow_trust,
             idle_timeout_ms=idle_timeout_ms,
             max_lifetime_ms=max_lifetime_ms,
+            pipeline_depth=pipeline_depth,
         )
         self.host = host
         self.port = port
@@ -215,6 +221,8 @@ struct PgConfig(Copyable):
             raise Error("PgConfig: idle_timeout_ms must be in [0, 86400000]")
         if self.max_lifetime_ms < 0 or self.max_lifetime_ms > _MAX_RETIRE_MS:
             raise Error("PgConfig: max_lifetime_ms must be in [0, 86400000]")
+        if self.pipeline_depth < 1 or self.pipeline_depth > 64:
+            raise Error("PgConfig: pipeline_depth must be in [1, 64]")
         if self.tls:
             _check_text("tls.server_name", self.tls.value().server_name, True)
             _check_text("tls.ca_bundle", self.tls.value().ca_bundle, True)
@@ -291,6 +299,13 @@ comptime _C_READY = 7
 comptime _C_QUERY = 8
 
 
+@fieldwise_init
+struct _PipeItem(Copyable, Movable):
+    var call_id: Int
+    var stmt: Int
+    var cancelled: Bool
+
+
 struct _PgConn(Movable):
     var io: NbConnIo
     var session: Optional[PgSession]
@@ -300,6 +315,9 @@ struct _PgConn(Movable):
     var wpos: Int
     var addrs: List[SocketAddr]
     var addr_i: Int
+    var pipe: List[_PipeItem]
+    var pipe_head: Int
+    var drop_head: Bool
 
     def __init__(out self):
         self.io = NbConnIo()
@@ -310,6 +328,37 @@ struct _PgConn(Movable):
         self.wpos = 0
         self.addrs = List[SocketAddr]()
         self.addr_i = 0
+        self.pipe = List[_PipeItem]()
+        self.pipe_head = 0
+        self.drop_head = False
+
+    @always_inline
+    def pipe_len(self) -> Int:
+        return len(self.pipe) - self.pipe_head
+
+    @always_inline
+    def pipe_push(mut self, call_id: Int, stmt: Int):
+        self.pipe.append(_PipeItem(call_id, stmt, False))
+
+    @always_inline
+    def pipe_pop(mut self) -> _PipeItem:
+        var it = self.pipe[self.pipe_head].copy()
+        self.pipe_head += 1
+        if self.pipe_head == len(self.pipe):
+            self.pipe.clear()
+            self.pipe_head = 0
+        return it^
+
+    def pipe_cancel(mut self, call_id: Int):
+        for i in range(self.pipe_head, len(self.pipe)):
+            if self.pipe[i].call_id == call_id:
+                self.pipe[i].cancelled = True
+                return
+
+    def pipe_clear(mut self):
+        self.pipe.clear()
+        self.pipe_head = 0
+        self.drop_head = False
 
     def close(mut self):
         self.io.close()
@@ -320,6 +369,7 @@ struct _PgConn(Movable):
         self.wpos = 0
         self.addrs = List[SocketAddr]()
         self.addr_i = 0
+        self.pipe_clear()
 
     def dial(mut self) raises PgError:
         self.io.tcp = Optional[TcpStream]()
@@ -399,8 +449,11 @@ struct _PgConn(Movable):
         elif used > 0:
             var rem = total - used
             var ptr = self.rbuf.unsafe_ptr()
-            for i in range(rem):
-                ptr[unsafe_offset=i] = ptr[unsafe_offset=used + i]
+            unsafe_memmove(
+                dest=ptr,
+                src=ptr.unsafe_offset(used).unsafe_origin_cast[MutAnyOrigin](),
+                count=rem,
+            )
             self.rbuf.resize(unsafe_uninit_length=rem)
 
     def is_idle(mut self) -> Bool:
@@ -427,6 +480,9 @@ struct _SubPool(Movable):
     var lookup_waiters: List[Int]
     var lookups: Int
     var lookups_failed: Int
+    var pipe_depth: Int
+    var pipe_done: Dict[Int, PgResult]
+    var pipe_err: Dict[Int, PgError]
 
     def __init__(
         out self,
@@ -435,6 +491,7 @@ struct _SubPool(Movable):
         max_wait_ms: Int,
         idle_timeout_ms: Int,
         max_lifetime_ms: Int,
+        pipe_depth: Int = 1,
     ):
         self.ledger = PgPoolLedger(cap, max_waiters, max_wait_ms)
         self.ledger.set_retire(idle_timeout_ms, max_lifetime_ms)
@@ -447,6 +504,116 @@ struct _SubPool(Movable):
         self.lookup_waiters = List[Int]()
         self.lookups = 0
         self.lookups_failed = 0
+        self.pipe_depth = pipe_depth
+        self.pipe_done = Dict[Int, PgResult]()
+        self.pipe_err = Dict[Int, PgError]()
+
+    def pick_pipeline_slot(self, stmt: Int) -> Int:
+        """Least-loaded querying connection with ``stmt`` already prepared."""
+        var best = -1
+        var best_load = self.pipe_depth
+        var n = len(self.conns)
+        for s in range(n):
+            if self.ledger.slot_broken[s]:
+                continue
+            ref c = self.conns[s]
+            if c.stage != _C_QUERY or not c.session:
+                continue
+            if not c.session.value().is_prepared(stmt):
+                continue
+            if not c.session.value().in_ready_tx():
+                continue
+            var load = c.pipe_len() + 1
+            if load < best_load:
+                best = s
+                best_load = load
+                if load == 1:
+                    return s
+        return best
+
+    def fail_pipeline(mut self, slot: Int, err: PgError, skip_id: Int = -1):
+        if slot < 0 or slot >= len(self.conns):
+            return
+        var conn = Pointer(to=self.conns[slot])
+        while conn[].pipe_len() > 0:
+            var it = conn[].pipe_pop()
+            if not it.cancelled and it.call_id != skip_id:
+                self.pipe_err[it.call_id] = err.copy()
+                self.ledger.calls_failed += 1
+                self.waiters.wake(it.call_id)
+        conn[].drop_head = False
+
+    def drain_or_handoff(
+        mut self, slot: Int, owner_id: Int, owner_ok: Bool, now: Int
+    ):
+        """After head ``owner_id`` finished on ``slot`` with pipelined followers,
+        drain any responses already buffered in ``rbuf``, then hand off fd
+        ownership to the next live follower or release the clean slot."""
+        if owner_ok:
+            self.ledger.calls_ok += 1
+        else:
+            self.ledger.calls_failed += 1
+        var conn = Pointer(to=self.conns[slot])
+        while conn[].pipe_len() > 0:
+            var it = conn[].pipe_pop()
+            conn[].session.value().resume_pipelined(it.stmt)
+            var server_err = Optional[PgError]()
+            if len(conn[].rbuf) > 0:
+                try:
+                    conn[].feed()
+                except e:
+                    if (
+                        e.kind == PgErrorKind.SERVER
+                        and conn[].session.value().reusable()
+                    ):
+                        server_err = Optional[PgError](e^)
+                    else:
+                        if not it.cancelled:
+                            self.pipe_err[it.call_id] = e.copy()
+                            self.ledger.calls_failed += 1
+                            self.waiters.wake(it.call_id)
+                        self.fail_pipeline(slot, e)
+                        self.end(slot, owner_id, False, OUT_NONE, now)
+                        return
+            if server_err:
+                if not it.cancelled:
+                    self.pipe_err[it.call_id] = server_err.take()
+                    self.ledger.calls_failed += 1
+                    self.waiters.wake(it.call_id)
+                continue
+            if conn[].session.value().state() == ST_IDLE:
+                if not it.cancelled:
+                    self.pipe_done[it.call_id] = (
+                        conn[].session.value().take_result()
+                    )
+                    self.ledger.calls_ok += 1
+                    self.waiters.wake(it.call_id)
+                else:
+                    _ = conn[].session.value().take_result()
+                    self.ledger.calls_ok += 1
+                continue
+            # ``it`` still needs more bytes from the socket: promote a live owner.
+            if not it.cancelled:
+                conn[].drop_head = False
+                self.ledger.slot_owner[slot] = it.call_id
+                self.waiters.wake(it.call_id)
+                return
+            # ``it`` was cancelled; find first live follower to drain it.
+            var live_id = -1
+            for j in range(conn[].pipe_head, len(conn[].pipe)):
+                if not conn[].pipe[j].cancelled:
+                    live_id = conn[].pipe[j].call_id
+                    break
+            if live_id < 0:
+                conn[].pipe_clear()
+                self.end(slot, owner_id, False, OUT_NONE, now)
+                return
+            conn[].drop_head = True
+            self.ledger.slot_owner[slot] = live_id
+            self.waiters.wake(live_id)
+            return
+        conn[].drop_head = False
+        self.end(slot, owner_id, conn[].clean(), OUT_NONE, now)
 
     def lookup(
         mut self, host: String, call: Int, waker: Waker
@@ -555,8 +722,26 @@ def _free_shared(shared: Int):
 def _abandon(sub: Int, state: Int, slot: Int, call: Int):
     var sp = _sub(sub)
     var now = monotonic_now_ms()
+    if state == _S_PIPELINED:
+        try:
+            if call in sp[].pipe_done:
+                _ = sp[].pipe_done.pop(call)
+            if call in sp[].pipe_err:
+                _ = sp[].pipe_err.pop(call)
+        except:
+            pass
+        if sp[].ledger.owns(slot, call):
+            sp[].fail_pipeline(
+                slot, _unavailable("database connection aborted")
+            )
+            sp[].end(slot, call, False, OUT_FAILED, now)
+        elif slot >= 0 and slot < len(sp[].conns):
+            sp[].conns[slot].pipe_cancel(call)
+        sp[].waiters.forget(call)
+        return
     if state == _S_ACTIVE:
         sp[].stop_waiting(call)
+        sp[].fail_pipeline(slot, _unavailable("database connection aborted"))
         sp[].end(slot, call, False, OUT_FAILED, now)
         return
     var got = sp[].ledger.granted(call)
@@ -587,6 +772,7 @@ struct PgPool(Copyable):
         p[unsafe_offset=_P_TRUST] = 1 if config.allow_trust else 0
         p[unsafe_offset=_P_IDLE] = config.idle_timeout_ms
         p[unsafe_offset=_P_LIFE] = config.max_lifetime_ms
+        p[unsafe_offset=_P_PIPE] = config.pipeline_depth
         var host = config._host_name()
         if host.byte_length() > 0:
             p[unsafe_offset=_P_PORT] = Int(config.port)
@@ -679,6 +865,7 @@ struct PgPool(Copyable):
                         c[unsafe_offset=_P_MAX_WAIT],
                         c[unsafe_offset=_P_IDLE],
                         c[unsafe_offset=_P_LIFE],
+                        c[unsafe_offset=_P_PIPE],
                     )
                 )
             except:
@@ -719,6 +906,7 @@ comptime _S_QUEUED = 1
 comptime _S_ACTIVE = 2
 comptime _S_DONE = 3
 comptime _S_FAILED = 4
+comptime _S_PIPELINED = 5
 
 
 struct PgCall(Movable):
@@ -755,12 +943,18 @@ struct PgCall(Movable):
     def __deinit__(deinit self):
         if (
             self._sub != 0
-            and (self._state == _S_ACTIVE or self._state == _S_QUEUED)
+            and (
+                self._state == _S_ACTIVE
+                or self._state == _S_QUEUED
+                or self._state == _S_PIPELINED
+            )
             and current_thread_id() == self._tid
         ):
             _abandon(self._sub, self._state, self._slot, self._id)
 
     def wait(self) -> Poll:
+        if self._state == _S_PIPELINED and self._wait_fd < 0:
+            return Poll.woken()
         if self._wait_w:
             return Poll.writable(self._wait_fd)
         return Poll.readable(self._wait_fd)
@@ -792,8 +986,13 @@ struct PgCall(Movable):
                     sp[].ledger.connect_failed(now)
                 else:
                     sp[].ledger.mark_broken(self._slot, self._id)
+            sp[].fail_pipeline(
+                self._slot,
+                _unavailable("database connection aborted"),
+                self._id,
+            )
             sp[].end(self._slot, self._id, False, OUT_FAILED, now)
-        elif self._state == _S_QUEUED:
+        elif self._state == _S_QUEUED or self._state == _S_PIPELINED:
             _abandon(self._sub, self._state, self._slot, self._id)
         self._state = _S_FAILED
 
@@ -807,6 +1006,29 @@ struct PgCall(Movable):
             self._sub = self._pool._find_sub(True)
             self._id = _sub(self._sub)[].waiters.alloc_call_id()
         var sp = _sub(self._sub)
+        if self._state == _S_PIPELINED:
+            if self._id in sp[].pipe_done:
+                sp[].waiters.forget(self._id)
+                try:
+                    self._result = sp[].pipe_done.pop(self._id)
+                except:
+                    pass
+                self._state = _S_DONE
+                return True
+            if self._id in sp[].pipe_err:
+                sp[].waiters.forget(self._id)
+                var err = _unavailable("database error")
+                try:
+                    err = sp[].pipe_err.pop(self._id)
+                except:
+                    pass
+                self._state = _S_FAILED
+                raise err^
+            if sp[].ledger.owns(self._slot, self._id):
+                sp[].waiters.forget(self._id)
+                self._state = _S_ACTIVE
+                return self._drive(now)
+            return False
         if self._state == _S_QUEUED:
             sp[].sweep(now, self._id)
             var got = sp[].ledger.granted(self._id)
@@ -822,6 +1044,29 @@ struct PgCall(Movable):
                 self._state = _S_FAILED
                 raise _unavailable("no connection within max_wait_ms")
         while self._state != _S_ACTIVE:
+            if (
+                sp[].pipe_depth > 1
+                and sp[].ledger.idle == 0
+                and sp[].ledger.open >= sp[].ledger.cap
+            ):
+                var pslot = sp[].pick_pipeline_slot(self._stmt)
+                if pslot >= 0:
+                    var conn = Pointer(to=sp[].conns[pslot])
+                    conn[].session.value().begin_pipelined(
+                        self._stmt, self._params, conn[].wbuf
+                    )
+                    conn[].pipe_push(self._id, self._stmt)
+                    if len(conn[].wbuf) > 0:
+                        try:
+                            _ = conn[].write()
+                        except:
+                            pass
+                    sp[].waiters.wakers[self._id] = park.waker()
+                    self._slot = pslot
+                    self._state = _S_PIPELINED
+                    self._wait_fd = c_int(-1)
+                    self._wait_w = False
+                    return False
             var r = sp[].take(self._id, now)
             if r == ACQ_REFUSED:
                 self._state = _S_FAILED
@@ -988,12 +1233,36 @@ struct PgCall(Movable):
             except e:
                 if (
                     querying
+                    and conn[].drop_head
+                    and e.kind == PgErrorKind.SERVER
+                    and conn[].session.value().reusable()
+                ):
+                    sp[].ledger.calls_failed += 1
+                    var it = conn[].pipe_pop()
+                    conn[].session.value().resume_pipelined(it.stmt)
+                    if it.call_id == self._id:
+                        conn[].drop_head = False
+                    continue
+                if (
+                    querying
+                    and not conn[].drop_head
                     and e.kind == PgErrorKind.SERVER
                     and self._state == _S_ACTIVE
                 ):
-                    sp[].end(
-                        self._slot, self._id, conn[].clean(), OUT_FAILED, now
-                    )
+                    if (
+                        conn[].pipe_len() > 0
+                        and conn[].session.value().reusable()
+                    ):
+                        sp[].drain_or_handoff(self._slot, self._id, False, now)
+                    else:
+                        sp[].fail_pipeline(self._slot, e, self._id)
+                        sp[].end(
+                            self._slot,
+                            self._id,
+                            conn[].clean(),
+                            OUT_FAILED,
+                            now,
+                        )
                     self._state = _S_FAILED
                 raise e^
             if want != 0:
@@ -1002,8 +1271,24 @@ struct PgCall(Movable):
                 sp[].ledger.connect_ok()
                 conn[].stage = _C_READY
                 continue
+            if conn[].drop_head:
+                _ = conn[].session.value().take_result()
+                sp[].ledger.calls_ok += 1
+                var it = conn[].pipe_pop()
+                conn[].session.value().resume_pipelined(it.stmt)
+                if it.call_id == self._id:
+                    conn[].drop_head = False
+                continue
             self._result = conn[].session.value().take_result()
-            sp[].end(self._slot, self._id, conn[].clean(), OUT_OK, now)
+            if conn[].pipe_len() > 0 and conn[].session.value().reusable():
+                sp[].drain_or_handoff(self._slot, self._id, True, now)
+            else:
+                sp[].fail_pipeline(
+                    self._slot,
+                    _unavailable("database connection closed"),
+                    self._id,
+                )
+                sp[].end(self._slot, self._id, conn[].clean(), OUT_OK, now)
             self._state = _S_DONE
             return True
 
