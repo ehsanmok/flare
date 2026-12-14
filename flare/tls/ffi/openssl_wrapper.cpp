@@ -10,6 +10,7 @@
 
 #include "openssl_wrapper.h"
 #include <openssl/bio.h>
+#include <openssl/buffer.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509.h>
@@ -912,12 +913,159 @@ flare_ssl_t flare_ssl_new_accept(flare_ssl_ctx_t ctx, int fd) {
     return static_cast<void*>(ssl);
 }
 
+struct FlareReadBio {
+    const uint8_t* ext_ptr;
+    int ext_len;
+    int ext_pos;
+    uint8_t* spill;
+    int spill_len;
+    int spill_pos;
+    int spill_cap;
+};
+
+static int flare_rbio_append_spill(
+    FlareReadBio* rb, const uint8_t* data, int len
+) {
+    if (len <= 0) return 0;
+    if (rb->spill_pos > 0) {
+        int rem = rb->spill_len - rb->spill_pos;
+        if (rem > 0) {
+            memmove(rb->spill, rb->spill + rb->spill_pos, (size_t)rem);
+        }
+        rb->spill_pos = 0;
+        rb->spill_len = rem;
+    }
+    int need = rb->spill_len + len;
+    if (need > rb->spill_cap) {
+        int new_cap = rb->spill_cap > 0 ? rb->spill_cap * 2 : 4096;
+        while (new_cap < need) new_cap *= 2;
+        uint8_t* next = static_cast<uint8_t*>(
+            realloc(rb->spill, (size_t)new_cap)
+        );
+        if (!next) return -1;
+        rb->spill = next;
+        rb->spill_cap = new_cap;
+    }
+    memcpy(rb->spill + rb->spill_len, data, (size_t)len);
+    rb->spill_len += len;
+    return len;
+}
+
+static int flare_rbio_create(BIO* b) {
+    FlareReadBio* rb = new (std::nothrow) FlareReadBio{
+        nullptr, 0, 0, nullptr, 0, 0, 0
+    };
+    if (!rb) return 0;
+    BIO_set_data(b, rb);
+    BIO_set_init(b, 1);
+    return 1;
+}
+
+static int flare_rbio_destroy(BIO* b) {
+    if (!b) return 0;
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(b));
+    if (rb) {
+        if (rb->spill) free(rb->spill);
+        delete rb;
+        BIO_set_data(b, nullptr);
+    }
+    BIO_set_init(b, 0);
+    return 1;
+}
+
+static int flare_rbio_read(BIO* b, char* out, int outl) {
+    if (!out || outl <= 0) return 0;
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(b));
+    if (!rb) return -1;
+    BIO_clear_retry_flags(b);
+    int total = 0;
+    int srem = rb->spill_len - rb->spill_pos;
+    if (srem > 0) {
+        int take = srem < outl ? srem : outl;
+        memcpy(out, rb->spill + rb->spill_pos, (size_t)take);
+        rb->spill_pos += take;
+        if (rb->spill_pos >= rb->spill_len) {
+            rb->spill_pos = 0;
+            rb->spill_len = 0;
+        }
+        total += take;
+        out += take;
+        outl -= take;
+    }
+    if (outl > 0 && rb->ext_pos < rb->ext_len) {
+        int erem = rb->ext_len - rb->ext_pos;
+        int take = erem < outl ? erem : outl;
+        memcpy(out, rb->ext_ptr + rb->ext_pos, (size_t)take);
+        rb->ext_pos += take;
+        total += take;
+    }
+    if (total == 0) {
+        BIO_set_retry_read(b);
+        return -1;
+    }
+    return total;
+}
+
+static int flare_rbio_write(BIO* b, const char* in, int inl) {
+    if (!in || inl <= 0) return 0;
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(b));
+    if (!rb) return -1;
+    return flare_rbio_append_spill(
+        rb, reinterpret_cast<const uint8_t*>(in), inl
+    );
+}
+
+static long flare_rbio_ctrl(BIO* b, int cmd, long /*num*/, void* /*ptr*/) {
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(b));
+    switch (cmd) {
+        case BIO_CTRL_PENDING: {
+            if (!rb) return 0;
+            return (long)((rb->spill_len - rb->spill_pos)
+                          + (rb->ext_len - rb->ext_pos));
+        }
+        case BIO_CTRL_RESET:
+            if (rb) {
+                rb->ext_ptr = nullptr;
+                rb->ext_len = 0;
+                rb->ext_pos = 0;
+                rb->spill_pos = 0;
+                rb->spill_len = 0;
+            }
+            return 1;
+        case BIO_CTRL_FLUSH:
+            return 1;
+        case BIO_CTRL_EOF:
+            return 0;
+        default:
+            return 0;
+    }
+}
+
+static BIO_METHOD* flare_rbio_method() {
+    static std::once_flag once;
+    static BIO_METHOD* meth = nullptr;
+    std::call_once(once, []() {
+        int idx = BIO_get_new_index();
+        BIO_METHOD* m = BIO_meth_new(idx | BIO_TYPE_SOURCE_SINK, "flare_rbio");
+        if (m) {
+            BIO_meth_set_create(m, flare_rbio_create);
+            BIO_meth_set_destroy(m, flare_rbio_destroy);
+            BIO_meth_set_read(m, flare_rbio_read);
+            BIO_meth_set_write(m, flare_rbio_write);
+            BIO_meth_set_ctrl(m, flare_rbio_ctrl);
+        }
+        meth = m;
+    });
+    return meth;
+}
+
 flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx) {
     flare_sigpipe_guard();
     ERR_clear_error();
     SSL* ssl = SSL_new(static_cast<SSL_CTX*>(ctx));
     if (!ssl) { capture_openssl_errors(); return nullptr; }
-    BIO* rbio = BIO_new(BIO_s_mem());
+    BIO_METHOD* rm = flare_rbio_method();
+    BIO* rbio = rm ? BIO_new(rm) : nullptr;
     BIO* wbio = BIO_new(BIO_s_mem());
     if (!rbio || !wbio) {
         if (rbio) BIO_free(rbio);
@@ -926,14 +1074,12 @@ flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx) {
         SSL_free(ssl);
         return nullptr;
     }
-    BIO_set_mem_eof_return(rbio, -1);
     BIO_set_mem_eof_return(wbio, -1);
     SSL_set_bio(ssl, rbio, wbio);
     SSL_set_mode(
         ssl,
         SSL_MODE_ENABLE_PARTIAL_WRITE
             | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
-            | SSL_MODE_RELEASE_BUFFERS
     );
     SSL_set_accept_state(ssl);
     return static_cast<void*>(ssl);
@@ -944,6 +1090,36 @@ int flare_ssl_rbio_write(flare_ssl_t ssl, const uint8_t* buf, int len) {
     BIO* rbio = SSL_get_rbio(static_cast<SSL*>(ssl));
     if (!rbio) return -1;
     return BIO_write(rbio, buf, len);
+}
+
+void flare_ssl_rbio_set_ext(flare_ssl_t ssl, const uint8_t* buf, int len) {
+    if (!ssl) return;
+    BIO* rbio = SSL_get_rbio(static_cast<SSL*>(ssl));
+    if (!rbio) return;
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(rbio));
+    if (!rb) return;
+    rb->ext_ptr = (len > 0) ? buf : nullptr;
+    rb->ext_len = (len > 0) ? len : 0;
+    rb->ext_pos = 0;
+}
+
+int flare_ssl_rbio_finish_ext(flare_ssl_t ssl) {
+    if (!ssl) return 0;
+    BIO* rbio = SSL_get_rbio(static_cast<SSL*>(ssl));
+    if (!rbio) return 0;
+    FlareReadBio* rb = static_cast<FlareReadBio*>(BIO_get_data(rbio));
+    if (!rb) return 0;
+    int rc = 0;
+    if (rb->ext_ptr && rb->ext_pos < rb->ext_len) {
+        int rem = rb->ext_len - rb->ext_pos;
+        if (flare_rbio_append_spill(rb, rb->ext_ptr + rb->ext_pos, rem) < 0) {
+            rc = -1;
+        }
+    }
+    rb->ext_ptr = nullptr;
+    rb->ext_len = 0;
+    rb->ext_pos = 0;
+    return rc;
 }
 
 int flare_ssl_wbio_pending(flare_ssl_t ssl) {
@@ -960,6 +1136,74 @@ int flare_ssl_wbio_read(flare_ssl_t ssl, uint8_t* buf, int len) {
     if (!wbio) return 0;
     int n = BIO_read(wbio, buf, len);
     return n > 0 ? n : 0;
+}
+
+int flare_ssl_wbio_flush_fd(flare_ssl_t ssl, int fd) {
+    if (!ssl) return 0;
+    BIO* wbio = SSL_get_wbio(static_cast<SSL*>(ssl));
+    if (!wbio) return 0;
+    char* ptr = nullptr;
+    long len = BIO_get_mem_data(wbio, &ptr);
+    if (len <= 0 || !ptr) return 0;
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL | MSG_DONTWAIT;
+#else
+    const int flags = MSG_DONTWAIT;
+#endif
+    long off = 0;
+    while (off < len) {
+        ssize_t sent = send(fd, ptr + off, (size_t)(len - off), flags);
+        if (sent > 0) {
+            off += sent;
+            continue;
+        }
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        return -1;
+    }
+    if (off >= len) {
+        BIO_reset(wbio);
+        return 0;
+    }
+    /* Partial write hit EAGAIN: advance wbio past the bytes already sent. */
+    if (off > 0) {
+        char discard[4096];
+        long left = off;
+        while (left > 0) {
+            int chunk = left > 4096 ? 4096 : (int)left;
+            int r = BIO_read(wbio, discard, chunk);
+            if (r <= 0) break;
+            left -= r;
+        }
+    }
+    long rem = len - off;
+    return rem > 0x7fffffffL ? 0x7fffffff : static_cast<int>(rem);
+}
+
+int flare_ssl_write_flush(
+    flare_ssl_t ssl, int fd, const uint8_t* buf, int len, int allow_inline
+) {
+    SSL* s = static_cast<SSL*>(ssl);
+    if (!s) return -1;
+    if (buf && len > 0) {
+        int off = 0;
+        while (off < len) {
+            int n = SSL_write(s, buf + off, len - off);
+            if (n > 0) {
+                off += n;
+                continue;
+            }
+            int err = SSL_get_error(s, n);
+            if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
+                break;
+            }
+            return -1;
+        }
+    }
+    if (allow_inline != 0) {
+        return flare_ssl_wbio_flush_fd(ssl, fd);
+    }
+    return flare_ssl_wbio_pending(ssl);
 }
 
 int flare_ssl_do_handshake(flare_ssl_t ssl) {

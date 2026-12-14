@@ -188,6 +188,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
             )
 
     @staticmethod
+    @always_inline
     def ok_inline_bytes(
         content_type: StaticString, data: Span[UInt8, _]
     ) -> ResponseImpl[InlineBody]:
@@ -199,6 +200,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         return r^
 
     @staticmethod
+    @always_inline
     def ok_inline_int(value: Int) -> ResponseImpl[InlineBody]:
         """200 OK ``text/plain`` formatting ``value`` directly into the inline body (0 heap allocs).
         """

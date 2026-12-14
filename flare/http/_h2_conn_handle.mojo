@@ -227,11 +227,23 @@ struct Http2ConnHandle(Movable):
             self.should_close
             or self.write_pos < len(self.write_buf)
             or len(self.h2.outbox) < 128 * 1024
-            or (self.tls and self.tls.value().is_mem_bio)
         ):
             return
         var total = len(self.h2.outbox)
         if self.tls:
+            if self.tls.value().is_mem_bio:
+                if self.send_in_flight:
+                    return
+                var rem = self.tls.value().write_flush(
+                    Int(self.fd()),
+                    Span[UInt8, _](self.h2.outbox),
+                    0,
+                    True,
+                )
+                if rem < 0:
+                    self.should_close = True
+                self.h2.outbox.clear()
+                return
             var sent = 0
             while sent < total:
                 var n: Int
@@ -645,7 +657,7 @@ struct Http2ConnHandle(Movable):
             self.state = STATE_WRITING
 
     def _emit_buffered(mut self, sid: Int, var resp: Response) raises:
-        self.h2.emit_response(sid, resp^)
+        self.h2.emit_response_fast(sid, resp^)
 
     def _stream_pump(mut self) raises:
         if len(self._stream_out) == 0:

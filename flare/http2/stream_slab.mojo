@@ -78,25 +78,32 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     def _in_overflow(self, sid: Int) -> Bool:
         return self.overflow_count > 0 and sid in self.overflow
 
+    @always_inline
     def __contains__(self, sid: Int) -> Bool:
         return self._in_fast(sid) or self._in_overflow(sid)
 
+    @always_inline
     def __getitem__(self, sid: Int) raises -> ref[self] Self.S:
         """Read-only view of the value at ``sid``."""
-        if self._in_fast(sid):
-            return Pointer(to=self.fast[Self._slot(sid)]).unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+        if sid >= 0:
+            var slot = Self._slot(sid)
+            if self.fast_sid[slot] == sid:
+                return Pointer(to=self.fast[slot]).unsafe_origin_cast[
+                    origin_of(self)
+                ]()[]
         if self.overflow_count == 0:
             raise Error("StreamSlab: unknown stream id")
         return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
             origin_of(self)
         ]()[]
 
+    @always_inline
     def _flags(self, sid: Int) -> Tuple[Bool, Bool]:
-        if self._in_fast(sid):
-            ref v = self.fast[Self._slot(sid)]
-            return (v.slab_active(), v.slab_ready())
+        if sid >= 0:
+            var slot = Self._slot(sid)
+            if self.fast_sid[slot] == sid:
+                ref v = self.fast[slot]
+                return (v.slab_active(), v.slab_ready())
         try:
             if self._in_overflow(sid):
                 ref v = self.overflow[sid]
@@ -105,6 +112,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             pass
         return (False, False)
 
+    @always_inline
     def _forget(mut self, sid: Int, was_active: Bool, was_ready: Bool):
         if was_active:
             self.active -= 1
@@ -114,6 +122,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
                     _ = self.ready.pop(i)
                     break
 
+    @always_inline
     def _remember(mut self, sid: Int, is_active: Bool, is_ready: Bool):
         if is_active:
             self.active += 1
@@ -123,41 +132,77 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
                 i -= 1
             self.ready.insert(i, sid)
 
+    @always_inline
     def edit(mut self, sid: Int) raises -> ref[self] Self.S:
         """Mutable reference to the value at ``sid``, edited in place."""
+        if self.edit_sid == sid and sid >= 0:
+            var slot = Self._slot(sid)
+            if self.fast_sid[slot] == sid:
+                return Pointer(to=self.fast[slot]).unsafe_origin_cast[
+                    origin_of(self)
+                ]()[]
         self._settle()
-        if not self.__contains__(sid):
+        if sid >= 0:
+            var slot = Self._slot(sid)
+            if self.fast_sid[slot] == sid:
+                ref v = self.fast[slot]
+                self.edit_sid = sid
+                self.edit_active = v.slab_active()
+                self.edit_ready = v.slab_ready()
+                return Pointer(to=v).unsafe_origin_cast[origin_of(self)]()[]
+        if not self._in_overflow(sid):
             raise Error("StreamSlab: unknown stream id")
-        var flags = self._flags(sid)
+        ref ov = self.overflow[sid]
         self.edit_sid = sid
-        self.edit_active = flags[0]
-        self.edit_ready = flags[1]
-        if self._in_fast(sid):
-            return Pointer(to=self.fast[Self._slot(sid)]).unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
-        return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
-            origin_of(self)
-        ]()[]
+        self.edit_active = ov.slab_active()
+        self.edit_ready = ov.slab_ready()
+        return Pointer(to=ov).unsafe_origin_cast[origin_of(self)]()[]
 
+    @always_inline
     def _settle(mut self):
         var sid = self.edit_sid
         if sid == -1:
             return
         self.edit_sid = -1
-        var now = self._flags(sid)
-        if now[0] != self.edit_active or now[1] != self.edit_ready:
+        var now_active: Bool
+        var now_ready: Bool
+        if sid >= 0 and self.fast_sid[Self._slot(sid)] == sid:
+            ref v = self.fast[Self._slot(sid)]
+            now_active = v.slab_active()
+            now_ready = v.slab_ready()
+        else:
+            var now = self._flags(sid)
+            now_active = now[0]
+            now_ready = now[1]
+        if now_active != self.edit_active or now_ready != self.edit_ready:
             self._forget(sid, self.edit_active, self.edit_ready)
-            self._remember(sid, now[0], now[1])
+            self._remember(sid, now_active, now_ready)
 
+    @always_inline
     def __setitem__(mut self, sid: Int, var value: Self.S):
         self._settle()
+        if sid >= 0:
+            var slot = Self._slot(sid)
+            var cur = self.fast_sid[slot]
+            if cur == -1 and self.overflow_count == 0:
+                self.fast_sid[slot] = sid
+                self.fast_count += 1
+                self._remember(sid, value.slab_active(), value.slab_ready())
+                self.fast[slot] = value^
+                return
+            if cur == sid:
+                var old_a = self.fast[slot].slab_active()
+                var old_r = self.fast[slot].slab_ready()
+                var new_a = value.slab_active()
+                var new_r = value.slab_ready()
+                if old_a != new_a or old_r != new_r:
+                    self._forget(sid, old_a, old_r)
+                    self._remember(sid, new_a, new_r)
+                self.fast[slot] = value^
+                return
         var prior = self._flags(sid)
         self._forget(sid, prior[0], prior[1])
         self._remember(sid, value.slab_active(), value.slab_ready())
-        if self._in_fast(sid):
-            self.fast[Self._slot(sid)] = value^
-            return
         if not self._in_overflow(sid):
             var slot = Self._slot(sid)
             if sid >= 0 and self.fast_sid[slot] == -1:
@@ -168,17 +213,19 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             self.overflow_count += 1
         self.overflow[sid] = value^
 
+    @always_inline
     def pop(mut self, sid: Int) raises -> Self.S:
         """Remove and return the value at ``sid``."""
         self._settle()
-        if self._in_fast(sid):
+        if sid >= 0:
             var slot = Self._slot(sid)
-            var v = Self.S()
-            swap(v, self.fast[slot])
-            self.fast_sid[slot] = -1
-            self.fast_count -= 1
-            self._forget(sid, v.slab_active(), v.slab_ready())
-            return v^
+            if self.fast_sid[slot] == sid:
+                var v = Self.S()
+                swap(v, self.fast[slot])
+                self.fast_sid[slot] = -1
+                self.fast_count -= 1
+                self._forget(sid, v.slab_active(), v.slab_ready())
+                return v^
         if self.overflow_count == 0:
             raise Error("StreamSlab: pop on unknown stream id")
         var out = self.overflow.pop(sid)
@@ -194,9 +241,11 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             return Optional[Self.S](None)
         return self.overflow.get(sid)
 
+    @always_inline
     def __len__(self) -> Int:
         return self.fast_count + self.overflow_count
 
+    @always_inline
     def active_count(self) -> Int:
         """Entries whose ``slab_active()`` holds."""
         if self.edit_sid == -1:
@@ -204,6 +253,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         var now = self._flags(self.edit_sid)[0]
         return self.active + Int(now) - Int(self.edit_active)
 
+    @always_inline
     def ready_ids_into(self, mut out: List[Int]):
         """Populate ``out`` with ids whose ``slab_ready()`` holds, ascending."""
         out.clear()

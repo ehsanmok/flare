@@ -10,6 +10,7 @@
 # under. Allowlisted in tests/tools/check_reactor_size.sh until then.
 from std.builtin.globals import global_constant
 from std.collections import Dict, Optional
+from std.memory import Pointer
 
 from .frame import (
     Frame,
@@ -99,6 +100,59 @@ def _field_class(c: UInt8) -> UInt8:
     """The ``_FIELD_CLASS`` bits of ``c``: one load from the read-only global.
     """
     return global_constant[_FIELD_CLASS]()[Int(c)]
+
+
+@always_inline
+def _is_valid_field_value_fast(v: String) -> Bool:
+    """SIMD-16 RFC 9113 sec 8.2.1 field value check (identical to ``_is_valid_field_value``).
+    """
+    var n = v.byte_length()
+    if n == 0:
+        return True
+    var p = v.unsafe_ptr()
+    var first = p[unsafe_offset=0]
+    var last = p[unsafe_offset=n - 1]
+    if first == 32 or first == 9 or last == 32 or last == 9:
+        return False
+    var i = 0
+    while i + 16 <= n:
+        var chunk = p.unsafe_load[width=16](i)
+        var bad = chunk.eq(UInt8(0)) | chunk.eq(UInt8(10)) | chunk.eq(UInt8(13))
+        if bad.reduce_or():
+            return False
+        i += 16
+    while i < n:
+        var c = p[unsafe_offset=i]
+        if c == 0 or c == 10 or c == 13:
+            return False
+        i += 1
+    return True
+
+
+@always_inline
+def _is_valid_regular_name_fast(name: String) -> Bool:
+    """SIMD-16 RFC 9113 sec 8.2.1 lowercase field-name check (no uppercase, CTL, SP, ':', or >=0x7F).
+    """
+    var p = name.unsafe_ptr()
+    var n = name.byte_length()
+    var i = 0
+    while i + 16 <= n:
+        var chunk = p.unsafe_load[width=16](i)
+        var bad = (
+            chunk.lt(UInt8(0x21))
+            | chunk.gt(UInt8(0x7E))
+            | (chunk.ge(UInt8(65)) & chunk.le(UInt8(90)))
+            | chunk.eq(UInt8(58))
+        )
+        if bad.reduce_or():
+            return False
+        i += 16
+    while i < n:
+        var c = p[unsafe_offset=i]
+        if c < 0x21 or c > 0x7E or (c >= 65 and c <= 90) or c == 58:
+            return False
+        i += 1
+    return True
 
 
 def _is_valid_field_value(v: String) -> Bool:
@@ -964,17 +1018,30 @@ struct Connection(Copyable, Defaultable):
 
         if sid not in self.streams:
             self._put_stream(self._ensure_stream(sid))
-        var is_trailers = self.streams[sid].headers_complete
         var cap = self._header_list_cap()
-        var valid = self._validate_request_headers(hdrs, is_trailers)
         ref s = self.streams.edit(sid)
+        var is_trailers = s.headers_complete
 
+        var seen_regular = False
+        var n_method = 0
+        var n_scheme = 0
+        var n_path = 0
+        var n_authority = 0
+        var method_at = -1
+        var path_at = -1
+        var authority_at = -1
+        var host_at = -1
+        var is_connect = False
+        var has_protocol = False
+        var valid = True
         var declared_cl = -1
         var cl_bad = False
         var nh = len(hdrs)
         for j in range(nh):
-            var nlen = hdrs[j].name.byte_length()
-            var vlen = hdrs[j].value.byte_length()
+            ref name = hdrs[j].name
+            ref val = hdrs[j].value
+            var nlen = name.byte_length()
+            var vlen = val.byte_length()
             s.header_list_bytes += nlen + vlen + 32
             if s.header_list_bytes > cap:
                 s.state = StreamState.CLOSED()
@@ -986,30 +1053,129 @@ struct Connection(Copyable, Defaultable):
                 )
                 self.recycle_header_list(hdrs^)
                 return
-            if nlen == 9 and hdrs[j].name == ":protocol":
-                s.extended_connect_protocol = hdrs[j].value
-            elif (
-                not is_trailers
-                and not cl_bad
-                and nlen == 14
-                and hdrs[j].name == "content-length"
-            ):
-                if vlen == 0:
-                    cl_bad = True
+            if nlen == 0:
+                valid = False
+                continue
+            var np = name.unsafe_ptr()
+            var b0 = np[unsafe_offset=0]
+            if b0 == UInt8(58):  # ':'
+                if is_trailers or seen_regular:
+                    valid = False
+                elif (
+                    nlen == 7
+                    and np[unsafe_offset=1] == UInt8(109)
+                    and name == ":method"
+                ):
+                    n_method += 1
+                    method_at = j
+                    is_connect = vlen == 7 and val == "CONNECT"
+                elif (
+                    nlen == 7
+                    and np[unsafe_offset=1] == UInt8(115)
+                    and name == ":scheme"
+                ):
+                    n_scheme += 1
+                elif nlen == 5 and name == ":path":
+                    n_path += 1
+                    path_at = j
+                elif nlen == 10 and name == ":authority":
+                    n_authority += 1
+                    authority_at = j
+                elif nlen == 9 and name == ":protocol":
+                    has_protocol = True
+                    s.extended_connect_protocol = val
                 else:
-                    var acc = 0
-                    var p = hdrs[j].value.unsafe_ptr()
-                    for k in range(vlen):
-                        var c = Int(p[unsafe_offset=k])
-                        if c < 48 or c > 57 or acc > (Int.MAX - (c - 48)) // 10:
-                            cl_bad = True
-                            break
-                        acc = acc * 10 + (c - 48)
-                    if not cl_bad:
-                        if declared_cl >= 0 and acc != declared_cl:
+                    valid = False
+                if valid and not _is_valid_field_value_fast(val):
+                    valid = False
+            else:
+                seen_regular = True
+                if valid and (
+                    not _is_valid_regular_name_fast(name)
+                    or not _is_valid_field_value_fast(val)
+                ):
+                    valid = False
+                if b0 == UInt8(99):  # 'c'
+                    if nlen == 10 and name == "connection":
+                        valid = False
+                    elif (
+                        not is_trailers
+                        and not cl_bad
+                        and nlen == 14
+                        and name == "content-length"
+                    ):
+                        if vlen == 0:
                             cl_bad = True
                         else:
-                            declared_cl = acc
+                            var acc = 0
+                            var vp = val.unsafe_ptr()
+                            for k in range(vlen):
+                                var c = Int(vp[unsafe_offset=k])
+                                if (
+                                    c < 48
+                                    or c > 57
+                                    or acc > (Int.MAX - (c - 48)) // 10
+                                ):
+                                    cl_bad = True
+                                    break
+                                acc = acc * 10 + (c - 48)
+                            if not cl_bad:
+                                if declared_cl >= 0 and acc != declared_cl:
+                                    cl_bad = True
+                                else:
+                                    declared_cl = acc
+                elif b0 == UInt8(104):  # 'h'
+                    if nlen == 4 and name == "host":
+                        host_at = j
+                elif b0 == UInt8(116):  # 't'
+                    if nlen == 2 and name == "te":
+                        if val != "trailers":
+                            valid = False
+                    elif nlen == 17 and name == "transfer-encoding":
+                        valid = False
+                elif b0 == UInt8(107):  # 'k'
+                    if nlen == 10 and name == "keep-alive":
+                        valid = False
+                elif b0 == UInt8(112):  # 'p'
+                    if nlen == 16 and name == "proxy-connection":
+                        valid = False
+                elif b0 == UInt8(117):  # 'u'
+                    if nlen == 7 and name == "upgrade":
+                        valid = False
+
+        if valid and not is_trailers:
+            if n_method != 1:
+                valid = False
+            elif has_protocol and (
+                not is_connect or not self.enable_connect_protocol
+            ):
+                valid = False
+            elif (
+                authority_at >= 0
+                and host_at >= 0
+                and hdrs[authority_at].value.byte_length() > 0
+                and hdrs[host_at].value.byte_length() > 0
+                and hdrs[host_at].value != hdrs[authority_at].value
+            ):
+                valid = False
+            elif n_scheme > 1 or n_path > 1 or n_authority > 1:
+                valid = False
+            elif is_connect and not has_protocol:
+                valid = n_scheme == 0 and n_path == 0 and n_authority == 1
+            elif n_scheme != 1 or n_path != 1:
+                valid = False
+            else:
+                ref path = hdrs[path_at].value
+                var plen = path.byte_length()
+                if plen == 0:
+                    valid = False
+                elif path.unsafe_ptr()[unsafe_offset=0] != UInt8(47):  # '/'
+                    if not (
+                        plen == 1
+                        and path.unsafe_ptr()[unsafe_offset=0] == UInt8(42)
+                        and hdrs[method_at].value == "OPTIONS"
+                    ):
+                        valid = False
 
         if not valid:
             s.state = StreamState.CLOSED()

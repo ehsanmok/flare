@@ -418,8 +418,6 @@ struct Http2Connection(Defaultable, Movable):
     def take_request_into(mut self, sid: Int, mut req: Request) raises:
         """Populate an existing :class:`flare.http.Request` from stream ``sid``.
         """
-        if sid not in self.conn.streams:
-            raise Error("h2: take_request on unknown stream")
         var fields = List[HpackHeader]()
         req.version = "HTTP/2"
         req.method = "GET"
@@ -442,41 +440,149 @@ struct Http2Connection(Defaultable, Movable):
         var saw_authority = False
         var saw_host = False
         for i in range(initial):
-            var n = String()
-            var v = String()
-            swap(n, fields[i].name)
-            swap(v, fields[i].value)
-            var nb = n.as_bytes()
+            ref fn_ = fields[i].name
+            var nb = fn_.as_bytes()
             var nlen = len(nb)
             if nlen > 0 and nb[0] == UInt8(58):  # ':'
-                if nlen == 7 and nb[1] == UInt8(109) and n == ":method":
-                    req.method = v^
-                elif nlen == 5 and n == ":path":
-                    req.url = v^
-                elif nlen == 10 and n == ":authority":
+                if nlen == 7 and nb[1] == UInt8(115):  # :scheme
+                    continue
+                if nlen == 7 and nb[1] == UInt8(109) and fn_ == ":method":
+                    swap(req.method, fields[i].value)
+                elif nlen == 5 and fn_ == ":path":
+                    swap(req.url, fields[i].value)
+                elif nlen == 10 and fn_ == ":authority":
+                    var v = String()
+                    swap(v, fields[i].value)
                     saw_authority = True
                     if saw_host:
                         req.headers.set("Host", v^)
                     else:
                         req.headers._append_validated("Host", v^)
-                elif nlen == 9 and n == ":protocol":
+                elif nlen == 9 and fn_ == ":protocol":
+                    var n = String()
+                    var v = String()
+                    swap(n, fields[i].name)
+                    swap(v, fields[i].value)
                     req.headers._append_validated(n^, v^)
-                # :scheme is known by the reactor already
-            elif nlen == 6 and nb[0] == UInt8(99) and n == "cookie":
+            elif nlen == 6 and nb[0] == UInt8(99) and fn_ == "cookie":
                 if cookie.byte_length() > 0:
                     cookie += "; "
-                cookie += v
-            elif nlen == 4 and nb[0] == UInt8(104) and n == "host":
+                cookie += fields[i].value
+            elif nlen == 4 and nb[0] == UInt8(104) and fn_ == "host":
                 if not saw_authority:
                     saw_host = True
+                    var n = String()
+                    var v = String()
+                    swap(n, fields[i].name)
+                    swap(v, fields[i].value)
                     req.headers._append_validated(n^, v^)
             else:
+                var n = String()
+                var v = String()
+                swap(n, fields[i].name)
+                swap(v, fields[i].value)
                 req.headers._append_validated(n^, v^)
         if cookie.byte_length() > 0:
             req.headers._append_validated("cookie", cookie^)
         self.conn.recycle_header_list(fields^)
         if len(req.body) > 0 or self.conn.withheld_conn_credit > 0:
             self.conn.release_request_credit_into(len(req.body), self.outbox)
+
+    def emit_response_fast(mut self, sid: Int, var resp: Response) raises:
+        """Single-slab-lookup fast path for common 200 OK buffered responses.
+
+        Falls back to :meth:`emit_response` for non-200 statuses, trailers,
+        window-constrained bodies, or multi-header responses.
+        """
+        var body_len = resp._body_len()
+        if (
+            resp.status != 200
+            or resp.trailers.len() > 0
+            or resp.headers.len() > 1
+        ):
+            self.emit_response(sid, resp^)
+            return
+        var fast_idx = 0
+        var vlen = 0
+        if resp.headers.len() == 1:
+            fast_idx = _fast_static_response_header_idx(
+                resp.headers._key_ref(0).as_bytes()
+            )
+            vlen = resp.headers._val_ref(0).byte_length()
+            if fast_idx == 0 or vlen >= 127:
+                self.emit_response(sid, resp^)
+                return
+        ref s = self.conn.streams.edit(sid)
+        var budget = (
+            self.conn.send_window if self.conn.send_window
+            < s.send_window else s.send_window
+        )
+        if body_len > budget:
+            self.emit_response(sid, resp^)
+            return
+        s.response_started = True
+        var hdr_plen = 1 if fast_idx == 0 else (4 + vlen)
+        var mfs = self.conn.max_frame_size
+        var data_bytes = 0
+        if body_len > 0:
+            var nframes = (body_len + mfs - 1) // mfs
+            data_bytes = body_len + nframes * 9
+        var base = len(self.outbox)
+        self.outbox.resize(
+            unsafe_uninit_length=base + 9 + hdr_plen + data_bytes
+        )
+        var p = self.outbox.unsafe_ptr().unsafe_offset(base)
+        # HEADERS frame header (9 bytes)
+        p[unsafe_offset=0] = UInt8((hdr_plen >> 16) & 0xFF)
+        p[unsafe_offset=1] = UInt8((hdr_plen >> 8) & 0xFF)
+        p[unsafe_offset=2] = UInt8(hdr_plen & 0xFF)
+        p[unsafe_offset=3] = UInt8(1)  # FrameType.HEADERS
+        p[unsafe_offset=4] = UInt8(0x05 if body_len == 0 else 0x04)
+        p[unsafe_offset=5] = UInt8((sid >> 24) & 0x7F)
+        p[unsafe_offset=6] = UInt8((sid >> 16) & 0xFF)
+        p[unsafe_offset=7] = UInt8((sid >> 8) & 0xFF)
+        p[unsafe_offset=8] = UInt8(sid & 0xFF)
+        p[unsafe_offset=9] = UInt8(0x88)  # :status 200
+        var pos = 10
+        if fast_idx > 0:
+            p[unsafe_offset=pos] = UInt8(0x0F)
+            p[unsafe_offset=pos + 1] = UInt8(fast_idx - 15)
+            p[unsafe_offset=pos + 2] = UInt8(vlen)
+            pos += 3
+            if vlen > 0:
+                unsafe_memcpy(
+                    dest=p.unsafe_offset(pos),
+                    src=resp.headers._val_ref(0).unsafe_ptr(),
+                    count=vlen,
+                )
+                pos += vlen
+        if body_len > 0:
+            var body_ptr = resp._body_ptr()
+            var off = 0
+            while off < body_len:
+                var rem = body_len - off
+                var chunk = rem if rem <= mfs else mfs
+                var is_last = (off + chunk) == body_len
+                p[unsafe_offset=pos] = UInt8((chunk >> 16) & 0xFF)
+                p[unsafe_offset=pos + 1] = UInt8((chunk >> 8) & 0xFF)
+                p[unsafe_offset=pos + 2] = UInt8(chunk & 0xFF)
+                p[unsafe_offset=pos + 3] = UInt8(0)  # FrameType.DATA
+                p[unsafe_offset=pos + 4] = UInt8(0x01 if is_last else 0x00)
+                p[unsafe_offset=pos + 5] = UInt8((sid >> 24) & 0x7F)
+                p[unsafe_offset=pos + 6] = UInt8((sid >> 16) & 0xFF)
+                p[unsafe_offset=pos + 7] = UInt8((sid >> 8) & 0xFF)
+                p[unsafe_offset=pos + 8] = UInt8(sid & 0xFF)
+                pos += 9
+                unsafe_memcpy(
+                    dest=p.unsafe_offset(pos),
+                    src=body_ptr.unsafe_offset(off),
+                    count=chunk,
+                )
+                pos += chunk
+                off += chunk
+        self.conn.send_window -= body_len
+        s.state = StreamState.CLOSED()
+        s.send_window -= body_len
 
     def emit_response(mut self, sid: Int, var resp: Response) raises:
         """Encode + queue the response for ``sid``."""

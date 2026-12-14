@@ -127,9 +127,56 @@ struct TlsTransport(Movable):
         )
 
     @always_inline
+    def rbio_set_ext(mut self, bytes: Span[UInt8, _]):
+        """Attach borrowed ciphertext slice for zero-copy ``SSL_read``."""
+        self._fns.rbio_set_ext(
+            self.ssl_addr, Int(bytes.unsafe_ptr()), c_int(len(bytes))
+        )
+
+    @always_inline
+    def rbio_finish_ext(mut self) -> Int:
+        """Detach borrowed slice, spilling any partial-record tail."""
+        return Int(self._fns.rbio_finish_ext(self.ssl_addr))
+
+    @always_inline
     def wbio_pending(imm self) -> Int:
         """Return ciphertext bytes waiting in the memory-BIO write side."""
         return Int(self._fns.wbio_pending(self.ssl_addr))
+
+    @always_inline
+    def wbio_flush_fd(mut self, fd: Int) -> Int:
+        """Zero-copy non-blocking flush of ``wbio`` directly to ``fd``."""
+        var rc = Int(self._fns.wbio_flush_fd(self.ssl_addr, c_int(fd)))
+        if rc < 0:
+            self.phase = TLS_CLOSED
+        return rc
+
+    @always_inline
+    def write_flush(
+        mut self,
+        fd: Int,
+        bytes: Span[UInt8, _],
+        off: Int,
+        allow_inline: Bool,
+    ) -> Int:
+        """Encrypt ``bytes[off:]`` and optionally flush ``wbio`` inline to ``fd``.
+        """
+        var n = len(bytes) - off
+        var ptr = Int(bytes.unsafe_ptr()) + off if n > 0 else 0
+        if n < 0:
+            n = 0
+        var rc = Int(
+            self._fns.write_flush(
+                self.ssl_addr,
+                c_int(fd),
+                ptr,
+                c_int(n),
+                c_int(1 if allow_inline else 0),
+            )
+        )
+        if rc < 0:
+            self.phase = TLS_CLOSED
+        return rc
 
     @always_inline
     def drain_wbio_into(mut self, mut dst: List[UInt8]) -> Int:

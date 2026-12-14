@@ -219,7 +219,12 @@ def _do_ssl_free(imm lib: OwnedDLHandle, ssl_addr: Int) raises:
 
 
 comptime _FnSslIoEx = def(Int, Int, c_int) thin abi("C") -> c_int
+comptime _FnSslSetExt = def(Int, Int, c_int) thin abi("C") -> None
 comptime _FnSslInt = def(Int) thin abi("C") -> c_int
+comptime _FnSslIntFd = def(Int, c_int) thin abi("C") -> c_int
+comptime _FnSslWriteFlush = def(Int, c_int, Int, c_int, c_int) thin abi(
+    "C"
+) -> c_int
 comptime _FnSslFree = def(Int) thin abi("C") -> None
 comptime _FnSslNewAccept = def(Int, c_int) thin abi("C") -> Int
 comptime _FnSslNewAcceptMem = def(Int) thin abi("C") -> Int
@@ -233,8 +238,12 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
     var read_ex: _FnSslIoEx
     var write_ex: _FnSslIoEx
     var rbio_write: _FnSslIoEx
+    var rbio_set_ext: _FnSslSetExt
+    var rbio_finish_ext: _FnSslInt
     var wbio_pending: _FnSslInt
     var wbio_read: _FnSslIoEx
+    var wbio_flush_fd: _FnSslIntFd
+    var write_flush: _FnSslWriteFlush
     var pending: _FnSslInt
     var has_pending: _FnSslInt
     var do_handshake: _FnSslInt
@@ -250,8 +259,16 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
         self.read_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_read_ex")
         self.write_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_write_ex")
         self.rbio_write = dl_sym[_FnSslIoEx](lib, "flare_ssl_rbio_write")
+        self.rbio_set_ext = dl_sym[_FnSslSetExt](lib, "flare_ssl_rbio_set_ext")
+        self.rbio_finish_ext = dl_sym[_FnSslInt](
+            lib, "flare_ssl_rbio_finish_ext"
+        )
         self.wbio_pending = dl_sym[_FnSslInt](lib, "flare_ssl_wbio_pending")
         self.wbio_read = dl_sym[_FnSslIoEx](lib, "flare_ssl_wbio_read")
+        self.wbio_flush_fd = dl_sym[_FnSslIntFd](lib, "flare_ssl_wbio_flush_fd")
+        self.write_flush = dl_sym[_FnSslWriteFlush](
+            lib, "flare_ssl_write_flush"
+        )
         self.pending = dl_sym[_FnSslInt](lib, "flare_ssl_pending")
         self.has_pending = dl_sym[_FnSslInt](lib, "flare_ssl_has_pending")
         self.do_handshake = dl_sym[_FnSslInt](lib, "flare_ssl_do_handshake")

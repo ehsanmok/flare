@@ -512,7 +512,19 @@ struct HpackDecoder(Copyable, Defaultable):
                     var pair = decode_integer(buf, off, 7)
                     off = pair.offset
                     idx = pair.value
-                var h = self._lookup(idx)
+                var h: HpackHeader
+                if idx <= 0:
+                    raise Error("hpack: index 0")
+                elif idx <= STATIC_TABLE_LEN:
+                    h = HpackHeader(
+                        String(global_constant[_STATIC_NAMES]()[idx]),
+                        String(global_constant[_STATIC_VALUES]()[idx]),
+                    )
+                else:
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    h = self.dynamic[d].copy()
                 if budget > 0:
                     decoded += h.name.byte_length() + h.value.byte_length() + 32
                     if decoded > budget:
@@ -529,8 +541,13 @@ struct HpackDecoder(Copyable, Defaultable):
                 var name: String
                 if idx == 0:
                     name = self._decode_str(buf, off)
+                elif idx <= STATIC_TABLE_LEN:
+                    name = String(global_constant[_STATIC_NAMES]()[idx])
                 else:
-                    name = self._lookup_name(idx)
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    name = self.dynamic[d].name.copy()
                 var val = self._decode_str(buf, off)
                 if budget > 0:
                     decoded += name.byte_length() + val.byte_length() + 32
@@ -564,8 +581,13 @@ struct HpackDecoder(Copyable, Defaultable):
                 var name: String
                 if idx == 0:
                     name = self._decode_str(buf, off)
+                elif idx <= STATIC_TABLE_LEN:
+                    name = String(global_constant[_STATIC_NAMES]()[idx])
                 else:
-                    name = self._lookup_name(idx)
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    name = self.dynamic[d].name.copy()
                 var val = self._decode_str(buf, off)
                 if budget > 0:
                     decoded += name.byte_length() + val.byte_length() + 32

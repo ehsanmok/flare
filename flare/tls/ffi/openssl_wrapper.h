@@ -330,11 +330,46 @@ flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx);
 /** Feed ``len`` ciphertext bytes from the network into the SSL's read BIO. */
 int flare_ssl_rbio_write(flare_ssl_t ssl, const uint8_t* buf, int len);
 
+/**
+ * Attach a borrowed read-only ciphertext slice directly to the SSL's read BIO
+ * for zero-copy ``SSL_read`` / ``SSL_do_handshake``. Must be paired with
+ * ``flare_ssl_rbio_finish_ext`` before ``buf`` is recycled or freed.
+ */
+void flare_ssl_rbio_set_ext(flare_ssl_t ssl, const uint8_t* buf, int len);
+
+/**
+ * Detach the borrowed ciphertext slice attached by ``flare_ssl_rbio_set_ext``,
+ * spilling any unconsumed partial-record tail into the BIO's internal buffer.
+ */
+int flare_ssl_rbio_finish_ext(flare_ssl_t ssl);
+
 /** Return number of ciphertext bytes buffered in the SSL's write BIO. */
 int flare_ssl_wbio_pending(flare_ssl_t ssl);
 
 /** Drain up to ``len`` ciphertext bytes from the SSL's write BIO into ``buf``. */
 int flare_ssl_wbio_read(flare_ssl_t ssl, uint8_t* buf, int len);
+
+/**
+ * Flush all ciphertext currently in ``wbio`` directly to ``fd`` using
+ * non-blocking ``send(MSG_NOSIGNAL | MSG_DONTWAIT)`` with zero extra copies.
+ *
+ * @return 0 if all ciphertext was sent (wbio is now empty),
+ *         >0 number of unsent ciphertext bytes remaining in wbio after EAGAIN,
+ *         -1 on fatal socket error.
+ */
+int flare_ssl_wbio_flush_fd(flare_ssl_t ssl, int fd);
+
+/**
+ * Encrypt ``len`` plaintext bytes via ``SSL_write`` into ``wbio`` and, if
+ * ``allow_inline`` is non-zero, immediately flush ``wbio`` to ``fd``.
+ *
+ * @return 0 if all ciphertext was flushed (or wbio is empty),
+ *         >0 number of ciphertext bytes remaining in wbio,
+ *         -1 on fatal SSL or socket error.
+ */
+int flare_ssl_write_flush(
+    flare_ssl_t ssl, int fd, const uint8_t* buf, int len, int allow_inline
+);
 
 /**
  * Drive ``SSL_accept`` (server side) or ``SSL_connect`` (client
