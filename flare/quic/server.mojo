@@ -1303,6 +1303,22 @@ struct QuicListener(Movable):
             )
         return req^
 
+    def take_http3_request_into(
+        mut self, slot: Int, stream_id: Int, mut req: Request
+    ) raises:
+        """Materialize ``(slot, stream_id)`` into a caller-recycled ``Request``.
+        """
+        if slot < 0 or slot >= len(self.http3_connections):
+            raise Error(
+                "take_http3_request: slot " + String(slot) + " out of range"
+            )
+        ref h3 = self.http3_connections[slot]
+        h3.take_request_into(stream_id, req)
+        if req.body_pipe:
+            self._streamed_bodies.append(
+                Http3Tunnel(slot, stream_id, self.connections[slot].serial)
+            )
+
     def _append_http3_egress(
         mut self,
         slot: Int,

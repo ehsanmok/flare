@@ -338,6 +338,93 @@ struct WsProtocol(Copyable, Movable):
         out_len = plen
         return 1
 
+    @always_inline
+    def try_next_unfrag_in_buf(
+        mut self,
+        base_ptr: Pointer[UInt8, MutAnyOrigin],
+        buf_len: Int,
+        mut in_pos: Int,
+        mut out_is_text: Bool,
+        mut out_ptr_off: Int,
+        mut out_len: Int,
+    ) -> Int:
+        """Zero-copy in-place fast decode directly from a mutable external buffer
+        (e.g. an ``io_uring`` provided recv buffer) when ``self.inbox`` is empty.
+
+        Returns:
+            0: incomplete frame (spill ``base_ptr[in_pos:buf_len]`` to ``inbox``)
+            1: message ready at ``base_ptr[out_ptr_off : out_ptr_off + out_len]``
+            2: non-fast frame (spill remainder to ``inbox`` and run ``next_event``)
+            3: invalid UTF-8 (session already failed with 1007)
+        """
+        if self.finished():
+            return 0
+        var avail = buf_len - in_pos
+        if avail < 2:
+            return 0
+        if self._frag_opcode != 0:
+            return 2
+        var base = base_ptr.unsafe_offset(in_pos)
+        var b0 = base[unsafe_offset=0]
+        var b1 = base[unsafe_offset=1]
+        if (b0 != UInt8(0x81) and b0 != UInt8(0x82)) or (b1 & UInt8(0x80)) == 0:
+            return 2
+        var plen7 = Int(b1 & UInt8(0x7F))
+        var pos = 2
+        var plen: Int
+        if plen7 < 126:
+            plen = plen7
+        elif plen7 == 126:
+            if avail < 4:
+                return 0
+            plen = (Int(base[unsafe_offset=2]) << 8) | Int(
+                base[unsafe_offset=3]
+            )
+            pos = 4
+        else:
+            if avail < 10:
+                return 0
+            if (base[unsafe_offset=2] & UInt8(0x80)) != 0:
+                return 2
+            if (
+                Int(base[unsafe_offset=2])
+                | Int(base[unsafe_offset=3])
+                | Int(base[unsafe_offset=4])
+                | Int(base[unsafe_offset=5])
+            ) != 0:
+                return 2
+            plen = (
+                (Int(base[unsafe_offset=6]) << 24)
+                | (Int(base[unsafe_offset=7]) << 16)
+                | (Int(base[unsafe_offset=8]) << 8)
+                | Int(base[unsafe_offset=9])
+            )
+            pos = 10
+        if plen > self.max_message:
+            return 2
+        var total = pos + 4 + plen
+        if avail < total:
+            return 0
+        var key = SIMD[DType.uint8, 4](
+            base[unsafe_offset=pos],
+            base[unsafe_offset=pos + 1],
+            base[unsafe_offset=pos + 2],
+            base[unsafe_offset=pos + 3],
+        )
+        var payload_ptr = base.unsafe_offset(pos + 4)
+        var is_text = b0 == UInt8(0x81)
+        in_pos += total
+        if is_text:
+            if not _unmask_and_check_utf8_in_place(payload_ptr, plen, key):
+                self._fail(Int(WsCloseCode.INVALID_PAYLOAD))
+                return 3
+        else:
+            _unmask_in_place(payload_ptr, plen, key)
+        out_is_text = is_text
+        out_ptr_off = in_pos - plen
+        out_len = plen
+        return 1
+
     def _fail(mut self, code: Int):
         self.failed = True
         self.close(UInt16(code))

@@ -73,11 +73,95 @@ struct WsConnHandle(Movable):
         self.session.proto.close(WsCloseCode.INTERNAL_ERROR)
         self.close_code = Int(WsCloseCode.INTERNAL_ERROR)
 
-    def on_readable_from_buf(mut self, data: Span[UInt8, _]) -> StepResult:
+    def on_readable_from_buf(
+        mut self, data: Span[UInt8, _], flush_now: Bool = True
+    ) -> StepResult:
         """Process pre-received WebSocket bytes (io_uring path)."""
         if len(data) > 0:
             self.session.proto.inbox.extend(data)
-        return self._pump()
+        self._pump_inner()
+        if flush_now:
+            return self._step()
+        return self._step_no_flush()
+
+    def on_readable_from_mut_buf(
+        mut self,
+        buf: Pointer[UInt8, MutAnyOrigin],
+        buf_len: Int,
+        flush_now: Bool = True,
+    ) -> StepResult:
+        """Zero-copy fast path for mutable ``io_uring`` provided recv buffers.
+
+        When ``inbox`` is empty, unmasks and dispatches complete unfragmented
+        TEXT/BINARY frames directly out of ``buf`` without copying into
+        ``inbox``. Any trailing partial or control frame spills into ``inbox``
+        and falls through to :meth:`_pump_inner`.
+        """
+        if (
+            len(self.session.proto.inbox) == 0
+            and self.session.proto._in_pos == 0
+            and buf_len > 0
+        ):
+            var pos = 0
+            var is_text = False
+            var off = 0
+            var plen = 0
+            var need_pump = False
+            while pos < buf_len:
+                var st = self.session.proto.try_next_unfrag_in_buf(
+                    buf, buf_len, pos, is_text, off, plen
+                )
+                if st == 1:
+                    var msg: WsMessage
+                    if plen <= _WS_MSG_INLINE_CAP:
+                        msg = WsMessage._from_inline(
+                            is_text,
+                            buf.unsafe_offset(off),
+                            plen,
+                        )
+                    else:
+                        var payload = List[UInt8](capacity=plen)
+                        payload.resize(unsafe_uninit_length=plen)
+                        unsafe_memcpy(
+                            dest=payload.unsafe_ptr(),
+                            src=buf.unsafe_offset(off),
+                            count=plen,
+                        )
+                        msg = WsMessage._take_payload(is_text, payload^)
+                    try:
+                        self.hooks.msg_thunk(
+                            self.handler_addr, self.session, msg^
+                        )
+                    except:
+                        self._fail_handler()
+                        break
+                    continue
+                if st == 3:
+                    self.close_code = Int(WsCloseCode.INVALID_PAYLOAD)
+                    break
+                if st == 2:
+                    need_pump = True
+                break
+            if pos < buf_len and not self.session.proto.finished():
+                self.session.proto.inbox.extend(
+                    Span[UInt8, _](
+                        unsafe_ptr=buf.unsafe_offset(pos),
+                        length=buf_len - pos,
+                    )
+                )
+                if need_pump:
+                    self._pump_inner()
+            if flush_now:
+                return self._step()
+            return self._step_no_flush()
+        if buf_len > 0:
+            self.session.proto.inbox.extend(
+                Span[UInt8, _](unsafe_ptr=buf, length=buf_len)
+            )
+        self._pump_inner()
+        if flush_now:
+            return self._step()
+        return self._step_no_flush()
 
     def on_readable(mut self) -> StepResult:
         var taken = 0
@@ -114,6 +198,10 @@ struct WsConnHandle(Movable):
         return self._step()
 
     def _pump(mut self) -> StepResult:
+        self._pump_inner()
+        return self._step()
+
+    def _pump_inner(mut self):
         var is_text = False
         var off = 0
         var plen = 0
@@ -169,7 +257,6 @@ struct WsConnHandle(Movable):
                 self._fail_handler()
                 break
         self.session.proto.compact_inbox()
-        return self._step()
 
     def _flush(mut self) -> Bool:
         ref out = self.session.proto.outbox
@@ -198,6 +285,9 @@ struct WsConnHandle(Movable):
     def _step(mut self) -> StepResult:
         if not self._flush():
             return StepResult(done=True)
+        return self._step_no_flush()
+
+    def _step_no_flush(mut self) -> StepResult:
         ref proto = self.session.proto
         var pending = len(proto.outbox) > 0
         var over = proto.close_sent or proto.finished()

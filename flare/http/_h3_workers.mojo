@@ -30,6 +30,7 @@ from ._server.config import ServerConfig
 from .cancel import Cancel, CancelReason
 from .fs import _fs_drain_inotify, _fs_set_reactor_managed
 from .handler import Handler
+from .request import Request
 from .response import Response
 
 
@@ -77,11 +78,25 @@ def _serve_h3_stream[
     mut handler: H,
     parks: Int = 0,
 ):
+    var req = Request(method="GET", url="/")
+    _serve_h3_stream_into[H](listener, slot, stream_id, handler, req, parks)
+
+
+def _serve_h3_stream_into[
+    H: Handler & Copyable
+](
+    mut listener: QuicListener,
+    slot: Int,
+    stream_id: Int,
+    mut handler: H,
+    mut req: Request,
+    parks: Int = 0,
+):
     var resp: Response
     var expose = False
     var request_id = String("")
     try:
-        var req = listener.take_http3_request(slot, stream_id)
+        listener.take_http3_request_into(slot, stream_id, req)
         expose = req.expose_errors
         try:
             resp = handler.serve(req).lower()
@@ -123,6 +138,7 @@ def pump_h3_requests_into[
     mut handler: H,
     mut ready_slots: List[Int],
     mut ready: List[Int],
+    mut req: Request,
     parks: Int = 0,
 ) raises -> Int:
     """Run ``handler`` over every completed request on every connection of ``listener`` using caller-recycled scratch lists.
@@ -133,7 +149,9 @@ def pump_h3_requests_into[
         var slot = ready_slots[si]
         listener.take_http3_completed_streams_into(slot, ready)
         for j in range(len(ready)):
-            _serve_h3_stream[H](listener, slot, ready[j], handler, parks)
+            _serve_h3_stream_into[H](
+                listener, slot, ready[j], handler, req, parks
+            )
             dispatched += 1
     return dispatched
 
@@ -145,8 +163,9 @@ def pump_h3_requests[
     """
     var ready_slots = List[Int]()
     var ready = List[Int]()
+    var req = Request(method="GET", url="/")
     return pump_h3_requests_into[H](
-        listener, handler, ready_slots, ready, parks
+        listener, handler, ready_slots, ready, req, parks
     )
 
 
@@ -194,6 +213,7 @@ def _h3_park_phase(
         var done = t[].step(slots[i], gens[i], reactor)
         if done:
             _h3_deliver(listener, done.take())
+    t[].flush_batch()
 
 
 def _h3_park_drain(
@@ -232,6 +252,7 @@ def _serve_loop[
     var events = List[Event]()
     var ready_slots = List[Int](capacity=64)
     var ready_streams = List[Int](capacity=64)
+    var req_scratch = Request(method="GET", url="/")
     var inotify_tick: Int = 0
     var parks = park_table_new(
         config.max_parked_per_worker,
@@ -280,7 +301,12 @@ def _serve_loop[
             if (inotify_tick & 255) == 0:
                 _fs_drain_inotify()
             _ = pump_h3_requests_into[H](
-                listener, handler, ready_slots, ready_streams, parks
+                listener,
+                handler,
+                ready_slots,
+                ready_streams,
+                req_scratch,
+                parks,
             )
             if park_table(parks)[].active():
                 _h3_park_phase(listener, parks, reactor)

@@ -71,6 +71,7 @@ from ._reactor.lifecycle import (
     _conn_ptr_from_int,
 )
 from ._reactor.tagged_dispatch import (
+    KIND_FRESH,
     KIND_H1,
     KIND_H2,
     KIND_PENDING,
@@ -108,11 +109,14 @@ from ._uring_tls_helpers import (
     _uring_tls_on_send_complete,
 )
 from ._uring_unified_helpers import (
-    _alloc_pending_from_fd,
     _parse_cqe_batch_cap,
+    _set_tcp_nodelay_fd,
     _stage_pbuf_return,
     _uring_cleanup_unified,
+    _uring_drive_fresh,
     _uring_drive_h1,
+    _uring_drive_pending,
+    _uring_drive_ws_recv,
     _uring_flush_h2,
     _uring_migrate_h1_to_h2,
     _uring_migrate_h1_to_ws,
@@ -191,7 +195,9 @@ def _uring_on_send_complete[
         buf_pool_release(buf_pool, ch_ptr[].write_buf)
         ch_ptr[].write_pos = 0
         if ch_ptr[]._ws_upgrade_pending:
-            return _uring_migrate_h1_to_ws(fd, conn_id, config, conns, ureactor)
+            return _uring_migrate_h1_to_ws(
+                fd, conn_id, config, conns, ureactor, buf_pool
+            )
         if ch_ptr[]._h2c_upgrade_pending:
             if not _uring_migrate_h1_to_h2(fd, h2_config, conns, ws_hooks):
                 return True
@@ -269,12 +275,17 @@ def _uring_on_send_complete[
             ureactor.submit_send(fd, out.unsafe_ptr(), len(out), conn_id)
             return False
         ws_ptr[].send_in_flight = False
-        if ws_ptr[].close_code != 0 or ws_ptr[].peer_gone:
+        var ws_over = (
+            ws_ptr[].session.proto.close_sent
+            or ws_ptr[].session.proto.finished()
+        )
+        if ws_ptr[].peer_gone or ws_over:
             return True
         if len(ws_ptr[].session.proto.inbox) > ws_ptr[].session.proto._in_pos:
             var empty_buf = stack_allocation[1, UInt8]()
             var ws_step = ws_ptr[].on_readable_from_buf(
-                Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
+                Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
+                flush_now=not submit_send,
             )
             if ws_step.done:
                 return True
@@ -282,6 +293,11 @@ def _uring_on_send_complete[
                 ref out2 = ws_ptr[].session.proto.outbox
                 ureactor.submit_send(fd, out2.unsafe_ptr(), len(out2), conn_id)
                 ws_ptr[].send_in_flight = True
+                return False
+        if len(ws_ptr[].session.proto.outbox) == 0:
+            buf_pool_release(buf_pool, ws_ptr[].session.proto.outbox)
+        if len(ws_ptr[].session.proto.inbox) == 0:
+            buf_pool_release(buf_pool, ws_ptr[].session.proto.inbox)
         return False
     return False
 
@@ -430,9 +446,8 @@ def run_uring_unified_reactor_loop_shared[
                             _alloc_tls_mem_from_fd(client_fd, tls_ctx_addr),
                         )
                     else:
-                        packed_conn = _pack(
-                            KIND_PENDING, _alloc_pending_from_fd(client_fd)
-                        )
+                        _set_tcp_nodelay_fd(client_fd)
+                        packed_conn = _pack(KIND_FRESH, 0)
                 except:
                     var c = c_int(client_fd)
                     _ = _close(c)
@@ -666,117 +681,59 @@ def run_uring_unified_reactor_loop_shared[
                         ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
             elif k == KIND_WS:
-                var ws_ptr = _ws_conn_ptr_from_int(a)
-                if ws_ptr[].send_in_flight:
-                    # Outbox pointer is owned by in-flight OP_SEND; stage raw
-                    # bytes into inbox and dispatch when send completes.
-                    ws_ptr[].session.proto.inbox.extend(view)
-                    if decision.return_buf:
-                        _stage_pbuf_return(
-                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
-                        )
-                else:
-                    var ws_step = ws_ptr[].on_readable_from_buf(view)
-                    if decision.return_buf:
-                        _stage_pbuf_return(
-                            ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
-                        )
-                    step_done = ws_step.done
-                    if not step_done and ws_step.want_write:
-                        if not submit_send:
-                            var wr = ws_ptr[].on_writable()
-                            step_done = wr.done
-                            if not step_done and wr.want_write:
-                                ref out = ws_ptr[].session.proto.outbox
-                                if len(out) > 0:
-                                    try:
-                                        ureactor.submit_send(
-                                            fd,
-                                            out.unsafe_ptr(),
-                                            len(out),
-                                            conn_id,
-                                        )
-                                        ws_ptr[].send_in_flight = True
-                                    except:
-                                        step_done = True
-                        else:
-                            ref out = ws_ptr[].session.proto.outbox
-                            if len(out) > 0:
-                                try:
-                                    ureactor.submit_send(
-                                        fd, out.unsafe_ptr(), len(out), conn_id
-                                    )
-                                    ws_ptr[].send_in_flight = True
-                                except:
-                                    step_done = True
-            else:
-                # KIND_PENDING: sniff HTTP/2 preface vs HTTP/1.1.
-                var pending_ptr = _pending_conn_ptr_from_int(a)
-                var proto = pending_ptr[].feed_bytes(view)
+                step_done = _uring_drive_ws_recv(
+                    fd,
+                    conn_id,
+                    a,
+                    buf.unsafe_origin_cast[MutAnyOrigin](),
+                    n,
+                    submit_send,
+                    ureactor,
+                    buf_pool,
+                )
                 if decision.return_buf:
                     _stage_pbuf_return(
                         ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                if proto != PROTO_NEED_MORE:
-                    var prefaced = pending_ptr[].take_stream_and_buf()
-                    var inherited_fd = pending_ptr[]._stream._socket.fd
-                    var inherited_peer = pending_ptr[].peer
-                    pending_ptr[]._stream._socket.fd = c_int(-1)
-                    _pending_conn_free_addr(a)
-                    var raw = RawSocket(
-                        inherited_fd, AF_INET, SOCK_STREAM, _wrap=True
+            elif k == KIND_FRESH:
+                step_done = _uring_drive_fresh[H](
+                    fd,
+                    conn_id,
+                    view,
+                    config,
+                    h2_config,
+                    handler,
+                    conns,
+                    ureactor,
+                    ws_hooks,
+                    parks,
+                    submit_send,
+                    buf_pool,
+                )
+                if decision.return_buf:
+                    _stage_pbuf_return(
+                        ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                     )
-                    var stream = TcpStream(raw^, inherited_peer)
-                    if proto == PROTO_HTTP2:
-                        try:
-                            var h2_addr = _h2_conn_alloc_addr(
-                                stream^, h2_config.copy(), ws_hooks.copy()
-                            )
-                            conns[fd] = _pack(KIND_H2, h2_addr)
-                            var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
-                            h2_ptr[].parks = parks
-                            if len(prefaced) > 0:
-                                h2_ptr[].push_initial_bytes(
-                                    Span[UInt8, _](prefaced)
-                                )
-                            var st = h2_ptr[].dispatch_fed(handler, config)
-                            if st.done:
-                                step_done = True
-                            else:
-                                step_done = _uring_flush_h2(
-                                    fd,
-                                    conn_id,
-                                    config,
-                                    h2_addr,
-                                    submit_send,
-                                    ureactor,
-                                )
-                        except:
-                            _ = conns.pop(fd)
-                            step_done = True
-                    else:
-                        try:
-                            var h1_addr = _conn_alloc_addr(stream^)
-                            conns[fd] = _pack(KIND_H1, h1_addr)
-                            var ch_ptr = _conn_ptr_from_int(h1_addr)
-                            ch_ptr[].h2c_upgrade_allowed = True
-                            ch_ptr[].parks = parks
-                            step_done = _uring_drive_h1[H](
-                                fd,
-                                conn_id,
-                                Span[UInt8, _](prefaced),
-                                config,
-                                h2_config,
-                                handler,
-                                conns,
-                                ureactor,
-                                ws_hooks,
-                                submit_send,
-                                buf_pool,
-                            )
-                        except:
-                            _ = conns.pop(fd)
-                            step_done = True
+            else:
+                step_done = _uring_drive_pending[H](
+                    fd,
+                    conn_id,
+                    a,
+                    view,
+                    config,
+                    h2_config,
+                    handler,
+                    conns,
+                    ureactor,
+                    ws_hooks,
+                    parks,
+                    submit_send,
+                    buf_pool,
+                )
+                if decision.return_buf:
+                    _stage_pbuf_return(
+                        ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
+                    )
 
             if (not step_done) and (not comp.has_more):
                 try:

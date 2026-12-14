@@ -1061,6 +1061,7 @@ def _park_phase_unified[
                 ws_hooks,
                 parks,
             )
+    park_table(parks)[].flush_batch()
 
 
 def _park_drain_unified(

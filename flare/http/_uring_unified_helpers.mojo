@@ -9,25 +9,37 @@ from flare.http.handler import Handler
 from flare.http.proto.h2_config import Http2Config
 from flare.http.server import ServerConfig
 from flare.net import RawSocket, SocketAddr
-from flare.net._libc import AF_INET, SOCK_STREAM
+from flare.net._libc import AF_INET, SOCK_STREAM, _close
 from flare.runtime import Reactor
 from flare.runtime.uring_reactor import UringReactor, _pbuf_ring_add
 from flare.tcp import TcpStream
 from flare.ws.server_h2 import WsH2Hooks
 
 from ._h2_conn_handle import (
+    PROTO_HTTP1,
+    PROTO_HTTP2,
+    PROTO_NEED_MORE,
+    _H2_PREFACE_BYTES_LEN,
+    _h2_conn_alloc_addr,
     _h2_conn_alloc_addr_from_h2c_upgrade,
     _h2_conn_free_addr,
     _h2_conn_ptr_from_int,
+    _h2_preface_byte,
     _pending_conn_alloc_addr,
     _pending_conn_free_addr,
+    _pending_conn_ptr_from_int,
 )
 from ._park import park_table
 from ._reactor import ConnHandle, STATE_WRITING
 from ._reactor.buf_pool import buf_pool_acquire, buf_pool_release
 from ._reactor.fd_map import FdMap
-from ._reactor.lifecycle import _conn_free_addr, _conn_ptr_from_int
+from ._reactor.lifecycle import (
+    _conn_alloc_addr,
+    _conn_free_addr,
+    _conn_ptr_from_int,
+)
 from ._reactor.tagged_dispatch import (
+    KIND_FRESH,
     KIND_H1,
     KIND_H2,
     KIND_PENDING,
@@ -76,6 +88,33 @@ def _alloc_pending_from_fd(fd: Int) raises -> Int:
     raw.set_tcp_nodelay(True)
     var stream = TcpStream(raw^, SocketAddr.localhost(0))
     return _pending_conn_alloc_addr(stream^)
+
+
+@always_inline
+def _set_tcp_nodelay_fd(fd: Int) raises:
+    """Enable ``TCP_NODELAY`` on ``fd`` without taking ownership of ``fd``."""
+    var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, _wrap=True)
+    try:
+        raw.set_tcp_nodelay(True)
+    except e:
+        raw.fd = c_int(-1)
+        raise e^
+    raw.fd = c_int(-1)
+
+
+@always_inline
+def _sniff_h2_preface(data: Span[UInt8, _]) -> Int:
+    """Classify the first received bytes as HTTP/1.1, HTTP/2, or partial preface.
+    """
+    var n = len(data)
+    var check_end = n if n < _H2_PREFACE_BYTES_LEN else _H2_PREFACE_BYTES_LEN
+    var ptr = data.unsafe_ptr()
+    for pos in range(check_end):
+        if ptr[unsafe_offset=pos] != _h2_preface_byte(pos):
+            return PROTO_HTTP1
+    if n >= _H2_PREFACE_BYTES_LEN:
+        return PROTO_HTTP2
+    return PROTO_NEED_MORE
 
 
 @always_inline
@@ -135,7 +174,10 @@ def _uring_cleanup_unified(
         return
     var k = _kind(packed)
     var a = _addr(packed)
-    if k == KIND_PENDING:
+    if k == KIND_FRESH:
+        var c = c_int(fd)
+        _ = _close(c)
+    elif k == KIND_PENDING:
         _pending_conn_free_addr(a)
     elif k == KIND_H1:
         var ch = _conn_ptr_from_int(a)
@@ -152,6 +194,10 @@ def _uring_cleanup_unified(
             park_table(parks2)[].close_conn(fd, park_reactor)
         _h2_conn_free_addr(a)
     elif k == KIND_WS:
+        if buf_pool != 0:
+            var ws_p = _ws_conn_ptr_from_int(a)
+            buf_pool_release(buf_pool, ws_p[].session.proto.outbox)
+            buf_pool_release(buf_pool, ws_p[].session.proto.inbox)
         _ws_conn_free_addr(a)
     elif k == KIND_TLS:
         _tls_conn_free_addr(a)
@@ -233,6 +279,7 @@ def _uring_migrate_h1_to_ws(
     config: ServerConfig,
     mut conns: FdMap[Int],
     mut ureactor: UringReactor,
+    buf_pool: Int = 0,
 ) raises -> Bool:
     var packed = conns.get_or_zero(fd)
     if packed == 0 or _kind(packed) != KIND_H1:
@@ -246,6 +293,9 @@ def _uring_migrate_h1_to_ws(
     var peer = h1[].peer
     var inherited = h1[]._stream._socket.fd
     h1[]._stream._socket.fd = c_int(-1)
+    if buf_pool != 0:
+        buf_pool_release(buf_pool, h1[].write_buf)
+        buf_pool_release(buf_pool, h1[].read_buf)
     _conn_free_addr(h1_addr)
     _ = conns.pop(fd)
     var raw = RawSocket(inherited, AF_INET, SOCK_STREAM, _wrap=True)
@@ -253,6 +303,7 @@ def _uring_migrate_h1_to_ws(
     var addr = _ws_conn_alloc_addr(ws^)
     conns[fd] = _pack(KIND_WS, addr)
     var h = _ws_conn_ptr_from_int(addr)
+    buf_pool_acquire(buf_pool, h[].session.proto.outbox)
     var step = h[].start()
     if step.done:
         return True
@@ -260,6 +311,10 @@ def _uring_migrate_h1_to_ws(
     if len(out) > 0 and not h[].send_in_flight:
         ureactor.submit_send(fd, out.unsafe_ptr(), len(out), conn_id)
         h[].send_in_flight = True
+    elif not h[].send_in_flight and len(out) == 0:
+        buf_pool_release(buf_pool, h[].session.proto.outbox)
+        if len(h[].session.proto.inbox) == 0:
+            buf_pool_release(buf_pool, h[].session.proto.inbox)
     return False
 
 
@@ -297,7 +352,7 @@ def _uring_drive_h1[
                         break
                 if ch_ptr[]._ws_upgrade_pending:
                     return _uring_migrate_h1_to_ws(
-                        fd, conn_id, config, conns, ureactor
+                        fd, conn_id, config, conns, ureactor, buf_pool
                     )
                 break
             if ch_ptr[]._h2c_upgrade_pending:
@@ -371,3 +426,196 @@ def _uring_drive_h1[
     except:
         step_done = True
     return step_done
+
+
+def _uring_drive_fresh[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    view: Span[UInt8, _],
+    config: ServerConfig,
+    h2_config: Http2Config,
+    ref handler: H,
+    mut conns: FdMap[Int],
+    mut ureactor: UringReactor,
+    ws_hooks: Optional[WsH2Hooks],
+    parks: Int,
+    submit_send: Bool,
+    buf_pool: Int,
+) -> Bool:
+    """First-recv protocol sniff for freshly accepted cleartext sockets.
+
+    Skips ``PendingConnHandle`` allocation on 99.99% of connections by
+    sniffing the HTTP/2 preface directly in the first provided recv buffer and
+    constructing ``ConnHandle`` or ``Http2ConnHandle`` immediately.
+    """
+    var proto = _sniff_h2_preface(view)
+    if proto == PROTO_HTTP1:
+        try:
+            var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, _wrap=True)
+            var h1_addr = _conn_alloc_addr(
+                TcpStream(raw^, SocketAddr.localhost(0))
+            )
+            conns[fd] = _pack(KIND_H1, h1_addr)
+            var ch_ptr = _conn_ptr_from_int(h1_addr)
+            ch_ptr[].h2c_upgrade_allowed = True
+            ch_ptr[].parks = parks
+            return _uring_drive_h1[H](
+                fd,
+                conn_id,
+                view,
+                config,
+                h2_config,
+                handler,
+                conns,
+                ureactor,
+                ws_hooks,
+                submit_send,
+                buf_pool,
+            )
+        except:
+            return True
+    if proto == PROTO_HTTP2:
+        try:
+            var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, _wrap=True)
+            var h2_addr = _h2_conn_alloc_addr(
+                TcpStream(raw^, SocketAddr.localhost(0)),
+                h2_config.copy(),
+                ws_hooks.copy(),
+            )
+            conns[fd] = _pack(KIND_H2, h2_addr)
+            var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
+            h2_ptr[].parks = parks
+            h2_ptr[].push_initial_bytes(view)
+            var st = h2_ptr[].dispatch_fed(handler, config)
+            if st.done:
+                return True
+            return _uring_flush_h2(
+                fd, conn_id, config, h2_addr, submit_send, ureactor
+            )
+        except:
+            return True
+    try:
+        var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, _wrap=True)
+        var p_addr = _pending_conn_alloc_addr(
+            TcpStream(raw^, SocketAddr.localhost(0))
+        )
+        conns[fd] = _pack(KIND_PENDING, p_addr)
+        _ = _pending_conn_ptr_from_int(p_addr)[].feed_bytes(view)
+        return False
+    except:
+        return True
+
+
+def _uring_drive_ws_recv(
+    fd: Int,
+    conn_id: UInt64,
+    ws_addr: Int,
+    buf: Pointer[UInt8, MutAnyOrigin],
+    n: Int,
+    submit_send: Bool,
+    mut ureactor: UringReactor,
+    buf_pool: Int,
+) -> Bool:
+    """Zero-copy WebSocket recv on an ``io_uring`` provided buffer + ``BufferPool``.
+    """
+    var ws_ptr = _ws_conn_ptr_from_int(ws_addr)
+    if ws_ptr[].send_in_flight:
+        # Outbox pointer is owned by in-flight OP_SEND; stage raw bytes into
+        # inbox and dispatch when the send CQE completes.
+        ws_ptr[].session.proto.inbox.extend(
+            Span[UInt8, _](unsafe_ptr=buf, length=n)
+        )
+        return False
+    buf_pool_acquire(buf_pool, ws_ptr[].session.proto.outbox)
+    var ws_step = ws_ptr[].on_readable_from_mut_buf(
+        buf, n, flush_now=not submit_send
+    )
+    var step_done = ws_step.done
+    if not step_done and ws_step.want_write:
+        ref out = ws_ptr[].session.proto.outbox
+        if len(out) > 0:
+            try:
+                ureactor.submit_send(fd, out.unsafe_ptr(), len(out), conn_id)
+                ws_ptr[].send_in_flight = True
+            except:
+                step_done = True
+    if not step_done and not ws_ptr[].send_in_flight:
+        if len(ws_ptr[].session.proto.outbox) == 0:
+            buf_pool_release(buf_pool, ws_ptr[].session.proto.outbox)
+        if len(ws_ptr[].session.proto.inbox) == 0:
+            buf_pool_release(buf_pool, ws_ptr[].session.proto.inbox)
+    return step_done
+
+
+def _uring_drive_pending[
+    H: Handler
+](
+    fd: Int,
+    conn_id: UInt64,
+    pending_addr: Int,
+    view: Span[UInt8, _],
+    config: ServerConfig,
+    h2_config: Http2Config,
+    ref handler: H,
+    mut conns: FdMap[Int],
+    mut ureactor: UringReactor,
+    ws_hooks: Optional[WsH2Hooks],
+    parks: Int,
+    submit_send: Bool,
+    buf_pool: Int,
+) -> Bool:
+    """Continue sniffing a split HTTP/2 preface on a ``KIND_PENDING`` socket."""
+    var pending_ptr = _pending_conn_ptr_from_int(pending_addr)
+    var proto = pending_ptr[].feed_bytes(view)
+    if proto == PROTO_NEED_MORE:
+        return False
+    var prefaced = pending_ptr[].take_stream_and_buf()
+    var inherited_fd = pending_ptr[]._stream._socket.fd
+    var inherited_peer = pending_ptr[].peer
+    pending_ptr[]._stream._socket.fd = c_int(-1)
+    _pending_conn_free_addr(pending_addr)
+    var raw = RawSocket(inherited_fd, AF_INET, SOCK_STREAM, _wrap=True)
+    var stream = TcpStream(raw^, inherited_peer)
+    if proto == PROTO_HTTP2:
+        try:
+            var h2_addr = _h2_conn_alloc_addr(
+                stream^, h2_config.copy(), ws_hooks.copy()
+            )
+            conns[fd] = _pack(KIND_H2, h2_addr)
+            var h2_ptr = _h2_conn_ptr_from_int(h2_addr)
+            h2_ptr[].parks = parks
+            if len(prefaced) > 0:
+                h2_ptr[].push_initial_bytes(Span[UInt8, _](prefaced))
+            var st = h2_ptr[].dispatch_fed(handler, config)
+            if st.done:
+                return True
+            return _uring_flush_h2(
+                fd, conn_id, config, h2_addr, submit_send, ureactor
+            )
+        except:
+            _ = conns.pop(fd)
+            return True
+    try:
+        var h1_addr = _conn_alloc_addr(stream^)
+        conns[fd] = _pack(KIND_H1, h1_addr)
+        var ch_ptr = _conn_ptr_from_int(h1_addr)
+        ch_ptr[].h2c_upgrade_allowed = True
+        ch_ptr[].parks = parks
+        return _uring_drive_h1[H](
+            fd,
+            conn_id,
+            Span[UInt8, _](prefaced),
+            config,
+            h2_config,
+            handler,
+            conns,
+            ureactor,
+            ws_hooks,
+            submit_send,
+            buf_pool,
+        )
+    except:
+        _ = conns.pop(fd)
+        return True

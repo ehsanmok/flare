@@ -1,5 +1,7 @@
 """Event-driven WebSocket handlers for HTTP/1.1 upgrades on the reactor."""
 
+from std.sys import size_of
+
 from .client import WsMessage
 from .frame import DEFAULT_MAX_FRAME_BYTES, WsCloseCode
 from .protocol import DEFAULT_MAX_OUTBOX_BYTES, WsProtocol
@@ -95,6 +97,14 @@ def _clone_thunk[W: WsReactorHandler](addr: Int) raises -> Int:
     return Pool[W].alloc_move(Pool[W].get_ptr(addr)[].copy())
 
 
+def _stateless_clone_thunk(addr: Int) raises -> Int:
+    return addr
+
+
+def _stateless_destroy_thunk(addr: Int):
+    pass
+
+
 struct WsReactorHooks(Copyable):
     """A boxed handler prototype and its monomorphised thunks."""
 
@@ -143,6 +153,18 @@ def make_ws_reactor_hooks[
     idle_timeout_ms: Int = 60_000,
 ) raises -> WsReactorHooks:
     """Box ``handler`` as the prototype for every connection's copy."""
+    comptime if size_of[W]() == 0:
+        return WsReactorHooks(
+            addr=Pool[W].alloc_move(handler^),
+            open_thunk=_open_thunk[W],
+            msg_thunk=_msg_thunk[W],
+            close_thunk=_close_thunk[W],
+            destroy_thunk=_stateless_destroy_thunk,
+            clone_thunk=_stateless_clone_thunk,
+            max_message=max_message,
+            max_outbox=max_outbox,
+            idle_timeout_ms=idle_timeout_ms,
+        )
     return WsReactorHooks(
         addr=Pool[W].alloc_move(handler^),
         open_thunk=_open_thunk[W],

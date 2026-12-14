@@ -39,14 +39,29 @@ def encode_response_headers(
     )
 
 
+@always_inline
 def _is_connection_specific(name: String) -> Bool:
-    return (
-        ascii_eq_ignore_case(name, "connection")
-        or ascii_eq_ignore_case(name, "keep-alive")
-        or ascii_eq_ignore_case(name, "proxy-connection")
-        or ascii_eq_ignore_case(name, "transfer-encoding")
-        or ascii_eq_ignore_case(name, "upgrade")
-    )
+    var n = name.byte_length()
+    if n == 10:
+        var c0 = name.unsafe_ptr()[unsafe_offset=0] | UInt8(0x20)
+        if c0 == UInt8(ord("c")):
+            return ascii_eq_ignore_case(name, "connection")
+        if c0 == UInt8(ord("k")):
+            return ascii_eq_ignore_case(name, "keep-alive")
+        return False
+    if n == 7:
+        return (name.unsafe_ptr()[unsafe_offset=0] | UInt8(0x20)) == UInt8(
+            ord("u")
+        ) and ascii_eq_ignore_case(name, "upgrade")
+    if n == 16:
+        return (name.unsafe_ptr()[unsafe_offset=0] | UInt8(0x20)) == UInt8(
+            ord("p")
+        ) and ascii_eq_ignore_case(name, "proxy-connection")
+    if n == 17:
+        return (name.unsafe_ptr()[unsafe_offset=0] | UInt8(0x20)) == UInt8(
+            ord("t")
+        ) and ascii_eq_ignore_case(name, "transfer-encoding")
+    return False
 
 
 def _has_upper(s: String) -> Bool:
@@ -81,7 +96,7 @@ def encode_response_head(
     """
     if status < 100 or status > 599:
         raise Error("h3 writer: invalid HTTP status " + String(status))
-    out.reserve(len(out) + 64)
+    out.reserve(len(out) + 192)
     # Reserve 1-byte H3 frame type (0x01) + 1-byte length placeholder.
     out.append(UInt8(H3_FRAME_TYPE_HEADERS))
     var len_pos = len(out)

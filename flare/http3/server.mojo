@@ -915,6 +915,112 @@ struct Http3Connection(Copyable, Defaultable):
             self._remove_from_ready(stream_id)
         return req^
 
+    def take_request_into(mut self, stream_id: Int, mut req: Request) raises:
+        """Materialize ``stream_id`` into a caller-recycled :class:`Request`."""
+        if stream_id not in self.streams:
+            raise Error(
+                "Http3Connection.take_request: stream not tracked: "
+                + String(stream_id)
+            )
+        ref state = self.streams[stream_id]
+        if state.request_taken:
+            raise Error(
+                "Http3Connection.take_request: request already taken on stream "
+                + String(stream_id)
+            )
+        if state.too_large:
+            state.request_taken = True
+            if state.ready_queued:
+                state.ready_queued = False
+                self._remove_from_ready(stream_id)
+            raise Error("Http3Connection.take_request: request body too large")
+        if not state.headers_complete:
+            raise Error(
+                "Http3Connection.take_request: HEADERS frame not yet parsed on"
+                " stream "
+                + String(stream_id)
+            )
+        var method_at = -1
+        var path_at = -1
+        var trailer_method_at = -1
+        var trailer_path_at = -1
+        var ok = validate_request_fields(
+            state.headers,
+            False,
+            self.config.enable_connect_protocol,
+            method_at,
+            path_at,
+        )
+        if ok and len(state.trailers) > 0:
+            ok = validate_request_fields(
+                state.trailers, True, False, trailer_method_at, trailer_path_at
+            )
+        if not ok:
+            state.request_taken = True
+            if state.ready_queued:
+                state.ready_queued = False
+                self._remove_from_ready(stream_id)
+            raise Error(
+                "Http3Connection.take_request: malformed request on stream "
+                + String(stream_id)
+            )
+        req._reset_keepalive_fast(False)
+        swap(req.method, state.headers[method_at].value)
+        if path_at >= 0:
+            swap(req.url, state.headers[path_at].value)
+        else:
+            req.url = String("")
+        swap(req.body, state.body)
+        if state.streaming and not state.fin_received:
+            var body = List[UInt8]()
+            swap(body, req.body)
+            req.body_pipe = ArcPointer(BodyPipe(body^, False))
+            state.pipe = req.body_pipe
+        var n_hdrs = len(state.headers)
+        if n_hdrs > 3:
+            req.headers.reserve(n_hdrs - 3)
+        var cookie = String("")
+        var has_authority = False
+        for i in range(n_hdrs):
+            if i == method_at or i == path_at:
+                continue
+            ref name = state.headers[i].name
+            var nlen = name.byte_length()
+            if nlen > 0 and name.unsafe_ptr()[unsafe_offset=0] == UInt8(58):
+                if name == ":scheme":
+                    continue
+                if name == ":authority":
+                    var v = String()
+                    swap(v, state.headers[i].value)
+                    req.headers.set("Host", v^)
+                    has_authority = True
+                    continue
+            if nlen == 6 and name == "cookie":
+                if cookie.byte_length() > 0:
+                    cookie += "; "
+                cookie += state.headers[i].value
+                continue
+            if nlen == 4 and has_authority and name == "host":
+                continue
+            var k = String()
+            var v = String()
+            swap(k, state.headers[i].name)
+            swap(v, state.headers[i].value)
+            req.headers._append_validated(k^, v^)
+        if cookie.byte_length() > 0:
+            req.headers._append_validated("cookie", cookie^)
+        for i in range(len(state.trailers)):
+            if trailer_field_allowed(state.trailers[i].name):
+                var tk = String()
+                var tv = String()
+                swap(tk, state.trailers[i].name)
+                swap(tv, state.trailers[i].value)
+                req.trailers._append_validated(tk^, tv^)
+        state.request_taken = True
+        if state.ready_queued:
+            state.ready_queued = False
+            self._remove_from_ready(stream_id)
+
     def is_tunnel(self, stream_id: Int) -> Bool:
         """Whether ``stream_id`` carries an extended CONNECT request."""
         try:

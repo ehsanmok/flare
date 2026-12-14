@@ -513,9 +513,11 @@ struct ParkTable(Movable):
 
     @always_inline
     def flush_batch(mut self):
-        """Flush any coalesced deferred I/O registered during ``step(..., batch=True)``.
+        """Flush any coalesced deferred I/O registered during ``step(..., batch=True)``
+        and publish any batched stats to the shared control cell.
         """
         self._flusher.flush_all()
+        self.flush_stats()
 
     def step(
         mut self,

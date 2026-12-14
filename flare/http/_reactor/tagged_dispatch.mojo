@@ -30,6 +30,8 @@ comptime KIND_TLS: Int = 3
 
 comptime KIND_WS: Int = 4
 
+comptime KIND_FRESH: Int = 5
+
 
 @always_inline
 def _pack(kind: Int, addr: Int) -> Int:
