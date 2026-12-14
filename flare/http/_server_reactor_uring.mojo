@@ -203,8 +203,8 @@ def run_uring_reactor_loop_static(
 # ``_send``. ``UringReactor.submit_send`` is exposed as substrate
 
 
-comptime _URING_BR_BUF_SIZE: Int = 8192
-comptime _URING_BR_NBUFS: Int = 4096
+comptime _URING_BR_BUF_SIZE: Int = 4096
+comptime _URING_BR_NBUFS: Int = 1024
 comptime _URING_BR_BGID: UInt16 = 1
 
 # at the kernel's per-process limit (typically 2^20 on a
