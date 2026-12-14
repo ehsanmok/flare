@@ -372,6 +372,13 @@ struct UringReactor(Movable):
         prep_async_cancel(slot, target, ud)
         self._driver.commit_sqe()
 
+    @always_inline
+    def flush_sq(mut self) -> Int:
+        """Non-blocking SQ flush when pending SQEs exist."""
+        if not self._driver.has_pending_sqes():
+            return 0
+        return self._driver.submit_and_wait(0)
+
     def poll(
         mut self,
         min_complete: Int,

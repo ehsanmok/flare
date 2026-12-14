@@ -813,6 +813,7 @@ def run_uring_unified_reactor_loop_shared[
                 park_take_ready(parks, p_slots, p_gens)
                 if len(p_slots) == 0:
                     break
+                var park_sends = 0
                 for pi in range(len(p_slots)):
                     var done = park_table(parks)[].step(
                         p_slots[pi], p_gens[pi], park_reactor
@@ -839,6 +840,10 @@ def run_uring_unified_reactor_loop_shared[
                                 and len(pch[].write_buf) > pch[].write_pos
                             ):
                                 _uring_submit_h1_write(pfd, pcid, pch, ureactor)
+                                park_sends += 1
+                                if park_sends >= 256:
+                                    _ = ureactor.flush_sq()
+                                    park_sends = 0
                             elif len(pch[].write_buf) > pch[].write_pos:
                                 var wr = pch[].on_writable(config)
                                 pdone = wr.done

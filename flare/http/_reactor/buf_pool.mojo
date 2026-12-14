@@ -10,7 +10,7 @@ from std.collections import List
 from std.memory import Layout, Pointer, alloc
 
 
-comptime _BUF_POOL_MAX_SLOTS: Int = 128
+comptime _BUF_POOL_MAX_SLOTS: Int = 256
 comptime _BUF_POOL_MAX_CAP: Int = 65_536
 
 

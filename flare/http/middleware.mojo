@@ -368,12 +368,13 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
         min_size_bytes: Int = 1024,
         brotli_quality: Int = 5,
         gzip_level: Int = 6,
+        enable_brotli: Bool = True,
     ):
         self.inner = inner^
         self.min_size_bytes = min_size_bytes
         self.brotli_quality = brotli_quality
         self.gzip_level = gzip_level
-        self._brotli_ok = _brotli_available()
+        self._brotli_ok = enable_brotli and _brotli_available()
 
     def serve(self, req: Request) raises -> Response:
         var accept = req.headers.get("accept-encoding")
