@@ -199,7 +199,10 @@ struct PgResult(Movable):
 
     def text(self, r: Int, c: Int) raises -> StringSlice[origin_of(self._buf)]:
         """The cell as UTF-8 text (checked). Raises for NULL."""
-        return StringSlice(from_utf8=self.bytes(r, c))
+        var b = self.bytes(r, c)
+        if _is_all_ascii(b):
+            return StringSlice(unsafe_from_utf8=b)
+        return StringSlice(from_utf8=b)
 
     def int(self, r: Int, c: Int) raises -> Int:
         """The cell as a decimal integer: ``[-]digits`` only. Raises for NULL, any other byte and overflow.
@@ -596,6 +599,28 @@ struct PgSession(Movable):
             raise _protocol("bad AuthenticationOk")
         else:
             self._scram.forget()
+
+
+@always_inline
+def _is_all_ascii(b: Span[UInt8, _]) -> Bool:
+    var n = len(b)
+    var p = b.unsafe_ptr()
+    var i = 0
+    while i + 32 <= n:
+        var v = p.unsafe_load[width=32, alignment=1](i)
+        if (v & SIMD[DType.uint8, 32](0x80)).reduce_or() != UInt8(0):
+            return False
+        i += 32
+    if i + 16 <= n:
+        var v16 = p.unsafe_load[width=16, alignment=1](i)
+        if (v16 & SIMD[DType.uint8, 16](0x80)).reduce_or() != UInt8(0):
+            return False
+        i += 16
+    while i < n:
+        if (p[unsafe_offset=i] & UInt8(0x80)) != UInt8(0):
+            return False
+        i += 1
+    return True
 
 
 @always_inline

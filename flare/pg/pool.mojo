@@ -426,7 +426,7 @@ struct _PgConn(Movable):
         self.rbuf.resize(unsafe_uninit_length=rem)
         self.rpos = 0
 
-    def read(mut self, limit: Int = POOL_CHUNK) raises PgError -> Int:
+    def read(mut self, limit: Int = 128 * 1024) raises PgError -> Int:
         """Read directly into ``rbuf`` (zero scratch copy)."""
         self._compact_rbuf()
         try:
@@ -434,7 +434,10 @@ struct _PgConn(Movable):
         except:
             raise _unavailable("connection to the database was lost")
 
+    @always_inline
     def write(mut self) raises PgError -> Int:
+        if len(self.wbuf) == 0:
+            return 0
         try:
             var rc = self.io.write_span(Span[UInt8, _](self.wbuf), self.wpos)
             if rc != 0:
@@ -1357,8 +1360,8 @@ struct PgCall(Movable):
                 return self._park(want)
             if not querying:
                 sp[].ledger.connect_ok()
-                if conn[].rbuf.capacity() < 64 * 1024:
-                    conn[].rbuf.reserve(64 * 1024)
+                if conn[].rbuf.capacity() < 128 * 1024:
+                    conn[].rbuf.reserve(128 * 1024)
                 conn[].stage = _C_READY
                 continue
             if conn[].drop_head:

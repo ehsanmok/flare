@@ -298,22 +298,28 @@ def decode_data_row_at(
     var n = get_i16(body, 0)
     if n != ncols:
         raise _protocol("DataRow column count does not match RowDescription")
+    var c0 = len(cells)
+    cells.resize(unsafe_uninit_length=c0 + 2 * n)
+    var cptr = cells.unsafe_ptr().unsafe_offset(c0)
     var i = 2
-    for _ in range(n):
+    for col in range(n):
         if i + 4 > len(body):
+            cells.shrink(c0)
             raise _protocol("truncated DataRow cell length")
         var l = get_i32(body, i)
         i += 4
         if l == -1:
-            cells.append(base)
-            cells.append(-1)
+            cptr[unsafe_offset=2 * col] = base
+            cptr[unsafe_offset=2 * col + 1] = -1
             continue
         if l < 0 or l > len(body) - i:
+            cells.shrink(c0)
             raise _protocol("DataRow cell past the body")
-        cells.append(base + i)
-        cells.append(l)
+        cptr[unsafe_offset=2 * col] = base + i
+        cptr[unsafe_offset=2 * col + 1] = l
         i += l
     if i != len(body):
+        cells.shrink(c0)
         raise _protocol("bytes after DataRow")
 
 

@@ -115,6 +115,7 @@ struct ParkTable(Movable):
     var wheel: TimerWheel
     var _fired_scratch: List[UInt64]
     var published: List[Int]
+    var _stats_pending: Int
 
     def __init__(
         out self,
@@ -151,6 +152,7 @@ struct ParkTable(Movable):
         self.wheel = TimerWheel(now_ms=UInt64(monotonic_now_ms()))
         self._fired_scratch = List[UInt64](capacity=64)
         self.published = List[Int](length=PARK_CTL_STATS, fill=0)
+        self._stats_pending = 0
 
     @always_inline
     def _l(self) -> Pointer[ParkLedger, MutUntrackedOrigin]:
@@ -167,10 +169,15 @@ struct ParkTable(Movable):
         """Whether any parked request is waiting on an external fd."""
         return len(self.interest) > 0
 
-    def _publish(mut self):
+    def _publish(mut self, force: Bool = False):
         if self.ctl == 0:
             return
         var l = self._l()
+        if not force:
+            self._stats_pending += 1
+            if self._stats_pending < 64 and l[].parked > 0:
+                return
+        self._stats_pending = 0
         var now = [
             l[].parked,
             l[].admitted,
@@ -186,6 +193,11 @@ struct ParkTable(Movable):
             if now[i] != self.published[i]:
                 park_ctl_add(self.ctl, i, now[i] - self.published[i])
                 self.published[i] = now[i]
+
+    @always_inline
+    def flush_stats(mut self):
+        if self._stats_pending > 0:
+            self._publish(force=True)
 
     def _sync_clock(mut self) raises:
         """Advance the timer wheel; wake timers resume their slot while deadline
@@ -330,6 +342,7 @@ struct ParkTable(Movable):
         if not self.draining and park_ctl_get(self.ctl, PARK_CTL_DRAIN) != 0:
             self.signal_drain()
         self._sync_clock()
+        self.flush_stats()
 
     def signal_drain(mut self):
         self.draining = True
@@ -392,7 +405,8 @@ struct ParkTable(Movable):
 
     def flush_detached(mut self, mut reactor: Reactor):
         """Unregister any persistent wait fds that ended a drain batch with zero
-        waiters."""
+        waiters, and publish any pending park stats."""
+        self.flush_stats()
         if len(self._stale_fds) == 0:
             return
         for i in range(len(self._stale_fds)):
