@@ -213,6 +213,69 @@ struct Http2ConnHandle(Movable):
                 return TLS_FILL_CROSS
             return TLS_FILL_CLOSED
 
+    def _try_flush_outbox_inline(mut self):
+        """Flush ``self.h2.outbox`` directly while L2-hot once it hits 128 KiB
+        so multiplexed static bursts never blow past ``_RETAINED_BYTES``."""
+        if (
+            self.should_close
+            or self.write_pos < len(self.write_buf)
+            or len(self.h2.outbox) < 128 * 1024
+        ):
+            return
+        var total = len(self.h2.outbox)
+        if self.tls:
+            var sent = 0
+            while sent < total:
+                var n: Int
+                try:
+                    n = self.tls.value().send(
+                        Span[UInt8, _](self.h2.outbox), sent
+                    )
+                except:
+                    self.should_close = True
+                    return
+                if n > 0:
+                    sent += n
+                    continue
+                if n == SSL_IO_WANT_WRITE:
+                    break
+                if n == SSL_IO_WANT_READ:
+                    self.tls_cross_interest = True
+                    break
+                self.should_close = True
+                return
+            if sent >= total:
+                self.h2.outbox.clear()
+            else:
+                self.write_buf.clear()
+                swap(self.write_buf, self.h2.outbox)
+                self.write_pos = sent
+            return
+        var sent = 0
+        while sent < total:
+            var n = _send(
+                self.fd(),
+                self.h2.outbox.unsafe_ptr().unsafe_offset(sent),
+                c_size_t(total - sent),
+                c_int(MSG_NOSIGNAL),
+            )
+            if n > 0:
+                sent += Int(n)
+                continue
+            var e = get_errno()
+            if e == ErrNo.EINTR:
+                continue
+            if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
+                break
+            self.should_close = True
+            return
+        if sent >= total:
+            self.h2.outbox.clear()
+        else:
+            self.write_buf.clear()
+            swap(self.write_buf, self.h2.outbox)
+            self.write_pos = sent
+
     def _take_outbox(mut self):
         if self.write_pos >= len(self.write_buf):
             self.write_buf.clear()
@@ -402,6 +465,8 @@ struct Http2ConnHandle(Movable):
                     has_stream_out = True
                 else:
                     self._emit_buffered(sid, resp^)
+                    if len(self.h2.outbox) >= 128 * 1024:
+                        self._try_flush_outbox_inline()
             except:
                 self.should_close = True
         return self._finish_readable(config)
@@ -479,6 +544,8 @@ struct Http2ConnHandle(Movable):
                     has_stream_out = True
                 else:
                     self._emit_buffered(sid, resp^)
+                    if len(self.h2.outbox) >= 128 * 1024:
+                        self._try_flush_outbox_inline()
             except:
                 self.should_close = True
         return self._finish_readable(config)
