@@ -2170,7 +2170,7 @@ struct ConnHandle(Movable):
             _scan_ws_handshake,
             _send_upgrade_response,
             _spawn_ws_offload,
-            _upgrade_response,
+            _write_upgrade_response_into,
             ws_offload_try_acquire,
         )
         from flare.net.socket import RawSocket
@@ -2196,9 +2196,7 @@ struct ConnHandle(Movable):
             self.read_buf.clear()
             self.read_off = 0
             self.write_buf.clear()
-            self.write_buf.extend(
-                _upgrade_response(_compute_accept_srv(hs.key)).as_bytes()
-            )
+            _write_upgrade_response_into(self.write_buf, hs.key)
             self.write_pos = 0
             swap(self._ws_origin, hs.origin)
             self._ws_upgrade_pending = True

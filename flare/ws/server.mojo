@@ -2,9 +2,14 @@
 
 from std.builtin.debug_assert import debug_assert
 from std.atomic import Atomic
-from std.ffi import OwnedDLHandle, _get_global, c_int
+from std.ffi import _get_global, c_int
 from std.memory import Layout, OptionalPointer, Pointer, alloc
 
+from ._sha1 import (
+    _WS_GUID,
+    write_ws_101_response_into as _write_upgrade_response_into,
+    ws_accept_key,
+)
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
     WS_TOO_BIG_MARKER,
@@ -18,48 +23,20 @@ from .frame import (
 )
 from .client import WsMessage
 from .protocol import _close_reply_payload
-from ..crypto.base64 import base64_decode as _b64_decode_srv
-from ..crypto.base64 import base64_encode as _b64_encode_srv
 from ..http.headers import HeaderMap
 from ..http.proto.ascii import ascii_eq_ignore_case
 from ..http.response import Status
 from ..tcp import TcpListener, TcpStream
-from ..net import SocketAddr, NetworkError, _find_flare_lib
+from ..net import SocketAddr, NetworkError
 from ..runtime._thread import ThreadHandle, _OpaquePtr, _null_ptr
 from ..runtime.reuseport import bind_reuseport
-from ..utils.dylib import dl_sym
-
-# RFC 6455 §1.3 magic GUID
-comptime _WS_GUID: String = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-comptime _SHA1_LEN: Int = 20
 
 
-def _do_sha1_srv(
-    imm lib: OwnedDLHandle, data_bytes: Span[UInt8, _]
-) raises -> List[UInt8]:
-    var fn_sha1 = dl_sym[def(Int, Int, Int) thin abi("C") -> Int](lib, "SHA1")
-    var digest = List[UInt8](capacity=_SHA1_LEN)
-    digest.resize(_SHA1_LEN, 0)
-    _ = fn_sha1(
-        Int(data_bytes.unsafe_ptr()),
-        Int(len(data_bytes)),
-        Int(digest.unsafe_ptr()),
-    )
-    return digest^
-
-
-def _sha1_srv(data: String) raises -> List[UInt8]:
-    var lib = OwnedDLHandle(_find_flare_lib())
-    return _do_sha1_srv(lib, data.as_bytes())
-
-
-# ── Sec-WebSocket-Accept derivation uses RFC 4648 §4 base64 from
+# ── Sec-WebSocket-Accept derivation (pure-Mojo RFC 3174 SHA-1 + RFC 4648 base64)
 
 
 def _compute_accept_srv(key: String) raises -> String:
-    var combined = key + _WS_GUID
-    var digest = _sha1_srv(combined)
-    return _b64_encode_srv(Span[UInt8, _](digest))
+    return ws_accept_key(key)
 
 
 def _read_line_srv(mut stream: TcpStream, mut remaining: Int) raises -> String:
@@ -193,11 +170,35 @@ def _value_trimmed_eq(value: String, literal: String) -> Bool:
     return True
 
 
+@always_inline
+def _b64_val(c: UInt8) -> Int:
+    if c >= 65 and c <= 90:
+        return Int(c) - 65
+    if c >= 97 and c <= 122:
+        return Int(c) - 97 + 26
+    if c >= 48 and c <= 57:
+        return Int(c) - 48 + 52
+    if c == 43 or c == 45:
+        return 62
+    if c == 47 or c == 95:
+        return 63
+    return -1
+
+
 def _ws_key_is_valid(key: String) -> Bool:
-    try:
-        return len(_b64_decode_srv(key)) == 16
-    except:
+    """Zero-allocation check that ``key`` is canonical base64 of 16 bytes."""
+    var total = key.byte_length()
+    if total != 24 and total != 22:
         return False
+    var p = key.unsafe_ptr()
+    if total == 24:
+        if p[unsafe_offset=22] != UInt8(61) or p[unsafe_offset=23] != UInt8(61):
+            return False
+    for i in range(21):
+        if _b64_val(p[unsafe_offset=i]) < 0:
+            return False
+    var last = _b64_val(p[unsafe_offset=21])
+    return last >= 0 and (last & 0xF) == 0
 
 
 @fieldwise_init

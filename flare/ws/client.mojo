@@ -2,8 +2,9 @@
 
 from std.builtin.debug_assert import debug_assert
 from std.collections import Array
-from std.ffi import OwnedDLHandle, c_int
+from std.ffi import c_int
 from std.memory import Pointer, unsafe_memcpy
+from ._sha1 import _WS_GUID, ws_accept_key
 from .frame import (
     DEFAULT_MAX_FRAME_BYTES,
     WS_TOO_BIG_MARKER,
@@ -20,18 +21,11 @@ from ..http.url import Url
 from ..tls import TlsStream, TlsConfig
 from ..tcp import TcpStream
 from ..tcp.stream import _connect_with_fallback
-from ..net import SocketAddr, NetworkError, _find_flare_lib
+from ..net import SocketAddr, NetworkError
 from ..net.socket import RawSocket, AF_INET, SOCK_STREAM
 from ..net.address import IpAddr
 from ..net._libc import INVALID_FD
 from ..dns import resolve
-from ..utils.dylib import dl_sym
-
-# RFC 6455 §1.3 magic GUID concatenated with the Sec-WebSocket-Key for SHA-1
-comptime _WS_GUID: String = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-# OpenSSL SHA-1 digest length (20 bytes)
-comptime _SHA1_LEN: Int = 20
 
 
 struct WsHandshakeError(Copyable, Writable):
@@ -46,28 +40,6 @@ struct WsHandshakeError(Copyable, Writable):
         writer.write("WsHandshakeError: ", self.message)
 
 
-def _do_sha1(
-    imm lib: OwnedDLHandle, data_bytes: Span[UInt8, _]
-) raises -> List[UInt8]:
-    """Invoke SHA-1 with ``lib`` borrowed across both the symbol lookup and the call.
-    """
-    # SHA1(const unsigned char *d, size_t n, unsigned char *md) -> unsigned char*
-    var fn_sha1 = dl_sym[def(Int, Int, Int) thin abi("C") -> Int](lib, "SHA1")
-    var digest_buf = List[UInt8](capacity=_SHA1_LEN)
-    digest_buf.resize(_SHA1_LEN, 0)
-    _ = fn_sha1(
-        Int(data_bytes.unsafe_ptr()),
-        Int(len(data_bytes)),
-        Int(digest_buf.unsafe_ptr()),
-    )
-    return digest_buf^
-
-
-def _sha1(data: String) raises -> List[UInt8]:
-    var lib = OwnedDLHandle(_find_flare_lib())
-    return _do_sha1(lib, data.as_bytes())
-
-
 def _generate_ws_key() raises -> String:
     from flare.crypto.random import random_bytes
 
@@ -76,9 +48,7 @@ def _generate_ws_key() raises -> String:
 
 
 def _compute_accept(key: String) raises -> String:
-    var combined = key + _WS_GUID
-    var digest = _sha1(combined)
-    return _base64_encode(Span[UInt8, _](digest))
+    return ws_accept_key(key)
 
 
 def _ws_url_to_http(url: String) raises -> String:
