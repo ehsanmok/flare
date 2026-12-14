@@ -153,6 +153,7 @@ comptime SSL_IO_WANT_WRITE: Int = -2
 comptime SSL_IO_CLOSED: Int = -3
 comptime SSL_IO_FATAL: Int = -4
 comptime SSL_IO_EOF_UNCLEAN: Int = -5
+comptime SSL_IO_EMPTY: Int = -6
 
 
 def _do_ssl_read_ex(
@@ -225,6 +226,9 @@ comptime _FnSslIntFd = def(Int, c_int) thin abi("C") -> c_int
 comptime _FnSslWriteFlush = def(Int, c_int, Int, c_int, c_int) thin abi(
     "C"
 ) -> c_int
+comptime _FnSslWrite2Flush = def(
+    Int, c_int, Int, c_int, Int, c_int, c_int
+) thin abi("C") -> c_int
 comptime _FnSslFree = def(Int) thin abi("C") -> None
 comptime _FnSslNewAccept = def(Int, c_int) thin abi("C") -> Int
 comptime _FnSslNewAcceptMem = def(Int) thin abi("C") -> Int
@@ -236,6 +240,7 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
     var new_accept: _FnSslNewAccept
     var new_accept_mem: _FnSslNewAcceptMem
     var read_ex: _FnSslIoEx
+    var read_raw_mem: _FnSslIoEx
     var write_ex: _FnSslIoEx
     var rbio_write: _FnSslIoEx
     var rbio_set_ext: _FnSslSetExt
@@ -244,6 +249,7 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
     var wbio_read: _FnSslIoEx
     var wbio_flush_fd: _FnSslIntFd
     var write_flush: _FnSslWriteFlush
+    var write2_flush: _FnSslWrite2Flush
     var pending: _FnSslInt
     var has_pending: _FnSslInt
     var do_handshake: _FnSslInt
@@ -257,6 +263,7 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
             lib, "flare_ssl_new_accept_mem"
         )
         self.read_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_read_ex")
+        self.read_raw_mem = dl_sym[_FnSslIoEx](lib, "flare_ssl_read_raw_mem")
         self.write_ex = dl_sym[_FnSslIoEx](lib, "flare_ssl_write_ex")
         self.rbio_write = dl_sym[_FnSslIoEx](lib, "flare_ssl_rbio_write")
         self.rbio_set_ext = dl_sym[_FnSslSetExt](lib, "flare_ssl_rbio_set_ext")
@@ -268,6 +275,9 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
         self.wbio_flush_fd = dl_sym[_FnSslIntFd](lib, "flare_ssl_wbio_flush_fd")
         self.write_flush = dl_sym[_FnSslWriteFlush](
             lib, "flare_ssl_write_flush"
+        )
+        self.write2_flush = dl_sym[_FnSslWrite2Flush](
+            lib, "flare_ssl_write2_flush"
         )
         self.pending = dl_sym[_FnSslInt](lib, "flare_ssl_pending")
         self.has_pending = dl_sym[_FnSslInt](lib, "flare_ssl_has_pending")

@@ -4,7 +4,7 @@ from std.builtin.globals import global_constant
 from std.collections import Optional
 from std.memory import unsafe_memcpy
 
-from flare.http.hpack_huffman_simd import huffman_decode_simd
+from flare.http.hpack_huffman_simd import huffman_decode_fast
 from flare.http.hpack_huffman import (
     huffman_decode,
     huffman_encode,
@@ -469,7 +469,7 @@ struct HpackDecoder(Copyable, Defaultable):
                 raise Error("hpack: Huffman-coded string not supported")
             self._huff_scratch.clear()
             try:
-                huffman_decode_simd(buf[start:off], self._huff_scratch)
+                huffman_decode_fast(buf[start:off], self._huff_scratch)
             except e:
                 raise Error("hpack: Huffman decode failed: " + String(e))
             return _octets_to_string(Span[UInt8, _](self._huff_scratch))

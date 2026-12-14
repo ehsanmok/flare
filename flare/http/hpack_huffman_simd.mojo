@@ -1,5 +1,6 @@
 """HPACK Huffman fast decoder."""
 
+from std.bit import byte_swap
 from std.builtin.globals import global_constant
 
 from .hpack_huffman import (
@@ -164,3 +165,163 @@ def huffman_decode_dispatch(
         huffman_decode_simd(input, output)
     else:
         huffman_decode(input, output)
+
+
+def _make_root11_table() -> Array[UInt32, 2048]:
+    """11-bit 1-or-2-symbol lookup table for RFC 7541 Appendix B Huffman codes.
+
+    Entry encoding (``UInt32``):
+      - ``0``: code length > 11 bits (fall back to canonical long lookup)
+      - bits 0..4: total bits consumed (5..11)
+      - bit 5 (0x20): 1 if two symbols decoded, 0 if one symbol
+      - bits 8..15: first symbol
+      - bits 16..23: second symbol (when bit 5 is set)
+    """
+    var codes = materialize[_HUFF_CODES]()
+    var lens = materialize[_HUFF_LENS]()
+    var table = Array[UInt32, 2048](fill=UInt32(0))
+    for sym1 in range(256):
+        var l1 = Int(lens[sym1])
+        if l1 <= 11:
+            var c1 = Int(codes[sym1])
+            var s1 = 11 - l1
+            var base1 = c1 << s1
+            var fan1 = 1 << s1
+            var e1 = UInt32((sym1 << 8) | l1)
+            for j in range(fan1):
+                table[base1 + j] = e1
+    for sym1 in range(256):
+        var l1 = Int(lens[sym1])
+        if l1 <= 6:
+            var c1 = Int(codes[sym1])
+            for sym2 in range(256):
+                var l2 = Int(lens[sym2])
+                var tot = l1 + l2
+                if tot <= 11:
+                    var c12 = (c1 << l2) | Int(codes[sym2])
+                    var s12 = 11 - tot
+                    var base12 = c12 << s12
+                    var fan12 = 1 << s12
+                    var e12 = UInt32((sym2 << 16) | (sym1 << 8) | 0x20 | tot)
+                    for j in range(fan12):
+                        table[base12 + j] = e12
+    return table^
+
+
+comptime _ROOT11_TABLE = _make_root11_table()
+
+
+def huffman_decode_fast(
+    input: Span[UInt8, _], mut output: List[UInt8]
+) raises HuffmanError:
+    """Left-aligned 11-bit 1-or-2-symbol RFC 7541 Huffman decoder."""
+    var n = len(input)
+    if n == 0:
+        return
+    var start_out = len(output)
+    var max_out = start_out + ((n * 8) // 5) + 2
+    output.resize(unsafe_uninit_length=max_out)
+    var out_ptr = output.unsafe_ptr()
+    var out_len = start_out
+    var ptr = input.unsafe_ptr()
+    ref t11 = global_constant[_ROOT11_TABLE]()
+    ref t8 = global_constant[_ROOT_TABLE]()
+    ref long_limits = global_constant[_LONG_LIMITS]()
+
+    var bits = UInt64(0)
+    var nbits = 0
+    var i = 0
+
+    while True:
+        if nbits <= 32 and i + 4 <= n:
+            var w32 = UInt64(
+                byte_swap(
+                    ptr.unsafe_offset(i)
+                    .unsafe_bitcast[UInt32]()
+                    .unsafe_load[alignment=1]()
+                )
+            )
+            bits |= w32 << UInt64(32 - nbits)
+            nbits += 32
+            i += 4
+        while nbits <= 56 and i < n:
+            bits |= UInt64(Int(ptr[unsafe_offset=i])) << UInt64(56 - nbits)
+            nbits += 8
+            i += 1
+
+        var progressed = False
+        while nbits >= 11:
+            var entry = Int(t11[Int(bits >> UInt64(53))])
+            if entry != 0:
+                var clen = entry & 0x1F
+                out_ptr[unsafe_offset=out_len] = UInt8((entry >> 8) & 0xFF)
+                out_len += 1
+                if (entry & 0x20) != 0:
+                    out_ptr[unsafe_offset=out_len] = UInt8((entry >> 16) & 0xFF)
+                    out_len += 1
+                bits <<= UInt64(clen)
+                nbits -= clen
+                progressed = True
+                continue
+            if nbits < 30 and i < n:
+                break
+            var w = Int(bits >> UInt64(34))
+            var L = 12
+            while L < 30 and w >= Int(long_limits[L]):
+                L += 1
+            if L > nbits:
+                break
+            var sym = _decode_lookup_rodata(w >> (30 - L), L)
+            if sym < 0:
+                break
+            if sym == 256:
+                output.shrink(start_out)
+                raise HuffmanError(HuffmanError.EOS_IN_INPUT)
+            out_ptr[unsafe_offset=out_len] = UInt8(sym)
+            out_len += 1
+            bits <<= UInt64(L)
+            nbits -= L
+            progressed = True
+
+        if i >= n and not progressed:
+            break
+
+    while nbits >= 5:
+        var e8 = Int(t8[Int(bits >> UInt64(56))])
+        var c8 = e8 & 0xFF
+        if c8 > 0 and c8 <= nbits:
+            out_ptr[unsafe_offset=out_len] = UInt8(e8 >> 8)
+            out_len += 1
+            bits <<= UInt64(c8)
+            nbits -= c8
+            continue
+        if nbits < 9:
+            break
+        var w = Int(bits >> UInt64(34))
+        var L = 9
+        while L < 30 and w >= Int(long_limits[L]):
+            L += 1
+        if L > nbits:
+            break
+        var sym = _decode_lookup_rodata(w >> (30 - L), L)
+        if sym < 0:
+            break
+        if sym == 256:
+            output.shrink(start_out)
+            raise HuffmanError(HuffmanError.EOS_IN_INPUT)
+        out_ptr[unsafe_offset=out_len] = UInt8(sym)
+        out_len += 1
+        bits <<= UInt64(L)
+        nbits -= L
+
+    if nbits > 7:
+        output.shrink(start_out)
+        raise HuffmanError(HuffmanError.PADDING_TOO_LONG)
+    if nbits > 0:
+        var expected = ((UInt64(1) << UInt64(nbits)) - UInt64(1)) << UInt64(
+            64 - nbits
+        )
+        if bits != expected:
+            output.shrink(start_out)
+            raise HuffmanError(HuffmanError.INVALID_PADDING)
+    output.shrink(out_len)

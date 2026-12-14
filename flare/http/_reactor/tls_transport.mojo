@@ -179,6 +179,33 @@ struct TlsTransport(Movable):
         return rc
 
     @always_inline
+    def write2_flush(
+        mut self,
+        fd: Int,
+        hdr_ptr: Int,
+        hdr_len: Int,
+        body_ptr: Int,
+        body_len: Int,
+        allow_inline: Bool,
+    ) -> Int:
+        """Encrypt ``hdr`` + ``body`` coalescing the first TLS record, then flush.
+        """
+        var rc = Int(
+            self._fns.write2_flush(
+                self.ssl_addr,
+                c_int(fd),
+                hdr_ptr,
+                c_int(hdr_len),
+                body_ptr,
+                c_int(body_len),
+                c_int(1 if allow_inline else 0),
+            )
+        )
+        if rc < 0:
+            self.phase = TLS_CLOSED
+        return rc
+
+    @always_inline
     def drain_wbio_into(mut self, mut dst: List[UInt8]) -> Int:
         """Drain all pending ciphertext from ``wbio`` directly into ``dst``."""
         var pend = Int(self._fns.wbio_pending(self.ssl_addr))
@@ -205,6 +232,19 @@ struct TlsTransport(Movable):
             return 0
         var n = Int(
             self._fns.read_ex(self.ssl_addr, dst_addr, c_int(max_bytes))
+        )
+        if n == SSL_IO_CLOSED or n == SSL_IO_FATAL:
+            self.phase = TLS_CLOSED
+        return n
+
+    @always_inline
+    def read_raw_mem(mut self, dst_addr: Int, max_bytes: Int) -> Int:
+        """Fast memory-BIO ``SSL_read`` skipping OpenSSL when ``rbio`` is empty.
+        """
+        if max_bytes <= 0:
+            return 0
+        var n = Int(
+            self._fns.read_raw_mem(self.ssl_addr, dst_addr, c_int(max_bytes))
         )
         if n == SSL_IO_CLOSED or n == SSL_IO_FATAL:
             self.phase = TLS_CLOSED

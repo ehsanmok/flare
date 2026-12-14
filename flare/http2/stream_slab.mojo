@@ -159,6 +159,35 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         return Pointer(to=ov).unsafe_origin_cast[origin_of(self)]()[]
 
     @always_inline
+    def try_open_fast(mut self, sid: Int, prune_threshold: Int) -> Int:
+        """Claim ``fast[slot]`` in place for a new ``sid`` if empty or prunable.
+
+        Returns the fast slot index (with ``edit_sid = sid`` armed) or ``-1``
+        when the caller should fall back to ``_ensure_stream`` + ``_put_stream``.
+        """
+        if sid < 0 or self.overflow_count > 0:
+            return -1
+        self._settle()
+        var slot = Self._slot(sid)
+        var cur = self.fast_sid[slot]
+        if cur == -1:
+            self.fast_sid[slot] = sid
+            self.fast_count += 1
+            self.edit_sid = sid
+            self.edit_active = False
+            self.edit_ready = False
+            return slot
+        if self.fast_count >= prune_threshold:
+            ref existing = self.fast[slot]
+            if not existing.slab_active() and not existing.slab_ready():
+                self.fast_sid[slot] = sid
+                self.edit_sid = sid
+                self.edit_active = False
+                self.edit_ready = False
+                return slot
+        return -1
+
+    @always_inline
     def _settle(mut self):
         var sid = self.edit_sid
         if sid == -1:

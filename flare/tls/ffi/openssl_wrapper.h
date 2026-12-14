@@ -79,6 +79,7 @@ int flare_ssl_write(flare_ssl_t ssl, const uint8_t* buf, int len);
 #define FLARE_SSL_IO_CLOSED     (-3)  /* peer close_notify (clean EOF) */
 #define FLARE_SSL_IO_FATAL      (-4)
 #define FLARE_SSL_IO_EOF_UNCLEAN (-5)  /* EOF with no close_notify (blocking read) */
+#define FLARE_SSL_IO_EMPTY      (-6)  /* mem-BIO rbio empty and !SSL_has_pending */
 
 /**
  * Non-blocking ``SSL_read``. Returns the number of plaintext bytes
@@ -370,6 +371,29 @@ int flare_ssl_wbio_flush_fd(flare_ssl_t ssl, int fd);
 int flare_ssl_write_flush(
     flare_ssl_t ssl, int fd, const uint8_t* buf, int len, int allow_inline
 );
+
+/**
+ * Encrypt a two-piece response (``hdr`` + ``body``) coalescing ``hdr`` with
+ * the leading bytes of ``body`` into the first 16 KiB TLS record (avoiding an
+ * extra record/AEAD init and avoiding copying ``body`` into an intermediate
+ * response buffer), then optionally flush ``wbio`` inline to ``fd``.
+ */
+int flare_ssl_write2_flush(
+    flare_ssl_t ssl,
+    int fd,
+    const uint8_t* hdr,
+    int hdr_len,
+    const uint8_t* body,
+    int body_len,
+    int allow_inline
+);
+
+/**
+ * Fast memory-BIO ``SSL_read``: returns ``FLARE_SSL_IO_WANT_READ`` in O(1)
+ * without touching ``ERR_clear_error`` or ``SSL_read`` when ``FlareReadBio``
+ * has no unread ciphertext and ``SSL_has_pending(ssl) == 0``.
+ */
+int flare_ssl_read_raw_mem(flare_ssl_t ssl, uint8_t* buf, int len);
 
 /**
  * Drive ``SSL_accept`` (server side) or ``SSL_connect`` (client

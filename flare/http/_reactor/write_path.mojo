@@ -513,3 +513,54 @@ def _serialize_200_fast_into(
     if body_len > 0:
         off = _put_bytes(write_buf, off, resp._body_ptr(), body_len)
     write_buf.shrink(off)
+
+
+@always_inline
+def _serialize_200_headers_only_into(
+    mut write_buf: List[UInt8],
+    date_cache: DateCache,
+    resp: Response,
+    keep_alive: Bool,
+    body_len: Int,
+) -> None:
+    """Single-pass 200 OK header-only serialiser for zero-copy shared bodies."""
+    var hdr_n = resp.headers.len()
+    var hdr_est = 0
+    for i in range(hdr_n):
+        hdr_est += (
+            resp.headers._key_ref(i).byte_length()
+            + resp.headers._val_ref(i).byte_length()
+            + 4
+        )
+    var date_line = date_cache.date_line_bytes()
+    var max_total = (
+        17 + hdr_est + 16 + 20 + 2 + len(date_line) + (26 if keep_alive else 21)
+    )
+    write_buf.resize(unsafe_uninit_length=max_total)
+    var off = _put_str(write_buf, 0, "HTTP/1.1 200 OK\r\n")
+    for i in range(hdr_n):
+        ref k = resp.headers._key_ref(i)
+        if _is_content_length(k) or _is_connection(k) or _is_date(k):
+            continue
+        off = _put_str(write_buf, off, k)
+        var wp = write_buf.unsafe_ptr()
+        wp[unsafe_offset=off] = 58
+        wp[unsafe_offset=off + 1] = 32
+        off += 2
+        off = _put_str(write_buf, off, resp.headers._val_ref(i))
+        wp = write_buf.unsafe_ptr()
+        wp[unsafe_offset=off] = 13
+        wp[unsafe_offset=off + 1] = 10
+        off += 2
+    off = _put_str(write_buf, off, "Content-Length: ")
+    off = _put_int(write_buf, off, body_len)
+    var wp = write_buf.unsafe_ptr()
+    wp[unsafe_offset=off] = 13
+    wp[unsafe_offset=off + 1] = 10
+    off += 2
+    off = _put_bytes(write_buf, off, date_line.unsafe_ptr(), len(date_line))
+    if keep_alive:
+        off = _put_str(write_buf, off, "Connection: keep-alive\r\n\r\n")
+    else:
+        off = _put_str(write_buf, off, "Connection: close\r\n\r\n")
+    write_buf.shrink(off)

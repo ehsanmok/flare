@@ -344,6 +344,29 @@ struct Stream(Copyable, Defaultable, SlabEntry):
         self.response_started = False
         self.extended_connect_protocol = ""
 
+    @always_inline
+    def reset_for_server(mut self, sid: StreamId, send_win: Int, recv_win: Int):
+        self.id = sid
+        self.state = StreamState.IDLE()
+        self.headers.clear()
+        self.initial_header_count = 0
+        self.data.clear()
+        self.received_body_bytes = 0
+        self.response_body_allowed = True
+        self.defer_body_credit = False
+        self.pending_body_credit = 0
+        self.send_window = send_win
+        self.recv_window = recv_win
+        self.headers_complete = False
+        self.data_complete = False
+        self.header_list_bytes = 0
+        self.continuation_count = 0
+        self.content_length = -1
+        self.response_started = False
+        if self.extended_connect_protocol.byte_length() > 0:
+            self.extended_connect_protocol = ""
+
+    @always_inline
     def slab_active(self) -> Bool:
         var st = self.state.value
         return (
@@ -352,6 +375,7 @@ struct Stream(Copyable, Defaultable, SlabEntry):
             or st == StreamState.HALF_CLOSED_REMOTE().value
         )
 
+    @always_inline
     def slab_ready(self) -> Bool:
         """A request fully buffered and not yet dispatched; see ``Http2Connection.take_completed_streams``.
         """
@@ -1016,7 +1040,7 @@ struct Connection(Copyable, Defaultable):
             self.recycle_header_list(hdrs^)
             return
 
-        if sid not in self.streams:
+        if self.streams.edit_sid != sid and sid not in self.streams:
             self._put_stream(self._ensure_stream(sid))
         var cap = self._header_list_cap()
         ref s = self.streams.edit(sid)
@@ -1259,10 +1283,11 @@ struct Connection(Copyable, Defaultable):
                     or sid in self.streams
                 )
             ):
-                if sid > self.last_peer_stream_id:
+                var is_new = sid > self.last_peer_stream_id
+                if is_new:
                     self.last_peer_stream_id = sid
                 var refuse = 0
-                var known = sid in self.streams
+                var known = False if is_new else (sid in self.streams)
                 if known:
                     ref st_ref = self.streams[sid]
                     var st = st_ref.state.value
@@ -1281,7 +1306,7 @@ struct Connection(Copyable, Defaultable):
                         FrameFlags.END_STREAM()
                     ):
                         refuse = Http2ErrorCode.PROTOCOL_ERROR().value
-                elif self._active_stream_count() >= self.max_concurrent_streams:
+                elif self.streams.active_count() >= self.max_concurrent_streams:
                     refuse = Http2ErrorCode.REFUSED_STREAM().value
                 self.header_block_end_stream = hdr.flags.has(
                     FrameFlags.END_STREAM()
@@ -1290,8 +1315,20 @@ struct Connection(Copyable, Defaultable):
                 self.header_block_continuations = 0
                 if refuse == 0:
                     if not known:
-                        self._put_stream(self._ensure_stream(sid))
-                    self.streams.edit(sid).continuation_count = 0
+                        var slot = self.streams.try_open_fast(
+                            sid, self._prune_threshold()
+                        )
+                        if slot >= 0:
+                            self.streams.fast[slot].reset_for_server(
+                                sid,
+                                self.peer_initial_window_size,
+                                self.initial_window_size,
+                            )
+                        else:
+                            self._put_stream(self._ensure_stream(sid))
+                            self.streams.edit(sid).continuation_count = 0
+                    else:
+                        self.streams.edit(sid).continuation_count = 0
                 self._commit_server_header_span_into(sid, payload, outbox)
                 return
 

@@ -56,7 +56,7 @@ from flare.http.cancel import CancelCell, CancelReason
 from flare.http.handler import Handler, CancelHandler, ViewHandler
 from flare.http.headers import HeaderMap
 from flare.http.request import Request
-from flare.http.response import Response
+from flare.http.response import Response, _SharedBody
 from flare.http.response_stream import (
     ChunkSourceBox,
     STREAM_BATCH_BYTES,
@@ -115,6 +115,7 @@ from flare.http._park import park_admit, park_refusal
 from .tls_transport import TlsTransport
 from .write_path import (
     _serialize_200_fast_into,
+    _serialize_200_headers_only_into,
     build_error_response,
     queue_h2c_upgrade_101,
     serialize_response_into,
@@ -373,6 +374,9 @@ struct ConnHandle(Movable):
     var tls_wire_pos: Int
     """Bytes already transmitted from ``tls_wire_buf``."""
 
+    var tls_shared_body: _SharedBody
+    """Zero-copy shared body held for immediate mem-BIO TLS encryption."""
+
     var is_chunked: Bool
     """The current request declared ``Transfer-Encoding: chunked``, so
     its length comes from the chunk framing rather than
@@ -507,6 +511,7 @@ struct ConnHandle(Movable):
         self.tls = Optional[TlsTransport]()
         self.tls_wire_buf = List[UInt8]()
         self.tls_wire_pos = 0
+        self.tls_shared_body = _SharedBody()
         self.is_chunked = False
         self.tls_cross_interest = False
         self.parks = 0
@@ -1410,6 +1415,44 @@ struct ConnHandle(Movable):
                 if resp.body_stream and not bodyless:
                     self.body_src = resp.body_stream.take()
                     self._serialize_response_chunked(resp, not final_close)
+                elif (
+                    self.tls
+                    and self.tls.value().is_mem_bio
+                    and self.batch_base == 0
+                    and not bodyless
+                    and len(resp.body) == 0
+                    and resp._inline_len == 0
+                    and resp._shared_body.length > 0
+                ):
+                    self._refresh_date()
+                    if resp.status == 200 and (
+                        resp.reason.byte_length() == 0
+                        or (
+                            resp.reason.byte_length() == 2
+                            and resp.reason.unsafe_ptr()[unsafe_offset=0] == 79
+                            and resp.reason.unsafe_ptr()[unsafe_offset=1] == 75
+                        )
+                    ):
+                        _serialize_200_headers_only_into(
+                            self.write_buf,
+                            self._date_cache,
+                            resp,
+                            not final_close,
+                            resp._shared_body.length,
+                        )
+                    else:
+                        serialize_response_into(
+                            self.write_buf,
+                            self._date_cache,
+                            resp,
+                            not final_close,
+                            True,
+                            True,
+                            0,
+                        )
+                    self.tls_shared_body.clear()
+                    swap(self.tls_shared_body, resp._shared_body)
+                    self.write_pos = 0
                 else:
                     self._refresh_date()
                     if (
@@ -1451,6 +1494,7 @@ struct ConnHandle(Movable):
                 if (
                     self.should_close
                     or self.body_src
+                    or self.tls_shared_body.length > 0
                     or len(self.write_buf) > PIPELINE_BATCH_BYTES
                 ):
                     break
@@ -1787,6 +1831,7 @@ struct ConnHandle(Movable):
             or self.write_pos != 0
             or self.should_close
             or self.body_src
+            or self.tls_shared_body.length > 0
             or self._h2c_upgrade_pending
             or self._ws_upgrade_pending
             or len(self.continue_pending) > 0

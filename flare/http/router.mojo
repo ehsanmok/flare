@@ -165,16 +165,39 @@ struct _StructHandlerRegistry(Movable):
 
 @always_inline
 def _fnv1a_route(method: String, url: String, path_end: Int) -> UInt64:
-    var h: UInt64 = 14695981039346656037
+    var h: UInt64 = UInt64(14695981039346656037) ^ UInt64(path_end)
     var mp = method.unsafe_ptr()
     var mn = method.byte_length()
-    for i in range(mn):
-        h = (h ^ UInt64(mp[unsafe_offset=i])) * 1099511628211
-    h = (h ^ UInt64(32)) * 1099511628211
+    if mn >= 4:
+        var m4 = UInt64(mp.unsafe_bitcast[UInt32]().unsafe_load[alignment=1]())
+        h = (h ^ m4) * UInt64(1099511628211)
+        for i in range(4, mn):
+            h = (h ^ UInt64(mp[unsafe_offset=i])) * UInt64(1099511628211)
+    else:
+        for i in range(mn):
+            h = (h ^ UInt64(mp[unsafe_offset=i])) * UInt64(1099511628211)
     var up = url.unsafe_ptr()
-    for i in range(path_end):
-        h = (h ^ UInt64(up[unsafe_offset=i])) * 1099511628211
-    return h
+    var i = 0
+    while i + 8 <= path_end:
+        var w = (
+            up.unsafe_offset(i)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        h = (h ^ w) * UInt64(1099511628211)
+        i += 8
+    if i + 4 <= path_end:
+        var w4 = UInt64(
+            up.unsafe_offset(i)
+            .unsafe_bitcast[UInt32]()
+            .unsafe_load[alignment=1]()
+        )
+        h = (h ^ w4) * UInt64(1099511628211)
+        i += 4
+    while i < path_end:
+        h = (h ^ UInt64(up[unsafe_offset=i])) * UInt64(1099511628211)
+        i += 1
+    return h ^ (h >> UInt64(33))
 
 
 @always_inline
@@ -183,9 +206,33 @@ def _bytes_eq(
 ) -> Bool:
     if an != bn:
         return False
-    for i in range(an):
+    var i = 0
+    while i + 8 <= an:
+        if (
+            a.unsafe_offset(i)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+            != b.unsafe_offset(i)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        ):
+            return False
+        i += 8
+    if i + 4 <= an:
+        if (
+            a.unsafe_offset(i)
+            .unsafe_bitcast[UInt32]()
+            .unsafe_load[alignment=1]()
+            != b.unsafe_offset(i)
+            .unsafe_bitcast[UInt32]()
+            .unsafe_load[alignment=1]()
+        ):
+            return False
+        i += 4
+    while i < an:
         if a[unsafe_offset=i] != b[unsafe_offset=i]:
             return False
+        i += 1
     return True
 
 
