@@ -65,6 +65,7 @@ from flare.http.response_stream import (
     frame_terminator_into,
 )
 from flare.http._server.parse import _parse_http_request_bytes_into
+from flare.http._server.parse_fast import _FP_OK, _parse_h1_fast_from_span
 from flare.http.server import (
     ServerConfig,
     _find_crlfcrlf,
@@ -1317,6 +1318,127 @@ struct ConnHandle(Movable):
             return StepResult(
                 want_read=False, want_write=self.state == STATE_WRITING
             )
+
+        # Zero-copy single-pass fast path: when ``read_buf`` has no leftover
+        # bytes and strict RFC 9112 parsing is active, parse and dispatch
+        # complete single and pipelined requests directly from the kernel
+        # ``bytes`` span without copying into ``read_buf``.
+        if (
+            len(self.read_buf) == 0
+            and len(bytes) > 0
+            and len(bytes) - config.max_header_size <= config.max_body_size
+            and self.headers_end < 0
+            and not config.skip_header_decode_for_short_requests
+            and not config.h1_leniency.any_enabled()
+        ):
+            self.batch_pass = True
+            self.date_read_in_pass = False
+            var pos = 0
+            var total = len(bytes)
+            var served = 0
+            var last_step = StepResult(want_read=True, want_write=False)
+            while served < PIPELINE_BATCH_REQUESTS and pos < total:
+                var parsed = _parse_h1_fast_from_span(
+                    self._req,
+                    bytes,
+                    pos,
+                    config.max_header_size,
+                    config.max_body_size,
+                    config.max_uri_length,
+                    self.peer,
+                    config.expose_error_messages,
+                )
+                if parsed.status != _FP_OK:
+                    break
+                pos += parsed.consumed
+                self.head_request = parsed.is_head
+                self.request_started_ms = 0
+                var final_close = self._apply_keepalive_policy(
+                    config, parsed.close_after
+                )
+                var expose_errors = self._req.expose_errors
+                self.batch_base = len(self.write_buf)
+                var resp: Response
+                try:
+                    resp = handler.serve(self._req).lower()
+                except e:
+                    log_handler_error(
+                        self._req.headers.get("x-request-id"), String(e)
+                    )
+                    var mapped = map_handler_error(String(e), expose_errors)
+                    self._queue_error(mapped.status, mapped.reason)
+                    last_step = self._transition_to_writing()
+                    served += 1
+                    break
+                if resp.is_deferred():
+                    last_step = self._park(
+                        resp^,
+                        final_close,
+                        expose_errors,
+                        self._req.headers.get("x-request-id"),
+                    )
+                    if pos < total:
+                        var rem = total - pos
+                        self.read_buf.resize(unsafe_uninit_length=rem)
+                        unsafe_memcpy(
+                            dest=self.read_buf.unsafe_ptr(),
+                            src=bytes.unsafe_ptr().unsafe_offset(pos),
+                            count=rem,
+                        )
+                    self.batch_pass = False
+                    self.batch_base = 0
+                    if len(self.write_buf) > 0 and self.state == STATE_PARKED:
+                        self.park_resume = True
+                        return self._transition_to_writing()
+                    return last_step
+                var bodyless = (
+                    self.head_request
+                    or resp.status < 200
+                    or resp.status == 204
+                    or resp.status == 304
+                )
+                if resp.body_stream and not bodyless:
+                    self.body_src = resp.body_stream.take()
+                    self._serialize_response_chunked(resp, not final_close)
+                else:
+                    self._refresh_date()
+                    serialize_response_into(
+                        self.write_buf,
+                        self._date_cache,
+                        resp,
+                        not final_close,
+                        self.head_request,
+                        not resp.body_stream,
+                        self.batch_base,
+                    )
+                    self.write_pos = 0
+                last_step = self._transition_to_writing()
+                served += 1
+                if (
+                    self.should_close
+                    or self.body_src
+                    or len(self.write_buf) > PIPELINE_BATCH_BYTES
+                ):
+                    break
+                if pos < total:
+                    self.state = STATE_READING
+            if served > 0:
+                self.batch_pass = False
+                self.next_head_end = -1
+                self.batch_base = 0
+                if pos < total and not self.should_close:
+                    var rem = total - pos
+                    self.read_buf.resize(unsafe_uninit_length=rem)
+                    unsafe_memcpy(
+                        dest=self.read_buf.unsafe_ptr(),
+                        src=bytes.unsafe_ptr().unsafe_offset(pos),
+                        count=rem,
+                    )
+                if len(self.write_buf) > 0:
+                    return self._transition_to_writing()
+                return last_step
+            self.batch_pass = False
+            self.batch_base = 0
 
         var appended = self._append_pre_recv_bytes(bytes, config)
         if appended:

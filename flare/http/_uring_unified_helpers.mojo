@@ -3,6 +3,7 @@
 from std.collections import Optional
 from std.ffi import c_int
 from std.memory import Pointer
+from std.os import getenv
 
 from flare.http.proto.h2_config import Http2Config
 from flare.http.server import ServerConfig
@@ -22,6 +23,7 @@ from ._h2_conn_handle import (
 )
 from ._park import park_table
 from ._reactor import ConnHandle
+from ._reactor.buf_pool import buf_pool_release
 from ._reactor.fd_map import FdMap
 from ._reactor.lifecycle import _conn_free_addr, _conn_ptr_from_int
 from ._reactor.tagged_dispatch import (
@@ -90,12 +92,33 @@ def _uring_submit_h1_write(
     ch_ptr[].send_in_flight = True
 
 
+def _parse_cqe_batch_cap() -> Int:
+    """Return the per-poll CQE drain cap (``FLARE_URING_CQE_BATCH``, default 128).
+    """
+    var raw = getenv("FLARE_URING_CQE_BATCH", "")
+    if raw.byte_length() == 0:
+        return 128
+    var val = 0
+    var p = raw.unsafe_ptr()
+    for i in range(raw.byte_length()):
+        var c = p[unsafe_offset=i]
+        if c < 48 or c > 57:
+            return 128
+        val = val * 10 + Int(c - 48)
+    if val < 16:
+        return 16
+    if val > 512:
+        return 512
+    return val
+
+
 def _uring_cleanup_unified(
     conn_id: UInt64,
     mut conns: FdMap[Int],
     mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
     mut park_reactor: Reactor,
+    buf_pool: Int = 0,
 ):
     var fd = _br_unpack_fd(conn_id)
     if conn_ids.get_or_zero(fd) != conn_id:
@@ -113,9 +136,13 @@ def _uring_cleanup_unified(
     if k == KIND_PENDING:
         _pending_conn_free_addr(a)
     elif k == KIND_H1:
-        var parks = _conn_ptr_from_int(a)[].parks
+        var ch = _conn_ptr_from_int(a)
+        var parks = ch[].parks
         if parks != 0 and park_table(parks)[].active():
             park_table(parks)[].close_conn(fd, park_reactor)
+        if buf_pool != 0:
+            buf_pool_release(buf_pool, ch[].write_buf)
+            buf_pool_release(buf_pool, ch[].read_buf)
         _conn_free_addr(a)
     elif k == KIND_H2:
         var parks2 = _h2_conn_ptr_from_int(a)[].parks
