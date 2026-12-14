@@ -447,3 +447,69 @@ def queue_h2c_upgrade_101(mut write_buf: List[UInt8]) -> None:
     _append_str(wire, "Connection: Upgrade\r\n")
     _append_str(wire, "Upgrade: h2c\r\n\r\n")
     write_buf = wire^
+
+
+@always_inline
+def _serialize_200_fast_into(
+    mut write_buf: List[UInt8],
+    date_cache: DateCache,
+    resp: Response,
+    keep_alive: Bool,
+    base: Int,
+) -> None:
+    """Inlined single-pass 200 OK serialiser for 0- or 1-header responses.
+
+    Produces identical wire bytes to :func:`serialize_response_into` while
+    avoiding the double header scan, ``_keep_prefix`` zero-fill resize, and
+    call overhead on the pipelined/baseline hot path.
+    """
+    var body_len = resp._body_len()
+    var hdr_n = resp.headers.len()
+    var hdr_est = 0
+    if hdr_n == 1:
+        hdr_est = (
+            resp.headers._key_ref(0).byte_length()
+            + resp.headers._val_ref(0).byte_length()
+            + 4
+        )
+    var date_line = date_cache.date_line_bytes()
+    var off = base
+    var max_total = (
+        17
+        + hdr_est
+        + 16
+        + 20
+        + 2
+        + len(date_line)
+        + (26 if keep_alive else 21)
+        + body_len
+    )
+    write_buf.resize(unsafe_uninit_length=off + max_total)
+    off = _put_str(write_buf, off, "HTTP/1.1 200 OK\r\n")
+    if hdr_n == 1:
+        ref k = resp.headers._key_ref(0)
+        if not (_is_content_length(k) or _is_connection(k) or _is_date(k)):
+            off = _put_str(write_buf, off, k)
+            var wp = write_buf.unsafe_ptr()
+            wp[unsafe_offset=off] = 58  # ':'
+            wp[unsafe_offset=off + 1] = 32  # ' '
+            off += 2
+            off = _put_str(write_buf, off, resp.headers._val_ref(0))
+            wp = write_buf.unsafe_ptr()
+            wp[unsafe_offset=off] = 13
+            wp[unsafe_offset=off + 1] = 10
+            off += 2
+    off = _put_str(write_buf, off, "Content-Length: ")
+    off = _put_int(write_buf, off, body_len)
+    var wp = write_buf.unsafe_ptr()
+    wp[unsafe_offset=off] = 13
+    wp[unsafe_offset=off + 1] = 10
+    off += 2
+    off = _put_bytes(write_buf, off, date_line.unsafe_ptr(), len(date_line))
+    if keep_alive:
+        off = _put_str(write_buf, off, "Connection: keep-alive\r\n\r\n")
+    else:
+        off = _put_str(write_buf, off, "Connection: close\r\n\r\n")
+    if body_len > 0:
+        off = _put_bytes(write_buf, off, resp._body_ptr(), body_len)
+    write_buf.shrink(off)

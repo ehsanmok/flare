@@ -253,6 +253,12 @@ static struct libdeflate_compressor* gzip_compressor(int level) {
  * @param level    Compression level (1–9; 0 = no compression; -1 = default).
  * @return Number of bytes written to ``out_buf`` on success; negative on failure.
  */
+int flare_gzip_compress_bound(int in_len) {
+    if (in_len < 0) return -1;
+    size_t b = libdeflate_gzip_compress_bound(NULL, (size_t)in_len);
+    return (int)b;
+}
+
 int flare_compress_gzip(const void *in_buf, int in_len,
                         void *out_buf, int out_cap,
                         int level) {

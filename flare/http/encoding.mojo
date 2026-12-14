@@ -119,7 +119,14 @@ def compress_gzip(data: Span[UInt8, _], level: Int = 6) raises -> List[UInt8]:
         "flare_compress_gzip",
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int,
     ]()
-    var cap = len(data) + (len(data) >> 10) + 32
+    var fn_bound = pinned_dl_sym[
+        "zlib",
+        "flare_gzip_compress_bound",
+        def(c_int) thin abi("C") -> c_int,
+    ]()
+    var cap = Int(fn_bound(c_int(len(data))))
+    if cap < 32:
+        cap = len(data) + (len(data) >> 10) + 32
     var out = List[UInt8](capacity=cap)
     out.resize(unsafe_uninit_length=cap)
     var written = fn_comp(
@@ -169,7 +176,7 @@ def compress_brotli(
         "flare_brotli_compress",
         def(Int, Int, Int, Int, c_int) thin abi("C") -> c_int,
     ]()
-    var cap = max(len(data) * 2 + 64, 1024)
+    var cap = max(len(data) + (len(data) >> 3) + 64, 1024)
     while True:
         var out = List[UInt8](capacity=cap)
         out.resize(unsafe_uninit_length=cap)

@@ -114,6 +114,7 @@ from flare.http.proto.chunked import (
 from flare.http._park import park_admit, park_refusal
 from .tls_transport import TlsTransport
 from .write_path import (
+    _serialize_200_fast_into,
     build_error_response,
     queue_h2c_upgrade_101,
     serialize_response_into,
@@ -1402,15 +1403,39 @@ struct ConnHandle(Movable):
                     self._serialize_response_chunked(resp, not final_close)
                 else:
                     self._refresh_date()
-                    serialize_response_into(
-                        self.write_buf,
-                        self._date_cache,
-                        resp,
-                        not final_close,
-                        self.head_request,
-                        not resp.body_stream,
-                        self.batch_base,
-                    )
+                    if (
+                        resp.status == 200
+                        and not self.head_request
+                        and not resp.body_stream
+                        and resp.headers.len() <= 1
+                        and (
+                            resp.reason.byte_length() == 0
+                            or (
+                                resp.reason.byte_length() == 2
+                                and resp.reason.unsafe_ptr()[unsafe_offset=0]
+                                == 79
+                                and resp.reason.unsafe_ptr()[unsafe_offset=1]
+                                == 75
+                            )
+                        )
+                    ):
+                        _serialize_200_fast_into(
+                            self.write_buf,
+                            self._date_cache,
+                            resp,
+                            not final_close,
+                            self.batch_base,
+                        )
+                    else:
+                        serialize_response_into(
+                            self.write_buf,
+                            self._date_cache,
+                            resp,
+                            not final_close,
+                            self.head_request,
+                            not resp.body_stream,
+                            self.batch_base,
+                        )
                     self.write_pos = 0
                 last_step = self._transition_to_writing()
                 served += 1

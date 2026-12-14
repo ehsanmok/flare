@@ -26,8 +26,8 @@
  * its output depends on its input alone.
  */
 
-#define CACHE_SLOTS 8
-#define CACHE_MIN_BLOCK ((size_t)64 << 10)
+#define CACHE_SLOTS 12
+#define CACHE_MIN_BLOCK ((size_t)2 << 10)
 #define CACHE_MAX_BLOCK ((size_t)1 << 20)
 #define CACHE_MAX_BYTES ((size_t)4 << 20)
 #define BLOCK_HEADER 16
