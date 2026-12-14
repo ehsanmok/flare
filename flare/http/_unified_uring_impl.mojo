@@ -436,6 +436,7 @@ def run_uring_unified_reactor_loop_shared[
             inotify_fd = -1
 
     var completions = List[UringCompletion](capacity=cqe_batch)
+    var enobufs_rearm = List[UInt64](capacity=64)
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     while not load_stop_flag(stopping_addr):
@@ -444,7 +445,7 @@ def run_uring_unified_reactor_loop_shared[
         var wait_ms = URING_STOP_POLL_MS
         if park_table(parks)[].active():
             wait_ms = park_table(parks)[].poll_timeout(URING_STOP_POLL_MS)
-            if not park_poll_armed:
+            if not park_poll_armed and park_table(parks)[].has_fd_waiters():
                 try:
                     ureactor.arm_poll_oneshot(
                         Int(park_reactor._fd),
@@ -554,6 +555,9 @@ def run_uring_unified_reactor_loop_shared[
             var is_live = conn_ids.get_or_zero(fd) == conn_id
             var has_buf = (comp.flags & IORING_CQE_F_BUFFER) != UInt32(0)
             var bid = Int(comp.flags >> UInt32(16))
+            if is_live and comp.res == -105 and not has_buf:
+                enobufs_rearm.append(conn_id)
+                continue
             var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
@@ -787,11 +791,33 @@ def run_uring_unified_reactor_loop_shared[
             pbuf_tail = pbuf_tail + UInt16(pbuf_returned)
             _pbuf_ring_set_tail(ring_addr, pbuf_tail)
 
+        if len(enobufs_rearm) > 0:
+            for ei in range(len(enobufs_rearm)):
+                var ecid = enobufs_rearm[ei]
+                var efd = _br_unpack_fd(ecid)
+                if conn_ids.get_or_zero(efd) == ecid:
+                    try:
+                        ureactor.arm_recv_buffer_select(
+                            efd, _URING_BR_BGID, ecid, True
+                        )
+                    except:
+                        _uring_cleanup_unified(
+                            ecid,
+                            conns,
+                            conn_ids,
+                            ureactor,
+                            park_reactor,
+                            buf_pool,
+                        )
+            enobufs_rearm.clear()
+
         if park_table(parks)[].active():
             var park_iters = 0
             while park_table(parks)[].active() and park_iters < 64:
                 park_iters += 1
-                if park_fd_ready or park_iters == 1:
+                if (park_fd_ready or park_iters == 1) and park_table(
+                    parks
+                )[].has_fd_waiters():
                     park_fd_ready = False
                     park_events.clear()
                     var n_pe: Int

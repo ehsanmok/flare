@@ -2,11 +2,12 @@
 
 from std.atomic import Atomic, Ordering
 from std.ffi import c_int, external_call
-from std.memory import Layout, Pointer, alloc
+from std.memory import Layout, Pointer, alloc, stack_allocation
 
 from std.os import getenv
 from std.sys.info import CompilationTarget
 from ..net import SocketAddr
+from ..net._libc import _close
 from ..tcp import TcpListener
 
 from ._thread import ThreadHandle, num_cpus, _OpaquePtr
@@ -47,6 +48,38 @@ struct ShutdownReport(Copyable, ImplicitlyCopyable):
 @always_inline
 def _scheduler_free_raw(raw: _OpaquePtr):
     raw.unsafe_free()
+
+
+def _pre_expand_fdtable(seed_fd: Int):
+    """Pre-expand Linux's process fdtable once while single-threaded.
+
+    Multi-threaded servers accepting thousands of connections simultaneously
+    otherwise stall every worker in kernel ``expand_files()`` /
+    ``synchronize_rcu()`` at each power-of-two growth (64 -> 128 -> ... -> 64K).
+    """
+    comptime if CompilationTarget.is_linux():
+        if seed_fd < 0:
+            return
+        # struct rlimit { uint64_t rlim_cur; uint64_t rlim_max; };
+        var rlim = stack_allocation[2, UInt64]()
+        rlim[unsafe_offset=0] = 0
+        rlim[unsafe_offset=1] = 0
+        # RLIMIT_NOFILE = 7 on Linux (x86_64 and aarch64).
+        var rc = external_call["getrlimit", c_int](c_int(7), rlim)
+        if rc != 0:
+            return
+        var cur = Int(rlim[unsafe_offset=0])
+        if cur < 256:
+            return
+        var target = cur - 64
+        if target > 65535:
+            target = 65535
+        # F_DUPFD_CLOEXEC = 1030 on Linux.
+        var dup_fd = external_call["fcntl", c_int](
+            c_int(seed_fd), c_int(1030), c_int(target)
+        )
+        if dup_fd >= 0:
+            _ = _close(dup_fd)
 
 
 def _scheduler_free_ctxs[F: Frontend](addrs: List[Int]):
@@ -210,6 +243,15 @@ struct Scheduler[F: Frontend](Movable):
                     s._abandon_start()
                     raise e^
             extra_worker_fds.append(per_worker^)
+
+        if num_workers >= 2:
+            var seed_fd = listener_fd
+            if prebind_per_worker and len(s._per_worker_listener_addrs) > 0:
+                var first_pwl = Pointer[TcpListener, MutUntrackedOrigin](
+                    unsafe_from_address=s._per_worker_listener_addrs[0]
+                )
+                seed_fd = Int(first_pwl[].as_raw_fd())
+            _pre_expand_fdtable(seed_fd)
 
         for i in range(num_workers):
             var frontend_copy = frontend.copy()

@@ -155,8 +155,10 @@ struct UringReactor(Movable):
         if Int(slot) == 0:
             raise Error("UringReactor.arm_listener_multishot: SQ is full")
         var ud = pack_user_data(URING_OP_ACCEPT, conn_id)
+        # SOCK_CLOEXEC (0o2000000) | SOCK_NONBLOCK (0o4000) on Linux so accepted
+        # sockets arrive non-blocking without per-accept fcntl syscalls.
         prep_multishot_accept(
-            slot, listener_fd, UInt64(0), UInt64(0), UInt32(0o2000000), ud
+            slot, listener_fd, UInt64(0), UInt64(0), UInt32(0o2004000), ud
         )
         self._driver.commit_sqe()
 

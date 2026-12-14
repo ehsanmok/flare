@@ -71,7 +71,6 @@ def _stage_pbuf_return(
 def _alloc_pending_from_fd(fd: Int) raises -> Int:
     var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, True)
     raw.set_tcp_nodelay(True)
-    raw.set_nonblocking(True)
     var stream = TcpStream(raw^, SocketAddr.localhost(0))
     return _pending_conn_alloc_addr(stream^)
 

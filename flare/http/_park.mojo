@@ -155,6 +155,11 @@ struct ParkTable(Movable):
         """
         return self._l()[].parked > 0
 
+    @always_inline
+    def has_fd_waiters(self) -> Bool:
+        """Whether any parked request is waiting on an external fd."""
+        return len(self.interest) > 0
+
     def _publish(mut self):
         if self.ctl == 0:
             return

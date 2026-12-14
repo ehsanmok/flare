@@ -119,26 +119,42 @@ def compress_gzip(data: Span[UInt8, _], level: Int = 6) raises -> List[UInt8]:
         "flare_compress_gzip",
         def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int,
     ]()
-    var fn_bound = pinned_dl_sym[
-        "zlib",
-        "flare_gzip_compress_bound",
-        def(c_int) thin abi("C") -> c_int,
-    ]()
-    var cap = Int(fn_bound(c_int(len(data))))
-    if cap < 32:
-        cap = len(data) + (len(data) >> 10) + 32
+    var n = len(data)
+    var cap = n + (n >> 12) + 64
     var out = List[UInt8](capacity=cap)
     out.resize(unsafe_uninit_length=cap)
-    var written = fn_comp(
-        Int(data.unsafe_ptr()),
-        c_int(len(data)),
-        Int(out.unsafe_ptr()),
-        c_int(cap),
-        c_int(level),
+    var written = Int(
+        fn_comp(
+            Int(data.unsafe_ptr()),
+            c_int(n),
+            Int(out.unsafe_ptr()),
+            c_int(cap),
+            c_int(level),
+        )
     )
-    if Int(written) < 0:
+    if written == -5:
+        var fn_bound = pinned_dl_sym[
+            "zlib",
+            "flare_gzip_compress_bound",
+            def(c_int) thin abi("C") -> c_int,
+        ]()
+        cap = Int(fn_bound(c_int(n)))
+        if cap < 32:
+            cap = n + (n >> 10) + 32
+        out = List[UInt8](capacity=cap)
+        out.resize(unsafe_uninit_length=cap)
+        written = Int(
+            fn_comp(
+                Int(data.unsafe_ptr()),
+                c_int(n),
+                Int(out.unsafe_ptr()),
+                c_int(cap),
+                c_int(level),
+            )
+        )
+    if written < 0:
         raise Error("flare_compress_gzip failed: " + String(written))
-    out.shrink(Int(written))
+    out.shrink(written)
     return out^
 
 

@@ -3,7 +3,13 @@
 from std.collections import Dict
 from std.ffi import c_int
 from std.os import getenv
-from std.memory import Layout, Pointer, alloc, stack_allocation
+from std.memory import (
+    Layout,
+    Pointer,
+    alloc,
+    stack_allocation,
+    unsafe_memset_zero,
+)
 from std.sys.info import CompilationTarget
 
 from flare.http.handler import Handler
@@ -46,7 +52,6 @@ def _alloc_conn_from_accepted_fd(fd: Int) raises -> Int:
 
     var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, True)
     raw.set_tcp_nodelay(True)
-    raw.set_nonblocking(True)
     var stream = TcpStream(raw^, SocketAddr.localhost(0))
     return Pool[ConnHandle].alloc_move(ConnHandle(stream^))
 
@@ -203,8 +208,8 @@ def run_uring_reactor_loop_static(
 # ``_send``. ``UringReactor.submit_send`` is exposed as substrate
 
 
-comptime _URING_BR_BUF_SIZE: Int = 4096
-comptime _URING_BR_NBUFS: Int = 4096
+comptime _URING_BR_BUF_SIZE: Int = 2048
+comptime _URING_BR_NBUFS: Int = 2048
 comptime _URING_BR_BGID: UInt16 = 1
 
 # at the kernel's per-process limit (typically 2^20 on a
@@ -233,8 +238,7 @@ def _alloc_recv_buffer_pool() raises -> Int:
     """
     var size = _URING_BR_NBUFS * _URING_BR_BUF_SIZE
     var raw = alloc(Layout[UInt8](count=size)).unsafe_leak()
-    for i in range(size):
-        raw.unsafe_offset(i).unsafe_write(UInt8(0))
+    unsafe_memset_zero(raw, size)
     return Int(raw)
 
 
@@ -571,6 +575,14 @@ def run_uring_bufring_reactor_loop_shared[
             var is_live = conn_ids.get_or_zero(fd) == conn_id
             var has_buf = (comp.flags & IORING_CQE_F_BUFFER) != UInt32(0)
             var bid = Int(comp.flags >> UInt32(16))
+            if is_live and comp.res == -105 and not has_buf:
+                try:
+                    ureactor.arm_recv_buffer_select(
+                        fd, _URING_BR_BGID, conn_id, True
+                    )
+                except:
+                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
+                continue
             var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
