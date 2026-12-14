@@ -1,7 +1,6 @@
 """Unified plaintext io_uring buffer-ring reactor loop (HTTP/1.1 + HTTP/2 + WebSocket)."""
 
 from std.collections import Optional
-from std.ffi import c_int
 from std.memory import Layout, Pointer, alloc, stack_allocation
 from std.os import getenv
 from std.sys.info import CompilationTarget
@@ -10,7 +9,6 @@ from flare.http.handler import Handler
 from flare.http.server import ServerConfig
 from flare.http.proto.h2_config import Http2Config
 from flare.net import RawSocket, SocketAddr
-from flare.net._libc import AF_INET, SOCK_STREAM, _close
 from flare.runtime import Event, Pool, Reactor
 from flare.runtime.io_uring_sqe import IORING_CQE_F_BUFFER, POLLIN
 from flare.runtime.scheduler import (
@@ -87,7 +85,6 @@ from ._server_reactor_uring import (
     _URING_BR_BUF_SIZE,
     _URING_BR_NBUFS,
     _alloc_recv_buffer_pool,
-    _br_pack_conn_id,
     _br_unpack_fd,
     _free_recv_buffer_pool,
 )
@@ -100,7 +97,6 @@ from ._ws_conn_handle import (
 )
 from ._uring_tls_helpers import (
     _TLS_PT_CHUNK,
-    _alloc_tls_mem_from_fd,
     _uring_tls_drive_h1,
     _uring_tls_drive_h2,
     _uring_tls_drive_handshake,
@@ -110,8 +106,9 @@ from ._uring_tls_helpers import (
 )
 from ._uring_unified_helpers import (
     _parse_cqe_batch_cap,
-    _set_tcp_nodelay_fd,
+    _parse_inline_send_cap,
     _stage_pbuf_return,
+    _uring_adopt_fd,
     _uring_cleanup_unified,
     _uring_drive_fresh,
     _uring_drive_h1,
@@ -367,6 +364,7 @@ def run_uring_unified_reactor_loop_shared[
     var next_gen: UInt64 = 1
     var submit_send = getenv("FLARE_SUBMIT_SEND") != "0"
     var cqe_batch = _parse_cqe_batch_cap()
+    var inline_send_cap = _parse_inline_send_cap()
     var buf_pool = buf_pool_new()
     var tls_pt_buf = List[UInt8]()
     if tls_ctx_addr != 0:
@@ -426,6 +424,7 @@ def run_uring_unified_reactor_loop_shared[
             exit_status = WORKER_STATUS_CRASHED
             break
 
+        var use_inline_send = len(completions) <= inline_send_cap
         var pbuf_returned = 0
         for i in range(len(completions)):
             var comp = completions[i]
@@ -437,41 +436,16 @@ def run_uring_unified_reactor_loop_shared[
                         pass
                 if comp.is_error():
                     continue
-                var client_fd = Int(comp.res)
-                var packed_conn: Int
-                try:
-                    if tls_ctx_addr != 0:
-                        packed_conn = _pack(
-                            KIND_TLS,
-                            _alloc_tls_mem_from_fd(client_fd, tls_ctx_addr),
-                        )
-                    else:
-                        _set_tcp_nodelay_fd(client_fd)
-                        packed_conn = _pack(KIND_FRESH, 0)
-                except:
-                    var c = c_int(client_fd)
-                    _ = _close(c)
-                    continue
-                var conn_id = _br_pack_conn_id(client_fd, next_gen)
-                next_gen += 1
-                conns[client_fd] = packed_conn
-                conn_ids[client_fd] = conn_id
-                try:
-                    ureactor.arm_recv_buffer_select(
-                        client_fd,
-                        _URING_BR_BGID,
-                        conn_id,
-                        True,
-                    )
-                except:
-                    _uring_cleanup_unified(
-                        conn_id,
-                        conns,
-                        conn_ids,
-                        ureactor,
-                        park_reactor,
-                        buf_pool,
-                    )
+                _uring_adopt_fd(
+                    Int(comp.res),
+                    tls_ctx_addr,
+                    next_gen,
+                    conns,
+                    conn_ids,
+                    ureactor,
+                    park_reactor,
+                    buf_pool,
+                )
                 continue
 
             if comp.op == URING_OP_POLL:
@@ -592,6 +566,7 @@ def run_uring_unified_reactor_loop_shared[
                         ws_hooks,
                         submit_send,
                         buf_pool,
+                        use_inline_send,
                     )
                     if decision.return_buf:
                         _stage_pbuf_return(
@@ -617,6 +592,7 @@ def run_uring_unified_reactor_loop_shared[
                             ws_hooks,
                             submit_send,
                             buf_pool,
+                            use_inline_send,
                         )
             elif k == KIND_H2:
                 var h2_ptr = _h2_conn_ptr_from_int(a)
@@ -709,6 +685,7 @@ def run_uring_unified_reactor_loop_shared[
                     parks,
                     submit_send,
                     buf_pool,
+                    use_inline_send,
                 )
                 if decision.return_buf:
                     _stage_pbuf_return(
@@ -729,6 +706,7 @@ def run_uring_unified_reactor_loop_shared[
                     parks,
                     submit_send,
                     buf_pool,
+                    use_inline_send,
                 )
                 if decision.return_buf:
                     _stage_pbuf_return(

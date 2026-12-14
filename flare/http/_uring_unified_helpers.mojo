@@ -1,7 +1,7 @@
 """Connection lifecycle and migration helpers for the unified io_uring reactor."""
 
 from std.collections import Optional
-from std.ffi import c_int
+from std.ffi import ErrNo, c_int, c_size_t, get_errno
 from std.memory import Pointer, stack_allocation
 from std.os import getenv
 
@@ -9,7 +9,14 @@ from flare.http.handler import Handler
 from flare.http.proto.h2_config import Http2Config
 from flare.http.server import ServerConfig
 from flare.net import RawSocket, SocketAddr
-from flare.net._libc import AF_INET, SOCK_STREAM, _close
+from flare.net._libc import (
+    AF_INET,
+    MSG_DONTWAIT,
+    MSG_NOSIGNAL,
+    SOCK_STREAM,
+    _close,
+    _send,
+)
 from flare.runtime import Reactor
 from flare.runtime.uring_reactor import UringReactor, _pbuf_ring_add
 from flare.tcp import TcpStream
@@ -30,7 +37,7 @@ from ._h2_conn_handle import (
     _pending_conn_ptr_from_int,
 )
 from ._park import park_table
-from ._reactor import ConnHandle, STATE_WRITING
+from ._reactor import ConnHandle, STATE_READING, STATE_WRITING
 from ._reactor.buf_pool import buf_pool_acquire, buf_pool_release
 from ._reactor.fd_map import FdMap
 from ._reactor.lifecycle import (
@@ -51,10 +58,13 @@ from ._reactor.tagged_dispatch import (
 )
 from ._reactor.tls_conn_handle import _tls_conn_free_addr
 from ._server_reactor_uring import (
+    _URING_BR_BGID,
     _URING_BR_BUF_SIZE,
     _URING_BR_NBUFS,
+    _br_pack_conn_id,
     _br_unpack_fd,
 )
+from ._uring_tls_helpers import _alloc_tls_mem_from_fd
 from ._ws_conn_handle import (
     WsConnHandle,
     _ws_conn_alloc_addr,
@@ -133,21 +143,136 @@ def _uring_submit_h1_write(
     ch_ptr[].send_in_flight = True
 
 
+@always_inline
+def _uring_try_inline_h1_send(
+    fd: Int,
+    conn_id: UInt64,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    mut ureactor: UringReactor,
+) raises -> Bool:
+    """Attempt a non-blocking ``send(2)`` inline before falling back to ``IORING_OP_SEND``.
+
+    Returns ``True`` iff the connection should be closed (``should_close``
+    after complete drain or fatal peer error).
+    """
+    var total = len(ch_ptr[].write_buf)
+    var pos = ch_ptr[].write_pos
+    var rem = total - pos
+    if rem <= 0:
+        return ch_ptr[].should_close
+    var base = ch_ptr[].write_buf.unsafe_ptr()
+    while rem > 0:
+        var sent = Int(
+            _send(
+                c_int(fd),
+                base.unsafe_offset(pos),
+                c_size_t(rem),
+                MSG_NOSIGNAL | MSG_DONTWAIT,
+            )
+        )
+        if sent > 0:
+            pos += sent
+            rem -= sent
+            continue
+        if sent == 0:
+            return True
+        var e = get_errno()
+        if e == ErrNo.EINTR:
+            continue
+        if e == ErrNo.EAGAIN or e == ErrNo.EWOULDBLOCK:
+            ch_ptr[].write_pos = pos
+            _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+            return False
+        return True
+    ch_ptr[].write_buf.clear()
+    ch_ptr[].write_pos = 0
+    if ch_ptr[].should_close:
+        return True
+    ch_ptr[].state = STATE_READING
+    return False
+
+
+def _uring_adopt_fd(
+    client_fd: Int,
+    tls_ctx_addr: Int,
+    mut next_gen: UInt64,
+    mut conns: FdMap[Int],
+    mut conn_ids: FdMap[UInt64],
+    mut ureactor: UringReactor,
+    mut park_reactor: Reactor,
+    buf_pool: Int,
+):
+    """Register an accepted or handed-off ``client_fd`` on this worker's ring.
+    """
+    var packed_conn: Int
+    try:
+        if tls_ctx_addr != 0:
+            packed_conn = _pack(
+                KIND_TLS,
+                _alloc_tls_mem_from_fd(client_fd, tls_ctx_addr),
+            )
+        else:
+            _set_tcp_nodelay_fd(client_fd)
+            packed_conn = _pack(KIND_FRESH, 0)
+    except:
+        var c = c_int(client_fd)
+        _ = _close(c)
+        return
+    var conn_id = _br_pack_conn_id(client_fd, next_gen)
+    next_gen += 1
+    conns[client_fd] = packed_conn
+    conn_ids[client_fd] = conn_id
+    try:
+        ureactor.arm_recv_buffer_select(
+            client_fd,
+            _URING_BR_BGID,
+            conn_id,
+            True,
+        )
+    except:
+        _uring_cleanup_unified(
+            conn_id,
+            conns,
+            conn_ids,
+            ureactor,
+            park_reactor,
+            buf_pool,
+        )
+
+
 def _parse_cqe_batch_cap() -> Int:
-    """Return the per-poll CQE drain cap (``FLARE_URING_CQE_BATCH``, default 128).
+    """Return the per-poll CQE drain cap (``FLARE_URING_CQE_BATCH``, default 64).
     """
     var raw = getenv("FLARE_URING_CQE_BATCH", "")
     if raw.byte_length() == 0:
-        return 128
+        return 64
     var val = 0
     var p = raw.unsafe_ptr()
     for i in range(raw.byte_length()):
         var c = p[unsafe_offset=i]
         if c < 48 or c > 57:
-            return 128
+            return 64
         val = val * 10 + Int(c - 48)
     if val < 16:
         return 16
+    if val > 512:
+        return 512
+    return val
+
+
+def _parse_inline_send_cap() -> Int:
+    """Max CQE batch size for inline non-blocking H1 ``send(2)`` (``FLARE_URING_INLINE_SEND_BATCH``, default 8).
+    """
+    var raw = getenv("FLARE_URING_INLINE_SEND_BATCH", "")
+    if raw.byte_length() == 0:
+        return 8
+    var val = 0
+    var p = raw.unsafe_ptr()
+    for i in range(raw.byte_length()):
+        var c = p[unsafe_offset=i]
+        if c < 48 or c > 57:
+            return 8
+        val = val * 10 + Int(c - 48)
     if val > 512:
         return 512
     return val
@@ -332,6 +457,7 @@ def _uring_drive_h1[
     ws_hooks: Optional[WsH2Hooks],
     submit_send: Bool,
     buf_pool: Int = 0,
+    inline_send: Bool = False,
 ) raises -> Bool:
     var h1_addr = _addr(conns[fd])
     var ch_ptr = _conn_ptr_from_int(h1_addr)
@@ -385,6 +511,28 @@ def _uring_drive_h1[
                         config,
                     )
                     step_done = last_step.done
+                elif (
+                    inline_send
+                    and ch_ptr[].state == STATE_WRITING
+                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+                ):
+                    step_done = _uring_try_inline_h1_send(
+                        fd, conn_id, ch_ptr, ureactor
+                    )
+                    if (
+                        (not step_done)
+                        and (not ch_ptr[].send_in_flight)
+                        and ch_ptr[].has_buffered_request()
+                    ):
+                        var empty_buf = stack_allocation[1, UInt8]()
+                        last_step = ch_ptr[].on_readable_from_buf(
+                            Span[UInt8, _](unsafe_ptr=empty_buf, length=0),
+                            handler,
+                            config,
+                        )
+                        step_done = last_step.done
+                    else:
+                        break
                 else:
                     break
             else:
@@ -414,6 +562,7 @@ def _uring_drive_h1[
             submit_send
             and (not ch_ptr[].body_src)
             and (not step_done)
+            and (not ch_ptr[].send_in_flight)
             and ch_ptr[].state == STATE_WRITING
             and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
         ):
@@ -443,6 +592,7 @@ def _uring_drive_fresh[
     parks: Int,
     submit_send: Bool,
     buf_pool: Int,
+    inline_send: Bool = False,
 ) -> Bool:
     """First-recv protocol sniff for freshly accepted cleartext sockets.
 
@@ -473,6 +623,7 @@ def _uring_drive_fresh[
                 ws_hooks,
                 submit_send,
                 buf_pool,
+                inline_send,
             )
         except:
             return True
@@ -565,6 +716,7 @@ def _uring_drive_pending[
     parks: Int,
     submit_send: Bool,
     buf_pool: Int,
+    inline_send: Bool = False,
 ) -> Bool:
     """Continue sniffing a split HTTP/2 preface on a ``KIND_PENDING`` socket."""
     var pending_ptr = _pending_conn_ptr_from_int(pending_addr)
@@ -615,6 +767,7 @@ def _uring_drive_pending[
             ws_hooks,
             submit_send,
             buf_pool,
+            inline_send,
         )
     except:
         _ = conns.pop(fd)
