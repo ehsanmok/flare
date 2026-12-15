@@ -44,7 +44,7 @@ struct ProtoWriter(Copyable):
     var buf: List[UInt8]
 
     def __init__(out self):
-        self.buf = List[UInt8]()
+        self.buf = List[UInt8](capacity=32)
 
     def __len__(self) -> Int:
         return len(self.buf)

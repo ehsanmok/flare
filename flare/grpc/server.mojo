@@ -626,13 +626,26 @@ def _write_trailers(
             "grpc-status-details-bin",
             base64_encode(Span[UInt8, _](status.details.value())),
         )
-    for i in range(metadata.len()):
+    if metadata._inline_n > 0:
+        trailers.set(metadata._k0, metadata._v0)
+        if metadata._inline_n > 1:
+            trailers.set(metadata._k1, metadata._v1)
+    for i in range(len(metadata._entries)):
         ref entry = metadata._entries[i]
         if entry.is_binary:
             continue
         trailers.set(
             entry.key, String(unsafe_from_utf8=Span[UInt8, _](entry.value))
         )
+
+
+def _error_response(code: Int, message: String) raises -> Response:
+    var resp = Response(200, "")
+    resp.headers._append_validated("content-type", "application/grpc")
+    resp.trailers.set("grpc-status", String(code))
+    if message.byte_length() > 0:
+        resp.trailers.set("grpc-message", grpc_message_encode(message))
+    return resp^
 
 
 def _accept_encoding(headers: GrpcRequestHeaders) -> String:
@@ -672,20 +685,209 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
     var handler: Self.H
 
     def serve(self, req: Request) raises -> Response:
-        var headers = _grpc_headers_from_request(req)
-        var budget_us = _timeout_budget_us(headers)
-        var start_ns = perf_counter_ns() if budget_us > UInt64(0) else 0
-        var h = self.handler.copy()
-        var outcome = _run_unary_call[Self.H](
-            h, headers^, Span[UInt8, _](req.body)
-        )
-        if budget_us > UInt64(0) and _deadline_exceeded(start_ns, budget_us):
-            outcome = _outcome_from_reply(
-                GrpcUnaryReply.err(
-                    GrpcStatus.err(
-                        GRPC_STATUS_DEADLINE_EXCEEDED,
-                        String("deadline exceeded"),
-                    )
-                )
+        if req.method != "POST":
+            return _error_response(
+                GRPC_STATUS_INVALID_ARGUMENT,
+                "grpc adapter: :method must be POST",
             )
-        return _response_from_outcome(outcome^)
+        var pb = req.url.as_bytes()
+        var pn = len(pb)
+        if pn < 3 or pb[0] != UInt8(ord("/")):
+            return _error_response(
+                GRPC_STATUS_INVALID_ARGUMENT,
+                "grpc adapter: :path must be /<service>/<method>",
+            )
+        var seen_slash = False
+        for i in range(1, pn):
+            if pb[i] == UInt8(ord("/")):
+                seen_slash = True
+                break
+        if not seen_slash:
+            return _error_response(
+                GRPC_STATUS_INVALID_ARGUMENT,
+                "grpc adapter: :path missing method segment",
+            )
+
+        var ct_idx = -1
+        var te_idx = -1
+        var to_idx = -1
+        var ae_idx = -1
+        var enc_idx = -1
+        var seen_to = False
+        var seen_ae = False
+        var seen_enc = False
+        var meta = GrpcMetadata()
+        var nh = req.headers.len()
+        for i in range(nh):
+            ref key = req.headers._key_ref(i)
+            ref value = req.headers._val_ref(i)
+            var kn = key.byte_length()
+            if kn == 0:
+                continue
+            var b0 = key.unsafe_ptr()[unsafe_offset=0]
+            if b0 == UInt8(58):  # ':'
+                continue
+            var b0l = b0 | UInt8(0x20)
+            if (
+                b0l == UInt8(103) and kn >= 5 and _starts_icase(key, "grpc-")
+            ):  # 'g'
+                if kn == 12 and ascii_eq_ignore_case(key, "grpc-timeout"):
+                    if not seen_to and value.byte_length() > 0:
+                        to_idx = i
+                    seen_to = True
+                elif kn == 20 and ascii_eq_ignore_case(
+                    key, "grpc-accept-encoding"
+                ):
+                    if not seen_ae and value.byte_length() > 0:
+                        ae_idx = i
+                    seen_ae = True
+                elif kn == 13 and ascii_eq_ignore_case(key, "grpc-encoding"):
+                    if not seen_enc and value.byte_length() > 0:
+                        enc_idx = i
+                    seen_enc = True
+                continue
+            if b0l == UInt8(99):  # 'c'
+                if kn == 12 and (
+                    key == "content-type"
+                    or ascii_eq_ignore_case(key, "content-type")
+                ):
+                    if ct_idx < 0:
+                        ct_idx = i
+                    continue
+                if kn == 14 and (
+                    key == "content-length"
+                    or ascii_eq_ignore_case(key, "content-length")
+                ):
+                    continue
+            elif b0l == UInt8(116) and kn == 2:  # 't'
+                if key == "te" or ascii_eq_ignore_case(key, "te"):
+                    if te_idx < 0:
+                        te_idx = i
+                    continue
+            elif b0l == UInt8(104) and kn == 4:  # 'h'
+                if key == "host" or ascii_eq_ignore_case(key, "host"):
+                    continue
+            var k = ascii_lower(key) if _has_ascii_upper(key) else key
+            if kn >= 4 and k.endswith("-bin"):
+                try:
+                    meta.append(k, base64_decode(value))
+                except:
+                    pass
+            else:
+                meta._append_text_trusted(k, value)
+
+        if ct_idx < 0 or not _is_grpc_content_type(
+            req.headers._val_ref(ct_idx)
+        ):
+            return _error_response(
+                GRPC_STATUS_INVALID_ARGUMENT,
+                "grpc adapter: content-type must be application/grpc",
+            )
+        if te_idx < 0 or not _te_has_trailers_token(
+            req.headers._val_ref(te_idx)
+        ):
+            return _error_response(
+                GRPC_STATUS_INVALID_ARGUMENT,
+                "grpc adapter: te header must include 'trailers'",
+            )
+
+        var budget_us = UInt64(0)
+        if to_idx >= 0:
+            try:
+                budget_us = _parse_grpc_timeout(req.headers._val_ref(to_idx))
+            except:
+                budget_us = UInt64(0)
+        var start_ns = perf_counter_ns() if budget_us > UInt64(0) else 0
+        var accept = req.headers._val_ref(ae_idx) if ae_idx >= 0 else String("")
+        var ctx = GrpcCallContext(
+            path=req.url,
+            deadline_us=budget_us,
+            initial_metadata=meta^,
+            accept_encoding=accept,
+        )
+        var h = self.handler.copy()
+        var req_span = Span[UInt8, _](req.body)
+        var reply: GrpcUnaryReply
+        if (
+            len(req_span) >= 5
+            and req_span[0] == GRPC_COMPRESSION_NONE
+            and _frame_size(req_span) == len(req_span)
+        ):
+            try:
+                reply = h.serve_unary(ctx, req_span[5:])
+            except:
+                return _error_response(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+        else:
+            var req_enc = req.headers._val_ref(
+                enc_idx
+            ) if enc_idx >= 0 else String("")
+            var request_bytes: List[UInt8]
+            try:
+                request_bytes = stitch_request_data(req_span, req_enc)
+            except e:
+                return _error_response(GRPC_STATUS_INVALID_ARGUMENT, String(e))
+            try:
+                reply = h.serve_unary(ctx, Span[UInt8, _](request_bytes))
+            except:
+                return _error_response(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+
+        if budget_us > UInt64(0) and _deadline_exceeded(start_ns, budget_us):
+            return _error_response(
+                GRPC_STATUS_DEADLINE_EXCEEDED, "deadline exceeded"
+            )
+
+        var resp = Response(200, "")
+        resp.headers._append_validated("content-type", "application/grpc")
+        if reply.status.is_ok():
+            var n = len(reply.body)
+            var use_gzip = (
+                n >= GRPC_COMPRESS_MIN_BYTES
+                and ae_idx >= 0
+                and _negotiate_response_encoding(accept) == "gzip"
+            )
+            if use_gzip:
+                try:
+                    var compressed = compress_gzip(Span[UInt8, _](reply.body))
+                    resp.body.reserve(5 + len(compressed))
+                    encode_grpc_message(
+                        Span[UInt8, _](compressed), resp.body, compressed=True
+                    )
+                    resp.headers._append_validated("grpc-encoding", "gzip")
+                except:
+                    return _error_response(
+                        GRPC_STATUS_INTERNAL,
+                        "grpc adapter: response LPM encode failed",
+                    )
+            elif n <= 256 and reply.body.capacity() >= 5 + n:
+                reply.body.resize(unsafe_uninit_length=5 + n)
+                var dst = reply.body.unsafe_ptr()
+                var k = n - 1
+                while k >= 0:
+                    dst[unsafe_offset=k + 5] = dst[unsafe_offset=k]
+                    k -= 1
+                dst[unsafe_offset=0] = UInt8(0)
+                dst[unsafe_offset=1] = UInt8(0)
+                dst[unsafe_offset=2] = UInt8(0)
+                dst[unsafe_offset=3] = UInt8((n >> 8) & 0xFF)
+                dst[unsafe_offset=4] = UInt8(n & 0xFF)
+                swap(resp.body, reply.body)
+            else:
+                try:
+                    resp.body.reserve(5 + n)
+                    encode_grpc_message(
+                        Span[UInt8, _](reply.body), resp.body, compressed=False
+                    )
+                except:
+                    return _error_response(
+                        GRPC_STATUS_INTERNAL,
+                        "grpc adapter: response LPM encode failed",
+                    )
+            if (
+                reply.trailing_metadata.len() == 0
+                and reply.status.message.byte_length() == 0
+                and not reply.status.details
+            ):
+                resp.trailers._append_validated("grpc-status", "0")
+                return resp^
+        _write_trailers(reply.status, reply.trailing_metadata, resp.trailers)
+        return resp^
