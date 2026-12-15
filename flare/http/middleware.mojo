@@ -162,7 +162,8 @@ def _bytes_eq_lit(src: Span[UInt8, _], lit: StaticString) -> Bool:
     return True
 
 
-def _fast_ae_pref(accept: String) -> Int:
+@always_inline
+def _fast_ae_pref_bytes(src: Span[UInt8, _]) -> Int:
     """Fast-path Accept-Encoding preference for precompressed files.
 
     Returns:
@@ -171,10 +172,9 @@ def _fast_ae_pref(accept: String) -> Int:
         2 = br then identity
         3 = br then gzip then identity
     """
-    var n = accept.byte_length()
+    var n = len(src)
     if n == 0:
         return 0
-    var src = accept.as_bytes()
     if n == 4 and _bytes_eq_lit(src, "gzip"):
         return 1
     if n == 2 and _bytes_eq_lit(src, "br"):
@@ -191,18 +191,81 @@ def _fast_ae_pref(accept: String) -> Int:
         return 3
     if n == 8 and _bytes_eq_lit(src, "identity"):
         return 0
-    var w = _accept_encoding_weights(accept)
-    var pick = _pick_encoding(w, True)
-    if pick.quality <= 0 or pick.encoding == "identity":
+    var w_br = -1
+    var w_gzip = -1
+    var w_id = -1
+    var w_star = -1
+    var p = src.unsafe_ptr()
+    var pos = 0
+    while pos < n:
+        var end = pos
+        while end < n and p[unsafe_offset=end] != 44:  # ','
+            end += 1
+        var a = pos
+        var b = end
+        pos = end + 1
+        while a < b and _is_strip_ws(p[unsafe_offset=a]):
+            a += 1
+        while b > a and _is_strip_ws(p[unsafe_offset=b - 1]):
+            b -= 1
+        if a == b:
+            continue
+        var semi = a
+        while semi < b and p[unsafe_offset=semi] != 59:  # ';'
+            semi += 1
+        var ne = semi
+        while ne > a and _is_strip_ws(p[unsafe_offset=ne - 1]):
+            ne -= 1
+        var q = 1000
+        var qi = semi + 1
+        while qi + 1 < b:
+            var qc = p[unsafe_offset=qi]
+            if (qc == 113 or qc == 81) and p[unsafe_offset=qi + 1] == 61:
+                q = _parse_q(src, qi + 2, b)
+                break
+            qi += 1
+        var clen = ne - a
+        if clen == 1 and p[unsafe_offset=a] == 42:  # '*'
+            if q > w_star:
+                w_star = q
+        elif clen == 2:
+            var c0 = p[unsafe_offset=a] | 32
+            var c1 = p[unsafe_offset=a + 1] | 32
+            if c0 == 98 and c1 == 114:  # "br"
+                if q > w_br:
+                    w_br = q
+        elif clen == 4:
+            if (
+                (p[unsafe_offset=a] | 32) == 103
+                and (p[unsafe_offset=a + 1] | 32) == 122
+                and (p[unsafe_offset=a + 2] | 32) == 105
+                and (p[unsafe_offset=a + 3] | 32) == 112
+            ):  # "gzip"
+                if q > w_gzip:
+                    w_gzip = q
+        elif clen == 8 and _is_coding(src, a, ne, "identity"):
+            if q > w_id:
+                w_id = q
+    var star_w = w_star if w_star > 0 else 0
+    var eff_br = w_br if w_br >= 0 else star_w
+    var eff_gz = w_gzip if w_gzip >= 0 else star_w
+    var eff_id = w_id if w_id >= 0 else star_w
+    var best_q = max(eff_br, max(eff_gz, eff_id))
+    if best_q == 0:
         return 0
-    if pick.encoding == "br":
-        var pick2 = _pick_encoding(w, False)
-        if pick2.quality > 0 and pick2.encoding == "gzip":
+    if eff_br == best_q:
+        var best2 = max(eff_gz, eff_id)
+        if best2 > 0 and eff_gz == best2:
             return 3
         return 2
-    if pick.encoding == "gzip":
+    if eff_gz == best_q:
         return 1
     return 0
+
+
+def _fast_ae_pref(accept: String) -> Int:
+    """Fast-path Accept-Encoding preference for precompressed files."""
+    return _fast_ae_pref_bytes(accept.as_bytes())
 
 
 def negotiate_encoding(accept: String, brotli_ok: Bool) -> _AcceptEncodingPick:

@@ -13,7 +13,11 @@ from std.memory import (
 from std.os import getenv
 
 from .handler import Handler
-from .middleware import _accept_encoding_weights, _fast_ae_pref, _pick_encoding
+from .middleware import (
+    _accept_encoding_weights,
+    _fast_ae_pref_bytes,
+    _pick_encoding,
+)
 from .request import Request
 from .response import Response
 from ..net.cstr import EMPTY_REJECT, c_str_addr
@@ -593,11 +597,51 @@ struct FileServer(Copyable, Defaultable, Handler):
         )
         ref fns = fns_ptr[]
 
-        var range_value = req.headers.get("range")
+        var range_idx = -1
+        var ae_idx = -1
+        var nh = req.headers.len()
+        for hi in range(nh):
+            ref hk = req.headers._key_ref(hi)
+            var hlen = hk.byte_length()
+            if range_idx < 0 and hlen == 5:
+                var hp = hk.unsafe_ptr()
+                if (
+                    (hp[unsafe_offset=0] | 32) == 114  # r
+                    and (hp[unsafe_offset=1] | 32) == 97  # a
+                    and (hp[unsafe_offset=2] | 32) == 110  # n
+                    and (hp[unsafe_offset=3] | 32) == 103  # g
+                    and (hp[unsafe_offset=4] | 32) == 101  # e
+                ):
+                    range_idx = hi
+            elif ae_idx < 0 and hlen == 15 and self.precompressed:
+                var hp = hk.unsafe_ptr()
+                if (
+                    (hp[unsafe_offset=0] | 32) == 97  # a
+                    and hp[unsafe_offset=6] == 45  # '-'
+                    and (hp[unsafe_offset=7] | 32) == 101  # e
+                    and (hp[unsafe_offset=1] | 32) == 99  # c
+                    and (hp[unsafe_offset=2] | 32) == 99  # c
+                    and (hp[unsafe_offset=3] | 32) == 101  # e
+                    and (hp[unsafe_offset=4] | 32) == 112  # p
+                    and (hp[unsafe_offset=5] | 32) == 116  # t
+                    and (hp[unsafe_offset=8] | 32) == 110  # n
+                    and (hp[unsafe_offset=9] | 32) == 99  # c
+                    and (hp[unsafe_offset=10] | 32) == 111  # o
+                    and (hp[unsafe_offset=11] | 32) == 100  # d
+                    and (hp[unsafe_offset=12] | 32) == 105  # i
+                    and (hp[unsafe_offset=13] | 32) == 110  # n
+                    and (hp[unsafe_offset=14] | 32) == 103  # g
+                ):
+                    ae_idx = hi
+        var has_range = (
+            range_idx >= 0 and req.headers._val_ref(range_idx).byte_length() > 0
+        )
         if self.root == self._real_root_of and len(self._real_root) > 1:
             var ae_pref = 0
-            if self.precompressed and range_value.byte_length() == 0:
-                ae_pref = _fast_ae_pref(req.headers.get("accept-encoding"))
+            if self.precompressed and not has_range and ae_idx >= 0:
+                ae_pref = _fast_ae_pref_bytes(
+                    req.headers._val_ref(ae_idx).as_bytes()
+                )
             var out = Array[Int64, 7](fill=Int64(0))
             var rc = Int(
                 fns.cache_resolve(
@@ -625,17 +669,20 @@ struct FileServer(Copyable, Defaultable, Handler):
                 var coding_id = Int(op[unsafe_offset=5])
                 var blob_addr = Int(op[unsafe_offset=6])
 
-                var maybe_range: Optional[ByteRange]
-                try:
-                    maybe_range = parse_range(range_value, size)
-                except:
-                    if blob_addr != 0:
-                        fns.blob_release(blob_addr)
-                    var resp = Response(status=416)
-                    resp.headers.set(
-                        "Content-Range", String("bytes */") + String(size)
-                    )
-                    return resp^
+                var maybe_range = Optional[ByteRange]()
+                if has_range:
+                    try:
+                        maybe_range = parse_range(
+                            req.headers._val_ref(range_idx), size
+                        )
+                    except:
+                        if blob_addr != 0:
+                            fns.blob_release(blob_addr)
+                        var resp = Response(status=416)
+                        resp.headers.set(
+                            "Content-Range", String("bytes */") + String(size)
+                        )
+                        return resp^
 
                 var start: Int = 0
                 var end: Int = size - 1
@@ -671,7 +718,11 @@ struct FileServer(Copyable, Defaultable, Handler):
                         resp.body = body^
                 elif blob_addr != 0:
                     fns.blob_release(blob_addr)
-                resp.headers.reserve(6 if partial else 5)
+                resp.headers.reserve(
+                    7 if (partial and self.precompressed) else (
+                        6 if (partial or self.precompressed) else 5
+                    )
+                )
                 var url_ptr = Pointer[UInt8, ImmutAnyOrigin](
                     unsafe_from_address=Int(req.url.unsafe_ptr())
                 )
@@ -727,10 +778,13 @@ struct FileServer(Copyable, Defaultable, Handler):
         var mtime = opened[2]
 
         # Range handling. A range always refers to the identity file.
+        var range_value = req.headers._val_ref(
+            range_idx
+        ) if has_range else String("")
         var coding = String("")
-        if self.precompressed and range_value.byte_length() == 0:
+        if self.precompressed and not has_range and ae_idx >= 0:
             var sib = self._open_sibling(
-                fns, path, req.headers.get("accept-encoding")
+                fns, path, req.headers._val_ref(ae_idx)
             )
             if sib[0] >= 0:
                 _fs_close(fns, fd)
