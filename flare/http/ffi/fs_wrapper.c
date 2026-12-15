@@ -244,6 +244,8 @@ struct flare_fs_entry {
     uint32_t key_len;
     uint8_t state; /* 0 = empty, 1 = file, 2 = enoent */
     uint8_t cl_len;
+    int32_t br_idx; /* -2 = unchecked, -1 = missing, >= 0 = cached slot index */
+    int32_t gz_idx; /* -2 = unchecked, -1 = missing, >= 0 = cached slot index */
     uint64_t hash;
     struct flare_fs_blob* blob;
     int64_t size;
@@ -272,11 +274,12 @@ struct flare_fs_tls_cache {
     uint32_t count;
     size_t total_bytes;
     uint32_t watch_count;
+    uint64_t generation;
     struct flare_fs_watch watches[FLARE_FS_MAX_WATCHES];
     struct flare_fs_entry entries[FLARE_FS_CACHE_SLOTS];
 };
 
-static __thread struct flare_fs_tls_cache tls_fs_cache = { -2, 0, 0, 0, 0 };
+static __thread struct flare_fs_tls_cache tls_fs_cache = { -2, 0, 0, 0, 0, 0 };
 
 static inline uint64_t flare_fs_fnv1a(const char* s, size_t n) {
     uint64_t h = 14695981039346656037ULL;
@@ -357,10 +360,13 @@ static void flare_fs_cache_clear(void) {
             tls_fs_cache.entries[i].key = NULL;
             tls_fs_cache.entries[i].blob = NULL;
             tls_fs_cache.entries[i].state = 0;
+            tls_fs_cache.entries[i].br_idx = -2;
+            tls_fs_cache.entries[i].gz_idx = -2;
         }
     }
     tls_fs_cache.count = 0;
     tls_fs_cache.total_bytes = 0;
+    tls_fs_cache.generation++;
     if (tls_fs_cache.inotify_fd >= 0) {
         for (uint32_t i = 0; i < tls_fs_cache.watch_count; i++) {
             inotify_rm_watch(tls_fs_cache.inotify_fd, tls_fs_cache.watches[i].wd);
@@ -580,6 +586,8 @@ static int flare_fs_cache_lookup_one(const char* path, size_t pl,
     slot->size = (int64_t)sz;
     flare_fs_format_imf_fixdate((int64_t)st.st_mtime, slot->last_modified);
     slot->cl_len = flare_fs_format_u64((uint64_t)sz, slot->content_length);
+    slot->br_idx = -2;
+    slot->gz_idx = -2;
     slot->state = 1;
     tls_fs_cache.count++;
     tls_fs_cache.total_bytes += sz;
@@ -624,26 +632,43 @@ int flare_fs_cache_resolve(
     int coding = 0;
 
     if (ae_pref != 0) {
+        uint64_t gen = tls_fs_cache.generation;
         if (ae_pref == 2 || ae_pref == 3) {
-            full[pl] = '.'; full[pl + 1] = 'b'; full[pl + 2] = 'r'; full[pl + 3] = '\0';
-            struct flare_fs_entry* br_entry = NULL;
-            int brc = flare_fs_cache_lookup_one(full, pl + 3, real_root, rl, &br_entry);
-            if (brc == 1) {
-                chosen = br_entry;
+            if (id_entry->br_idx >= 0) {
+                chosen = &tls_fs_cache.entries[id_entry->br_idx];
                 coding = 2;
-            } else if (brc < 0) {
-                return -1; /* symlinked sibling or oversized: fall back */
+            } else if (id_entry->br_idx == -2) {
+                full[pl] = '.'; full[pl + 1] = 'b'; full[pl + 2] = 'r'; full[pl + 3] = '\0';
+                struct flare_fs_entry* br_entry = NULL;
+                int brc = flare_fs_cache_lookup_one(full, pl + 3, real_root, rl, &br_entry);
+                if (brc < 0) return -1;
+                if (tls_fs_cache.generation != gen) return -1;
+                if (brc == 1) {
+                    id_entry->br_idx = (int32_t)(br_entry - tls_fs_cache.entries);
+                    chosen = br_entry;
+                    coding = 2;
+                } else {
+                    id_entry->br_idx = -1;
+                }
             }
         }
         if (coding == 0 && (ae_pref == 1 || ae_pref == 3)) {
-            full[pl] = '.'; full[pl + 1] = 'g'; full[pl + 2] = 'z'; full[pl + 3] = '\0';
-            struct flare_fs_entry* gz_entry = NULL;
-            int grc = flare_fs_cache_lookup_one(full, pl + 3, real_root, rl, &gz_entry);
-            if (grc == 1) {
-                chosen = gz_entry;
+            if (id_entry->gz_idx >= 0) {
+                chosen = &tls_fs_cache.entries[id_entry->gz_idx];
                 coding = 1;
-            } else if (grc < 0) {
-                return -1;
+            } else if (id_entry->gz_idx == -2) {
+                full[pl] = '.'; full[pl + 1] = 'g'; full[pl + 2] = 'z'; full[pl + 3] = '\0';
+                struct flare_fs_entry* gz_entry = NULL;
+                int grc = flare_fs_cache_lookup_one(full, pl + 3, real_root, rl, &gz_entry);
+                if (grc < 0) return -1;
+                if (tls_fs_cache.generation != gen) return -1;
+                if (grc == 1) {
+                    id_entry->gz_idx = (int32_t)(gz_entry - tls_fs_cache.entries);
+                    chosen = gz_entry;
+                    coding = 1;
+                } else {
+                    id_entry->gz_idx = -1;
+                }
             }
         }
     }

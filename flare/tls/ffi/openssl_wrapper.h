@@ -389,11 +389,35 @@ int flare_ssl_write2_flush(
 );
 
 /**
- * Fast memory-BIO ``SSL_read``: returns ``FLARE_SSL_IO_WANT_READ`` in O(1)
- * without touching ``ERR_clear_error`` or ``SSL_read`` when ``FlareReadBio``
- * has no unread ciphertext and ``SSL_has_pending(ssl) == 0``.
+ * Fast memory-BIO ``SSL_read``: returns ``FLARE_SSL_IO_EMPTY`` in O(1)
+ * without touching ``SSL_read`` when ``FlareReadBio`` has no unread
+ * ciphertext and ``SSL_has_pending(ssl) == 0``.
  */
 int flare_ssl_read_raw_mem(flare_ssl_t ssl, uint8_t* buf, int len);
+
+/**
+ * Fused ``rbio_set_ext`` + ``SSL_read`` + conditional ``rbio_finish_ext``.
+ *
+ * Attaches ``in_buf[0..in_len)`` to ``FlareReadBio`` and executes one
+ * ``SSL_read`` into ``out_buf[0..out_cap)``.
+ *
+ * - If ``n > 0`` and no unread bytes remain in ``in_buf``, spill, or OpenSSL's
+ *   internal record buffer: detaches ``in_buf``, sets ``*more_out = 0``, and
+ *   returns ``n`` (caller needs neither a follow-up read nor ``rbio_finish_ext``).
+ * - If ``n > 0`` and more bytes remain: leaves ``in_buf`` attached, sets
+ *   ``*more_out = 1``, and returns ``n`` (caller MUST call ``rbio_finish_ext``
+ *   before ``in_buf`` is invalidated).
+ * - If ``n <= 0``: spills any unconsumed tail of ``in_buf``, detaches it,
+ *   sets ``*more_out = 0``, and returns the ``FLARE_SSL_IO_*`` classification.
+ */
+int flare_ssl_rbio_read_ext(
+    flare_ssl_t ssl,
+    const uint8_t* in_buf,
+    int in_len,
+    uint8_t* out_buf,
+    int out_cap,
+    int* more_out
+);
 
 /**
  * Drive ``SSL_accept`` (server side) or ``SSL_connect`` (client

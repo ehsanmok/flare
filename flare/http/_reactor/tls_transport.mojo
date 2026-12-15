@@ -2,6 +2,7 @@
 
 from std.ffi import c_int
 from std.collections import List
+from std.memory import Pointer
 
 from flare.tls._server_ffi import (
     ServerCtx,
@@ -137,6 +138,32 @@ struct TlsTransport(Movable):
     def rbio_finish_ext(mut self) -> Int:
         """Detach borrowed slice, spilling any partial-record tail."""
         return Int(self._fns.rbio_finish_ext(self.ssl_addr))
+
+    @always_inline
+    def rbio_read_ext(
+        mut self,
+        bytes: Span[UInt8, _],
+        dst_addr: Int,
+        max_bytes: Int,
+        mut has_more: c_int,
+    ) -> Int:
+        """Fused ``rbio_set_ext`` + ``SSL_read`` + conditional finish."""
+        if max_bytes <= 0:
+            has_more = c_int(0)
+            return 0
+        var n = Int(
+            self._fns.rbio_read_ext(
+                self.ssl_addr,
+                Int(bytes.unsafe_ptr()),
+                c_int(len(bytes)),
+                dst_addr,
+                c_int(max_bytes),
+                Int(Pointer(to=has_more)),
+            )
+        )
+        if n == SSL_IO_CLOSED or n == SSL_IO_FATAL:
+            self.phase = TLS_CLOSED
+        return n
 
     @always_inline
     def wbio_pending(imm self) -> Int:

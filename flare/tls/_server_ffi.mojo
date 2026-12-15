@@ -221,6 +221,9 @@ def _do_ssl_free(imm lib: OwnedDLHandle, ssl_addr: Int) raises:
 
 comptime _FnSslIoEx = def(Int, Int, c_int) thin abi("C") -> c_int
 comptime _FnSslSetExt = def(Int, Int, c_int) thin abi("C") -> None
+comptime _FnSslRbioReadExt = def(Int, Int, c_int, Int, c_int, Int) thin abi(
+    "C"
+) -> c_int
 comptime _FnSslInt = def(Int) thin abi("C") -> c_int
 comptime _FnSslIntFd = def(Int, c_int) thin abi("C") -> c_int
 comptime _FnSslWriteFlush = def(Int, c_int, Int, c_int, c_int) thin abi(
@@ -245,6 +248,7 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
     var rbio_write: _FnSslIoEx
     var rbio_set_ext: _FnSslSetExt
     var rbio_finish_ext: _FnSslInt
+    var rbio_read_ext: _FnSslRbioReadExt
     var wbio_pending: _FnSslInt
     var wbio_read: _FnSslIoEx
     var wbio_flush_fd: _FnSslIntFd
@@ -269,6 +273,9 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
         self.rbio_set_ext = dl_sym[_FnSslSetExt](lib, "flare_ssl_rbio_set_ext")
         self.rbio_finish_ext = dl_sym[_FnSslInt](
             lib, "flare_ssl_rbio_finish_ext"
+        )
+        self.rbio_read_ext = dl_sym[_FnSslRbioReadExt](
+            lib, "flare_ssl_rbio_read_ext"
         )
         self.wbio_pending = dl_sym[_FnSslInt](lib, "flare_ssl_wbio_pending")
         self.wbio_read = dl_sym[_FnSslIoEx](lib, "flare_ssl_wbio_read")

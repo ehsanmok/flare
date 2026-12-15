@@ -641,6 +641,7 @@ flare_ssl_ctx_t flare_ssl_ctx_new_server(
         ctx,
         SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
     );
+    SSL_CTX_set_read_ahead(ctx, 1);
     /* Cert + key. */
     if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;
@@ -1064,11 +1065,20 @@ struct FlareWriteBio {
     int len;
     int pos;
     int cap;
+    int direct_fd;
+    int direct_err;
+};
+
+struct FlareDirectFdGuard {
+    FlareWriteBio* wb;
+    ~FlareDirectFdGuard() {
+        if (wb) wb->direct_fd = -1;
+    }
 };
 
 static int flare_wbio_create(BIO* b) {
     FlareWriteBio* wb = new (std::nothrow) FlareWriteBio{
-        nullptr, 0, 0, 0
+        nullptr, 0, 0, 0, -1, 0
     };
     if (!wb) return 0;
     BIO_set_data(b, wb);
@@ -1092,6 +1102,36 @@ static int flare_wbio_write(BIO* b, const char* in, int inl) {
     if (!in || inl <= 0) return 0;
     FlareWriteBio* wb = static_cast<FlareWriteBio*>(BIO_get_data(b));
     if (!wb) return -1;
+    const int orig_inl = inl;
+    if (wb->direct_fd >= 0 && wb->pos >= wb->len) {
+        wb->pos = 0;
+        wb->len = 0;
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL | MSG_DONTWAIT;
+#else
+        const int flags = MSG_DONTWAIT;
+#endif
+        int off = 0;
+        while (off < inl) {
+            ssize_t sent = send(
+                wb->direct_fd, in + off, (size_t)(inl - off), flags
+            );
+            if (sent > 0) {
+                off += static_cast<int>(sent);
+                continue;
+            }
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            wb->direct_err = 1;
+            wb->direct_fd = -1;
+            return -1;
+        }
+        if (off == inl) return orig_inl;
+        /* Partial write / EAGAIN: disable direct mode and buffer only the unsent tail. */
+        wb->direct_fd = -1;
+        in += off;
+        inl -= off;
+    }
     if (wb->pos > 0 && wb->pos >= wb->len) {
         wb->pos = 0;
         wb->len = 0;
@@ -1117,7 +1157,7 @@ static int flare_wbio_write(BIO* b, const char* in, int inl) {
     }
     memcpy(wb->data + wb->len, in, (size_t)inl);
     wb->len += inl;
-    return inl;
+    return orig_inl;
 }
 
 static int flare_wbio_read(BIO* b, char* out, int outl) {
@@ -1303,6 +1343,16 @@ int flare_ssl_write_flush(
 ) {
     SSL* s = static_cast<SSL*>(ssl);
     if (!s) return -1;
+    BIO* wbio = SSL_get_wbio(s);
+    FlareWriteBio* wb =
+        wbio ? static_cast<FlareWriteBio*>(BIO_get_data(wbio)) : nullptr;
+    if (allow_inline != 0 && wb && wb->pos >= wb->len) {
+        wb->pos = 0;
+        wb->len = 0;
+        wb->direct_err = 0;
+        wb->direct_fd = fd;
+    }
+    FlareDirectFdGuard guard{wb};
     if (buf && len > 0) {
         int off = 0;
         while (off < len) {
@@ -1315,8 +1365,24 @@ int flare_ssl_write_flush(
             if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
                 break;
             }
+            ERR_clear_error();
             return -1;
         }
+    }
+    if (wb) {
+        wb->direct_fd = -1;
+        if (wb->direct_err) {
+            wb->direct_err = 0;
+            ERR_clear_error();
+            return -1;
+        }
+        int rem = wb->len - wb->pos;
+        if (rem <= 0) {
+            wb->pos = 0;
+            wb->len = 0;
+            return 0;
+        }
+        if (allow_inline == 0) return rem;
     }
     if (allow_inline != 0) {
         return flare_ssl_wbio_flush_fd(ssl, fd);
@@ -1335,6 +1401,16 @@ int flare_ssl_write2_flush(
 ) {
     SSL* s = static_cast<SSL*>(ssl);
     if (!s) return -1;
+    BIO* wbio = SSL_get_wbio(s);
+    FlareWriteBio* wb =
+        wbio ? static_cast<FlareWriteBio*>(BIO_get_data(wbio)) : nullptr;
+    if (allow_inline != 0 && wb && wb->pos >= wb->len) {
+        wb->pos = 0;
+        wb->len = 0;
+        wb->direct_err = 0;
+        wb->direct_fd = fd;
+    }
+    FlareDirectFdGuard guard{wb};
     int body_off = 0;
     if (hdr && hdr_len > 0) {
         if (body && body_len > 0 && hdr_len < 16384) {
@@ -1355,9 +1431,23 @@ int flare_ssl_write2_flush(
                 if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
                     break;
                 }
+                ERR_clear_error();
                 return -1;
             }
             if (off < tot) {
+                if (wb) {
+                    wb->direct_fd = -1;
+                    if (wb->direct_err) {
+                        wb->direct_err = 0;
+                        ERR_clear_error();
+                        return -1;
+                    }
+                    if (wb->pos >= wb->len) {
+                        wb->pos = 0;
+                        wb->len = 0;
+                        return 0;
+                    }
+                }
                 if (allow_inline != 0) return flare_ssl_wbio_flush_fd(ssl, fd);
                 return flare_ssl_wbio_pending(ssl);
             }
@@ -1374,9 +1464,23 @@ int flare_ssl_write2_flush(
                 if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
                     break;
                 }
+                ERR_clear_error();
                 return -1;
             }
             if (off < hdr_len) {
+                if (wb) {
+                    wb->direct_fd = -1;
+                    if (wb->direct_err) {
+                        wb->direct_err = 0;
+                        ERR_clear_error();
+                        return -1;
+                    }
+                    if (wb->pos >= wb->len) {
+                        wb->pos = 0;
+                        wb->len = 0;
+                        return 0;
+                    }
+                }
                 if (allow_inline != 0) return flare_ssl_wbio_flush_fd(ssl, fd);
                 return flare_ssl_wbio_pending(ssl);
             }
@@ -1393,8 +1497,24 @@ int flare_ssl_write2_flush(
             if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
                 break;
             }
+            ERR_clear_error();
             return -1;
         }
+    }
+    if (wb) {
+        wb->direct_fd = -1;
+        if (wb->direct_err) {
+            wb->direct_err = 0;
+            ERR_clear_error();
+            return -1;
+        }
+        int rem = wb->len - wb->pos;
+        if (rem <= 0) {
+            wb->pos = 0;
+            wb->len = 0;
+            return 0;
+        }
+        if (allow_inline == 0) return rem;
     }
     if (allow_inline != 0) {
         return flare_ssl_wbio_flush_fd(ssl, fd);
@@ -1412,10 +1532,52 @@ int flare_ssl_read_raw_mem(flare_ssl_t ssl, uint8_t* buf, int len) {
         && !SSL_has_pending(s)) {
         return FLARE_SSL_IO_EMPTY;
     }
-    ERR_clear_error();
     int n = SSL_read(s, buf, len);
     if (n > 0) return n;
     return flare_ssl_io_classify(s, n);
+}
+
+int flare_ssl_rbio_read_ext(
+    flare_ssl_t ssl,
+    const uint8_t* in_buf,
+    int in_len,
+    uint8_t* out_buf,
+    int out_cap,
+    int* more_out
+) {
+    if (more_out) *more_out = 0;
+    SSL* s = static_cast<SSL*>(ssl);
+    if (!s) return FLARE_SSL_IO_FATAL;
+    BIO* rbio = SSL_get_rbio(s);
+    FlareReadBio* rb =
+        rbio ? static_cast<FlareReadBio*>(BIO_get_data(rbio)) : nullptr;
+    if (!rb) return FLARE_SSL_IO_FATAL;
+    rb->ext_ptr = (in_len > 0) ? in_buf : nullptr;
+    rb->ext_len = (in_len > 0) ? in_len : 0;
+    rb->ext_pos = 0;
+    int n = SSL_read(s, out_buf, out_cap);
+    if (n > 0) {
+        if (rb->ext_pos >= rb->ext_len && rb->spill_pos >= rb->spill_len
+            && !SSL_has_pending(s)) {
+            rb->ext_ptr = nullptr;
+            rb->ext_len = 0;
+            rb->ext_pos = 0;
+            return n;
+        }
+        if (more_out) *more_out = 1;
+        return n;
+    }
+    int cls = flare_ssl_io_classify(s, n);
+    if (rb->ext_ptr && rb->ext_pos < rb->ext_len) {
+        int rem = rb->ext_len - rb->ext_pos;
+        if (flare_rbio_append_spill(rb, rb->ext_ptr + rb->ext_pos, rem) < 0) {
+            cls = FLARE_SSL_IO_FATAL;
+        }
+    }
+    rb->ext_ptr = nullptr;
+    rb->ext_len = 0;
+    rb->ext_pos = 0;
+    return cls;
 }
 
 int flare_ssl_do_handshake(flare_ssl_t ssl) {

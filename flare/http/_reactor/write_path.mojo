@@ -457,19 +457,19 @@ def _serialize_200_fast_into(
     keep_alive: Bool,
     base: Int,
 ) -> None:
-    """Inlined single-pass 200 OK serialiser for 0- or 1-header responses.
+    """Inlined single-pass 200 OK serialiser for 0-, 1-, or 2-header responses.
 
     Produces identical wire bytes to :func:`serialize_response_into` while
     avoiding the double header scan, ``_keep_prefix`` zero-fill resize, and
-    call overhead on the pipelined/baseline hot path.
+    call overhead on the pipelined/baseline/json hot paths.
     """
     var body_len = resp._body_len()
     var hdr_n = resp.headers.len()
     var hdr_est = 0
-    if hdr_n == 1:
-        hdr_est = (
-            resp.headers._key_ref(0).byte_length()
-            + resp.headers._val_ref(0).byte_length()
+    for i in range(hdr_n):
+        hdr_est += (
+            resp.headers._key_ref(i).byte_length()
+            + resp.headers._val_ref(i).byte_length()
             + 4
         )
     var date_line = date_cache.date_line_bytes()
@@ -486,15 +486,15 @@ def _serialize_200_fast_into(
     )
     write_buf.resize(unsafe_uninit_length=off + max_total)
     off = _put_str(write_buf, off, "HTTP/1.1 200 OK\r\n")
-    if hdr_n == 1:
-        ref k = resp.headers._key_ref(0)
+    for i in range(hdr_n):
+        ref k = resp.headers._key_ref(i)
         if not (_is_content_length(k) or _is_connection(k) or _is_date(k)):
             off = _put_str(write_buf, off, k)
             var wp = write_buf.unsafe_ptr()
             wp[unsafe_offset=off] = 58  # ':'
             wp[unsafe_offset=off + 1] = 32  # ' '
             off += 2
-            off = _put_str(write_buf, off, resp.headers._val_ref(0))
+            off = _put_str(write_buf, off, resp.headers._val_ref(i))
             wp = write_buf.unsafe_ptr()
             wp[unsafe_offset=off] = 13
             wp[unsafe_offset=off + 1] = 10

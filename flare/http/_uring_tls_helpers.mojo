@@ -226,6 +226,47 @@ def _uring_tls_encrypt_h2_pending(
     return rem
 
 
+@always_inline
+def _uring_tls_h1_drain_and_encrypt[
+    H: Handler
+](
+    fd: Int,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    ref handler: H,
+    config: ServerConfig,
+    empty_span: Span[UInt8, _],
+    mut step_done: Bool,
+    mut need_flush: Bool,
+) raises:
+    """Encrypt pending H1 output and drain any remaining buffered requests."""
+    while not step_done:
+        var had_out = (
+            ch_ptr[].tls_shared_body.length > 0
+            or len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+            or Bool(ch_ptr[].body_src)
+        )
+        var rem = _uring_tls_encrypt_h1_pending(fd, ch_ptr)
+        if rem < 0:
+            step_done = True
+            break
+        if had_out:
+            need_flush = rem > 0
+        if (
+            ch_ptr[].state == STATE_WRITING
+            and not ch_ptr[].body_src
+            and not ch_ptr[].park_resume
+            and not ch_ptr[].should_close
+        ):
+            ch_ptr[].state = STATE_READING
+        if ch_ptr[].has_buffered_request():
+            var step = ch_ptr[].on_readable_from_buf(
+                empty_span, handler, config
+            )
+            step_done = step.done
+        else:
+            break
+
+
 def _uring_tls_drive_h1_post_rbio[
     H: Handler
 ](
@@ -250,9 +291,9 @@ def _uring_tls_drive_h1_post_rbio[
     )
     try:
         buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
-        var empty_buf = stack_allocation[1, UInt8]()
-        var empty_span = Span[UInt8, _](unsafe_ptr=empty_buf, length=0)
-        var rem = 0
+        var empty_span = Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=pt_ptr, length=0
+        )
         var need_flush = True
         while (
             not step_done
@@ -265,24 +306,9 @@ def _uring_tls_drive_h1_post_rbio[
                 empty_span, handler, config
             )
             step_done = buffered_step.done
-            var had_out = (
-                ch_ptr[].tls_shared_body.length > 0
-                or len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                or Bool(ch_ptr[].body_src)
+            _uring_tls_h1_drain_and_encrypt[H](
+                fd, ch_ptr, handler, config, empty_span, step_done, need_flush
             )
-            rem = _uring_tls_encrypt_h1_pending(fd, ch_ptr)
-            if rem < 0:
-                step_done = True
-                break
-            if had_out:
-                need_flush = rem > 0
-            if (
-                ch_ptr[].state == STATE_WRITING
-                and not ch_ptr[].body_src
-                and not ch_ptr[].park_resume
-                and not ch_ptr[].should_close
-            ):
-                ch_ptr[].state = STATE_READING
 
         while (
             not step_done
@@ -301,32 +327,15 @@ def _uring_tls_drive_h1_post_rbio[
                     pt_span, handler, config
                 )
                 step_done = last_step.done
-                while not step_done:
-                    var had_out2 = (
-                        ch_ptr[].tls_shared_body.length > 0
-                        or len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                        or Bool(ch_ptr[].body_src)
-                    )
-                    rem = _uring_tls_encrypt_h1_pending(fd, ch_ptr)
-                    if rem < 0:
-                        step_done = True
-                        break
-                    if had_out2:
-                        need_flush = rem > 0
-                    if (
-                        ch_ptr[].state == STATE_WRITING
-                        and not ch_ptr[].body_src
-                        and not ch_ptr[].park_resume
-                        and not ch_ptr[].should_close
-                    ):
-                        ch_ptr[].state = STATE_READING
-                    if ch_ptr[].has_buffered_request():
-                        last_step = ch_ptr[].on_readable_from_buf(
-                            empty_span, handler, config
-                        )
-                        step_done = last_step.done
-                    else:
-                        break
+                _uring_tls_h1_drain_and_encrypt[H](
+                    fd,
+                    ch_ptr,
+                    handler,
+                    config,
+                    empty_span,
+                    step_done,
+                    need_flush,
+                )
             elif n == SSL_IO_EMPTY:
                 break
             elif n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
@@ -342,7 +351,7 @@ def _uring_tls_drive_h1_post_rbio[
             or len(ch_ptr[].write_buf) > ch_ptr[].write_pos
             or ch_ptr[].body_src
         ):
-            rem = _uring_tls_encrypt_h1_pending(fd, ch_ptr)
+            var rem = _uring_tls_encrypt_h1_pending(fd, ch_ptr)
             if rem < 0:
                 step_done = True
             else:
@@ -396,6 +405,118 @@ def _uring_tls_drive_h1[
     buf_pool: Int = 0,
 ) raises -> Bool:
     """Attach ``bytes`` zero-copy to ``rbio`` and drive TLS H1."""
+    if (
+        len(bytes) > 0
+        and ch_ptr[].state == STATE_READING
+        and not ch_ptr[].has_buffered_request()
+        and not ch_ptr[].should_close
+        and not ch_ptr[].body_src
+        and not ch_ptr[].park_resume
+    ):
+        var pt_addr = Int(tls_pt_buf.unsafe_ptr())
+        var pt_ptr = (
+            tls_pt_buf.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmutAnyOrigin]()
+        )
+        var more = c_int(0)
+        var n = (
+            ch_ptr[]
+            .tls.value()
+            .rbio_read_ext(bytes, pt_addr, _TLS_PT_CHUNK, more)
+        )
+        if n > 0:
+            var step_done = False
+            var need_flush = True
+            var empty_span = Span[UInt8, ImmutAnyOrigin](
+                unsafe_ptr=pt_ptr, length=0
+            )
+            var ext_attached = Int(more) != 0
+            try:
+                buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
+                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                    unsafe_ptr=pt_ptr, length=n
+                )
+                var last_step = ch_ptr[].on_readable_from_buf(
+                    pt_span, handler, config
+                )
+                step_done = last_step.done
+                _uring_tls_h1_drain_and_encrypt[H](
+                    fd,
+                    ch_ptr,
+                    handler,
+                    config,
+                    empty_span,
+                    step_done,
+                    need_flush,
+                )
+                if ext_attached and not step_done:
+                    var close_more = _uring_tls_drive_h1_post_rbio[H](
+                        fd,
+                        conn_id,
+                        ch_ptr,
+                        config,
+                        handler,
+                        ureactor,
+                        tls_pt_buf,
+                        buf_pool,
+                    )
+                    if ch_ptr[].tls.value().rbio_finish_ext() < 0:
+                        return True
+                    return close_more
+                if need_flush:
+                    if not _uring_tls_flush_wbio(
+                        fd,
+                        conn_id,
+                        ch_ptr[].tls.value(),
+                        ch_ptr[].tls_wire_buf,
+                        ch_ptr[].tls_wire_pos,
+                        ch_ptr[].send_in_flight,
+                        ureactor,
+                    ):
+                        step_done = True
+                if len(ch_ptr[].write_buf) == 0:
+                    buf_pool_release(buf_pool, ch_ptr[].write_buf)
+                if (
+                    ch_ptr[].read_buf.capacity() > 0
+                    and len(ch_ptr[].read_buf) == 0
+                ):
+                    buf_pool_release(buf_pool, ch_ptr[].read_buf)
+            except:
+                if ext_attached:
+                    _ = ch_ptr[].tls.value().rbio_finish_ext()
+                return True
+            if ext_attached:
+                if ch_ptr[].tls.value().rbio_finish_ext() < 0:
+                    return True
+            if step_done:
+                ch_ptr[].should_close = True
+            if ch_ptr[].should_close:
+                return (
+                    not ch_ptr[].send_in_flight
+                    and ch_ptr[].tls.value().wbio_pending() == 0
+                )
+            return False
+        if n == SSL_IO_EMPTY:
+            return False
+        if n != SSL_IO_WANT_READ and n != SSL_IO_WANT_WRITE:
+            ch_ptr[].should_close = True
+        if not _uring_tls_flush_wbio(
+            fd,
+            conn_id,
+            ch_ptr[].tls.value(),
+            ch_ptr[].tls_wire_buf,
+            ch_ptr[].tls_wire_pos,
+            ch_ptr[].send_in_flight,
+            ureactor,
+        ):
+            ch_ptr[].should_close = True
+        return (
+            ch_ptr[].should_close
+            and not ch_ptr[].send_in_flight
+            and ch_ptr[].tls.value().wbio_pending() == 0
+        )
+
     var has_ext = len(bytes) > 0
     if has_ext:
         ch_ptr[].tls.value().rbio_set_ext(bytes)
@@ -414,46 +535,76 @@ def _uring_tls_drive_h1[
     return close_now
 
 
-def _uring_tls_drive_h2_post_rbio[
+def _uring_tls_drive_h2[
     H: Handler
 ](
     fd: Int,
     conn_id: UInt64,
+    bytes: Span[UInt8, _],
     h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
     config: ServerConfig,
     ref handler: H,
     mut ureactor: UringReactor,
     mut tls_pt_buf: List[UInt8],
 ) raises -> Bool:
-    """Decrypt all records currently buffered in ``rbio``, drive H2, and flush ``wbio``.
+    """Attach ``bytes`` zero-copy to ``rbio`` (if non-empty) and drive TLS H2.
     """
-    var closed_by_tls = False
     var pt_addr = Int(tls_pt_buf.unsafe_ptr())
     var pt_ptr = (
         tls_pt_buf.unsafe_ptr()
         .unsafe_mut_cast[False]()
         .unsafe_origin_cast[ImmutAnyOrigin]()
     )
+    var closed_by_tls = False
+    var saw_tls_ctrl = False
+    var ext_attached = False
+    var loop_more = True
     try:
-        var saw_tls_ctrl = False
-        while True:
-            var n = h2_ptr[].tls.value().read_raw_mem(pt_addr, _TLS_PT_CHUNK)
+        if len(bytes) > 0:
+            var more = c_int(0)
+            var n = (
+                h2_ptr[]
+                .tls.value()
+                .rbio_read_ext(bytes, pt_addr, _TLS_PT_CHUNK, more)
+            )
             if n > 0:
                 var pt_span = Span[UInt8, ImmutAnyOrigin](
                     unsafe_ptr=pt_ptr, length=n
                 )
                 h2_ptr[].h2.feed(pt_span)
-                if h2_ptr[].h2.conn.goaway_sent:
-                    break
+                ext_attached = Int(more) != 0
+                loop_more = ext_attached and not h2_ptr[].h2.conn.goaway_sent
             elif n == SSL_IO_EMPTY:
-                break
+                loop_more = False
             elif n == SSL_IO_WANT_READ or n == SSL_IO_WANT_WRITE:
                 saw_tls_ctrl = True
-                break
+                loop_more = False
             else:
                 saw_tls_ctrl = True
                 closed_by_tls = True
-                break
+                loop_more = False
+
+        if loop_more:
+            while True:
+                var m = (
+                    h2_ptr[].tls.value().read_raw_mem(pt_addr, _TLS_PT_CHUNK)
+                )
+                if m > 0:
+                    var s2 = Span[UInt8, ImmutAnyOrigin](
+                        unsafe_ptr=pt_ptr, length=m
+                    )
+                    h2_ptr[].h2.feed(s2)
+                    if h2_ptr[].h2.conn.goaway_sent:
+                        break
+                elif m == SSL_IO_EMPTY:
+                    break
+                elif m == SSL_IO_WANT_READ or m == SSL_IO_WANT_WRITE:
+                    saw_tls_ctrl = True
+                    break
+                else:
+                    saw_tls_ctrl = True
+                    closed_by_tls = True
+                    break
 
         var step = h2_ptr[].dispatch_fed(handler, config)
         if step.done:
@@ -479,7 +630,12 @@ def _uring_tls_drive_h2_post_rbio[
             ):
                 h2_ptr[].should_close = True
     except:
+        if ext_attached:
+            _ = h2_ptr[].tls.value().rbio_finish_ext()
         return True
+    if ext_attached:
+        if h2_ptr[].tls.value().rbio_finish_ext() < 0:
+            return True
 
     if closed_by_tls:
         h2_ptr[].should_close = True
@@ -489,37 +645,6 @@ def _uring_tls_drive_h2_post_rbio[
             and h2_ptr[].tls.value().wbio_pending() == 0
         )
     return False
-
-
-def _uring_tls_drive_h2[
-    H: Handler
-](
-    fd: Int,
-    conn_id: UInt64,
-    bytes: Span[UInt8, _],
-    h2_ptr: Pointer[Http2ConnHandle, MutUntrackedOrigin],
-    config: ServerConfig,
-    ref handler: H,
-    mut ureactor: UringReactor,
-    mut tls_pt_buf: List[UInt8],
-) raises -> Bool:
-    """Attach ``bytes`` zero-copy to ``rbio`` and drive TLS H2."""
-    var has_ext = len(bytes) > 0
-    if has_ext:
-        h2_ptr[].tls.value().rbio_set_ext(bytes)
-    var close_now: Bool
-    try:
-        close_now = _uring_tls_drive_h2_post_rbio[H](
-            fd, conn_id, h2_ptr, config, handler, ureactor, tls_pt_buf
-        )
-    except:
-        if has_ext:
-            _ = h2_ptr[].tls.value().rbio_finish_ext()
-        return True
-    if has_ext:
-        if h2_ptr[].tls.value().rbio_finish_ext() < 0:
-            return True
-    return close_now
 
 
 def _uring_tls_drive_handshake[
@@ -603,8 +728,14 @@ def _uring_tls_drive_handshake[
         h2_ptr[].tls_wire_buf = wire_buf^
         h2_ptr[].tls_wire_pos = wire_pos
         h2_ptr[].send_in_flight = send_in_flight
-        return _uring_tls_drive_h2_post_rbio[H](
-            fd, conn_id, h2_ptr, config, handler, ureactor, tls_pt_buf
+        var empty_h2 = Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=tls_pt_buf.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmutAnyOrigin](),
+            length=0,
+        )
+        return _uring_tls_drive_h2[H](
+            fd, conn_id, empty_h2, h2_ptr, config, handler, ureactor, tls_pt_buf
         )
 
     var h1_addr: Int

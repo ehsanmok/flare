@@ -1459,7 +1459,7 @@ struct ConnHandle(Movable):
                         resp.status == 200
                         and not self.head_request
                         and not resp.body_stream
-                        and resp.headers.len() <= 1
+                        and resp.headers.len() <= 2
                         and (
                             resp.reason.byte_length() == 0
                             or (
