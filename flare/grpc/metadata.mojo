@@ -2,6 +2,7 @@
 
 from std.collections import List
 from std.collections import Optional
+from std.memory import unsafe_memcpy
 
 from ..http.proto.ascii import ascii_unchecked_string
 
@@ -92,10 +93,13 @@ struct GrpcMetadata(Copyable, Defaultable):
             raise Error(
                 "grpc metadata: reserved key '" + key + "' is framework-managed"
             )
+        var vn = value.byte_length()
         var bytes = List[UInt8]()
-        var p = value.unsafe_ptr()
-        for i in range(value.byte_length()):
-            bytes.append(p[unsafe_offset=i])
+        if vn > 0:
+            bytes.resize(unsafe_uninit_length=vn)
+            unsafe_memcpy(
+                dest=bytes.unsafe_ptr(), src=value.unsafe_ptr(), count=vn
+            )
         self._entries.append(
             GrpcMetadataEntry(key=key, value=bytes^, is_binary=False)
         )

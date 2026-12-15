@@ -42,9 +42,11 @@ comptime CONTENT_TYPE_GRPC: String = "application/grpc"
 def _is_grpc_content_type(value: String) -> Bool:
     """Return ``True`` when ``value`` is ``application/grpc`` or ``application/grpc+<flavor>`` (RFC 8259-style suffix syntax).
     """
-    var prefix = CONTENT_TYPE_GRPC.as_bytes()
+    var n = value.byte_length()
+    if n == 16 and value == "application/grpc":
+        return True
+    var prefix = StaticString("application/grpc").as_bytes()
     var bytes = value.as_bytes()
-    var n = len(bytes)
     var p = len(prefix)
     if n < p:
         return False
@@ -205,8 +207,10 @@ def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
 def _te_has_trailers_token(value: String) -> Bool:
     """Return ``True`` when ``value``'s comma-separated list holds the token ``trailers`` (RFC 9110 §10.1.4): tokens compare
     """
+    if value.byte_length() == 8 and value == "trailers":
+        return True
     var b = value.as_bytes()
-    var tok = String("trailers").as_bytes()
+    var tok = StaticString("trailers").as_bytes()
     var start = 0
     var i = 0
     while True:
@@ -225,6 +229,7 @@ def _te_has_trailers_token(value: String) -> Bool:
                         c += 32
                     if c != tok[k]:
                         hit = False
+                        break
                 if hit:
                     return True
             if i == len(b):
@@ -273,9 +278,9 @@ def _negotiate_response_encoding(accept_encoding: String) -> String:
     if accept_encoding.byte_length() == 0:
         return String("")
     var lowered = ascii_lower(accept_encoding)
-    if simd_memmem(lowered.as_bytes(), String("gzip").as_bytes()) >= 0:
+    if simd_memmem(lowered.as_bytes(), StaticString("gzip").as_bytes()) >= 0:
         return String("gzip")
-    if simd_memmem(lowered.as_bytes(), String("deflate").as_bytes()) >= 0:
+    if simd_memmem(lowered.as_bytes(), StaticString("deflate").as_bytes()) >= 0:
         return String("deflate")
     return String("")
 
@@ -343,25 +348,18 @@ def encode_unary_response(
     encoding: String = String(""),
 ) raises:
     """Append a single LPM frame wrapping ``response_bytes`` to ``out``."""
-    var enc = ascii_lower(encoding)
-    if len(response_bytes) >= GRPC_COMPRESS_MIN_BYTES and (
-        enc == "gzip" or enc == "deflate"
+    if (
+        encoding.byte_length() > 0
+        and len(response_bytes) >= GRPC_COMPRESS_MIN_BYTES
     ):
-        var compressed: List[UInt8]
+        var enc = ascii_lower(encoding)
         if enc == "gzip":
-            compressed = compress_gzip(Span[UInt8, _](response_bytes))
-        else:
-            # emits a gzip container, so for deflate we fall back to
-            # flare.http.encoding to emit it here.
+            var compressed = compress_gzip(Span[UInt8, _](response_bytes))
             encode_grpc_message(
-                Span[UInt8, _](response_bytes), out, compressed=False
+                Span[UInt8, _](compressed), out, compressed=True
             )
             return
-        encode_grpc_message(Span[UInt8, _](compressed), out, compressed=True)
-    else:
-        encode_grpc_message(
-            Span[UInt8, _](response_bytes), out, compressed=False
-        )
+    encode_grpc_message(Span[UInt8, _](response_bytes), out, compressed=False)
 
 
 def emit_trailing_headers_status(
@@ -396,9 +394,13 @@ def _outcome_from_reply(
     var used_encoding = String("")
     if status.is_ok():
         response_data.reserve(5 + len(reply.body))
-        var chosen = _negotiate_response_encoding(accept_encoding)
-        if chosen == "gzip" and len(reply.body) >= GRPC_COMPRESS_MIN_BYTES:
-            used_encoding = String("gzip")
+        if (
+            len(reply.body) >= GRPC_COMPRESS_MIN_BYTES
+            and accept_encoding.byte_length() > 0
+        ):
+            var chosen = _negotiate_response_encoding(accept_encoding)
+            if chosen == "gzip":
+                used_encoding = String("gzip")
         try:
             encode_unary_response(reply.body, response_data, used_encoding)
         except:
@@ -467,7 +469,7 @@ def _run_unary_call[
     if (
         len(request_data) >= 5
         and request_data[0] == GRPC_COMPRESSION_NONE
-        and 5 + _frame_size(request_data) == len(request_data)
+        and _frame_size(request_data) == len(request_data)
     ):
         try:
             reply = handler.serve_unary(ctx, request_data[5:])
@@ -501,6 +503,17 @@ def _run_unary_call[
     return _outcome_from_reply(reply^, accept)
 
 
+@always_inline
+def _has_ascii_upper(s: String) -> Bool:
+    var p = s.unsafe_ptr()
+    var n = s.byte_length()
+    for i in range(n):
+        var c = p[unsafe_offset=i]
+        if c >= 65 and c <= 90:
+            return True
+    return False
+
+
 def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
     """Lift an HTTP/2 :class:`Request` into the typed :class:`GrpcRequestHeaders` the sans-I/O adapter consumes.
     """
@@ -518,40 +531,54 @@ def _grpc_headers_from_request(req: Request) raises -> GrpcRequestHeaders:
     for i in range(req.headers.len()):
         ref key = req.headers._key_ref(i)
         ref value = req.headers._val_ref(i)
-        if _starts_icase(key, "grpc-"):
+        var kn = key.byte_length()
+        if kn == 0:
+            continue
+        var b0 = key.unsafe_ptr()[unsafe_offset=0]
+        if b0 == UInt8(58):  # ':'
+            continue
+        var b0l = b0 | UInt8(0x20)
+        if b0l == UInt8(103) and kn >= 5 and _starts_icase(key, "grpc-"):  # 'g'
             # Reserved keys are framework-managed, never metadata.
-            if ascii_eq_ignore_case(key, "grpc-timeout"):
+            if kn == 12 and ascii_eq_ignore_case(key, "grpc-timeout"):
                 if not seen_to and value.byte_length() > 0:
                     timeout = Optional[String](value)
                 seen_to = True
-            elif ascii_eq_ignore_case(key, "grpc-accept-encoding"):
+            elif kn == 20 and ascii_eq_ignore_case(key, "grpc-accept-encoding"):
                 if not seen_ae and value.byte_length() > 0:
                     accept_encoding = Optional[String](value)
                 seen_ae = True
-            elif ascii_eq_ignore_case(key, "grpc-encoding"):
+            elif kn == 13 and ascii_eq_ignore_case(key, "grpc-encoding"):
                 if not seen_enc and value.byte_length() > 0:
                     encoding = Optional[String](value)
                 seen_enc = True
             continue
-        if ascii_eq_ignore_case(key, "content-type"):
-            if not seen_ct:
-                content_type = value
-                seen_ct = True
-            continue
-        if ascii_eq_ignore_case(key, "te"):
-            if not seen_te:
-                te = value
-                seen_te = True
-            continue
-        if (
-            _starts_icase(key, ":")
-            or ascii_eq_ignore_case(key, "host")
-            or ascii_eq_ignore_case(key, "content-length")
-        ):
-            continue
-        var k = ascii_lower(key)
+        if b0l == UInt8(99):  # 'c'
+            if kn == 12 and (
+                key == "content-type"
+                or ascii_eq_ignore_case(key, "content-type")
+            ):
+                if not seen_ct:
+                    content_type = value
+                    seen_ct = True
+                continue
+            if kn == 14 and (
+                key == "content-length"
+                or ascii_eq_ignore_case(key, "content-length")
+            ):
+                continue
+        elif b0l == UInt8(116) and kn == 2:  # 't'
+            if key == "te" or ascii_eq_ignore_case(key, "te"):
+                if not seen_te:
+                    te = value
+                    seen_te = True
+                continue
+        elif b0l == UInt8(104) and kn == 4:  # 'h'
+            if key == "host" or ascii_eq_ignore_case(key, "host"):
+                continue
+        var k = ascii_lower(key) if _has_ascii_upper(key) else key
         try:
-            if k.endswith("-bin"):
+            if kn >= 4 and k.endswith("-bin"):
                 meta.append(k, base64_decode(value))
             else:
                 meta.append_text(k, value)
@@ -573,9 +600,12 @@ def _response_from_outcome(var outcome: GrpcCallOutcome) raises -> Response:
     var body = List[UInt8]()
     swap(body, outcome.response_data)
     var resp = Response(200, "", body^)
+    var has_enc = outcome.encoding.byte_length() > 0
+    resp.headers.reserve(2 if has_enc else 1)
     resp.headers._append_validated("content-type", "application/grpc")
-    if outcome.encoding.byte_length() > 0:
+    if has_enc:
         resp.headers.set("grpc-encoding", outcome.encoding)
+    resp.trailers.reserve(1 + outcome.trailing_metadata.len())
     _write_trailers(outcome.status, outcome.trailing_metadata, resp.trailers)
     return resp^
 
@@ -644,12 +674,12 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
     def serve(self, req: Request) raises -> Response:
         var headers = _grpc_headers_from_request(req)
         var budget_us = _timeout_budget_us(headers)
-        var start_ns = perf_counter_ns()
+        var start_ns = perf_counter_ns() if budget_us > UInt64(0) else 0
         var h = self.handler.copy()
         var outcome = _run_unary_call[Self.H](
             h, headers^, Span[UInt8, _](req.body)
         )
-        if _deadline_exceeded(start_ns, budget_us):
+        if budget_us > UInt64(0) and _deadline_exceeded(start_ns, budget_us):
             outcome = _outcome_from_reply(
                 GrpcUnaryReply.err(
                     GrpcStatus.err(
