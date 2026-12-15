@@ -641,7 +641,6 @@ flare_ssl_ctx_t flare_ssl_ctx_new_server(
         ctx,
         SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
     );
-    SSL_CTX_set_read_ahead(ctx, 1);
     /* Cert + key. */
     if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;
@@ -1242,6 +1241,7 @@ flare_ssl_t flare_ssl_new_accept_mem(flare_ssl_ctx_t ctx) {
         SSL_MODE_ENABLE_PARTIAL_WRITE
             | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
     );
+    SSL_set_read_ahead(ssl, 1);
     SSL_set_accept_state(ssl);
     return static_cast<void*>(ssl);
 }
