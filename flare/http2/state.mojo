@@ -349,9 +349,11 @@ struct Stream(Copyable, Defaultable, SlabEntry):
     def reset_for_server(mut self, sid: StreamId, send_win: Int, recv_win: Int):
         self.id = sid
         self.state = StreamState.IDLE()
-        self.headers.clear()
+        if len(self.headers) > 0:
+            self.headers.clear()
         self.initial_header_count = 0
-        self.data.clear()
+        if len(self.data) > 0:
+            self.data.clear()
         self.received_body_bytes = 0
         self.response_body_allowed = True
         self.defer_body_credit = False
@@ -1207,7 +1209,9 @@ struct Connection(Copyable, Defaultable):
                             sid, self._prune_threshold()
                         )
                         if slot >= 0:
-                            self.streams.fast[slot].reset_for_server(
+                            self.streams.fast.unsafe_ptr().unsafe_offset(
+                                slot
+                            )[].reset_for_server(
                                 sid,
                                 self.peer_initial_window_size,
                                 self.initial_window_size,

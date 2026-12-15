@@ -626,10 +626,8 @@ def _write_trailers(
             "grpc-status-details-bin",
             base64_encode(Span[UInt8, _](status.details.value())),
         )
-    if metadata._inline_n > 0:
+    if metadata._has_inline:
         trailers.set(metadata._k0, metadata._v0)
-        if metadata._inline_n > 1:
-            trailers.set(metadata._k1, metadata._v1)
     for i in range(len(metadata._entries)):
         ref entry = metadata._entries[i]
         if entry.is_binary:
@@ -690,18 +688,20 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
                 GRPC_STATUS_INVALID_ARGUMENT,
                 "grpc adapter: :method must be POST",
             )
-        var pb = req.url.as_bytes()
-        var pn = len(pb)
-        if pn < 3 or pb[0] != UInt8(ord("/")):
+        var pn = req.url.byte_length()
+        var pp = req.url.unsafe_ptr()
+        if pn < 3 or pp[unsafe_offset=0] != UInt8(47):
             return _error_response(
                 GRPC_STATUS_INVALID_ARGUMENT,
                 "grpc adapter: :path must be /<service>/<method>",
             )
         var seen_slash = False
-        for i in range(1, pn):
-            if pb[i] == UInt8(ord("/")):
+        var pi = 1
+        while pi < pn:
+            if pp[unsafe_offset=pi] == UInt8(47):
                 seen_slash = True
                 break
+            pi += 1
         if not seen_slash:
             return _error_response(
                 GRPC_STATUS_INVALID_ARGUMENT,
@@ -767,14 +767,22 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
             elif b0l == UInt8(104) and kn == 4:  # 'h'
                 if key == "host" or ascii_eq_ignore_case(key, "host"):
                     continue
-            var k = ascii_lower(key) if _has_ascii_upper(key) else key
-            if kn >= 4 and k.endswith("-bin"):
+            if _has_ascii_upper(key):
+                var k = ascii_lower(key)
+                if kn >= 4 and k.endswith("-bin"):
+                    try:
+                        meta.append(k, base64_decode(value))
+                    except:
+                        pass
+                else:
+                    meta._append_text_trusted(k, value)
+            elif kn >= 4 and key.endswith("-bin"):
                 try:
-                    meta.append(k, base64_decode(value))
+                    meta.append(key, base64_decode(value))
                 except:
                     pass
             else:
-                meta._append_text_trusted(k, value)
+                meta._append_text_trusted(key, value)
 
         if ct_idx < 0 or not _is_grpc_content_type(
             req.headers._val_ref(ct_idx)
@@ -803,7 +811,7 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
             path=req.url,
             deadline_us=budget_us,
             initial_metadata=meta^,
-            accept_encoding=accept,
+            accept_encoding=accept^,
         )
         var h = self.handler.copy()
         var req_span = Span[UInt8, _](req.body)
@@ -843,7 +851,7 @@ struct GrpcService[H: Copyable & GrpcUnary & Deinitable](Copyable, Handler):
             var use_gzip = (
                 n >= GRPC_COMPRESS_MIN_BYTES
                 and ae_idx >= 0
-                and _negotiate_response_encoding(accept) == "gzip"
+                and _negotiate_response_encoding(ctx.accept_encoding) == "gzip"
             )
             if use_gzip:
                 try:

@@ -61,61 +61,47 @@ def _string_to_bytes(value: String) -> List[UInt8]:
 
 
 struct GrpcMetadata(Copyable, Defaultable):
-    """Ordered list of metadata entries with 2 inline SSO text slots."""
+    """Ordered list of metadata entries with 1 inline SSO text slot."""
 
-    var _inline_n: Int
+    var _has_inline: Bool
     var _k0: String
     var _v0: String
-    var _k1: String
-    var _v1: String
     var _entries: List[GrpcMetadataEntry]
 
     @always_inline
     def __init__(out self):
-        self._inline_n = 0
+        self._has_inline = False
         self._k0 = ""
         self._v0 = ""
-        self._k1 = ""
-        self._v1 = ""
         self._entries = List[GrpcMetadataEntry]()
 
     @always_inline
     def __init__(out self, *, copy: Self):
-        self._inline_n = copy._inline_n
+        self._has_inline = copy._has_inline
         self._k0 = copy._k0
         self._v0 = copy._v0
-        self._k1 = copy._k1
-        self._v1 = copy._v1
         self._entries = copy._entries.copy()
 
     def copy(self) -> Self:
         var out = Self()
-        out._inline_n = self._inline_n
+        out._has_inline = self._has_inline
         out._k0 = self._k0
         out._v0 = self._v0
-        out._k1 = self._k1
-        out._v1 = self._v1
         out._entries = self._entries.copy()
         return out^
 
     @always_inline
     def len(self) -> Int:
-        return self._inline_n + len(self._entries)
+        return (1 if self._has_inline else 0) + len(self._entries)
 
     @always_inline
     def _append_text_trusted(mut self, key: String, value: String):
         """Append a pre-validated non-reserved, non-binary text entry."""
-        if len(self._entries) == 0:
-            if self._inline_n == 0:
-                self._k0 = key
-                self._v0 = value
-                self._inline_n = 1
-                return
-            if self._inline_n == 1:
-                self._k1 = key
-                self._v1 = value
-                self._inline_n = 2
-                return
+        if not self._has_inline and len(self._entries) == 0:
+            self._k0 = key
+            self._v0 = value
+            self._has_inline = True
+            return
         self._entries.append(
             GrpcMetadataEntry(
                 key=key, value=_string_to_bytes(value), is_binary=False
@@ -150,11 +136,8 @@ struct GrpcMetadata(Copyable, Defaultable):
     def get_text(self, key: String) raises -> Optional[String]:
         """Return the first text-valued entry under ``key``, or ``None`` if absent.
         """
-        if self._inline_n > 0:
-            if self._k0 == key:
-                return Optional[String](self._v0)
-            if self._inline_n > 1 and self._k1 == key:
-                return Optional[String](self._v1)
+        if self._has_inline and self._k0 == key:
+            return Optional[String](self._v0)
         for i in range(len(self._entries)):
             if self._entries[i].key == key:
                 if self._entries[i].is_binary:
@@ -167,9 +150,8 @@ struct GrpcMetadata(Copyable, Defaultable):
 
     def get_binary(self, key: String) raises -> Optional[List[UInt8]]:
         """Return the first binary-valued entry under ``key``."""
-        if self._inline_n > 0:
-            if self._k0 == key or (self._inline_n > 1 and self._k1 == key):
-                raise Error("grpc metadata: key '" + key + "' is not binary")
+        if self._has_inline and self._k0 == key:
+            raise Error("grpc metadata: key '" + key + "' is not binary")
         for i in range(len(self._entries)):
             if self._entries[i].key == key:
                 if not self._entries[i].is_binary:
@@ -182,9 +164,9 @@ struct GrpcMetadata(Copyable, Defaultable):
     def entries(self) -> List[GrpcMetadataEntry]:
         """Return a copy of the entry list (insertion order preserved)."""
         var out = List[GrpcMetadataEntry](
-            capacity=self._inline_n + len(self._entries)
+            capacity=(1 if self._has_inline else 0) + len(self._entries)
         )
-        if self._inline_n > 0:
+        if self._has_inline:
             out.append(
                 GrpcMetadataEntry(
                     key=self._k0,
@@ -192,14 +174,6 @@ struct GrpcMetadata(Copyable, Defaultable):
                     is_binary=False,
                 )
             )
-            if self._inline_n > 1:
-                out.append(
-                    GrpcMetadataEntry(
-                        key=self._k1,
-                        value=_string_to_bytes(self._v1),
-                        is_binary=False,
-                    )
-                )
         for i in range(len(self._entries)):
             out.append(self._entries[i].copy())
         return out^

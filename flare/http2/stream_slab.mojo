@@ -72,7 +72,10 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     @always_inline
     def _in_fast(self, sid: Int) -> Bool:
         # ``sid >= 0`` keeps a negative id from matching the empty tag.
-        return sid >= 0 and self.fast_sid[Self._slot(sid)] == sid
+        return (
+            sid >= 0
+            and self.fast_sid.unsafe_ptr()[unsafe_offset=Self._slot(sid)] == sid
+        )
 
     @always_inline
     def _in_overflow(self, sid: Int) -> Bool:
@@ -87,10 +90,12 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         """Read-only view of the value at ``sid``."""
         if sid >= 0:
             var slot = Self._slot(sid)
-            if self.fast_sid[slot] == sid:
-                return Pointer(to=self.fast[slot]).unsafe_origin_cast[
-                    origin_of(self)
-                ]()[]
+            if self.fast_sid.unsafe_ptr()[unsafe_offset=slot] == sid:
+                return (
+                    self.fast.unsafe_ptr()
+                    .unsafe_offset(slot)
+                    .unsafe_origin_cast[origin_of(self)]()[]
+                )
         if self.overflow_count == 0:
             raise Error("StreamSlab: unknown stream id")
         return Pointer(to=self.overflow[sid]).unsafe_origin_cast[
@@ -101,8 +106,8 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
     def _flags(self, sid: Int) -> Tuple[Bool, Bool]:
         if sid >= 0:
             var slot = Self._slot(sid)
-            if self.fast_sid[slot] == sid:
-                ref v = self.fast[slot]
+            if self.fast_sid.unsafe_ptr()[unsafe_offset=slot] == sid:
+                ref v = self.fast.unsafe_ptr().unsafe_offset(slot)[]
                 return (v.slab_active(), v.slab_ready())
         try:
             if self._in_overflow(sid):
@@ -117,8 +122,10 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         if was_active:
             self.active -= 1
         if was_ready:
-            for i in range(len(self.ready)):
-                if self.ready[i] == sid:
+            var rp = self.ready.unsafe_ptr()
+            var rn = len(self.ready)
+            for i in range(rn):
+                if rp[unsafe_offset=i] == sid:
                     _ = self.ready.pop(i)
                     break
 
@@ -128,7 +135,11 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             self.active += 1
         if is_ready:
             var i = len(self.ready)
-            while i > 0 and self.ready[i - 1] > sid:
+            if i == 0 or self.ready.unsafe_ptr()[unsafe_offset=i - 1] <= sid:
+                self.ready.append(sid)
+                return
+            var rp = self.ready.unsafe_ptr()
+            while i > 0 and rp[unsafe_offset=i - 1] > sid:
                 i -= 1
             self.ready.insert(i, sid)
 
@@ -137,19 +148,21 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         """Mutable reference to the value at ``sid``, edited in place."""
         if self.edit_sid == sid and sid >= 0:
             var slot = Self._slot(sid)
-            if self.fast_sid[slot] == sid:
-                return Pointer(to=self.fast[slot]).unsafe_origin_cast[
-                    origin_of(self)
-                ]()[]
+            if self.fast_sid.unsafe_ptr()[unsafe_offset=slot] == sid:
+                return (
+                    self.fast.unsafe_ptr()
+                    .unsafe_offset(slot)
+                    .unsafe_origin_cast[origin_of(self)]()[]
+                )
         self._settle()
         if sid >= 0:
             var slot = Self._slot(sid)
-            if self.fast_sid[slot] == sid:
-                ref v = self.fast[slot]
+            if self.fast_sid.unsafe_ptr()[unsafe_offset=slot] == sid:
+                var vp = self.fast.unsafe_ptr().unsafe_offset(slot)
                 self.edit_sid = sid
-                self.edit_active = v.slab_active()
-                self.edit_ready = v.slab_ready()
-                return Pointer(to=v).unsafe_origin_cast[origin_of(self)]()[]
+                self.edit_active = vp[].slab_active()
+                self.edit_ready = vp[].slab_ready()
+                return vp.unsafe_origin_cast[origin_of(self)]()[]
         if not self._in_overflow(sid):
             raise Error("StreamSlab: unknown stream id")
         ref ov = self.overflow[sid]
@@ -169,18 +182,19 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             return -1
         self._settle()
         var slot = Self._slot(sid)
-        var cur = self.fast_sid[slot]
+        var sid_p = self.fast_sid.unsafe_ptr()
+        var cur = sid_p[unsafe_offset=slot]
         if cur == -1:
-            self.fast_sid[slot] = sid
+            sid_p[unsafe_offset=slot] = sid
             self.fast_count += 1
             self.edit_sid = sid
             self.edit_active = False
             self.edit_ready = False
             return slot
         if self.fast_count >= prune_threshold:
-            ref existing = self.fast[slot]
+            ref existing = self.fast.unsafe_ptr().unsafe_offset(slot)[]
             if not existing.slab_active() and not existing.slab_ready():
-                self.fast_sid[slot] = sid
+                sid_p[unsafe_offset=slot] = sid
                 self.edit_sid = sid
                 self.edit_active = False
                 self.edit_ready = False
@@ -195,10 +209,16 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         self.edit_sid = -1
         var now_active: Bool
         var now_ready: Bool
-        if sid >= 0 and self.fast_sid[Self._slot(sid)] == sid:
-            ref v = self.fast[Self._slot(sid)]
-            now_active = v.slab_active()
-            now_ready = v.slab_ready()
+        if sid >= 0:
+            var slot = Self._slot(sid)
+            if self.fast_sid.unsafe_ptr()[unsafe_offset=slot] == sid:
+                ref v = self.fast.unsafe_ptr().unsafe_offset(slot)[]
+                now_active = v.slab_active()
+                now_ready = v.slab_ready()
+            else:
+                var now = self._flags(sid)
+                now_active = now[0]
+                now_ready = now[1]
         else:
             var now = self._flags(sid)
             now_active = now[0]
@@ -212,31 +232,34 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         self._settle()
         if sid >= 0:
             var slot = Self._slot(sid)
-            var cur = self.fast_sid[slot]
+            var sid_p = self.fast_sid.unsafe_ptr()
+            var cur = sid_p[unsafe_offset=slot]
             if cur == -1 and self.overflow_count == 0:
-                self.fast_sid[slot] = sid
+                sid_p[unsafe_offset=slot] = sid
                 self.fast_count += 1
                 self._remember(sid, value.slab_active(), value.slab_ready())
-                self.fast[slot] = value^
+                self.fast.unsafe_ptr().unsafe_offset(slot)[] = value^
                 return
             if cur == sid:
-                var old_a = self.fast[slot].slab_active()
-                var old_r = self.fast[slot].slab_ready()
+                var vp = self.fast.unsafe_ptr().unsafe_offset(slot)
+                var old_a = vp[].slab_active()
+                var old_r = vp[].slab_ready()
                 var new_a = value.slab_active()
                 var new_r = value.slab_ready()
                 if old_a != new_a or old_r != new_r:
                     self._forget(sid, old_a, old_r)
                     self._remember(sid, new_a, new_r)
-                self.fast[slot] = value^
+                vp[] = value^
                 return
         var prior = self._flags(sid)
         self._forget(sid, prior[0], prior[1])
         self._remember(sid, value.slab_active(), value.slab_ready())
         if not self._in_overflow(sid):
             var slot = Self._slot(sid)
-            if sid >= 0 and self.fast_sid[slot] == -1:
-                self.fast_sid[slot] = sid
-                self.fast[slot] = value^
+            var sid_p = self.fast_sid.unsafe_ptr()
+            if sid >= 0 and sid_p[unsafe_offset=slot] == -1:
+                sid_p[unsafe_offset=slot] = sid
+                self.fast.unsafe_ptr().unsafe_offset(slot)[] = value^
                 self.fast_count += 1
                 return
             self.overflow_count += 1
@@ -248,10 +271,11 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
         self._settle()
         if sid >= 0:
             var slot = Self._slot(sid)
-            if self.fast_sid[slot] == sid:
+            var sid_p = self.fast_sid.unsafe_ptr()
+            if sid_p[unsafe_offset=slot] == sid:
                 var v = Self.S()
-                swap(v, self.fast[slot])
-                self.fast_sid[slot] = -1
+                swap(v, self.fast.unsafe_ptr().unsafe_offset(slot)[])
+                sid_p[unsafe_offset=slot] = -1
                 self.fast_count -= 1
                 self._forget(sid, v.slab_active(), v.slab_ready())
                 return v^
@@ -295,12 +319,18 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
             return
         if now:
             var i = len(out)
-            while i > 0 and out[i - 1] > sid:
+            if i == 0 or out.unsafe_ptr()[unsafe_offset=i - 1] <= sid:
+                out.append(sid)
+                return
+            var op = out.unsafe_ptr()
+            while i > 0 and op[unsafe_offset=i - 1] > sid:
                 i -= 1
             out.insert(i, sid)
         else:
-            for i in range(len(out)):
-                if out[i] == sid:
+            var op = out.unsafe_ptr()
+            var on = len(out)
+            for i in range(on):
+                if op[unsafe_offset=i] == sid:
                     _ = out.pop(i)
                     break
 

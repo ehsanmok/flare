@@ -624,6 +624,21 @@ from test_h2_server import (
 from test_h2_server import (
     test_a_read_ending_in_a_connection_error_returns_no_credit as test_h2_server__test_a_read_ending_in_a_connection_error_returns_no_credit,
 )
+from test_h2_server import (
+    test_emit_response_fast_dynamic_table_reuse as test_h2_server__test_emit_response_fast_dynamic_table_reuse,
+)
+from test_h2_server import (
+    test_emit_response_fast_grpc_dynamic_headers_and_trailer as test_h2_server__test_emit_response_fast_grpc_dynamic_headers_and_trailer,
+)
+from test_h2_server import (
+    test_emit_response_fast_respects_zero_peer_table_size as test_h2_server__test_emit_response_fast_respects_zero_peer_table_size,
+)
+from test_h2_server import (
+    test_emit_response_fast_mid_conn_table_shrink_emits_size_update as test_h2_server__test_emit_response_fast_mid_conn_table_shrink_emits_size_update,
+)
+from test_h2_server import (
+    test_emit_response_fast_multi_header_index_shift_and_non_indexable as test_h2_server__test_emit_response_fast_multi_header_index_shift_and_non_indexable,
+)
 from test_h2_server_handler import (
     test_h2_server_simple_handler as test_h2_server_handler__test_h2_server_simple_handler,
 )
@@ -1503,6 +1518,19 @@ def main() raises:
     ]()
     suite.test[
         test_h2_server__test_a_read_ending_in_a_connection_error_returns_no_credit
+    ]()
+    suite.test[test_h2_server__test_emit_response_fast_dynamic_table_reuse]()
+    suite.test[
+        test_h2_server__test_emit_response_fast_grpc_dynamic_headers_and_trailer
+    ]()
+    suite.test[
+        test_h2_server__test_emit_response_fast_respects_zero_peer_table_size
+    ]()
+    suite.test[
+        test_h2_server__test_emit_response_fast_mid_conn_table_shrink_emits_size_update
+    ]()
+    suite.test[
+        test_h2_server__test_emit_response_fast_multi_header_index_shift_and_non_indexable
     ]()
     # tests/http2/test_h2_server_handler.mojo
     suite.test[test_h2_server_handler__test_h2_server_simple_handler]()

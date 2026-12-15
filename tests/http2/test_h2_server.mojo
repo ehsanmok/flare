@@ -18,6 +18,7 @@ from flare.http2 import (
     Http2Config,
     Http2Connection,
     H2_PREFACE,
+    HpackDecoder,
     HpackEncoder,
     HpackHeader,
     detect_h2c_upgrade,
@@ -727,11 +728,219 @@ def test_a_read_ending_in_a_connection_error_returns_no_credit() raises:
             assert_true(f.header.stream_id != 0, "connection credit sent")
 
 
+def _get_frame(sid: Int) raises -> List[UInt8]:
+    var enc = HpackEncoder()
+    var hdrs = List[HpackHeader]()
+    hdrs.append(HpackHeader(":method", "GET"))
+    hdrs.append(HpackHeader(":scheme", "https"))
+    hdrs.append(HpackHeader(":path", "/ok"))
+    hdrs.append(HpackHeader(":authority", "example.com"))
+    var f = Frame()
+    f.header.type = FrameType.HEADERS()
+    f.header.stream_id = sid
+    f.header.flags = FrameFlags(
+        FrameFlags.END_HEADERS() | FrameFlags.END_STREAM()
+    )
+    f.payload = enc.encode(Span[HpackHeader, _](hdrs))
+    return encode_frame(f)
+
+
+def _settings_table_size_frame(sz: Int) -> List[UInt8]:
+    var f = Frame()
+    f.header.type = FrameType.SETTINGS()
+    f.payload.append(UInt8(0x00))
+    f.payload.append(UInt8(0x01))
+    f.payload.append(UInt8((sz >> 24) & 0xFF))
+    f.payload.append(UInt8((sz >> 16) & 0xFF))
+    f.payload.append(UInt8((sz >> 8) & 0xFF))
+    f.payload.append(UInt8(sz & 0xFF))
+    return encode_frame(f)
+
+
+def test_emit_response_fast_dynamic_table_reuse() raises:
+    """Repeated fast 200 responses index repeatable headers and emit 2-byte
+    indexed HEADERS blocks on stream 3+."""
+    var c = _ready_server()
+    var dec = HpackDecoder()
+
+    c.feed(Span[UInt8, _](_get_frame(1)))
+    var r1 = Response(200, "OK", List[UInt8]("hi".as_bytes()))
+    r1.headers.set("content-type", "text/plain")
+    c.emit_response_fast(1, r1^)
+    var fs1 = _walk_frames(c.drain())
+    assert_equal(len(fs1), 2)
+    var h1 = dec.decode(Span[UInt8, _](fs1[0].payload))
+    assert_equal(len(h1), 2)
+    assert_equal(h1[0].name, ":status")
+    assert_equal(h1[0].value, "200")
+    assert_equal(h1[1].name, "content-type")
+    assert_equal(h1[1].value, "text/plain")
+
+    c.feed(Span[UInt8, _](_get_frame(3)))
+    var r2 = Response(200, "OK", List[UInt8]("yo".as_bytes()))
+    r2.headers.set("content-type", "text/plain")
+    c.emit_response_fast(3, r2^)
+    var fs2 = _walk_frames(c.drain())
+    assert_equal(len(fs2), 2)
+    # 0x88 (:status 200) + 0xBE (dyn index 62: content-type: text/plain)
+    assert_equal(len(fs2[0].payload), 2)
+    var h2 = dec.decode(Span[UInt8, _](fs2[0].payload))
+    assert_equal(len(h2), 2)
+    assert_equal(h2[1].name, "content-type")
+    assert_equal(h2[1].value, "text/plain")
+
+
+def test_emit_response_fast_grpc_dynamic_headers_and_trailer() raises:
+    """Repeated gRPC OK responses index content-type and grpc-status: 0,
+    compressing response HEADERS to 2 bytes and TRAILERS to 1 byte."""
+    var c = _ready_server()
+    var dec = HpackDecoder()
+
+    for sid_idx in range(2):
+        var sid = 1 + sid_idx * 2
+        c.feed(Span[UInt8, _](_get_frame(sid)))
+        var r = Response(200, "OK", List[UInt8]("12345".as_bytes()))
+        r.headers.set("content-type", "application/grpc")
+        r.trailers.set("grpc-status", "0")
+        c.emit_response_fast(sid, r^)
+        var fs = _walk_frames(c.drain())
+        assert_equal(len(fs), 3)
+        if sid == 3:
+            assert_equal(len(fs[0].payload), 2)
+            assert_equal(len(fs[2].payload), 1)
+        var hs = dec.decode(Span[UInt8, _](fs[0].payload))
+        assert_equal(hs[0].value, "200")
+        assert_equal(hs[1].name, "content-type")
+        assert_equal(hs[1].value, "application/grpc")
+        var ts = dec.decode(Span[UInt8, _](fs[2].payload))
+        assert_equal(len(ts), 1)
+        assert_equal(ts[0].name, "grpc-status")
+        assert_equal(ts[0].value, "0")
+
+
+def test_emit_response_fast_respects_zero_peer_table_size() raises:
+    """When the peer advertises SETTINGS_HEADER_TABLE_SIZE=0, the fast encoder
+    never inserts dynamic entries and a 0-sized peer decoder decodes cleanly."""
+    var c = Http2Connection()
+    var pref = _raw_preface()
+    pref.extend(Span[UInt8, _](_settings_table_size_frame(0)))
+    c.feed(Span[UInt8, _](pref))
+    _ = c.drain()
+
+    var dec = HpackDecoder()
+    dec.settings_max_size = 0
+    dec.max_size = 0
+
+    for sid_idx in range(2):
+        var sid = 1 + sid_idx * 2
+        c.feed(Span[UInt8, _](_get_frame(sid)))
+        var r = Response(200, "OK", List[UInt8]("ok".as_bytes()))
+        r.headers.set("content-type", "text/plain")
+        c.emit_response_fast(sid, r^)
+        var fs = _walk_frames(c.drain())
+        var hs = dec.decode(Span[UInt8, _](fs[0].payload))
+        assert_equal(hs[1].name, "content-type")
+        assert_equal(hs[1].value, "text/plain")
+        assert_equal(len(dec.dynamic), 0)
+
+
+def test_emit_response_fast_mid_conn_table_shrink_emits_size_update() raises:
+    """Mid-connection peer SETTINGS_HEADER_TABLE_SIZE shrink -> 0 -> 4096 emits
+    RFC 7541 §6.3 dynamic table size updates and keeps the decoder in sync."""
+    var c = _ready_server()
+    var dec = HpackDecoder()
+
+    # Stream 1 inserts content-type: text/plain.
+    c.feed(Span[UInt8, _](_get_frame(1)))
+    var r1 = Response(200, "OK", List[UInt8]("a".as_bytes()))
+    r1.headers.set("content-type", "text/plain")
+    c.emit_response_fast(1, r1^)
+    var fs1 = _walk_frames(c.drain())
+    _ = dec.decode(Span[UInt8, _](fs1[0].payload))
+    assert_equal(len(dec.dynamic), 1)
+
+    # Peer shrinks table cap to 0, then restores to 4096 before next response.
+    c.feed(Span[UInt8, _](_settings_table_size_frame(0)))
+    dec.settings_max_size = 0
+    _ = c.drain()
+    c.feed(Span[UInt8, _](_settings_table_size_frame(4096)))
+    dec.settings_max_size = 4096
+    _ = c.drain()
+
+    # Stream 3 must carry size update 0 (then 4096) and stay synced.
+    c.feed(Span[UInt8, _](_get_frame(3)))
+    var r3 = Response(200, "OK", List[UInt8]("b".as_bytes()))
+    r3.headers.set("content-type", "text/plain")
+    c.emit_response_fast(3, r3^)
+    var fs3 = _walk_frames(c.drain())
+    var h3 = dec.decode(Span[UInt8, _](fs3[0].payload))
+    assert_equal(h3[1].name, "content-type")
+    assert_equal(h3[1].value, "text/plain")
+    assert_equal(len(dec.dynamic), 0)
+
+    # Stream 5 re-inserts and stream 7 hits the restored dynamic table.
+    for sid_idx in range(2):
+        var sid = 5 + sid_idx * 2
+        c.feed(Span[UInt8, _](_get_frame(sid)))
+        var r = Response(200, "OK", List[UInt8]("c".as_bytes()))
+        r.headers.set("content-type", "text/plain")
+        c.emit_response_fast(sid, r^)
+        var fs = _walk_frames(c.drain())
+        var h = dec.decode(Span[UInt8, _](fs[0].payload))
+        assert_equal(h[1].value, "text/plain")
+        if sid == 7:
+            assert_equal(len(fs[0].payload), 2)
+
+
+def test_emit_response_fast_multi_header_index_shift_and_non_indexable() raises:
+    """Inserting header 0 in a multi-header response shifts existing dynamic
+    indices for header 1; non-indexable headers (content-length, etag) never
+    churn the table."""
+    var c = _ready_server()
+    var dec = HpackDecoder()
+
+    # Stream 1 inserts cache-control: max-age=60 at dyn idx 0 (62).
+    c.feed(Span[UInt8, _](_get_frame(1)))
+    var r1 = Response(200, "OK", List[UInt8]("x".as_bytes()))
+    r1.headers.set("cache-control", "max-age=60")
+    r1.headers.set("content-length", "1")
+    r1.headers.set("etag", '"abc"')
+    c.emit_response_fast(1, r1^)
+    var fs1 = _walk_frames(c.drain())
+    var h1 = dec.decode(Span[UInt8, _](fs1[0].payload))
+    assert_equal(len(h1), 4)
+    assert_equal(len(dec.dynamic), 1)
+
+    # Stream 3 inserts content-type (header 0) BEFORE referencing cache-control
+    # (header 1, now shifted from 62 -> 63!).
+    c.feed(Span[UInt8, _](_get_frame(3)))
+    var r3 = Response(200, "OK", List[UInt8]("xy".as_bytes()))
+    r3.headers.set("content-type", "application/json")
+    r3.headers.set("cache-control", "max-age=60")
+    r3.headers.set("content-length", "2")
+    c.emit_response_fast(3, r3^)
+    var fs3 = _walk_frames(c.drain())
+    var h3 = dec.decode(Span[UInt8, _](fs3[0].payload))
+    assert_equal(len(h3), 4)
+    assert_equal(h3[1].name, "content-type")
+    assert_equal(h3[1].value, "application/json")
+    assert_equal(h3[2].name, "cache-control")
+    assert_equal(h3[2].value, "max-age=60")
+    assert_equal(h3[3].name, "content-length")
+    assert_equal(h3[3].value, "2")
+    assert_equal(len(dec.dynamic), 2)
+
+
 def main() raises:
     test_a_request_body_in_one_frame_draws_one_window_update()
     test_one_read_of_several_bodies_draws_one_window_update()
     test_a_read_without_data_octets_writes_no_window_update()
     test_a_read_ending_in_a_connection_error_returns_no_credit()
+    test_emit_response_fast_dynamic_table_reuse()
+    test_emit_response_fast_grpc_dynamic_headers_and_trailer()
+    test_emit_response_fast_respects_zero_peer_table_size()
+    test_emit_response_fast_mid_conn_table_shrink_emits_size_update()
+    test_emit_response_fast_multi_header_index_shift_and_non_indexable()
     test_alpn_dispatch()
     test_h2c_upgrade_detection()
     test_preface_only_emits_settings()
@@ -751,4 +960,4 @@ def main() raises:
     test_emit_response_bytes_match_make_response_with_trailers()
     test_patch_frame_length_is_bounds_checked()
     test_header_block_too_large_for_a_frame_raises_and_queues_nothing()
-    print("test_h2_server: 23 passed")
+    print("test_h2_server: 28 passed")

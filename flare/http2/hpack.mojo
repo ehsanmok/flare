@@ -14,6 +14,7 @@ from flare.http.hpack_huffman import (
     huffman_encoded_length,
 )
 from ._hpack_tags import (
+    HPACK_TAG_CONTENT_LENGTH,
     HPACK_TAG_UNCHECKED,
     ServerHeaderMeta,
     ServerHeaderValidator,
@@ -352,17 +353,20 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
 
     @always_inline
     def __getitem__(self, idx: Int) -> ref[self] HpackHeader:
-        return Pointer(to=self._buf[self._slot(idx)]).unsafe_origin_cast[
-            origin_of(self)
-        ]()[]
+        var slot = self._slot(idx)
+        return (
+            self._buf.unsafe_ptr()
+            .unsafe_offset(slot)
+            .unsafe_origin_cast[origin_of(self)]()[]
+        )
 
     @always_inline
     def get_flag(self, idx: Int) -> UInt8:
-        return self._flags[self._slot(idx)]
+        return self._flags.unsafe_ptr()[unsafe_offset=self._slot(idx)]
 
     @always_inline
     def set_flag(mut self, idx: Int, flag: UInt8):
-        self._flags[self._slot(idx)] = flag
+        self._flags.unsafe_ptr()[unsafe_offset=self._slot(idx)] = flag
 
     def clear(mut self):
         self._count = 0
@@ -370,17 +374,17 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
 
     def pop_oldest(mut self) -> Int:
         var tail = self._slot(self._count - 1)
-        var sz = (
-            self._buf[tail].name.byte_length()
-            + self._buf[tail].value.byte_length()
-            + 32
-        )
-        self._buf[tail] = HpackHeader()
-        self._flags[tail] = HPACK_TAG_UNCHECKED
+        var bp = self._buf.unsafe_ptr().unsafe_offset(tail)
+        var sz = bp[].name.byte_length() + bp[].value.byte_length() + 32
+        bp[] = HpackHeader()
+        self._flags.unsafe_ptr()[unsafe_offset=tail] = HPACK_TAG_UNCHECKED
         self._count -= 1
         return sz
 
     def push_front(mut self, var h: HpackHeader):
+        self.push_front_tagged(h^, HPACK_TAG_UNCHECKED)
+
+    def push_front_tagged(mut self, var h: HpackHeader, tag: UInt8):
         var cap = len(self._buf)
         if self._count == cap:
             var new_cap = 16 if cap == 0 else cap * 2
@@ -389,9 +393,9 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
             for i in range(self._count):
                 var slot = self._slot(i)
                 var tmp = HpackHeader()
-                swap(tmp, self._buf[slot])
+                swap(tmp, self._buf.unsafe_ptr().unsafe_offset(slot)[])
                 nb.append(tmp^)
-                nf.append(self._flags[slot])
+                nf.append(self._flags.unsafe_ptr()[unsafe_offset=slot])
             for _ in range(self._count, new_cap):
                 nb.append(HpackHeader())
                 nf.append(HPACK_TAG_UNCHECKED)
@@ -400,8 +404,8 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
             self._head = 0
             cap = new_cap
         self._head = cap - 1 if self._head == 0 else self._head - 1
-        self._buf[self._head] = h^
-        self._flags[self._head] = HPACK_TAG_UNCHECKED
+        self._buf.unsafe_ptr().unsafe_offset(self._head)[] = h^
+        self._flags.unsafe_ptr()[unsafe_offset=self._head] = tag
         self._count += 1
 
 
@@ -444,6 +448,15 @@ struct HpackDecoder(Copyable, Defaultable):
             return
         self._evict_to_fit(sz)
         self.dynamic.push_front(h.copy())
+        self.dynamic_size += sz
+
+    def _insert_tagged(mut self, h: HpackHeader, sz: Int, tag: UInt8):
+        if sz > self.max_size:
+            self.dynamic.clear()
+            self.dynamic_size = 0
+            return
+        self._evict_to_fit(sz)
+        self.dynamic.push_front_tagged(h.copy(), tag)
         self.dynamic_size += sz
 
     def _lookup(self, idx: Int) raises -> HpackHeader:
@@ -665,21 +678,29 @@ struct HpackDecoder(Copyable, Defaultable):
                 if idx <= 0:
                     raise Error("hpack: index 0")
                 elif idx <= STATIC_TABLE_LEN:
-                    h = HpackHeader(
-                        String(global_constant[_STATIC_NAMES]()[idx]),
-                        String(global_constant[_STATIC_VALUES]()[idx]),
-                    )
+                    var sn = global_constant[_STATIC_NAMES]().unsafe_ptr()[
+                        unsafe_offset=idx
+                    ]
+                    var sv = global_constant[_STATIC_VALUES]().unsafe_ptr()[
+                        unsafe_offset=idx
+                    ]
+                    h = HpackHeader(String(sn), String(sv))
                     tag = static_indexed_tag(idx)
                 else:
                     var d = idx - STATIC_TABLE_LEN - 1
-                    if d >= len(self.dynamic):
+                    if d >= self.dynamic._count:
                         raise Error("hpack: dynamic index out of range")
-                    tag = self.dynamic.get_flag(d)
+                    var slot = self.dynamic._slot(d)
+                    ref entry = self.dynamic._buf.unsafe_ptr().unsafe_offset(
+                        slot
+                    )[]
+                    tag = self.dynamic._flags.unsafe_ptr()[unsafe_offset=slot]
                     if tag == HPACK_TAG_UNCHECKED:
-                        ref entry = self.dynamic[d]
                         tag = classify_server_header(entry.name, entry.value)
-                        self.dynamic.set_flag(d, tag)
-                    h = self.dynamic[d].copy()
+                        self.dynamic._flags.unsafe_ptr()[
+                            unsafe_offset=slot
+                        ] = tag
+                    h = entry.copy()
                 entry_sz = h.name.byte_length() + h.value.byte_length() + 32
                 if budget > 0:
                     decoded += entry_sz
@@ -698,12 +719,21 @@ struct HpackDecoder(Copyable, Defaultable):
                 if idx == 0:
                     name = self._decode_str(buf, off)
                 elif idx <= STATIC_TABLE_LEN:
-                    name = String(global_constant[_STATIC_NAMES]()[idx])
+                    name = String(
+                        global_constant[_STATIC_NAMES]().unsafe_ptr()[
+                            unsafe_offset=idx
+                        ]
+                    )
                 else:
                     var d = idx - STATIC_TABLE_LEN - 1
-                    if d >= len(self.dynamic):
+                    if d >= self.dynamic._count:
                         raise Error("hpack: dynamic index out of range")
-                    name = self.dynamic[d].name.copy()
+                    var slot = self.dynamic._slot(d)
+                    name = (
+                        self.dynamic._buf.unsafe_ptr()
+                        .unsafe_offset(slot)[]
+                        .name.copy()
+                    )
                 var val = self._decode_str(buf, off)
                 entry_sz = name.byte_length() + val.byte_length() + 32
                 if budget > 0:
@@ -715,9 +745,7 @@ struct HpackDecoder(Copyable, Defaultable):
                 else:
                     tag = classify_server_header(name, val)
                 var h = HpackHeader(name^, val^)
-                self._insert(h)
-                if len(self.dynamic) > 0:
-                    self.dynamic.set_flag(0, tag)
+                self._insert_tagged(h, entry_sz, tag)
                 headers.append(h^)
             elif (b0 & 0x20) != 0:
                 var val_sz = b0 & 0x1F
@@ -746,12 +774,21 @@ struct HpackDecoder(Copyable, Defaultable):
                 if idx == 0:
                     name = self._decode_str(buf, off)
                 elif idx <= STATIC_TABLE_LEN:
-                    name = String(global_constant[_STATIC_NAMES]()[idx])
+                    name = String(
+                        global_constant[_STATIC_NAMES]().unsafe_ptr()[
+                            unsafe_offset=idx
+                        ]
+                    )
                 else:
                     var d = idx - STATIC_TABLE_LEN - 1
-                    if d >= len(self.dynamic):
+                    if d >= self.dynamic._count:
                         raise Error("hpack: dynamic index out of range")
-                    name = self.dynamic[d].name.copy()
+                    var slot = self.dynamic._slot(d)
+                    name = (
+                        self.dynamic._buf.unsafe_ptr()
+                        .unsafe_offset(slot)[]
+                        .name.copy()
+                    )
                 var val = self._decode_str(buf, off)
                 entry_sz = name.byte_length() + val.byte_length() + 32
                 if budget > 0:
@@ -764,19 +801,24 @@ struct HpackDecoder(Copyable, Defaultable):
                     tag = classify_server_header(name, val)
                 headers.append(HpackHeader(name^, val^))
 
-            v.feed(j, tag, entry_sz, headers[j].value)
+            v.feed_tag(j, tag, entry_sz)
+            if tag == HPACK_TAG_CONTENT_LENGTH:
+                v.feed_content_length(
+                    headers.unsafe_ptr().unsafe_offset(j)[].value
+                )
 
+        var hp = headers.unsafe_ptr()
         var empty = String("")
-        var auth_val = headers[v.authority_at].value if (
+        var auth_val = hp.unsafe_offset(v.authority_at)[].value if (
             v.authority_at >= 0 and v.host_at >= 0
         ) else empty
-        var host_val = headers[v.host_at].value if (
+        var host_val = hp.unsafe_offset(v.host_at)[].value if (
             v.authority_at >= 0 and v.host_at >= 0
         ) else empty
-        var path_val = headers[v.path_at].value if (
+        var path_val = hp.unsafe_offset(v.path_at)[].value if (
             v.path_at >= 0 and not v.path_starts_slash
         ) else empty
-        var method_val = headers[v.method_at].value if (
+        var method_val = hp.unsafe_offset(v.method_at)[].value if (
             v.method_at >= 0 and not v.path_starts_slash
         ) else empty
         return v.finish(auth_val, host_val, path_val, method_val)

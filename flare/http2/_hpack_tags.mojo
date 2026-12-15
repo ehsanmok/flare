@@ -81,7 +81,28 @@ struct ServerHeaderValidator:
         self.cl_bad = False
 
     @always_inline
-    def feed(mut self, j: Int, tag: UInt8, entry_sz: Int, val: String):
+    def feed_content_length(mut self, val: String):
+        if not self.is_trailers and not self.cl_bad:
+            var vlen = val.byte_length()
+            if vlen == 0:
+                self.cl_bad = True
+            else:
+                var acc = 0
+                var vp = val.unsafe_ptr()
+                for k in range(vlen):
+                    var c = Int(vp[unsafe_offset=k])
+                    if c < 48 or c > 57 or acc > (Int.MAX - (c - 48)) // 10:
+                        self.cl_bad = True
+                        break
+                    acc = acc * 10 + (c - 48)
+                if not self.cl_bad:
+                    if self.declared_cl >= 0 and acc != self.declared_cl:
+                        self.cl_bad = True
+                    else:
+                        self.declared_cl = acc
+
+    @always_inline
+    def feed_tag(mut self, j: Int, tag: UInt8, entry_sz: Int):
         self.list_bytes += entry_sz
         if self.list_bytes > self.cap:
             self.over_cap = True
@@ -128,24 +149,6 @@ struct ServerHeaderValidator:
             self.host_at = j
         elif tag == HPACK_TAG_CONTENT_LENGTH:
             self.seen_regular = True
-            if not self.is_trailers and not self.cl_bad:
-                var vlen = val.byte_length()
-                if vlen == 0:
-                    self.cl_bad = True
-                else:
-                    var acc = 0
-                    var vp = val.unsafe_ptr()
-                    for k in range(vlen):
-                        var c = Int(vp[unsafe_offset=k])
-                        if c < 48 or c > 57 or acc > (Int.MAX - (c - 48)) // 10:
-                            self.cl_bad = True
-                            break
-                        acc = acc * 10 + (c - 48)
-                    if not self.cl_bad:
-                        if self.declared_cl >= 0 and acc != self.declared_cl:
-                            self.cl_bad = True
-                        else:
-                            self.declared_cl = acc
         else:
             self.seen_regular = True
             self.valid = False
@@ -198,6 +201,292 @@ struct ServerHeaderValidator:
             cl_bad=self.cl_bad,
             protocol_at=self.protocol_at,
         )
+
+
+comptime _ENC_DYN_SLOTS: Int = 8
+comptime _ENC_DYN_GRPC_OK_SIDX: Int = -1
+
+
+@always_inline
+def _is_indexable_response_sidx(sidx: Int) -> Bool:
+    return (
+        sidx == 31  # content-type
+        or sidx == 24  # cache-control
+        or sidx == 26  # content-encoding
+        or sidx == 54  # server
+        or sidx == 59  # vary
+    )
+
+
+@always_inline
+def _static_name_len(sidx: Int) -> Int:
+    if sidx == 31:
+        return 12  # content-type
+    if sidx == 24:
+        return 13  # cache-control
+    if sidx == 26:
+        return 16  # content-encoding
+    if sidx == 54:
+        return 6  # server
+    if sidx == 59:
+        return 4  # vary
+    return 11  # grpc-status
+
+
+struct HpackFastDynEncoder(Defaultable, Movable):
+    """RFC 7541 bounded 8-entry dynamic-table encoder for hot response headers.
+    """
+
+    var _sidx: Array[Int, _ENC_DYN_SLOTS]
+    var _val: Array[String, _ENC_DYN_SLOTS]
+    var _sz: Array[Int, _ENC_DYN_SLOTS]
+    var count: Int
+    var bytes: Int
+    var limit: Int
+    var pending_min: Int
+    var pending_final: Int
+
+    def __init__(out self):
+        self._sidx = Array[Int, _ENC_DYN_SLOTS](fill=0)
+        self._val = Array[String, _ENC_DYN_SLOTS](fill=String(""))
+        self._sz = Array[Int, _ENC_DYN_SLOTS](fill=0)
+        self.count = 0
+        self.bytes = 0
+        self.limit = 4096
+        self.pending_min = -1
+        self.pending_final = -1
+
+    @always_inline
+    def has_pending_update(self) -> Bool:
+        return self.pending_min >= 0
+
+    def on_peer_cap(mut self, cap: Int):
+        var c = cap if cap >= 0 else 0
+        if c < self.limit:
+            var drop = 0
+            while drop < self.count and self.bytes > c:
+                self.bytes -= self._sz.unsafe_ptr()[unsafe_offset=drop]
+                drop += 1
+            if drop > 0:
+                var rem = self.count - drop
+                var sp = self._sidx.unsafe_ptr()
+                var vp = self._val.unsafe_ptr()
+                var zp = self._sz.unsafe_ptr()
+                for k in range(rem):
+                    sp[unsafe_offset=k] = sp[unsafe_offset=k + drop]
+                    vp[unsafe_offset=k] = vp[unsafe_offset=k + drop]
+                    zp[unsafe_offset=k] = zp[unsafe_offset=k + drop]
+                for k in range(rem, self.count):
+                    sp[unsafe_offset=k] = 0
+                    vp[unsafe_offset=k] = String("")
+                    zp[unsafe_offset=k] = 0
+                self.count = rem
+            if self.pending_min < 0 or c < self.pending_min:
+                self.pending_min = c
+            self.pending_final = c
+            self.limit = c
+        else:
+            if self.pending_min >= 0:
+                self.pending_final = c
+            self.limit = c
+
+    @staticmethod
+    def _emit_size_update(mut out: List[UInt8], sz: Int):
+        if sz < 31:
+            out.append(UInt8(0x20 | sz))
+            return
+        out.append(UInt8(0x3F))
+        var rem = sz - 31
+        while rem >= 128:
+            out.append(UInt8((rem & 0x7F) | 0x80))
+            rem >>= 7
+        out.append(UInt8(rem))
+
+    def emit_pending_updates(mut self, mut out: List[UInt8]):
+        if self.pending_min < 0:
+            return
+        Self._emit_size_update(out, self.pending_min)
+        if self.pending_final > self.pending_min:
+            Self._emit_size_update(out, self.pending_final)
+        self.pending_min = -1
+        self.pending_final = -1
+
+    @always_inline
+    def lookup(self, sidx: Int, val: String) -> Int:
+        var n = self.count
+        var sp = self._sidx.unsafe_ptr()
+        var vp = self._val.unsafe_ptr()
+        for k in range(n):
+            if sp[unsafe_offset=k] == sidx and vp.unsafe_offset(k)[] == val:
+                return 62 + (n - 1 - k)
+        return 0
+
+    @always_inline
+    def lookup_grpc_ok(self) -> Int:
+        var n = self.count
+        var sp = self._sidx.unsafe_ptr()
+        for k in range(n):
+            if sp[unsafe_offset=k] == _ENC_DYN_GRPC_OK_SIDX:
+                return 62 + (n - 1 - k)
+        return 0
+
+    @always_inline
+    def try_index(mut self, sidx: Int, val: String, peer_ready: Bool) -> Int:
+        """Return ``>= 62`` (HPACK dynamic index), ``-1`` (emit incremental indexing),
+        or ``0`` (emit literal without indexing)."""
+        var hit = self.lookup(sidx, val)
+        if hit > 0:
+            return hit
+        if (
+            not peer_ready
+            or self.count >= _ENC_DYN_SLOTS
+            or not _is_indexable_response_sidx(sidx)
+        ):
+            return 0
+        var vl = val.byte_length()
+        if vl > 64:
+            return 0
+        var sz = _static_name_len(sidx) + vl + 32
+        if self.bytes + sz > self.limit:
+            return 0
+        var k = self.count
+        self._sidx.unsafe_ptr()[unsafe_offset=k] = sidx
+        self._val.unsafe_ptr().unsafe_offset(k)[] = val
+        self._sz.unsafe_ptr()[unsafe_offset=k] = sz
+        self.count = k + 1
+        self.bytes += sz
+        return -1
+
+    @always_inline
+    def try_index_grpc_ok(mut self, peer_ready: Bool) -> Int:
+        var hit = self.lookup_grpc_ok()
+        if hit > 0:
+            return hit
+        if not peer_ready or self.count >= _ENC_DYN_SLOTS:
+            return 0
+        comptime sz = 11 + 1 + 32
+        if self.bytes + sz > self.limit:
+            return 0
+        var k = self.count
+        self._sidx.unsafe_ptr()[unsafe_offset=k] = _ENC_DYN_GRPC_OK_SIDX
+        self._val.unsafe_ptr().unsafe_offset(k)[] = String("0")
+        self._sz.unsafe_ptr()[unsafe_offset=k] = sz
+        self.count = k + 1
+        self.bytes += sz
+        return -1
+
+
+@always_inline
+def write_h2_frame_hdr[
+    dst_o: MutOrigin
+](
+    p: Pointer[UInt8, dst_o],
+    pos: Int,
+    length: Int,
+    ftype: UInt8,
+    flags: UInt8,
+    s0: UInt8,
+    s1: UInt8,
+    s2: UInt8,
+    s3: UInt8,
+):
+    p[unsafe_offset=pos] = UInt8((length >> 16) & 0xFF)
+    p[unsafe_offset=pos + 1] = UInt8((length >> 8) & 0xFF)
+    p[unsafe_offset=pos + 2] = UInt8(length & 0xFF)
+    p[unsafe_offset=pos + 3] = ftype
+    p[unsafe_offset=pos + 4] = flags
+    p[unsafe_offset=pos + 5] = s0
+    p[unsafe_offset=pos + 6] = s1
+    p[unsafe_offset=pos + 7] = s2
+    p[unsafe_offset=pos + 8] = s3
+
+
+@always_inline
+def write_fast_header_entry[
+    dst_o: MutOrigin
+](
+    p: Pointer[UInt8, dst_o],
+    pos: Int,
+    mode: Int,
+    sidx: Int,
+    val: String,
+) -> Int:
+    if mode > 0:
+        p[unsafe_offset=pos] = UInt8(0x80 | mode)
+        return pos + 1
+    var vl = val.byte_length()
+    var cur = pos
+    if mode < 0:
+        p[unsafe_offset=cur] = UInt8(0x40 | sidx)
+        p[unsafe_offset=cur + 1] = UInt8(vl)
+        cur += 2
+    else:
+        p[unsafe_offset=cur] = UInt8(0x0F)
+        p[unsafe_offset=cur + 1] = UInt8(sidx - 15)
+        p[unsafe_offset=cur + 2] = UInt8(vl)
+        cur += 3
+    if vl > 0:
+        copy_bytes_fast(p.unsafe_offset(cur), val.unsafe_ptr(), vl)
+        cur += vl
+    return cur
+
+
+@always_inline
+def write_fast_data_frames[
+    dst_o: MutOrigin
+](
+    p: Pointer[UInt8, dst_o],
+    start_pos: Int,
+    body_ptr: Pointer[UInt8, _],
+    body_len: Int,
+    mfs: Int,
+    has_trailer: Bool,
+    s0: UInt8,
+    s1: UInt8,
+    s2: UInt8,
+    s3: UInt8,
+) -> Int:
+    var pos = start_pos
+    if body_len <= mfs:
+        write_h2_frame_hdr(
+            p,
+            pos,
+            body_len,
+            UInt8(0),
+            UInt8(0x00 if has_trailer else 0x01),
+            s0,
+            s1,
+            s2,
+            s3,
+        )
+        pos += 9
+        copy_bytes_fast(p.unsafe_offset(pos), body_ptr, body_len)
+        return pos + body_len
+    var off = 0
+    while off < body_len:
+        var rem = body_len - off
+        var chunk = rem if rem <= mfs else mfs
+        var is_last = (off + chunk) == body_len
+        write_h2_frame_hdr(
+            p,
+            pos,
+            chunk,
+            UInt8(0),
+            UInt8(0x01 if (is_last and not has_trailer) else 0x00),
+            s0,
+            s1,
+            s2,
+            s3,
+        )
+        pos += 9
+        unsafe_memcpy(
+            dest=p.unsafe_offset(pos),
+            src=body_ptr.unsafe_offset(off),
+            count=chunk,
+        )
+        pos += chunk
+        off += chunk
+    return pos
 
 
 @always_inline
