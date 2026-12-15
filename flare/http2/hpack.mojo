@@ -4,11 +4,20 @@ from std.builtin.globals import global_constant
 from std.collections import Optional
 from std.memory import unsafe_memcpy
 
-from flare.http.hpack_huffman_simd import huffman_decode_fast
+from flare.http.hpack_huffman_simd import (
+    huffman_decode_fast,
+    huffman_decode_fast_to_string,
+)
 from flare.http.hpack_huffman import (
     huffman_decode,
     huffman_encode,
     huffman_encoded_length,
+)
+from ._hpack_tags import (
+    HPACK_TAG_UNCHECKED,
+    classify_server_header,
+    classify_static_name_header,
+    static_indexed_tag,
 )
 
 
@@ -319,11 +328,13 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
     """
 
     var _buf: List[HpackHeader]
+    var _flags: List[UInt8]
     var _head: Int
     var _count: Int
 
     def __init__(out self):
         self._buf = List[HpackHeader]()
+        self._flags = List[UInt8]()
         self._head = 0
         self._count = 0
 
@@ -343,6 +354,14 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
             origin_of(self)
         ]()[]
 
+    @always_inline
+    def get_flag(self, idx: Int) -> UInt8:
+        return self._flags[self._slot(idx)]
+
+    @always_inline
+    def set_flag(mut self, idx: Int, flag: UInt8):
+        self._flags[self._slot(idx)] = flag
+
     def clear(mut self):
         self._count = 0
         self._head = 0
@@ -355,6 +374,7 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
             + 32
         )
         self._buf[tail] = HpackHeader()
+        self._flags[tail] = HPACK_TAG_UNCHECKED
         self._count -= 1
         return sz
 
@@ -363,18 +383,23 @@ struct HpackDynamicRing(Copyable, Defaultable, Sized):
         if self._count == cap:
             var new_cap = 16 if cap == 0 else cap * 2
             var nb = List[HpackHeader](capacity=new_cap)
+            var nf = List[UInt8](capacity=new_cap)
             for i in range(self._count):
                 var slot = self._slot(i)
                 var tmp = HpackHeader()
                 swap(tmp, self._buf[slot])
                 nb.append(tmp^)
+                nf.append(self._flags[slot])
             for _ in range(self._count, new_cap):
                 nb.append(HpackHeader())
+                nf.append(HPACK_TAG_UNCHECKED)
             self._buf = nb^
+            self._flags = nf^
             self._head = 0
             cap = new_cap
         self._head = cap - 1 if self._head == 0 else self._head - 1
         self._buf[self._head] = h^
+        self._flags[self._head] = HPACK_TAG_UNCHECKED
         self._count += 1
 
 
@@ -389,6 +414,7 @@ struct HpackDecoder(Copyable, Defaultable):
     var allow_huffman: Bool
     var static: HpackStaticTable
     var _huff_scratch: List[UInt8]
+    var _tags_scratch: List[UInt8]
 
     def __init__(out self):
         self.dynamic = HpackDynamicRing()
@@ -398,6 +424,7 @@ struct HpackDecoder(Copyable, Defaultable):
         self.allow_huffman = True
         self.static = HpackStaticTable()
         self._huff_scratch = List[UInt8]()
+        self._tags_scratch = List[UInt8]()
 
     @always_inline
     def _entry_size(self, h: HpackHeader) -> Int:
@@ -467,12 +494,12 @@ struct HpackDecoder(Copyable, Defaultable):
         if huffman:
             if not self.allow_huffman:
                 raise Error("hpack: Huffman-coded string not supported")
-            self._huff_scratch.clear()
             try:
-                huffman_decode_fast(buf[start:off], self._huff_scratch)
+                return huffman_decode_fast_to_string(
+                    buf[start:off], self._huff_scratch
+                )
             except e:
                 raise Error("hpack: Huffman decode failed: " + String(e))
-            return _octets_to_string(Span[UInt8, _](self._huff_scratch))
         return _octets_to_string(buf[start:off])
 
     def _decode_string(
@@ -594,6 +621,135 @@ struct HpackDecoder(Copyable, Defaultable):
                     if decoded > budget:
                         raise Error(HPACK_BUDGET_ERROR)
                 headers.append(HpackHeader(name^, val^))
+
+    def decode_into_tagged(
+        mut self,
+        buf: Span[UInt8, _],
+        mut headers: List[HpackHeader],
+        budget: Int = 0,
+    ) raises:
+        """Decode into ``headers`` while populating ``self._tags_scratch`` with
+        cached RFC 9113 server-validation tags (validated once per dynamic entry).
+        """
+        headers.clear()
+        self._tags_scratch.clear()
+        var n = len(buf)
+        var off = 0
+        var decoded = 0
+        while off < n:
+            var b0 = Int(buf[off])
+            if (b0 & 0x80) != 0:
+                var idx = b0 & 0x7F
+                if idx < 127:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 7)
+                    off = pair.offset
+                    idx = pair.value
+                var h: HpackHeader
+                var tag: UInt8
+                if idx <= 0:
+                    raise Error("hpack: index 0")
+                elif idx <= STATIC_TABLE_LEN:
+                    h = HpackHeader(
+                        String(global_constant[_STATIC_NAMES]()[idx]),
+                        String(global_constant[_STATIC_VALUES]()[idx]),
+                    )
+                    tag = static_indexed_tag(idx)
+                else:
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    tag = self.dynamic.get_flag(d)
+                    if tag == HPACK_TAG_UNCHECKED:
+                        ref entry = self.dynamic[d]
+                        tag = classify_server_header(entry.name, entry.value)
+                        self.dynamic.set_flag(d, tag)
+                    h = self.dynamic[d].copy()
+                if budget > 0:
+                    decoded += h.name.byte_length() + h.value.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
+                headers.append(h^)
+                self._tags_scratch.append(tag)
+            elif (b0 & 0x40) != 0:
+                var idx = b0 & 0x3F
+                if idx < 63:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 6)
+                    off = pair.offset
+                    idx = pair.value
+                var name: String
+                if idx == 0:
+                    name = self._decode_str(buf, off)
+                elif idx <= STATIC_TABLE_LEN:
+                    name = String(global_constant[_STATIC_NAMES]()[idx])
+                else:
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    name = self.dynamic[d].name.copy()
+                var val = self._decode_str(buf, off)
+                if budget > 0:
+                    decoded += name.byte_length() + val.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
+                var tag: UInt8
+                if idx > 0 and idx <= STATIC_TABLE_LEN:
+                    tag = classify_static_name_header(idx, name, val)
+                else:
+                    tag = classify_server_header(name, val)
+                var h = HpackHeader(name^, val^)
+                self._insert(h)
+                if len(self.dynamic) > 0:
+                    self.dynamic.set_flag(0, tag)
+                headers.append(h^)
+                self._tags_scratch.append(tag)
+            elif (b0 & 0x20) != 0:
+                var val_sz = b0 & 0x1F
+                if val_sz < 31:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 5)
+                    off = pair.offset
+                    val_sz = pair.value
+                if val_sz > self.settings_max_size:
+                    raise Error("hpack: size update exceeds settings cap")
+                if len(headers) > 0:
+                    raise Error("hpack: size update after a header field")
+                self.max_size = val_sz
+                self._evict_to_fit(0)
+            else:
+                var idx = b0 & 0x0F
+                if idx < 15:
+                    off += 1
+                else:
+                    var pair = decode_integer(buf, off, 4)
+                    off = pair.offset
+                    idx = pair.value
+                var name: String
+                if idx == 0:
+                    name = self._decode_str(buf, off)
+                elif idx <= STATIC_TABLE_LEN:
+                    name = String(global_constant[_STATIC_NAMES]()[idx])
+                else:
+                    var d = idx - STATIC_TABLE_LEN - 1
+                    if d >= len(self.dynamic):
+                        raise Error("hpack: dynamic index out of range")
+                    name = self.dynamic[d].name.copy()
+                var val = self._decode_str(buf, off)
+                if budget > 0:
+                    decoded += name.byte_length() + val.byte_length() + 32
+                    if decoded > budget:
+                        raise Error(HPACK_BUDGET_ERROR)
+                var tag: UInt8
+                if idx > 0 and idx <= STATIC_TABLE_LEN:
+                    tag = classify_static_name_header(idx, name, val)
+                else:
+                    tag = classify_server_header(name, val)
+                headers.append(HpackHeader(name^, val^))
+                self._tags_scratch.append(tag)
 
 
 struct HpackEncoder(Copyable, Defaultable):

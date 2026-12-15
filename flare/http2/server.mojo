@@ -14,6 +14,7 @@ from flare.http.wire import (
 from .frame import (
     Frame,
     FrameFlags,
+    FrameHeader,
     FrameType,
     H2_DEFAULT_FRAME_SIZE,
     H2_PREFACE,
@@ -24,7 +25,11 @@ from .frame import (
     parse_frame_header,
     patch_frame_length,
 )
-from .hpack import HpackHeader, _bytes_eq
+from ._hpack_tags import (
+    fast_static_response_header_idx as _fast_static_response_header_idx,
+    is_hop_by_hop_lower as _is_hop_by_hop,
+)
+from .hpack import HpackHeader
 from flare.http.proto.h2_config import (
     Http2Config,
     _H2_DEFAULT_HEADER_TABLE_SIZE,
@@ -42,18 +47,6 @@ from .state import (
 )
 
 
-def _is_hop_by_hop(name: Span[UInt8, _]) -> Bool:
-    """A connection-specific field HTTP/2 forbids (RFC 9113 sec 8.2.2); ``name`` is already lowercase.
-    """
-    return (
-        _bytes_eq(name, "connection".as_bytes())
-        or _bytes_eq(name, "transfer-encoding".as_bytes())
-        or _bytes_eq(name, "keep-alive".as_bytes())
-        or _bytes_eq(name, "proxy-connection".as_bytes())
-        or _bytes_eq(name, "upgrade".as_bytes())
-    )
-
-
 def is_h2_alpn(alpn: String) -> Bool:
     """Return True when the negotiated ALPN protocol is HTTP/2."""
     return alpn == "h2"
@@ -68,65 +61,7 @@ def detect_h2c_upgrade(headers: HeaderMap) -> Bool:
     return _proto_detect_h2c_upgrade(headers)
 
 
-@always_inline
-def _eq_ascii_lower(a: Span[UInt8, _], b: StaticString) -> Bool:
-    var bb = b.as_bytes()
-    var n = len(bb)
-    if len(a) != n:
-        return False
-    var ap = a.unsafe_ptr()
-    var bp = bb.unsafe_ptr()
-    for i in range(n):
-        var c = ap[unsafe_offset=i]
-        if c >= 65 and c <= 90:
-            c += 32
-        if c != bp[unsafe_offset=i]:
-            return False
-    return True
-
-
-@always_inline
-def _fast_static_response_header_idx(kb: Span[UInt8, _]) -> Int:
-    """Case-insensitive match for hot RFC 7541 Appendix A response headers
-    whose static-table entries have empty values (never hop-by-hop)."""
-    var n = len(kb)
-    if n == 12:
-        if _eq_ascii_lower(kb, "content-type"):
-            return 31
-        return 0
-    if n == 14:
-        if _eq_ascii_lower(kb, "content-length"):
-            return 28
-        return 0
-    if n == 13:
-        var b0 = kb.unsafe_ptr()[unsafe_offset=0] | 0x20
-        if b0 == UInt8(ord("l")) and _eq_ascii_lower(kb, "last-modified"):
-            return 44
-        if b0 == UInt8(ord("a")) and _eq_ascii_lower(kb, "accept-ranges"):
-            return 18
-        if b0 == UInt8(ord("c")):
-            if _eq_ascii_lower(kb, "cache-control"):
-                return 24
-            if _eq_ascii_lower(kb, "content-range"):
-                return 30
-        return 0
-    if n == 16:
-        if _eq_ascii_lower(kb, "content-encoding"):
-            return 26
-        return 0
-    if n == 4:
-        var b0 = kb.unsafe_ptr()[unsafe_offset=0] | 0x20
-        if b0 == UInt8(ord("e")) and _eq_ascii_lower(kb, "etag"):
-            return 34
-        if b0 == UInt8(ord("v")) and _eq_ascii_lower(kb, "vary"):
-            return 59
-        if b0 == UInt8(ord("d")) and _eq_ascii_lower(kb, "date"):
-            return 33
-        return 0
-    if n == 6:
-        if _eq_ascii_lower(kb, "server"):
-            return 54
-    return 0
+comptime _GRPC_OK_TRAILER_HPACK: StaticString = "\x00\x0bgrpc-status\x010"
 
 
 struct Http2Connection(Defaultable, Movable):
@@ -280,43 +215,59 @@ struct Http2Connection(Defaultable, Movable):
     def _feed_frames(mut self, buf: Span[UInt8, _]) raises -> Int:
         var n = len(buf)
         var off = 0
+        var bp = buf.unsafe_ptr()
+        var max_fs = self.conn.local_max_frame_size
         while True:
             if self.conn.goaway_sent:
                 return n
             var avail = n - off
             if avail < 9:
                 break
+            var p = bp.unsafe_offset(off)
             var declared = (
-                (Int(buf[off]) << 16)
-                | (Int(buf[off + 1]) << 8)
-                | Int(buf[off + 2])
+                (Int(p[unsafe_offset=0]) << 16)
+                | (Int(p[unsafe_offset=1]) << 8)
+                | Int(p[unsafe_offset=2])
             )
-            if declared > self.conn.local_max_frame_size:
+            if declared > max_fs:
                 var gerr = self.conn._conn_error(
                     Http2ErrorCode.FRAME_SIZE_ERROR().value
                 )
                 for gi in range(len(gerr)):
                     encode_frame_into(gerr[gi], self.outbox)
                 return n
-            var span = buf[off:]
-            var got = parse_frame_header(span)
-            if not got:
+            if avail < 9 + declared:
                 break
-            var hdr = got.take()
-            var payload = buf[off + 9 : off + 9 + hdr.length]
-            off += 9 + hdr.length
-            if not self.peer_settings_seen and not (
-                hdr.type.value == FrameType.SETTINGS().value
-                and not hdr.flags.has(FrameFlags.ACK())
+            var ft = p[unsafe_offset=3]
+            var fl = p[unsafe_offset=4]
+            var sid = (
+                ((Int(p[unsafe_offset=5]) & 0x7F) << 24)
+                | (Int(p[unsafe_offset=6]) << 16)
+                | (Int(p[unsafe_offset=7]) << 8)
+                | Int(p[unsafe_offset=8])
+            )
+            var hdr = FrameHeader()
+            hdr.length = declared
+            hdr.type = FrameType(ft)
+            hdr.flags = FrameFlags(fl)
+            hdr.stream_id = sid
+            var payload = buf[off + 9 : off + 9 + declared]
+            off += 9 + declared
+            if self.peer_settings_seen:
+                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
+            elif (
+                ft == FrameType.SETTINGS().value
+                and (fl & FrameFlags.ACK()) == 0
             ):
+                self.peer_settings_seen = True
+                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
+                max_fs = self.conn.local_max_frame_size
+            else:
                 var reply = self.conn._conn_error(
                     Http2ErrorCode.PROTOCOL_ERROR().value
                 )
                 for i in range(len(reply)):
                     encode_frame_into(reply[i], self.outbox)
-            else:
-                self.peer_settings_seen = True
-                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
             if len(self.pending_body) > 0:
                 self.pump_pending()
         return off
@@ -426,31 +377,34 @@ struct Http2Connection(Defaultable, Movable):
         swap(fields, s.headers)
         swap(req.body, s.data)
         var initial = s.initial_header_count
+        var nfields = len(fields)
         if initial > 7:
             req.headers.reserve(initial - 3)
-        # send cookies as one field per crumb (RFC 9113 sec 8.2.3), so a
+        if initial < nfields:
+            for i in range(initial, nfields):
+                if trailer_field_allowed(fields[i].name):
+                    var n = String()
+                    var v = String()
+                    swap(n, fields[i].name)
+                    swap(v, fields[i].value)
+                    req.trailers._append_validated(n^, v^)
         var cookie = String("")
-        for i in range(initial, len(fields)):
-            if trailer_field_allowed(fields[i].name):
-                var n = String()
-                var v = String()
-                swap(n, fields[i].name)
-                swap(v, fields[i].value)
-                req.trailers._append_validated(n^, v^)
         var saw_authority = False
         var saw_host = False
         for i in range(initial):
             ref fn_ = fields[i].name
-            var nb = fn_.as_bytes()
-            var nlen = len(nb)
-            if nlen > 0 and nb[0] == UInt8(58):  # ':'
-                if nlen == 7 and nb[1] == UInt8(115):  # :scheme
-                    continue
-                if nlen == 7 and nb[1] == UInt8(109) and fn_ == ":method":
-                    swap(req.method, fields[i].value)
-                elif nlen == 5 and fn_ == ":path":
+            var nlen = fn_.byte_length()
+            var np = fn_.unsafe_ptr()
+            var b0 = np[unsafe_offset=0] if nlen > 0 else UInt8(0)
+            if b0 == UInt8(
+                58
+            ):  # ':' (validated in _commit_server_header_span_into)
+                if nlen == 5:  # :path
                     swap(req.url, fields[i].value)
-                elif nlen == 10 and fn_ == ":authority":
+                elif nlen == 7:
+                    if np[unsafe_offset=1] == UInt8(109):  # :method
+                        swap(req.method, fields[i].value)
+                elif nlen == 10:  # :authority
                     var v = String()
                     swap(v, fields[i].value)
                     saw_authority = True
@@ -458,17 +412,17 @@ struct Http2Connection(Defaultable, Movable):
                         req.headers.set("Host", v^)
                     else:
                         req.headers._append_validated("Host", v^)
-                elif nlen == 9 and fn_ == ":protocol":
+                elif nlen == 9:  # :protocol
                     var n = String()
                     var v = String()
                     swap(n, fields[i].name)
                     swap(v, fields[i].value)
                     req.headers._append_validated(n^, v^)
-            elif nlen == 6 and nb[0] == UInt8(99) and fn_ == "cookie":
+            elif nlen == 6 and b0 == UInt8(99) and fn_ == "cookie":
                 if cookie.byte_length() > 0:
                     cookie += "; "
                 cookie += fields[i].value
-            elif nlen == 4 and nb[0] == UInt8(104) and fn_ == "host":
+            elif nlen == 4 and b0 == UInt8(104) and fn_ == "host":
                 if not saw_authority:
                     saw_host = True
                     var n = String()
@@ -491,27 +445,41 @@ struct Http2Connection(Defaultable, Movable):
     def emit_response_fast(mut self, sid: Int, var resp: Response) raises:
         """Single-slab-lookup fast path for common 200 OK buffered responses.
 
-        Falls back to :meth:`emit_response` for non-200 statuses, trailers,
-        window-constrained bodies, or multi-header responses.
+        Handles up to 6 static-indexed response headers plus optional gRPC OK
+        ``grpc-status: 0`` trailing HEADERS in one contiguous ``outbox`` write.
         """
         var body_len = resp._body_len()
-        if (
-            resp.status != 200
-            or resp.trailers.len() > 0
-            or resp.headers.len() > 1
-        ):
+        var hdr_n = resp.headers.len()
+        var trl_n = resp.trailers.len()
+        if resp.status != 200 or hdr_n > 6 or trl_n > 1:
             self.emit_response(sid, resp^)
             return
-        var fast_idx = 0
-        var vlen = 0
-        if resp.headers.len() == 1:
-            fast_idx = _fast_static_response_header_idx(
-                resp.headers._key_ref(0).as_bytes()
-            )
-            vlen = resp.headers._val_ref(0).byte_length()
-            if fast_idx == 0 or vlen >= 127:
+        var has_grpc_ok_trailer = False
+        if trl_n == 1:
+            if (
+                resp.trailers._key_ref(0) == "grpc-status"
+                and resp.trailers._val_ref(0) == "0"
+            ):
+                has_grpc_ok_trailer = True
+            else:
                 self.emit_response(sid, resp^)
                 return
+        var h_idx = Array[Int, 6](fill=0)
+        var hdr_plen = 1  # 0x88 (:status 200)
+        for i in range(hdr_n):
+            var idx = _fast_static_response_header_idx(
+                resp.headers._key_ref(i).as_bytes()
+            )
+            var vl = resp.headers._val_ref(i).byte_length()
+            if idx == 0 or vl >= 127:
+                self.emit_response(sid, resp^)
+                return
+            h_idx[i] = idx
+            hdr_plen += 3 + vl
+        var mfs = self.conn.max_frame_size
+        if hdr_plen > mfs:
+            self.emit_response(sid, resp^)
+            return
         ref s = self.conn.streams.edit(sid)
         var budget = (
             self.conn.send_window if self.conn.send_window
@@ -521,41 +489,46 @@ struct Http2Connection(Defaultable, Movable):
             self.emit_response(sid, resp^)
             return
         s.response_started = True
-        var hdr_plen = 1 if fast_idx == 0 else (4 + vlen)
-        var mfs = self.conn.max_frame_size
         var data_bytes = 0
         if body_len > 0:
             var nframes = (body_len + mfs - 1) // mfs
             data_bytes = body_len + nframes * 9
+        var trl_bytes = 24 if has_grpc_ok_trailer else 0
         var base = len(self.outbox)
         self.outbox.resize(
-            unsafe_uninit_length=base + 9 + hdr_plen + data_bytes
+            unsafe_uninit_length=base + 9 + hdr_plen + data_bytes + trl_bytes
         )
         var p = self.outbox.unsafe_ptr().unsafe_offset(base)
+        var s0 = UInt8((sid >> 24) & 0x7F)
+        var s1 = UInt8((sid >> 16) & 0xFF)
+        var s2 = UInt8((sid >> 8) & 0xFF)
+        var s3 = UInt8(sid & 0xFF)
         # HEADERS frame header (9 bytes)
         p[unsafe_offset=0] = UInt8((hdr_plen >> 16) & 0xFF)
         p[unsafe_offset=1] = UInt8((hdr_plen >> 8) & 0xFF)
         p[unsafe_offset=2] = UInt8(hdr_plen & 0xFF)
         p[unsafe_offset=3] = UInt8(1)  # FrameType.HEADERS
-        p[unsafe_offset=4] = UInt8(0x05 if body_len == 0 else 0x04)
-        p[unsafe_offset=5] = UInt8((sid >> 24) & 0x7F)
-        p[unsafe_offset=6] = UInt8((sid >> 16) & 0xFF)
-        p[unsafe_offset=7] = UInt8((sid >> 8) & 0xFF)
-        p[unsafe_offset=8] = UInt8(sid & 0xFF)
+        p[unsafe_offset=4] = UInt8(
+            0x04 if (body_len > 0 or has_grpc_ok_trailer) else 0x05
+        )
+        p[unsafe_offset=5] = s0
+        p[unsafe_offset=6] = s1
+        p[unsafe_offset=7] = s2
+        p[unsafe_offset=8] = s3
         p[unsafe_offset=9] = UInt8(0x88)  # :status 200
         var pos = 10
-        if fast_idx > 0:
+        for i in range(hdr_n):
+            ref val = resp.headers._val_ref(i)
+            var vl = val.byte_length()
             p[unsafe_offset=pos] = UInt8(0x0F)
-            p[unsafe_offset=pos + 1] = UInt8(fast_idx - 15)
-            p[unsafe_offset=pos + 2] = UInt8(vlen)
+            p[unsafe_offset=pos + 1] = UInt8(h_idx[i] - 15)
+            p[unsafe_offset=pos + 2] = UInt8(vl)
             pos += 3
-            if vlen > 0:
+            if vl > 0:
                 unsafe_memcpy(
-                    dest=p.unsafe_offset(pos),
-                    src=resp.headers._val_ref(0).unsafe_ptr(),
-                    count=vlen,
+                    dest=p.unsafe_offset(pos), src=val.unsafe_ptr(), count=vl
                 )
-                pos += vlen
+                pos += vl
         if body_len > 0:
             var body_ptr = resp._body_ptr()
             var off = 0
@@ -567,11 +540,13 @@ struct Http2Connection(Defaultable, Movable):
                 p[unsafe_offset=pos + 1] = UInt8((chunk >> 8) & 0xFF)
                 p[unsafe_offset=pos + 2] = UInt8(chunk & 0xFF)
                 p[unsafe_offset=pos + 3] = UInt8(0)  # FrameType.DATA
-                p[unsafe_offset=pos + 4] = UInt8(0x01 if is_last else 0x00)
-                p[unsafe_offset=pos + 5] = UInt8((sid >> 24) & 0x7F)
-                p[unsafe_offset=pos + 6] = UInt8((sid >> 16) & 0xFF)
-                p[unsafe_offset=pos + 7] = UInt8((sid >> 8) & 0xFF)
-                p[unsafe_offset=pos + 8] = UInt8(sid & 0xFF)
+                p[unsafe_offset=pos + 4] = UInt8(
+                    0x01 if (is_last and not has_grpc_ok_trailer) else 0x00
+                )
+                p[unsafe_offset=pos + 5] = s0
+                p[unsafe_offset=pos + 6] = s1
+                p[unsafe_offset=pos + 7] = s2
+                p[unsafe_offset=pos + 8] = s3
                 pos += 9
                 unsafe_memcpy(
                     dest=p.unsafe_offset(pos),
@@ -580,6 +555,21 @@ struct Http2Connection(Defaultable, Movable):
                 )
                 pos += chunk
                 off += chunk
+        if has_grpc_ok_trailer:
+            p[unsafe_offset=pos] = UInt8(0)
+            p[unsafe_offset=pos + 1] = UInt8(0)
+            p[unsafe_offset=pos + 2] = UInt8(15)
+            p[unsafe_offset=pos + 3] = UInt8(1)  # FrameType.HEADERS
+            p[unsafe_offset=pos + 4] = UInt8(0x05)  # END_STREAM | END_HEADERS
+            p[unsafe_offset=pos + 5] = s0
+            p[unsafe_offset=pos + 6] = s1
+            p[unsafe_offset=pos + 7] = s2
+            p[unsafe_offset=pos + 8] = s3
+            unsafe_memcpy(
+                dest=p.unsafe_offset(pos + 9),
+                src=_GRPC_OK_TRAILER_HPACK.unsafe_ptr(),
+                count=15,
+            )
         self.conn.send_window -= body_len
         s.state = StreamState.CLOSED()
         s.send_window -= body_len

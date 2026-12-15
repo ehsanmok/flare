@@ -27,6 +27,23 @@ from .hpack import (
     HpackEncoder,
     HpackHeader,
 )
+from ._hpack_tags import (
+    HPACK_TAG_AUTHORITY,
+    HPACK_TAG_CONTENT_LENGTH,
+    HPACK_TAG_COOKIE,
+    HPACK_TAG_HOST,
+    HPACK_TAG_INVALID,
+    HPACK_TAG_METHOD_CONNECT,
+    HPACK_TAG_METHOD_GET,
+    HPACK_TAG_METHOD_OTHER,
+    HPACK_TAG_METHOD_POST,
+    HPACK_TAG_PATH_OTHER,
+    HPACK_TAG_PATH_SLASH,
+    HPACK_TAG_PROTOCOL,
+    HPACK_TAG_REGULAR_CLEAN,
+    HPACK_TAG_SCHEME,
+    HPACK_TAG_TE_TRAILERS,
+)
 from .stream_slab import SlabEntry, StreamSlab
 
 
@@ -1014,7 +1031,7 @@ struct Connection(Copyable, Defaultable):
 
         var hdrs = self.acquire_header_list()
         try:
-            self.hpack_decoder.decode_into(
+            self.hpack_decoder.decode_into_tagged(
                 block, hdrs, self._header_block_ceiling()
             )
         except e:
@@ -1053,6 +1070,7 @@ struct Connection(Copyable, Defaultable):
         var n_authority = 0
         var method_at = -1
         var path_at = -1
+        var path_starts_slash = False
         var authority_at = -1
         var host_at = -1
         var is_connect = False
@@ -1061,12 +1079,11 @@ struct Connection(Copyable, Defaultable):
         var declared_cl = -1
         var cl_bad = False
         var nh = len(hdrs)
+        var tags_ptr = self.hpack_decoder._tags_scratch.unsafe_ptr()
         for j in range(nh):
             ref name = hdrs[j].name
             ref val = hdrs[j].value
-            var nlen = name.byte_length()
-            var vlen = val.byte_length()
-            s.header_list_bytes += nlen + vlen + 32
+            s.header_list_bytes += name.byte_length() + val.byte_length() + 32
             if s.header_list_bytes > cap:
                 s.state = StreamState.CLOSED()
                 encode_frame_into(
@@ -1077,95 +1094,75 @@ struct Connection(Copyable, Defaultable):
                 )
                 self.recycle_header_list(hdrs^)
                 return
-            if nlen == 0:
-                valid = False
-                continue
-            var np = name.unsafe_ptr()
-            var b0 = np[unsafe_offset=0]
-            if b0 == UInt8(58):  # ':'
+            var tag = tags_ptr[unsafe_offset=j]
+            if (
+                tag == HPACK_TAG_REGULAR_CLEAN
+                or tag == HPACK_TAG_COOKIE
+                or tag == HPACK_TAG_TE_TRAILERS
+            ):
+                seen_regular = True
+            elif tag <= HPACK_TAG_PROTOCOL:
                 if is_trailers or seen_regular:
                     valid = False
                 elif (
-                    nlen == 7
-                    and np[unsafe_offset=1] == UInt8(109)
-                    and name == ":method"
+                    tag == HPACK_TAG_METHOD_GET
+                    or tag == HPACK_TAG_METHOD_POST
+                    or tag == HPACK_TAG_METHOD_OTHER
                 ):
                     n_method += 1
                     method_at = j
-                    is_connect = vlen == 7 and val == "CONNECT"
-                elif (
-                    nlen == 7
-                    and np[unsafe_offset=1] == UInt8(115)
-                    and name == ":scheme"
-                ):
-                    n_scheme += 1
-                elif nlen == 5 and name == ":path":
+                elif tag == HPACK_TAG_PATH_SLASH:
                     n_path += 1
                     path_at = j
-                elif nlen == 10 and name == ":authority":
+                    path_starts_slash = True
+                elif tag == HPACK_TAG_SCHEME:
+                    n_scheme += 1
+                elif tag == HPACK_TAG_AUTHORITY:
                     n_authority += 1
                     authority_at = j
-                elif nlen == 9 and name == ":protocol":
+                elif tag == HPACK_TAG_PATH_OTHER:
+                    n_path += 1
+                    path_at = j
+                    path_starts_slash = False
+                elif tag == HPACK_TAG_METHOD_CONNECT:
+                    n_method += 1
+                    method_at = j
+                    is_connect = True
+                elif tag == HPACK_TAG_PROTOCOL:
                     has_protocol = True
                     s.extended_connect_protocol = val
                 else:
                     valid = False
-                if valid and not _is_valid_field_value_fast(val):
-                    valid = False
+            elif tag == HPACK_TAG_HOST:
+                seen_regular = True
+                host_at = j
+            elif tag == HPACK_TAG_CONTENT_LENGTH:
+                seen_regular = True
+                if not is_trailers and not cl_bad:
+                    var vlen = val.byte_length()
+                    if vlen == 0:
+                        cl_bad = True
+                    else:
+                        var acc = 0
+                        var vp = val.unsafe_ptr()
+                        for k in range(vlen):
+                            var c = Int(vp[unsafe_offset=k])
+                            if (
+                                c < 48
+                                or c > 57
+                                or acc > (Int.MAX - (c - 48)) // 10
+                            ):
+                                cl_bad = True
+                                break
+                            acc = acc * 10 + (c - 48)
+                        if not cl_bad:
+                            if declared_cl >= 0 and acc != declared_cl:
+                                cl_bad = True
+                            else:
+                                declared_cl = acc
             else:
                 seen_regular = True
-                if valid and (
-                    not _is_valid_regular_name_fast(name)
-                    or not _is_valid_field_value_fast(val)
-                ):
-                    valid = False
-                if b0 == UInt8(99):  # 'c'
-                    if nlen == 10 and name == "connection":
-                        valid = False
-                    elif (
-                        not is_trailers
-                        and not cl_bad
-                        and nlen == 14
-                        and name == "content-length"
-                    ):
-                        if vlen == 0:
-                            cl_bad = True
-                        else:
-                            var acc = 0
-                            var vp = val.unsafe_ptr()
-                            for k in range(vlen):
-                                var c = Int(vp[unsafe_offset=k])
-                                if (
-                                    c < 48
-                                    or c > 57
-                                    or acc > (Int.MAX - (c - 48)) // 10
-                                ):
-                                    cl_bad = True
-                                    break
-                                acc = acc * 10 + (c - 48)
-                            if not cl_bad:
-                                if declared_cl >= 0 and acc != declared_cl:
-                                    cl_bad = True
-                                else:
-                                    declared_cl = acc
-                elif b0 == UInt8(104):  # 'h'
-                    if nlen == 4 and name == "host":
-                        host_at = j
-                elif b0 == UInt8(116):  # 't'
-                    if nlen == 2 and name == "te":
-                        if val != "trailers":
-                            valid = False
-                    elif nlen == 17 and name == "transfer-encoding":
-                        valid = False
-                elif b0 == UInt8(107):  # 'k'
-                    if nlen == 10 and name == "keep-alive":
-                        valid = False
-                elif b0 == UInt8(112):  # 'p'
-                    if nlen == 16 and name == "proxy-connection":
-                        valid = False
-                elif b0 == UInt8(117):  # 'u'
-                    if nlen == 7 and name == "upgrade":
-                        valid = False
+                valid = False
 
         if valid and not is_trailers:
             if n_method != 1:
@@ -1188,18 +1185,14 @@ struct Connection(Copyable, Defaultable):
                 valid = n_scheme == 0 and n_path == 0 and n_authority == 1
             elif n_scheme != 1 or n_path != 1:
                 valid = False
-            else:
+            elif not path_starts_slash:
                 ref path = hdrs[path_at].value
-                var plen = path.byte_length()
-                if plen == 0:
+                if not (
+                    path.byte_length() == 1
+                    and path.unsafe_ptr()[unsafe_offset=0] == UInt8(42)
+                    and hdrs[method_at].value == "OPTIONS"
+                ):
                     valid = False
-                elif path.unsafe_ptr()[unsafe_offset=0] != UInt8(47):  # '/'
-                    if not (
-                        plen == 1
-                        and path.unsafe_ptr()[unsafe_offset=0] == UInt8(42)
-                        and hdrs[method_at].value == "OPTIONS"
-                    ):
-                        valid = False
 
         if not valid:
             s.state = StreamState.CLOSED()

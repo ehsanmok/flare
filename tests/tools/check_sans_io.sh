@@ -48,6 +48,7 @@ SANS_IO_FILES=(
     "flare/http/hpack_huffman_simd.mojo"
     "flare/http/proto/huffman.mojo"
     "flare/http2/frame.mojo"
+    "flare/http2/_hpack_tags.mojo"
     "flare/http2/hpack.mojo"
     "flare/http2/state.mojo"
     "flare/http/proto/h2c_upgrade.mojo"

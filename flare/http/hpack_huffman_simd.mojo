@@ -2,6 +2,7 @@
 
 from std.bit import byte_swap
 from std.builtin.globals import global_constant
+from std.memory import stack_allocation, unsafe_memcpy
 
 from .hpack_huffman import (
     HuffmanError,
@@ -325,3 +326,132 @@ def huffman_decode_fast(
             output.shrink(start_out)
             raise HuffmanError(HuffmanError.INVALID_PADDING)
     output.shrink(out_len)
+
+
+def huffman_decode_fast_to_string(
+    input: Span[UInt8, _], mut scratch: List[UInt8]
+) raises HuffmanError -> String:
+    """Decode RFC 7541 Huffman octets directly into a ``String``.
+
+    Short inputs (``<= 150`` bytes, worst-case 240 decoded bytes) decode on the
+    stack straight into the result ``String``, avoiding any touch of
+    ``scratch`` or heap allocation for SSO strings.
+    """
+    var n = len(input)
+    if n == 0:
+        return String("")
+    if n > 150:
+        scratch.clear()
+        huffman_decode_fast(input, scratch)
+        var slen = len(scratch)
+        var out = String(unsafe_uninit_length=slen)
+        if slen > 0:
+            unsafe_memcpy(
+                dest=out.unsafe_ptr_mut(), src=scratch.unsafe_ptr(), count=slen
+            )
+        return out^
+
+    var out_ptr = stack_allocation[256, UInt8]()
+    var out_len = 0
+    var ptr = input.unsafe_ptr()
+    ref t11 = global_constant[_ROOT11_TABLE]()
+    ref t8 = global_constant[_ROOT_TABLE]()
+    ref long_limits = global_constant[_LONG_LIMITS]()
+
+    var bits = UInt64(0)
+    var nbits = 0
+    var i = 0
+
+    while True:
+        if nbits <= 32 and i + 4 <= n:
+            var w32 = UInt64(
+                byte_swap(
+                    ptr.unsafe_offset(i)
+                    .unsafe_bitcast[UInt32]()
+                    .unsafe_load[alignment=1]()
+                )
+            )
+            bits |= w32 << UInt64(32 - nbits)
+            nbits += 32
+            i += 4
+        while nbits <= 56 and i < n:
+            bits |= UInt64(Int(ptr[unsafe_offset=i])) << UInt64(56 - nbits)
+            nbits += 8
+            i += 1
+
+        var progressed = False
+        while nbits >= 11:
+            var entry = Int(t11[Int(bits >> UInt64(53))])
+            if entry != 0:
+                var clen = entry & 0x1F
+                out_ptr[unsafe_offset=out_len] = UInt8((entry >> 8) & 0xFF)
+                out_len += 1
+                if (entry & 0x20) != 0:
+                    out_ptr[unsafe_offset=out_len] = UInt8((entry >> 16) & 0xFF)
+                    out_len += 1
+                bits <<= UInt64(clen)
+                nbits -= clen
+                progressed = True
+                continue
+            if nbits < 30 and i < n:
+                break
+            var w = Int(bits >> UInt64(34))
+            var L = 12
+            while L < 30 and w >= Int(long_limits[L]):
+                L += 1
+            if L > nbits:
+                break
+            var sym = _decode_lookup_rodata(w >> (30 - L), L)
+            if sym < 0:
+                break
+            if sym == 256:
+                raise HuffmanError(HuffmanError.EOS_IN_INPUT)
+            out_ptr[unsafe_offset=out_len] = UInt8(sym)
+            out_len += 1
+            bits <<= UInt64(L)
+            nbits -= L
+            progressed = True
+
+        if i >= n and not progressed:
+            break
+
+    while nbits >= 5:
+        var e8 = Int(t8[Int(bits >> UInt64(56))])
+        var c8 = e8 & 0xFF
+        if c8 > 0 and c8 <= nbits:
+            out_ptr[unsafe_offset=out_len] = UInt8(e8 >> 8)
+            out_len += 1
+            bits <<= UInt64(c8)
+            nbits -= c8
+            continue
+        if nbits < 9:
+            break
+        var w = Int(bits >> UInt64(34))
+        var L = 9
+        while L < 30 and w >= Int(long_limits[L]):
+            L += 1
+        if L > nbits:
+            break
+        var sym = _decode_lookup_rodata(w >> (30 - L), L)
+        if sym < 0:
+            break
+        if sym == 256:
+            raise HuffmanError(HuffmanError.EOS_IN_INPUT)
+        out_ptr[unsafe_offset=out_len] = UInt8(sym)
+        out_len += 1
+        bits <<= UInt64(L)
+        nbits -= L
+
+    if nbits > 7:
+        raise HuffmanError(HuffmanError.PADDING_TOO_LONG)
+    if nbits > 0:
+        var expected = ((UInt64(1) << UInt64(nbits)) - UInt64(1)) << UInt64(
+            64 - nbits
+        )
+        if bits != expected:
+            raise HuffmanError(HuffmanError.INVALID_PADDING)
+    if out_len == 0:
+        return String("")
+    var out = String(unsafe_uninit_length=out_len)
+    unsafe_memcpy(dest=out.unsafe_ptr_mut(), src=out_ptr, count=out_len)
+    return out^
