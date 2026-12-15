@@ -168,24 +168,24 @@ def huffman_decode_dispatch(
         huffman_decode(input, output)
 
 
-def _make_root11_table() -> Array[UInt32, 2048]:
-    """11-bit 1-or-2-symbol lookup table for RFC 7541 Appendix B Huffman codes.
+def _make_root12_table() -> Array[UInt32, 4096]:
+    """12-bit 1-or-2-symbol lookup table for RFC 7541 Appendix B Huffman codes.
 
     Entry encoding (``UInt32``):
-      - ``0``: code length > 11 bits (fall back to canonical long lookup)
-      - bits 0..4: total bits consumed (5..11)
+      - ``0``: code length > 12 bits (fall back to canonical long lookup)
+      - bits 0..4: total bits consumed (5..12)
       - bit 5 (0x20): 1 if two symbols decoded, 0 if one symbol
       - bits 8..15: first symbol
       - bits 16..23: second symbol (when bit 5 is set)
     """
     var codes = materialize[_HUFF_CODES]()
     var lens = materialize[_HUFF_LENS]()
-    var table = Array[UInt32, 2048](fill=UInt32(0))
+    var table = Array[UInt32, 4096](fill=UInt32(0))
     for sym1 in range(256):
         var l1 = Int(lens[sym1])
-        if l1 <= 11:
+        if l1 <= 12:
             var c1 = Int(codes[sym1])
-            var s1 = 11 - l1
+            var s1 = 12 - l1
             var base1 = c1 << s1
             var fan1 = 1 << s1
             var e1 = UInt32((sym1 << 8) | l1)
@@ -193,14 +193,14 @@ def _make_root11_table() -> Array[UInt32, 2048]:
                 table[base1 + j] = e1
     for sym1 in range(256):
         var l1 = Int(lens[sym1])
-        if l1 <= 6:
+        if l1 <= 7:
             var c1 = Int(codes[sym1])
             for sym2 in range(256):
                 var l2 = Int(lens[sym2])
                 var tot = l1 + l2
-                if tot <= 11:
+                if tot <= 12:
                     var c12 = (c1 << l2) | Int(codes[sym2])
-                    var s12 = 11 - tot
+                    var s12 = 12 - tot
                     var base12 = c12 << s12
                     var fan12 = 1 << s12
                     var e12 = UInt32((sym2 << 16) | (sym1 << 8) | 0x20 | tot)
@@ -209,13 +209,91 @@ def _make_root11_table() -> Array[UInt32, 2048]:
     return table^
 
 
-comptime _ROOT11_TABLE = _make_root11_table()
+comptime _ROOT12_TABLE = _make_root12_table()
+
+
+@always_inline
+def _copy_short[
+    dst_o: MutOrigin
+](dst: Pointer[UInt8, dst_o], src: Pointer[UInt8, _], n: Int):
+    """Word-width copy for short buffers (avoids byte-loop fallback for <32 B).
+    """
+    if n <= 0:
+        return
+    if n >= 32:
+        unsafe_memcpy(dest=dst, src=src, count=n)
+        return
+    if n >= 16:
+        var a0 = src.unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
+        var a1 = (
+            src.unsafe_offset(8)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        var b0 = (
+            src.unsafe_offset(n - 16)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        var b1 = (
+            src.unsafe_offset(n - 8)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        dst.unsafe_bitcast[UInt64]().unsafe_store[alignment=1](a0)
+        dst.unsafe_offset(8).unsafe_bitcast[UInt64]().unsafe_store[alignment=1](
+            a1
+        )
+        dst.unsafe_offset(n - 16).unsafe_bitcast[UInt64]().unsafe_store[
+            alignment=1
+        ](b0)
+        dst.unsafe_offset(n - 8).unsafe_bitcast[UInt64]().unsafe_store[
+            alignment=1
+        ](b1)
+        return
+    if n >= 8:
+        var a0 = src.unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
+        var b0 = (
+            src.unsafe_offset(n - 8)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        dst.unsafe_bitcast[UInt64]().unsafe_store[alignment=1](a0)
+        dst.unsafe_offset(n - 8).unsafe_bitcast[UInt64]().unsafe_store[
+            alignment=1
+        ](b0)
+        return
+    if n >= 4:
+        var a0 = src.unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
+        var b0 = (
+            src.unsafe_offset(n - 4)
+            .unsafe_bitcast[UInt32]()
+            .unsafe_load[alignment=1]()
+        )
+        dst.unsafe_bitcast[UInt32]().unsafe_store[alignment=1](a0)
+        dst.unsafe_offset(n - 4).unsafe_bitcast[UInt32]().unsafe_store[
+            alignment=1
+        ](b0)
+        return
+    if n >= 2:
+        var a0 = src.unsafe_bitcast[UInt16]().unsafe_load[alignment=1]()
+        var b0 = (
+            src.unsafe_offset(n - 2)
+            .unsafe_bitcast[UInt16]()
+            .unsafe_load[alignment=1]()
+        )
+        dst.unsafe_bitcast[UInt16]().unsafe_store[alignment=1](a0)
+        dst.unsafe_offset(n - 2).unsafe_bitcast[UInt16]().unsafe_store[
+            alignment=1
+        ](b0)
+        return
+    dst[unsafe_offset=0] = src[unsafe_offset=0]
 
 
 def huffman_decode_fast(
     input: Span[UInt8, _], mut output: List[UInt8]
 ) raises HuffmanError:
-    """Left-aligned 11-bit 1-or-2-symbol RFC 7541 Huffman decoder."""
+    """Left-aligned 12-bit branchless 1-or-2-symbol RFC 7541 Huffman decoder."""
     var n = len(input)
     if n == 0:
         return
@@ -225,7 +303,7 @@ def huffman_decode_fast(
     var out_ptr = output.unsafe_ptr()
     var out_len = start_out
     var ptr = input.unsafe_ptr()
-    ref t11 = global_constant[_ROOT11_TABLE]()
+    ref t12 = global_constant[_ROOT12_TABLE]()
     ref t8 = global_constant[_ROOT_TABLE]()
     ref long_limits = global_constant[_LONG_LIMITS]()
 
@@ -234,7 +312,15 @@ def huffman_decode_fast(
     var i = 0
 
     while True:
-        if nbits <= 32 and i + 4 <= n:
+        if nbits == 0 and i + 8 <= n:
+            bits = byte_swap(
+                ptr.unsafe_offset(i)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+            nbits = 64
+            i += 8
+        elif nbits <= 32 and i + 4 <= n:
             var w32 = UInt64(
                 byte_swap(
                     ptr.unsafe_offset(i)
@@ -251,15 +337,13 @@ def huffman_decode_fast(
             i += 1
 
         var progressed = False
-        while nbits >= 11:
-            var entry = Int(t11[Int(bits >> UInt64(53))])
+        while nbits >= 12:
+            var entry = Int(t12[Int(bits >> UInt64(52))])
             if entry != 0:
                 var clen = entry & 0x1F
                 out_ptr[unsafe_offset=out_len] = UInt8((entry >> 8) & 0xFF)
-                out_len += 1
-                if (entry & 0x20) != 0:
-                    out_ptr[unsafe_offset=out_len] = UInt8((entry >> 16) & 0xFF)
-                    out_len += 1
+                out_ptr[unsafe_offset=out_len + 1] = UInt8((entry >> 16) & 0xFF)
+                out_len += 1 + ((entry >> 5) & 1)
                 bits <<= UInt64(clen)
                 nbits -= clen
                 progressed = True
@@ -267,7 +351,7 @@ def huffman_decode_fast(
             if nbits < 30 and i < n:
                 break
             var w = Int(bits >> UInt64(34))
-            var L = 12
+            var L = 13
             while L < 30 and w >= Int(long_limits[L]):
                 L += 1
             if L > nbits:
@@ -354,7 +438,7 @@ def huffman_decode_fast_to_string(
     var out_ptr = stack_allocation[256, UInt8]()
     var out_len = 0
     var ptr = input.unsafe_ptr()
-    ref t11 = global_constant[_ROOT11_TABLE]()
+    ref t12 = global_constant[_ROOT12_TABLE]()
     ref t8 = global_constant[_ROOT_TABLE]()
     ref long_limits = global_constant[_LONG_LIMITS]()
 
@@ -363,7 +447,15 @@ def huffman_decode_fast_to_string(
     var i = 0
 
     while True:
-        if nbits <= 32 and i + 4 <= n:
+        if nbits == 0 and i + 8 <= n:
+            bits = byte_swap(
+                ptr.unsafe_offset(i)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+            nbits = 64
+            i += 8
+        elif nbits <= 32 and i + 4 <= n:
             var w32 = UInt64(
                 byte_swap(
                     ptr.unsafe_offset(i)
@@ -380,15 +472,13 @@ def huffman_decode_fast_to_string(
             i += 1
 
         var progressed = False
-        while nbits >= 11:
-            var entry = Int(t11[Int(bits >> UInt64(53))])
+        while nbits >= 12:
+            var entry = Int(t12[Int(bits >> UInt64(52))])
             if entry != 0:
                 var clen = entry & 0x1F
                 out_ptr[unsafe_offset=out_len] = UInt8((entry >> 8) & 0xFF)
-                out_len += 1
-                if (entry & 0x20) != 0:
-                    out_ptr[unsafe_offset=out_len] = UInt8((entry >> 16) & 0xFF)
-                    out_len += 1
+                out_ptr[unsafe_offset=out_len + 1] = UInt8((entry >> 16) & 0xFF)
+                out_len += 1 + ((entry >> 5) & 1)
                 bits <<= UInt64(clen)
                 nbits -= clen
                 progressed = True
@@ -396,7 +486,7 @@ def huffman_decode_fast_to_string(
             if nbits < 30 and i < n:
                 break
             var w = Int(bits >> UInt64(34))
-            var L = 12
+            var L = 13
             while L < 30 and w >= Int(long_limits[L]):
                 L += 1
             if L > nbits:
@@ -453,5 +543,5 @@ def huffman_decode_fast_to_string(
     if out_len == 0:
         return String("")
     var out = String(unsafe_uninit_length=out_len)
-    unsafe_memcpy(dest=out.unsafe_ptr_mut(), src=out_ptr, count=out_len)
+    _copy_short(out.unsafe_ptr_mut(), out_ptr, out_len)
     return out^

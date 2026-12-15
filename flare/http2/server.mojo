@@ -26,6 +26,7 @@ from .frame import (
     patch_frame_length,
 )
 from ._hpack_tags import (
+    copy_bytes_fast,
     fast_static_response_header_idx as _fast_static_response_header_idx,
     is_hop_by_hop_lower as _is_hop_by_hop,
 )
@@ -464,18 +465,29 @@ struct Http2Connection(Defaultable, Movable):
             else:
                 self.emit_response(sid, resp^)
                 return
-        var h_idx = Array[Int, 6](fill=0)
+        var h_idx = Array[Int, 6](uninitialized=True)
         var hdr_plen = 1  # 0x88 (:status 200)
-        for i in range(hdr_n):
-            var idx = _fast_static_response_header_idx(
-                resp.headers._key_ref(i).as_bytes()
+        if hdr_n == 1:
+            var idx0 = _fast_static_response_header_idx(
+                resp.headers._key_ref(0).as_bytes()
             )
-            var vl = resp.headers._val_ref(i).byte_length()
-            if idx == 0 or vl >= 127:
+            var vl0 = resp.headers._val_ref(0).byte_length()
+            if idx0 == 0 or vl0 >= 127:
                 self.emit_response(sid, resp^)
                 return
-            h_idx[i] = idx
-            hdr_plen += 3 + vl
+            h_idx[0] = idx0
+            hdr_plen += 3 + vl0
+        else:
+            for i in range(hdr_n):
+                var idx = _fast_static_response_header_idx(
+                    resp.headers._key_ref(i).as_bytes()
+                )
+                var vl = resp.headers._val_ref(i).byte_length()
+                if idx == 0 or vl >= 127:
+                    self.emit_response(sid, resp^)
+                    return
+                h_idx[i] = idx
+                hdr_plen += 3 + vl
         var mfs = self.conn.max_frame_size
         if hdr_plen > mfs:
             self.emit_response(sid, resp^)
@@ -517,44 +529,69 @@ struct Http2Connection(Defaultable, Movable):
         p[unsafe_offset=8] = s3
         p[unsafe_offset=9] = UInt8(0x88)  # :status 200
         var pos = 10
-        for i in range(hdr_n):
-            ref val = resp.headers._val_ref(i)
-            var vl = val.byte_length()
-            p[unsafe_offset=pos] = UInt8(0x0F)
-            p[unsafe_offset=pos + 1] = UInt8(h_idx[i] - 15)
-            p[unsafe_offset=pos + 2] = UInt8(vl)
-            pos += 3
-            if vl > 0:
-                unsafe_memcpy(
-                    dest=p.unsafe_offset(pos), src=val.unsafe_ptr(), count=vl
-                )
-                pos += vl
+        if hdr_n == 1:
+            ref val0 = resp.headers._val_ref(0)
+            var vl0 = val0.byte_length()
+            p[unsafe_offset=10] = UInt8(0x0F)
+            p[unsafe_offset=11] = UInt8(h_idx[0] - 15)
+            p[unsafe_offset=12] = UInt8(vl0)
+            pos = 13
+            if vl0 > 0:
+                copy_bytes_fast(p.unsafe_offset(13), val0.unsafe_ptr(), vl0)
+                pos += vl0
+        else:
+            for i in range(hdr_n):
+                ref val = resp.headers._val_ref(i)
+                var vl = val.byte_length()
+                p[unsafe_offset=pos] = UInt8(0x0F)
+                p[unsafe_offset=pos + 1] = UInt8(h_idx[i] - 15)
+                p[unsafe_offset=pos + 2] = UInt8(vl)
+                pos += 3
+                if vl > 0:
+                    copy_bytes_fast(p.unsafe_offset(pos), val.unsafe_ptr(), vl)
+                    pos += vl
         if body_len > 0:
             var body_ptr = resp._body_ptr()
-            var off = 0
-            while off < body_len:
-                var rem = body_len - off
-                var chunk = rem if rem <= mfs else mfs
-                var is_last = (off + chunk) == body_len
-                p[unsafe_offset=pos] = UInt8((chunk >> 16) & 0xFF)
-                p[unsafe_offset=pos + 1] = UInt8((chunk >> 8) & 0xFF)
-                p[unsafe_offset=pos + 2] = UInt8(chunk & 0xFF)
+            if body_len <= mfs:
+                p[unsafe_offset=pos] = UInt8((body_len >> 16) & 0xFF)
+                p[unsafe_offset=pos + 1] = UInt8((body_len >> 8) & 0xFF)
+                p[unsafe_offset=pos + 2] = UInt8(body_len & 0xFF)
                 p[unsafe_offset=pos + 3] = UInt8(0)  # FrameType.DATA
                 p[unsafe_offset=pos + 4] = UInt8(
-                    0x01 if (is_last and not has_grpc_ok_trailer) else 0x00
+                    0x00 if has_grpc_ok_trailer else 0x01
                 )
                 p[unsafe_offset=pos + 5] = s0
                 p[unsafe_offset=pos + 6] = s1
                 p[unsafe_offset=pos + 7] = s2
                 p[unsafe_offset=pos + 8] = s3
                 pos += 9
-                unsafe_memcpy(
-                    dest=p.unsafe_offset(pos),
-                    src=body_ptr.unsafe_offset(off),
-                    count=chunk,
-                )
-                pos += chunk
-                off += chunk
+                copy_bytes_fast(p.unsafe_offset(pos), body_ptr, body_len)
+                pos += body_len
+            else:
+                var off = 0
+                while off < body_len:
+                    var rem = body_len - off
+                    var chunk = rem if rem <= mfs else mfs
+                    var is_last = (off + chunk) == body_len
+                    p[unsafe_offset=pos] = UInt8((chunk >> 16) & 0xFF)
+                    p[unsafe_offset=pos + 1] = UInt8((chunk >> 8) & 0xFF)
+                    p[unsafe_offset=pos + 2] = UInt8(chunk & 0xFF)
+                    p[unsafe_offset=pos + 3] = UInt8(0)  # FrameType.DATA
+                    p[unsafe_offset=pos + 4] = UInt8(
+                        0x01 if (is_last and not has_grpc_ok_trailer) else 0x00
+                    )
+                    p[unsafe_offset=pos + 5] = s0
+                    p[unsafe_offset=pos + 6] = s1
+                    p[unsafe_offset=pos + 7] = s2
+                    p[unsafe_offset=pos + 8] = s3
+                    pos += 9
+                    unsafe_memcpy(
+                        dest=p.unsafe_offset(pos),
+                        src=body_ptr.unsafe_offset(off),
+                        count=chunk,
+                    )
+                    pos += chunk
+                    off += chunk
         if has_grpc_ok_trailer:
             p[unsafe_offset=pos] = UInt8(0)
             p[unsafe_offset=pos + 1] = UInt8(0)
@@ -565,10 +602,10 @@ struct Http2Connection(Defaultable, Movable):
             p[unsafe_offset=pos + 6] = s1
             p[unsafe_offset=pos + 7] = s2
             p[unsafe_offset=pos + 8] = s3
-            unsafe_memcpy(
-                dest=p.unsafe_offset(pos + 9),
-                src=_GRPC_OK_TRAILER_HPACK.unsafe_ptr(),
-                count=15,
+            copy_bytes_fast(
+                p.unsafe_offset(pos + 9),
+                _GRPC_OK_TRAILER_HPACK.unsafe_ptr(),
+                15,
             )
         self.conn.send_window -= body_len
         s.state = StreamState.CLOSED()

@@ -15,6 +15,8 @@ from flare.http.hpack_huffman import (
 )
 from ._hpack_tags import (
     HPACK_TAG_UNCHECKED,
+    ServerHeaderMeta,
+    ServerHeaderValidator,
     classify_server_header,
     classify_static_name_header,
     static_indexed_tag,
@@ -414,7 +416,6 @@ struct HpackDecoder(Copyable, Defaultable):
     var allow_huffman: Bool
     var static: HpackStaticTable
     var _huff_scratch: List[UInt8]
-    var _tags_scratch: List[UInt8]
 
     def __init__(out self):
         self.dynamic = HpackDynamicRing()
@@ -424,7 +425,6 @@ struct HpackDecoder(Copyable, Defaultable):
         self.allow_huffman = True
         self.static = HpackStaticTable()
         self._huff_scratch = List[UInt8]()
-        self._tags_scratch = List[UInt8]()
 
     @always_inline
     def _entry_size(self, h: HpackHeader) -> Int:
@@ -622,22 +622,37 @@ struct HpackDecoder(Copyable, Defaultable):
                         raise Error(HPACK_BUDGET_ERROR)
                 headers.append(HpackHeader(name^, val^))
 
-    def decode_into_tagged(
+    def decode_server_headers_into(
         mut self,
         buf: Span[UInt8, _],
         mut headers: List[HpackHeader],
-        budget: Int = 0,
-    ) raises:
-        """Decode into ``headers`` while populating ``self._tags_scratch`` with
-        cached RFC 9113 server-validation tags (validated once per dynamic entry).
+        budget: Int,
+        cap: Int,
+        init_list_bytes: Int,
+        is_trailers: Bool,
+        enable_connect_protocol: Bool,
+    ) raises -> ServerHeaderMeta:
+        """Single-pass HPACK decode + RFC 9113 server header validation.
+
+        Dynamic entries are validated once on insert (or first lookup) and cached
+        in ``self.dynamic._flags``; static indexed headers use O(1) lookup.
         """
         headers.clear()
-        self._tags_scratch.clear()
+        if headers.capacity() < 8:
+            headers.reserve(8)
         var n = len(buf)
+        var bp = buf.unsafe_ptr()
         var off = 0
         var decoded = 0
+        var v = ServerHeaderValidator(
+            init_list_bytes, cap, is_trailers, enable_connect_protocol
+        )
+
         while off < n:
-            var b0 = Int(buf[off])
+            var b0 = Int(bp[unsafe_offset=off])
+            var tag: UInt8
+            var entry_sz: Int
+            var j = len(headers)
             if (b0 & 0x80) != 0:
                 var idx = b0 & 0x7F
                 if idx < 127:
@@ -647,7 +662,6 @@ struct HpackDecoder(Copyable, Defaultable):
                     off = pair.offset
                     idx = pair.value
                 var h: HpackHeader
-                var tag: UInt8
                 if idx <= 0:
                     raise Error("hpack: index 0")
                 elif idx <= STATIC_TABLE_LEN:
@@ -666,12 +680,12 @@ struct HpackDecoder(Copyable, Defaultable):
                         tag = classify_server_header(entry.name, entry.value)
                         self.dynamic.set_flag(d, tag)
                     h = self.dynamic[d].copy()
+                entry_sz = h.name.byte_length() + h.value.byte_length() + 32
                 if budget > 0:
-                    decoded += h.name.byte_length() + h.value.byte_length() + 32
+                    decoded += entry_sz
                     if decoded > budget:
                         raise Error(HPACK_BUDGET_ERROR)
                 headers.append(h^)
-                self._tags_scratch.append(tag)
             elif (b0 & 0x40) != 0:
                 var idx = b0 & 0x3F
                 if idx < 63:
@@ -691,11 +705,11 @@ struct HpackDecoder(Copyable, Defaultable):
                         raise Error("hpack: dynamic index out of range")
                     name = self.dynamic[d].name.copy()
                 var val = self._decode_str(buf, off)
+                entry_sz = name.byte_length() + val.byte_length() + 32
                 if budget > 0:
-                    decoded += name.byte_length() + val.byte_length() + 32
+                    decoded += entry_sz
                     if decoded > budget:
                         raise Error(HPACK_BUDGET_ERROR)
-                var tag: UInt8
                 if idx > 0 and idx <= STATIC_TABLE_LEN:
                     tag = classify_static_name_header(idx, name, val)
                 else:
@@ -705,7 +719,6 @@ struct HpackDecoder(Copyable, Defaultable):
                 if len(self.dynamic) > 0:
                     self.dynamic.set_flag(0, tag)
                 headers.append(h^)
-                self._tags_scratch.append(tag)
             elif (b0 & 0x20) != 0:
                 var val_sz = b0 & 0x1F
                 if val_sz < 31:
@@ -720,6 +733,7 @@ struct HpackDecoder(Copyable, Defaultable):
                     raise Error("hpack: size update after a header field")
                 self.max_size = val_sz
                 self._evict_to_fit(0)
+                continue
             else:
                 var idx = b0 & 0x0F
                 if idx < 15:
@@ -739,17 +753,33 @@ struct HpackDecoder(Copyable, Defaultable):
                         raise Error("hpack: dynamic index out of range")
                     name = self.dynamic[d].name.copy()
                 var val = self._decode_str(buf, off)
+                entry_sz = name.byte_length() + val.byte_length() + 32
                 if budget > 0:
-                    decoded += name.byte_length() + val.byte_length() + 32
+                    decoded += entry_sz
                     if decoded > budget:
                         raise Error(HPACK_BUDGET_ERROR)
-                var tag: UInt8
                 if idx > 0 and idx <= STATIC_TABLE_LEN:
                     tag = classify_static_name_header(idx, name, val)
                 else:
                     tag = classify_server_header(name, val)
                 headers.append(HpackHeader(name^, val^))
-                self._tags_scratch.append(tag)
+
+            v.feed(j, tag, entry_sz, headers[j].value)
+
+        var empty = String("")
+        var auth_val = headers[v.authority_at].value if (
+            v.authority_at >= 0 and v.host_at >= 0
+        ) else empty
+        var host_val = headers[v.host_at].value if (
+            v.authority_at >= 0 and v.host_at >= 0
+        ) else empty
+        var path_val = headers[v.path_at].value if (
+            v.path_at >= 0 and not v.path_starts_slash
+        ) else empty
+        var method_val = headers[v.method_at].value if (
+            v.method_at >= 0 and not v.path_starts_slash
+        ) else empty
+        return v.finish(auth_val, host_val, path_val, method_val)
 
 
 struct HpackEncoder(Copyable, Defaultable):

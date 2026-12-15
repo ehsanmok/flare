@@ -27,23 +27,7 @@ from .hpack import (
     HpackEncoder,
     HpackHeader,
 )
-from ._hpack_tags import (
-    HPACK_TAG_AUTHORITY,
-    HPACK_TAG_CONTENT_LENGTH,
-    HPACK_TAG_COOKIE,
-    HPACK_TAG_HOST,
-    HPACK_TAG_INVALID,
-    HPACK_TAG_METHOD_CONNECT,
-    HPACK_TAG_METHOD_GET,
-    HPACK_TAG_METHOD_OTHER,
-    HPACK_TAG_METHOD_POST,
-    HPACK_TAG_PATH_OTHER,
-    HPACK_TAG_PATH_SLASH,
-    HPACK_TAG_PROTOCOL,
-    HPACK_TAG_REGULAR_CLEAN,
-    HPACK_TAG_SCHEME,
-    HPACK_TAG_TE_TRAILERS,
-)
+from ._hpack_tags import ServerHeaderMeta
 from .stream_slab import SlabEntry, StreamSlab
 
 
@@ -1030,9 +1014,51 @@ struct Connection(Copyable, Defaultable):
         self.header_block_end_stream = False
 
         var hdrs = self.acquire_header_list()
+        var refuse = self.header_block_refuse
+        self.header_block_refuse = 0
+        if refuse != 0:
+            try:
+                self.hpack_decoder.decode_into(
+                    block, hdrs, self._header_block_ceiling()
+                )
+            except e:
+                self.recycle_header_list(hdrs^)
+                if HPACK_BUDGET_ERROR in String(e):
+                    self._emit_frames_into(
+                        self._conn_error(
+                            Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                        ),
+                        outbox,
+                    )
+                else:
+                    self._emit_frames_into(
+                        self._conn_error(
+                            Http2ErrorCode.COMPRESSION_ERROR().value
+                        ),
+                        outbox,
+                    )
+                return
+            encode_frame_into(self._rst_stream_frame(sid, refuse), outbox)
+            if sid in self.streams:
+                self.streams.edit(sid).state = StreamState.CLOSED()
+            self.recycle_header_list(hdrs^)
+            return
+
+        if self.streams.edit_sid != sid and sid not in self.streams:
+            self._put_stream(self._ensure_stream(sid))
+        var cap = self._header_list_cap()
+        var init_list_bytes = self.streams[sid].header_list_bytes
+        var is_trailers = self.streams[sid].headers_complete
+        var meta: ServerHeaderMeta
         try:
-            self.hpack_decoder.decode_into_tagged(
-                block, hdrs, self._header_block_ceiling()
+            meta = self.hpack_decoder.decode_server_headers_into(
+                block,
+                hdrs,
+                self._header_block_ceiling(),
+                cap,
+                init_list_bytes,
+                is_trailers,
+                self.enable_connect_protocol,
             )
         except e:
             self.recycle_header_list(hdrs^)
@@ -1048,153 +1074,20 @@ struct Connection(Copyable, Defaultable):
                 )
             return
 
-        var refuse = self.header_block_refuse
-        self.header_block_refuse = 0
-        if refuse != 0:
-            encode_frame_into(self._rst_stream_frame(sid, refuse), outbox)
-            if sid in self.streams:
-                self.streams.edit(sid).state = StreamState.CLOSED()
+        ref s = self.streams.edit(sid)
+        s.header_list_bytes = meta.header_list_bytes
+        if meta.over_cap:
+            s.state = StreamState.CLOSED()
+            encode_frame_into(
+                self._rst_stream_frame(
+                    sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                ),
+                outbox,
+            )
             self.recycle_header_list(hdrs^)
             return
 
-        if self.streams.edit_sid != sid and sid not in self.streams:
-            self._put_stream(self._ensure_stream(sid))
-        var cap = self._header_list_cap()
-        ref s = self.streams.edit(sid)
-        var is_trailers = s.headers_complete
-
-        var seen_regular = False
-        var n_method = 0
-        var n_scheme = 0
-        var n_path = 0
-        var n_authority = 0
-        var method_at = -1
-        var path_at = -1
-        var path_starts_slash = False
-        var authority_at = -1
-        var host_at = -1
-        var is_connect = False
-        var has_protocol = False
-        var valid = True
-        var declared_cl = -1
-        var cl_bad = False
-        var nh = len(hdrs)
-        var tags_ptr = self.hpack_decoder._tags_scratch.unsafe_ptr()
-        for j in range(nh):
-            ref name = hdrs[j].name
-            ref val = hdrs[j].value
-            s.header_list_bytes += name.byte_length() + val.byte_length() + 32
-            if s.header_list_bytes > cap:
-                s.state = StreamState.CLOSED()
-                encode_frame_into(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
-                    ),
-                    outbox,
-                )
-                self.recycle_header_list(hdrs^)
-                return
-            var tag = tags_ptr[unsafe_offset=j]
-            if (
-                tag == HPACK_TAG_REGULAR_CLEAN
-                or tag == HPACK_TAG_COOKIE
-                or tag == HPACK_TAG_TE_TRAILERS
-            ):
-                seen_regular = True
-            elif tag <= HPACK_TAG_PROTOCOL:
-                if is_trailers or seen_regular:
-                    valid = False
-                elif (
-                    tag == HPACK_TAG_METHOD_GET
-                    or tag == HPACK_TAG_METHOD_POST
-                    or tag == HPACK_TAG_METHOD_OTHER
-                ):
-                    n_method += 1
-                    method_at = j
-                elif tag == HPACK_TAG_PATH_SLASH:
-                    n_path += 1
-                    path_at = j
-                    path_starts_slash = True
-                elif tag == HPACK_TAG_SCHEME:
-                    n_scheme += 1
-                elif tag == HPACK_TAG_AUTHORITY:
-                    n_authority += 1
-                    authority_at = j
-                elif tag == HPACK_TAG_PATH_OTHER:
-                    n_path += 1
-                    path_at = j
-                    path_starts_slash = False
-                elif tag == HPACK_TAG_METHOD_CONNECT:
-                    n_method += 1
-                    method_at = j
-                    is_connect = True
-                elif tag == HPACK_TAG_PROTOCOL:
-                    has_protocol = True
-                    s.extended_connect_protocol = val
-                else:
-                    valid = False
-            elif tag == HPACK_TAG_HOST:
-                seen_regular = True
-                host_at = j
-            elif tag == HPACK_TAG_CONTENT_LENGTH:
-                seen_regular = True
-                if not is_trailers and not cl_bad:
-                    var vlen = val.byte_length()
-                    if vlen == 0:
-                        cl_bad = True
-                    else:
-                        var acc = 0
-                        var vp = val.unsafe_ptr()
-                        for k in range(vlen):
-                            var c = Int(vp[unsafe_offset=k])
-                            if (
-                                c < 48
-                                or c > 57
-                                or acc > (Int.MAX - (c - 48)) // 10
-                            ):
-                                cl_bad = True
-                                break
-                            acc = acc * 10 + (c - 48)
-                        if not cl_bad:
-                            if declared_cl >= 0 and acc != declared_cl:
-                                cl_bad = True
-                            else:
-                                declared_cl = acc
-            else:
-                seen_regular = True
-                valid = False
-
-        if valid and not is_trailers:
-            if n_method != 1:
-                valid = False
-            elif has_protocol and (
-                not is_connect or not self.enable_connect_protocol
-            ):
-                valid = False
-            elif (
-                authority_at >= 0
-                and host_at >= 0
-                and hdrs[authority_at].value.byte_length() > 0
-                and hdrs[host_at].value.byte_length() > 0
-                and hdrs[host_at].value != hdrs[authority_at].value
-            ):
-                valid = False
-            elif n_scheme > 1 or n_path > 1 or n_authority > 1:
-                valid = False
-            elif is_connect and not has_protocol:
-                valid = n_scheme == 0 and n_path == 0 and n_authority == 1
-            elif n_scheme != 1 or n_path != 1:
-                valid = False
-            elif not path_starts_slash:
-                ref path = hdrs[path_at].value
-                if not (
-                    path.byte_length() == 1
-                    and path.unsafe_ptr()[unsafe_offset=0] == UInt8(42)
-                    and hdrs[method_at].value == "OPTIONS"
-                ):
-                    valid = False
-
-        if not valid:
+        if not meta.valid:
             s.state = StreamState.CLOSED()
             encode_frame_into(
                 self._rst_stream_frame(
@@ -1205,8 +1098,10 @@ struct Connection(Copyable, Defaultable):
             self.recycle_header_list(hdrs^)
             return
 
+        if meta.protocol_at >= 0:
+            s.extended_connect_protocol = hdrs[meta.protocol_at].value
         if not is_trailers:
-            s.content_length = -2 if cl_bad else declared_cl
+            s.content_length = -2 if meta.cl_bad else meta.declared_cl
         if len(s.headers) == 0:
             s.headers = hdrs^
         else:
