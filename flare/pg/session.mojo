@@ -170,14 +170,15 @@ struct PgResult(Movable):
         """
         return self._affected
 
-    def column_name(self, c: Int) raises -> StringSlice[origin_of(self._buf)]:
+    def column_name(self, c: Int) raises -> StringSpan[origin_of(self._buf)]:
         if c < 0 or c >= self._ncols:
             raise Error("PgResult: column out of range")
         var at = self._names[2 * c]
-        return StringSlice(
-            unsafe_from_utf8=Span[UInt8, origin_of(self._buf)](self._buf)[
-                at : at + self._names[2 * c + 1]
-            ]
+        var n = self._names[2 * c + 1]
+        return StringSpan(
+            unsafe_from_utf8=Span(self._buf)[at : at + n].unsafe_origin_cast[
+                origin_of(self._buf)
+            ]()
         )
 
     def _cell(self, r: Int, c: Int) raises -> Int:
@@ -195,14 +196,16 @@ struct PgResult(Movable):
         if n < 0:
             raise Error("PgResult: NULL cell")
         var at = self._cells[i]
-        return Span[UInt8, origin_of(self._buf)](self._buf)[at : at + n]
+        return Span(self._buf)[at : at + n].unsafe_origin_cast[
+            origin_of(self._buf)
+        ]()
 
-    def text(self, r: Int, c: Int) raises -> StringSlice[origin_of(self._buf)]:
+    def text(self, r: Int, c: Int) raises -> StringSpan[origin_of(self._buf)]:
         """The cell as UTF-8 text (checked). Raises for NULL."""
         var b = self.bytes(r, c)
         if _is_all_ascii(b):
-            return StringSlice(unsafe_from_utf8=b)
-        return StringSlice(from_utf8=b)
+            return StringSpan(unsafe_from_utf8=b)
+        return StringSpan(from_utf8=b)
 
     def int(self, r: Int, c: Int) raises -> Int:
         """The cell as a decimal integer: ``[-]digits`` only. Raises for NULL, any other byte and overflow.

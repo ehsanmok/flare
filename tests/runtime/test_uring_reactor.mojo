@@ -411,9 +411,9 @@ def test_wakeup_rearmed_after_full_sq_flushed() raises:
     var filled = 0
     while True:
         var slot = r._driver.next_sqe()
-        if Int(slot) == 0:
+        if not slot:
             break
-        prep_nop(slot, UInt64(1000 + filled))
+        prep_nop(slot.value(), UInt64(1000 + filled))
         r._driver.commit_sqe()
         filled += 1
     assert_true(filled > 0)

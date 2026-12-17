@@ -102,12 +102,12 @@ def test_inline_body_emits_content_length_header() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("HTTP/1.1 200 OK\r\n") >= 0)
-    assert_true(s.find("Content-Length: 5\r\n") >= 0)
+    assert_true(Bool(s.find("HTTP/1.1 200 OK\r\n")))
+    assert_true(Bool(s.find("Content-Length: 5\r\n")))
     # Body present after the empty-line.
-    assert_true(s.find("\r\n\r\nhello") >= 0)
+    assert_true(Bool(s.find("\r\n\r\nhello")))
     # Should NOT have chunked framing.
-    assert_true(s.find("Transfer-Encoding") < 0)
+    assert_true(not Bool(s.find("Transfer-Encoding")))
 
 
 def test_inline_body_zero_length() raises:
@@ -119,8 +119,8 @@ def test_inline_body_zero_length() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("204 No Content") >= 0)
-    assert_true(s.find("Content-Length: 0") >= 0)
+    assert_true(Bool(s.find("204 No Content")))
+    assert_true(Bool(s.find("Content-Length: 0")))
 
 
 # ── Chunked framing (ChunkedBody) ─────────────────────────────────────────
@@ -135,11 +135,11 @@ def test_chunked_body_emits_transfer_encoding() raises:
         resp^, Cancel.never(), keep_alive=False
     )
     var s = _wire(wire)
-    assert_true(s.find("HTTP/1.1 200 OK\r\n") >= 0)
-    assert_true(s.find("Transfer-Encoding: chunked\r\n") >= 0)
+    assert_true(Bool(s.find("HTTP/1.1 200 OK\r\n")))
+    assert_true(Bool(s.find("Transfer-Encoding: chunked\r\n")))
     # Three chunks: 'A', 'B', 'C', each as ``1\r\n<byte>\r\n``.
-    assert_true(s.find("\r\n\r\n1\r\nA\r\n1\r\nB\r\n1\r\nC\r\n0\r\n\r\n") >= 0)
-    assert_true(s.find("Content-Length") < 0)
+    assert_true(Bool(s.find("\r\n\r\n1\r\nA\r\n1\r\nB\r\n1\r\nC\r\n0\r\n\r\n")))
+    assert_true(not Bool(s.find("Content-Length")))
 
 
 def test_chunked_body_empty_source_terminates_cleanly() raises:
@@ -154,10 +154,10 @@ def test_chunked_body_empty_source_terminates_cleanly() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("Transfer-Encoding: chunked\r\n") >= 0)
+    assert_true(Bool(s.find("Transfer-Encoding: chunked\r\n")))
     # Body section ends with the terminator immediately after
     # the empty-line.
-    assert_true(s.find("\r\n\r\n0\r\n\r\n") >= 0)
+    assert_true(Bool(s.find("\r\n\r\n0\r\n\r\n")))
 
 
 def test_chunked_body_hex_size_line_for_large_chunk() raises:
@@ -175,7 +175,7 @@ def test_chunked_body_hex_size_line_for_large_chunk() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("\r\n10\r\nZZZZZZZZZZZZZZZZ\r\n0\r\n\r\n") >= 0)
+    assert_true(Bool(s.find("\r\n10\r\nZZZZZZZZZZZZZZZZ\r\n0\r\n\r\n")))
 
 
 # ── Cancel-aware termination ───────────────────────────────────────────────
@@ -195,7 +195,7 @@ def test_chunked_body_pre_flipped_cancel_emits_zero_only() raises:
         resp^, cell.handle(), keep_alive=False
     )
     var s = _wire(wire)
-    assert_true(s.find("\r\n\r\n0\r\n\r\n") >= 0)
+    assert_true(Bool(s.find("\r\n\r\n0\r\n\r\n")))
 
 
 # ── User headers ───────────────────────────────────────────────────────────
@@ -209,7 +209,7 @@ def test_user_set_headers_emitted() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("X-Trace: abc-123\r\n") >= 0)
+    assert_true(Bool(s.find("X-Trace: abc-123\r\n")))
 
 
 def test_user_content_length_dropped_in_favour_of_serializer() raises:
@@ -223,8 +223,8 @@ def test_user_content_length_dropped_in_favour_of_serializer() raises:
     )
     var s = _wire(wire)
     # Real Content-Length is 2 (body "hi"), not 9999.
-    assert_true(s.find("Content-Length: 2\r\n") >= 0)
-    assert_true(s.find("Content-Length: 9999") < 0)
+    assert_true(Bool(s.find("Content-Length: 2\r\n")))
+    assert_true(not Bool(s.find("Content-Length: 9999")))
 
 
 # ── Connection disposition ─────────────────────────────────────────────────
@@ -237,7 +237,7 @@ def test_keep_alive_emits_connection_keep_alive() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("Connection: keep-alive\r\n") >= 0)
+    assert_true(Bool(s.find("Connection: keep-alive\r\n")))
 
 
 def test_close_emits_connection_close() raises:
@@ -247,7 +247,7 @@ def test_close_emits_connection_close() raises:
         resp^, Cancel.never(), keep_alive=False
     )
     var s = _wire(wire)
-    assert_true(s.find("Connection: close\r\n") >= 0)
+    assert_true(Bool(s.find("Connection: close\r\n")))
 
 
 # ── Default reason phrases ────────────────────────────────────────────────
@@ -262,7 +262,7 @@ def test_default_reason_for_404() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("404 Not Found\r\n") >= 0)
+    assert_true(Bool(s.find("404 Not Found\r\n")))
 
 
 def test_default_reason_for_500() raises:
@@ -274,7 +274,7 @@ def test_default_reason_for_500() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("500 Internal Server Error\r\n") >= 0)
+    assert_true(Bool(s.find("500 Internal Server Error\r\n")))
 
 
 def test_default_reason_for_unknown_status() raises:
@@ -285,7 +285,7 @@ def test_default_reason_for_unknown_status() raises:
         resp^, Cancel.never(), keep_alive=True
     )
     var s = _wire(wire)
-    assert_true(s.find("499 Client Error\r\n") >= 0)
+    assert_true(Bool(s.find("499 Client Error\r\n")))
 
 
 def main() raises:

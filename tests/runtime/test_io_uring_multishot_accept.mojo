@@ -207,12 +207,12 @@ def test_multishot_accept_round_trip() raises:
     var d = IoUringDriver(16)
 
     # Submit the multishot ACCEPT SQE.
-    var slot = d.next_sqe()
-    if Int(slot) == 0:
+    var slot_opt = d.next_sqe()
+    if not slot_opt:
         _ = _close(listener_fd)
         raise Error("SQ unexpectedly full on fresh driver")
     prep_multishot_accept(
-        slot,
+        slot_opt.value(),
         Int(listener_fd),
         UInt64(0),  # we don't care about the peer addr
         UInt64(0),
@@ -262,8 +262,8 @@ def test_multishot_accept_round_trip() raises:
 
     # Cancel the multishot via ASYNC_CANCEL on the same user-data.
     var cancel_slot = d.next_sqe()
-    assert_true(Int(cancel_slot) != 0)
-    prep_async_cancel(cancel_slot, _MULTISHOT_TAG, _CANCEL_TAG)
+    assert_true(Bool(cancel_slot))
+    prep_async_cancel(cancel_slot.value(), _MULTISHOT_TAG, _CANCEL_TAG)
     d.commit_sqe()
     # Submit the cancel and wait for at least one CQE to come back
     # (the cancel itself, plus possibly the multishot's terminal

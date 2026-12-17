@@ -80,7 +80,8 @@ struct GrpcClient(Movable):
         if path.byte_length() == 0 or path.unsafe_ptr()[
             unsafe_offset=0
         ] != UInt8(ord("/")):
-            path = String("/") + path
+            var prefixed = String("/") + path
+            path = prefixed^
         var req = Request(
             method=Method.POST, url=self._base_url + path, body=body^
         )

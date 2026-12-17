@@ -42,7 +42,7 @@ def target_first(data: List[UInt8]) raises:
     var fin = List[UInt8]()
     c.client_final(fin)
     var s = String(unsafe_from_utf8=Span[UInt8, _](fin))
-    if not s.startswith("c=biws,r=" + _NONCE) or s.find(",p=") < 0:
+    if not s.startswith("c=biws,r=" + _NONCE) or ",p=" not in s:
         raise Error("client-final shape")
 
 

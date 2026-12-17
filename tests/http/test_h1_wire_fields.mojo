@@ -69,11 +69,11 @@ def _ser(
 
 def _mask_date(s: String) raises -> String:
     """Replace the value of the one ``Date`` line with ``<date>``."""
-    var at = s.find("\r\nDate: ")
+    var at = s.find("\r\nDate: ").or_else(-1)
     if at < 0:
         return s
     var start = at + 8
-    var end = s.find("\r\n", start)
+    var end = s.find("\r\n", start).or_else(-1)
     return String(s[byte=0:start]) + "<date>" + String(s[byte=end:])
 
 
@@ -446,7 +446,7 @@ def test_reason_phrase_choices() raises:
     # Every status code a handler can name gets a well formed line.
     for code in range(100, 600):
         var s = _ser(Response(status=code))
-        var line_end = s.find("\r\n")
+        var line_end = s.find("\r\n").or_else(-1)
         var line = String(s[byte=0:line_end])
         assert_true(line.startswith("HTTP/1.1 " + String(code) + " "), line)
         assert_true(line.byte_length() > 13, line)

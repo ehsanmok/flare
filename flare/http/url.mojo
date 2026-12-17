@@ -87,7 +87,8 @@ struct Url(Movable):
                 String(unsafe_from_utf8=s.as_bytes()[path_start:])
             )
             if sb[path_start] == 63:  # '?': empty path, keep the query
-                path_and_query = "/" + path_and_query
+                var prefixed = "/" + path_and_query
+                path_and_query = prefixed^
 
         var query = String("")
         var q_pos = _find(path_and_query, "?")

@@ -1,9 +1,9 @@
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -572,7 +572,7 @@
-     """
-     trailers.set("grpc-status", String(status.code))
+@@ -620,7 +620,7 @@
+     else:
+         trailers.set("grpc-status", String(status.code))
      if status.message.byte_length() > 0:
 -        trailers.set("grpc-message", grpc_message_encode(status.message))
 +        trailers.set("grpc-message", status.message)

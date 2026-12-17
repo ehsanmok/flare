@@ -339,13 +339,12 @@ def _parse_status_line(raw: List[UInt8]) raises -> Int:
     var sl = String("")
     for i in range(line_end):
         sl += chr(Int(raw[i]))
-    var sp1 = sl.find(" ")
-    if sp1 < 0:
+    var sp1_opt = sl.find(" ")
+    if not sp1_opt:
         raise NetworkError("HttpClient(h2c-upgrade): malformed status-line")
-    var sp2 = sl.find(" ", start=sp1 + 1)
-    var code_end = sp2
-    if code_end < 0:
-        code_end = sl.byte_length()
+    var sp1 = sp1_opt.value()
+    var sp2_opt = sl.find(" ", start=sp1 + 1)
+    var code_end = sp2_opt.value() if sp2_opt else sl.byte_length()
     var code_str = String("")
     var slp = sl.unsafe_ptr()
     for i in range(sp1 + 1, code_end):

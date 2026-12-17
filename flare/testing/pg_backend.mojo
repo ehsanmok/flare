@@ -172,9 +172,10 @@ struct ScramServer(Movable):
         if not data.startswith("n,,"):
             raise Error("ScramServer: gs2 header is not n,,")
         self._first_bare = String(data[byte=3:])
-        var r = self._first_bare.find("r=")
-        if r < 0:
+        var r_opt = self._first_bare.find("r=")
+        if not r_opt:
             raise Error("ScramServer: no client nonce")
+        var r = r_opt.value()
         self._server_first = (
             "r="
             + String(self._first_bare[byte = r + 2 :])
@@ -191,9 +192,10 @@ struct ScramServer(Movable):
         if len(msg) < 5 or msg[0] != UInt8(ord("p")):
             raise Error("ScramServer: not a SASLResponse")
         var cf = String(unsafe_from_utf8=msg[5:])
-        var pp = cf.find(",p=")
-        if pp < 0:
+        var pp_opt = cf.find(",p=")
+        if not pp_opt:
             raise Error("ScramServer: no client proof")
+        var pp = pp_opt.value()
         var without = String(cf[byte=:pp])
         var proof = base64_decode(String(cf[byte = pp + 3 :]))
         var am = _b(self._first_bare + "," + self._server_first + "," + without)

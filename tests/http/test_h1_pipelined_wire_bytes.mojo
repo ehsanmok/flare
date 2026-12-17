@@ -159,12 +159,12 @@ def _mask_dates(s: String) raises -> String:
     var out = String("")
     var pos = 0
     while True:
-        var at = s.find("\r\nDate: ", pos)
+        var at = s.find("\r\nDate: ", pos).or_else(-1)
         if at < 0:
             out += String(s[byte=pos:])
             return out^
         var start = at + 8
-        var end = s.find("\r\n", start)
+        var end = s.find("\r\n", start).or_else(-1)
         if end < 0:
             raise Error("unterminated Date line")
         out += String(s[byte=pos:start]) + "<date>"
@@ -235,9 +235,9 @@ def test_pipelined_batch_exact_bytes() raises:
 
 def test_pipelined_batch_split_mid_line_and_body() raises:
     var all = _batch()
-    var cut1 = all.find("ELETE /bad")
-    var cut2 = all.find("zz") + 1
-    var cut3 = all.find("PURGE") + 2
+    var cut1 = all.find("ELETE /bad").or_else(-1)
+    var cut2 = all.find("zz").or_else(-1) + 1
+    var cut3 = all.find("PURGE").or_else(-1) + 2
     var parts = List[String]()
     parts.append(String(all[byte=0:cut1]))
     parts.append(String(all[byte=cut1:cut2]))

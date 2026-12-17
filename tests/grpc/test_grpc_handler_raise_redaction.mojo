@@ -107,12 +107,12 @@ def _assert_redacted(resp: Response) raises:
     assert_equal(len(resp.body), 0)
     for i in range(resp.trailers.len()):
         assert_true(
-            resp.trailers.value_at(i).find("deadbeef") < 0,
+            not Bool(resp.trailers.value_at(i).find("deadbeef")),
             "exception text reached the trailers",
         )
     for i in range(resp.headers.len()):
         assert_true(
-            resp.headers.value_at(i).find("deadbeef") < 0,
+            not Bool(resp.headers.value_at(i).find("deadbeef")),
             "exception text reached the headers",
         )
 

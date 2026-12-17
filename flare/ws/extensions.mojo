@@ -92,13 +92,14 @@ def _parse_one_offer(piece: String) raises -> ExtensionOffer:
         var p = _strip(parts[i])
         if p.byte_length() == 0:
             continue
-        var eq = p.find("=")
+        var eq_opt = p.find("=")
         var pname: String
         var pvalue: String
-        if eq < 0:
+        if not eq_opt:
             pname = _ascii_lower(_strip(p))
             pvalue = ""
         else:
+            var eq = eq_opt.value()
             pname = _ascii_lower(
                 _strip(String(unsafe_from_utf8=p.as_bytes()[:eq]))
             )

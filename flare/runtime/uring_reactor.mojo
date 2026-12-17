@@ -1,6 +1,7 @@
 """``UringReactor``: io_uring-native event-loop wrapper."""
 
 from std.atomic import Atomic, Ordering
+from std.collections import Optional
 from std.ffi import c_int, c_uint, c_size_t, external_call, get_errno
 from std.memory import Layout, Pointer, alloc, stack_allocation
 from std.os import getenv
@@ -77,7 +78,7 @@ struct UringReactor(Movable):
 
     var _driver: IoUringDriver
     var _wake_fd: c_int
-    var _wake_buf: Pointer[UInt8, MutUntrackedOrigin]
+    var _wake_buf: Optional[Pointer[UInt8, MutUntrackedOrigin]]
     var _io: FlareRawIO
     var _wake_armed: Bool
     var _cross_thread_wakeup: Bool
@@ -119,18 +120,14 @@ struct UringReactor(Movable):
             )
         else:
             self._wake_fd = INVALID_FD
-            # Pointer is non-nullable; C NULL from a runtime 0.
-            var null_addr = 0
-            self._wake_buf = Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=null_addr
-            )
+            self._wake_buf = None
         self._wake_armed = False
 
     def __deinit__(deinit self):
         """Free the wakeup buffer + close the wakeup fd; the ``IoUringDriver`` destructor handles ring teardown.
         """
-        if Int(self._wake_buf) != 0:
-            self._wake_buf.unsafe_free()
+        if self._wake_buf:
+            self._wake_buf.value().unsafe_free()
         if self._wake_fd != INVALID_FD:
             _ = _close(self._wake_fd)
 
@@ -151,9 +148,10 @@ struct UringReactor(Movable):
     ) raises -> None:
         """Submit one multishot accept SQE so the kernel posts a CQE for every accepted connection without re-arming.
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_listener_multishot: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_ACCEPT, conn_id)
         # SOCK_CLOEXEC (0o2000000) | SOCK_NONBLOCK (0o4000) on Linux so accepted
         # sockets arrive non-blocking without per-accept fcntl syscalls.
@@ -170,9 +168,10 @@ struct UringReactor(Movable):
         conn_id: UInt64,
     ) raises -> None:
         """Submit one recv SQE that re-fires once when data arrives."""
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_recv_multishot: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_RECV, conn_id)
         prep_recv(
             slot,
@@ -194,9 +193,10 @@ struct UringReactor(Movable):
     ) raises -> None:
         """Submit one ``IORING_OP_PROVIDE_BUFFERS`` SQE that hands the kernel a contiguous run of ``nbufs`` buffers of
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_provide_buffers: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_PROVIDE_BUFFERS, UInt64(Int(bgid)))
         prep_provide_buffers(slot, addr, nbytes_per_buf, nbufs, bgid, bid, ud)
         self._driver.commit_sqe()
@@ -285,9 +285,10 @@ struct UringReactor(Movable):
     ) raises -> None:
         """Submit one ``IORING_OP_RECV`` SQE with ``IOSQE_BUFFER_SELECT`` set; the kernel picks a buffer from
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_recv_buffer_select: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_RECV, conn_id)
         var recv_flags: UInt32 = 0
         if multishot:
@@ -303,9 +304,10 @@ struct UringReactor(Movable):
         conn_id: UInt64,
     ) raises -> None:
         """Submit one ``IORING_OP_SEND`` SQE."""
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.submit_send: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_SEND, conn_id)
         # MSG_NOSIGNAL = 0x4000 prevents SIGPIPE on closed peers.
         prep_send(slot, fd, UInt64(Int(buf)), buf_len, UInt32(0x4000), ud)
@@ -313,9 +315,10 @@ struct UringReactor(Movable):
 
     def submit_close(mut self, fd: Int, conn_id: UInt64) raises -> None:
         """Submit one ``IORING_OP_CLOSE`` SQE."""
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.submit_close: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_CLOSE, conn_id)
         prep_close(slot, fd, ud)
         var flag_byte = slot.unsafe_offset(1).unsafe_load()
@@ -331,9 +334,10 @@ struct UringReactor(Movable):
         poll_mask: UInt32 = POLLIN | POLLRDHUP,
     ) raises -> None:
         """Submit a single-shot ``IORING_OP_POLL_ADD`` against ``fd``."""
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_poll_oneshot: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_POLL, conn_id)
         prep_poll_add(slot, fd, poll_mask, ud, False)
         self._driver.commit_sqe()
@@ -345,9 +349,10 @@ struct UringReactor(Movable):
         poll_mask: UInt32 = POLLIN | POLLRDHUP,
     ) raises -> None:
         """Submit a multishot ``IORING_OP_POLL_ADD`` against ``fd``."""
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.arm_poll_readable_multishot: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_POLL, conn_id)
         prep_poll_add(slot, fd, poll_mask, ud, True)
         self._driver.commit_sqe()
@@ -355,9 +360,10 @@ struct UringReactor(Movable):
     def cancel_poll(mut self, conn_id: UInt64) raises -> None:
         """Submit ``IORING_OP_POLL_REMOVE`` cancelling the multishot poll registered for ``conn_id``.
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.cancel_poll: SQ is full")
+        var slot = slot_opt.value()
         var target = pack_user_data(URING_OP_POLL, conn_id)
         var ud = pack_user_data(URING_OP_POLL_REMOVE, conn_id)
         prep_poll_remove(slot, target, ud)
@@ -366,9 +372,10 @@ struct UringReactor(Movable):
     def cancel_conn(mut self, conn_id: UInt64) raises -> None:
         """Submit an ``IORING_OP_ASYNC_CANCEL`` for any in-flight op tagged with ``conn_id`` (the kernel cancels the
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor.cancel_conn: SQ is full")
+        var slot = slot_opt.value()
         var target = pack_user_data(URING_OP_RECV, conn_id)
         var ud = pack_user_data(URING_OP_CANCEL, conn_id)
         prep_async_cancel(slot, target, ud)
@@ -512,14 +519,15 @@ struct UringReactor(Movable):
     def _arm_wakeup_recv(mut self) raises -> None:
         """Submit a read SQE on the wakeup eventfd so the next ``wakeup`` write posts a CQE.
         """
-        var slot = self._driver.next_sqe()
-        if Int(slot) == 0:
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
             raise Error("UringReactor._arm_wakeup_recv: SQ is full")
+        var slot = slot_opt.value()
         var ud = pack_user_data(URING_OP_WAKEUP, UInt64(0))
         prep_read(
             slot,
             Int(self._wake_fd),
-            UInt64(Int(self._wake_buf)),
+            UInt64(Int(self._wake_buf.value())),
             8,
             UInt64(0),
             ud,

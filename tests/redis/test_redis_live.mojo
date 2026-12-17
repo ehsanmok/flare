@@ -180,8 +180,7 @@ def _add(base: Int, i: Int, v: Int = 1) -> Int:
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _now_ms() -> Int:
@@ -574,7 +573,7 @@ def _assert_sanitized(body: String, what: String) raises:
         "password",
     ]
     for bad in bads:
-        assert_false(l.find(bad) >= 0, what + ": body leaks '" + bad + "'")
+        assert_false(Bool(l.find(bad)), what + ": body leaks '" + bad + "'")
 
 
 # ── Raw h1 (for peer FIN while parked, and timing) ──────────────────────────
@@ -618,7 +617,7 @@ def _read(mut c: TcpStream) raises -> _Resp:
     var s = String(unsafe_from_utf8=Span[UInt8, _](got))
     if s.byte_length() < 12:
         return _Resp(String(""), s)
-    var cut = s.find("\r\n\r\n")
+    var cut = s.find("\r\n\r\n").or_else(-1)
     var body = String(s[byte = cut + 4 :]) if cut >= 0 else String("")
     return _Resp(String(s[byte=9:12]), body)
 
@@ -957,7 +956,7 @@ def test_live_wrong_or_missing_password_is_auth() raises:
     var r = c.get(_base(srv) + "/cache/" + _uniq() + "x")
     assert_equal(r.status, 500, "AUTH -> sanitized 500")
     _assert_sanitized(r.text(), "wrong password")
-    assert_false(r.text().find("definitely-wrong-pw") >= 0)
+    assert_false(Bool(r.text().find("definitely-wrong-pw")))
     var st = _settle(c, _base(srv), 2)
     assert_equal(st.open, 0, "a failed AUTH closes the connection")
     assert_true(st.closed >= 1 and st.calls_failed >= 1)

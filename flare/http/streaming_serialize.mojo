@@ -82,7 +82,8 @@ def _hex_lower(n: Int) -> String:
     var v = n
     while v > 0:
         var d = v & 0xF
-        out = _hex_digit(d) + out
+        var next_out = _hex_digit(d) + out
+        out = next_out^
         v = v >> 4
     return out^
 

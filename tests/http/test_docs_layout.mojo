@@ -55,7 +55,7 @@ def _docs() raises -> String:
 
 def _require(text: String, needle: String) raises:
     assert_true(
-        text.find(needle) >= 0,
+        Bool(text.find(needle)),
         String("no existing docs page mentions `", needle, "`"),
     )
 
@@ -82,7 +82,7 @@ def test_no_page_or_source_names_the_removed_pages() raises:
             continue
         var text = _read(f)
         for g in _gone():
-            assert_true(text.find(g) < 0, String(f, " still names ", g))
+            assert_true(not Bool(text.find(g)), String(f, " still names ", g))
 
 
 def test_deferred_limits_and_rules_are_kept() raises:

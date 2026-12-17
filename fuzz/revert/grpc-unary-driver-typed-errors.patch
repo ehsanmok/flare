@@ -1,27 +1,17 @@
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -424,3 +424,3 @@
+@@ -425,3 +425,3 @@
      request_data: Span[UInt8, _],
 -) -> GrpcCallOutcome:
 +) raises -> GrpcCallOutcome:
      """End-to-end driver: validate headers, stitch LPM, invoke the user handler, encode the response.
-@@ -436,3 +436,3 @@
+@@ -437,3 +437,3 @@
      request_data: Span[UInt8, _],
 -) -> GrpcCallOutcome:
 +) raises -> GrpcCallOutcome:
      """:func:`run_unary_call` on owned headers: the path, metadata and accept-encoding move into the call context instead of being copied.
-@@ -459,8 +459,3 @@
-     except e:
--        return _outcome_from_reply(
--            GrpcUnaryReply.err(
--                GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
--            ),
--            accept,
--        )
-+        raise Error(String(e))
-     var request_bytes: List[UInt8]
-@@ -469,8 +464,3 @@
+@@ -461,8 +461,3 @@
      except e:
 -        return _outcome_from_reply(
 -            GrpcUnaryReply.err(
@@ -31,13 +21,33 @@ diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 -        )
 +        raise Error(String(e))
      var reply: GrpcUnaryReply
-@@ -479,8 +469,3 @@
-     except e:
--        return _outcome_from_reply(
--            GrpcUnaryReply.err(
--                GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
--            ),
--            accept,
--        )
-+        raise Error(String(e))
+@@ -476,8 +471,3 @@
+         except e:
+-            return _outcome_from_reply(
+-                GrpcUnaryReply.err(
+-                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+-                ),
+-                accept,
+-            )
++            raise Error(String(e))
+     else:
+@@ -487,17 +477,7 @@
+         except e:
+-            return _outcome_from_reply(
+-                GrpcUnaryReply.err(
+-                    GrpcStatus.err(GRPC_STATUS_INVALID_ARGUMENT, String(e))
+-                ),
+-                accept,
+-            )
++            raise Error(String(e))
+         try:
+             reply = handler.serve_unary(ctx, Span[UInt8, _](request_bytes))
+         except e:
+-            return _outcome_from_reply(
+-                GrpcUnaryReply.err(
+-                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
+-                ),
+-                accept,
+-            )
++            raise Error(String(e))
      return _outcome_from_reply(reply^, accept)

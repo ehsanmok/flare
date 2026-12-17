@@ -114,8 +114,8 @@ def test_multi_nop_round_trip_preserves_order() raises:
     tags.append(UInt64(0xDD))
     for i in range(4):
         var slot = d.next_sqe()
-        assert_true(Int(slot) != 0)
-        prep_nop(slot, tags[i])
+        assert_true(Bool(slot))
+        prep_nop(slot.value(), tags[i])
         d.commit_sqe()
     var rc = d.submit_and_wait(4)
     assert_equal(rc, 4)
@@ -164,12 +164,12 @@ def test_next_sqe_advances_sequentially() raises:
     from flare.runtime.io_uring_sqe import prep_nop
 
     var d = IoUringDriver(8)
-    var s1 = d.next_sqe()
-    var s2 = d.next_sqe()
+    var s1 = d.next_sqe().value()
+    var s2 = d.next_sqe().value()
     assert_equal(Int(s1), Int(s2))
     prep_nop(s1, UInt64(1))
     d.commit_sqe()
-    var s3 = d.next_sqe()
+    var s3 = d.next_sqe().value()
     assert_equal(Int(s3), Int(s1) + 64)
 
 

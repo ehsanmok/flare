@@ -76,16 +76,15 @@ struct WsOverH3Stream(Movable):
             )
         except e:
             var msg = String(e)
-            if msg.find("decode_one: need") >= 0 or msg.find("truncated") >= 0:
+            if "decode_one: need" in msg or "truncated" in msg:
                 return None
             raise e^
         var consumed = dr.consumed
         var got = dr^.take_frame()
         if got.masked:
             raise Error("ws over h3: the server masked a frame")
-        self.read_buffer = List[UInt8](
-            Span[UInt8, _](self.read_buffer)[consumed:]
-        )
+        var rest = List[UInt8](Span[UInt8, _](self.read_buffer)[consumed:])
+        self.read_buffer = rest^
         return got^
 
     def _has_frame(self) -> Bool:

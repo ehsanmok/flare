@@ -213,11 +213,11 @@ struct _Wire:
                 self.got.append(buf[unsafe_offset=i])
 
     def flush(mut self, cfg: ServerConfig) raises:
-        var guard = 0
-        while self.ch.state == STATE_WRITING and guard < 100000:
+        var iter_guard = 0
+        while self.ch.state == STATE_WRITING and iter_guard < 100000:
             var step = self.ch.on_writable(cfg)
             self.drain_client()
-            guard += 1
+            iter_guard += 1
             # ``done``: flushed and closing; no write interest: a
             # migration cue. Either way the writes are over.
             if step.done or not step.want_write:
@@ -261,15 +261,15 @@ def _pump(mut w: _Wire, cfg: ServerConfig, poke: Bool = False) raises:
     event would (it re-checks a partial request against the limits)."""
     _read_once(w, cfg)
     w.flush(cfg)
-    var guard = 0
+    var iter_guard = 0
     while (
         w.ch.state == STATE_READING
         and w.ch.has_buffered_request()
-        and guard < 1000
+        and iter_guard < 1000
     ):
         _read_once(w, cfg)
         w.flush(cfg)
-        guard += 1
+        iter_guard += 1
     if poke and w.ch.state == STATE_READING:
         _read_once(w, cfg)
         w.flush(cfg)
@@ -278,15 +278,15 @@ def _pump(mut w: _Wire, cfg: ServerConfig, poke: Bool = False) raises:
 def _pump_static(mut w: _Wire, resp: StaticResponse, cfg: ServerConfig) raises:
     _ = w.ch.on_readable_static(resp, cfg)
     w.flush(cfg)
-    var guard = 0
+    var iter_guard = 0
     while (
         w.ch.state == STATE_READING
         and w.ch.has_buffered_request()
-        and guard < 1000
+        and iter_guard < 1000
     ):
         _ = w.ch.on_readable_static(resp, cfg)
         w.flush(cfg)
-        guard += 1
+        iter_guard += 1
 
 
 def _cfg(skip_header_decode: Bool = False) -> ServerConfig:
@@ -1019,11 +1019,11 @@ def _dates(mut w: _Wire) -> List[String]:
     w.drain_client()
     var s = String(unsafe_from_utf8=Span[UInt8](w.got))
     var out = List[String]()
-    var at = s.find("\r\nDate: ")
+    var at = s.find("\r\nDate: ").or_else(-1)
     while at >= 0:
         var start = at + 8
         out.append(String(s[byte = start : start + 29]))
-        at = s.find("\r\nDate: ", start)
+        at = s.find("\r\nDate: ", start).or_else(-1)
     return out^
 
 
@@ -1065,7 +1065,7 @@ def test_error_inside_a_pass_carries_the_pass_date() raises:
     _read_once(w, cfg)
     w.flush(cfg)
     var t = w.text()
-    assert_true(t.find("HTTP/1.1 400 ") > 0, t)
+    assert_true(t.find("HTTP/1.1 400 ").or_else(-1) > 0, t)
     var d = _dates(w)
     assert_equal(len(d), 2)
     assert_true(d[0] != _OLD_DATE)

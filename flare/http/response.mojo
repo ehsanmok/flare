@@ -429,8 +429,10 @@ def response_from_body[
     return resp^
 
 
-struct _BytesIter(Movable):
+struct _BytesIter(Iterator, Movable):
     """Iterator that yields body bytes in fixed-size chunks."""
+
+    comptime Element = List[UInt8]
 
     var _body: List[UInt8]
     var _chunk_size: Int
@@ -445,10 +447,12 @@ struct _BytesIter(Movable):
         """Return ``self`` as the iterator (consumed)."""
         return self^
 
-    def __next__(mut self) -> List[UInt8]:
+    def __next__(mut self) raises StopIteration -> List[UInt8]:
         """Return the next chunk of up to ``chunk_size`` bytes."""
-        var end = self._pos + self._chunk_size
         var n = len(self._body)
+        if self._pos >= n:
+            raise StopIteration()
+        var end = self._pos + self._chunk_size
         if end > n:
             end = n
         var chunk = List[UInt8](capacity=end - self._pos)

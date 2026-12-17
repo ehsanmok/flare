@@ -1694,17 +1694,18 @@ struct ConnHandle(Movable):
             elif is_http10 and conn_hdr != "keep-alive":
                 close_after = True
 
-            var _final_close = self._apply_keepalive_policy(config, close_after)
-
             try:
                 resp = handler.serve_view(view, self.cancel_cell.handle())
             except e:
-                log_handler_error(String(hv.get("x-request-id")), String(e))
+                var req_id = String(hv.get("x-request-id"))
+                _ = self._apply_keepalive_policy(config, close_after)
+                log_handler_error(req_id, String(e))
                 var mapped = map_handler_error(
                     String(e), config.expose_error_messages
                 )
                 self._queue_error(mapped.status, mapped.reason)
                 return self._transition_to_writing()
+            var _final_close = self._apply_keepalive_policy(config, close_after)
         except:
             self._queue_error(400, "Bad Request")
             return self._transition_to_writing()

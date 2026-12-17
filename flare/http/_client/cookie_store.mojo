@@ -36,9 +36,9 @@ def _default_path(path: String) -> String:
     if path.byte_length() == 0 or not path.startswith("/"):
         return "/"
     var last = path.rfind("/")
-    if last <= 0:
+    if not last or last.value() <= 0:
         return "/"
-    return String(String(unsafe_from_utf8=path.as_bytes()[:last]))
+    return String(String(unsafe_from_utf8=path.as_bytes()[: last.value()]))
 
 
 def _path_match(request_path: String, cookie_path: String) -> Bool:

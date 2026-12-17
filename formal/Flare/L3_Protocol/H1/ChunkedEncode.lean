@@ -32,8 +32,8 @@ open Flare Flare.L3.H1.Chunked Flare.L3.H1.ClientChunked
 def hexDigit (d : Nat) : UInt8 := if d < 10 then (48 + d).toUInt8 else (87 + d).toUInt8
 
 /-- Lowercase hex, most significant digit first, no leading zeros.
-mirrors flare/http/streaming_serialize.mojo#_hex_lower sha=a66db31abe33 at=ed1f9c86
-(and flare/http/client.mojo#_chunk_frame_prefix sha=4249a3de2aad at=ed1f9c86 for `n > 0`) -/
+mirrors flare/http/streaming_serialize.mojo#_hex_lower sha=a199d154da05 at=739ea6bb
+(and flare/http/client.mojo#_chunk_frame_prefix sha=4249a3de2aad at=739ea6bb for `n > 0`) -/
 def hexLower (n : Nat) : Bytes :=
   if n < 16 then [hexDigit n] else hexLower (n / 16) ++ [hexDigit (n % 16)]
 termination_by n

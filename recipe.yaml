@@ -40,7 +40,7 @@
 
 context:
   name: flare
-  version: "0.13.1"
+  version: "0.14.0"
 
 package:
   name: ${{ name }}
@@ -55,7 +55,7 @@ source:
   # with no change here. Bump together with pixi.lock.
   - git: https://github.com/ehsanmok/json.git
     target_directory: json-src
-    rev: c6016ca12ccccf3a06ab93a4eecacf884a2de864
+    rev: ba7d7ef588851c69b01ad0fd45021f5b926c05c0
 
 build:
   script:
@@ -126,7 +126,7 @@ requirements:
     - libbrotlienc >=1.2.1,<2
     - simdjson >=4.2.4,<5    # json's simdjson FFI wrapper
   run:
-    - mojo >=1.2.0,<2.0.0
+    - mojo >=1.3.0,<2.0.0
     - openssl >=3.6.1,<4
     - ca-certificates
     - zlib >=1.3.1,<2        # libflare_zlib.so is loaded at runtime

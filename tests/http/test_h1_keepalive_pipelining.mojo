@@ -199,7 +199,7 @@ struct _Conn(Movable):
                     head += chr(Int(self.pending[i]))
                 var cl = 0
                 var low = head.lower()
-                var at = low.find("\r\ncontent-length:")
+                var at = low.find("\r\ncontent-length:").or_else(-1)
                 if at >= 0:
                     var j = at + 17
                     while j < low.byte_length() and low.as_bytes()[j] == 32:
@@ -249,7 +249,7 @@ def _status(resp: String) -> String:
 
 
 def _body(resp: String) -> String:
-    var at = resp.find("\r\n\r\n")
+    var at = resp.find("\r\n\r\n").or_else(-1)
     if at < 0:
         return ""
     return String(resp[byte = at + 4 :])
@@ -564,9 +564,9 @@ def test_split_reads_give_the_same_reply() raises:
         )
         whole.close()
 
-        var hdr_end = req.find("\r\n\r\n")
-        var name_mid = req.find("X-Na") + 3
-        var cr_lf = req.find("value\r\n") + 6
+        var hdr_end = req.find("\r\n\r\n").or_else(-1)
+        var name_mid = req.find("X-Na").or_else(-1) + 3
+        var cr_lf = req.find("value\r\n").or_else(-1) + 6
         var plans = List[List[Int]]()
         var p1 = List[Int]()
         p1.append(name_mid)

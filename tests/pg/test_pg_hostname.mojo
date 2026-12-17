@@ -469,8 +469,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
         srv[].serve(app^)
     except e:
         print("pg hostname test:serve raised:", e)
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 struct _Srv(Movable):

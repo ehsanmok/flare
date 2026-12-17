@@ -1,16 +1,18 @@
 diff --git a/flare/http2/hpack.mojo b/flare/http2/hpack.mojo
 --- a/flare/http2/hpack.mojo
 +++ b/flare/http2/hpack.mojo
-@@ -533,12 +533,2 @@
-                 headers.append(HpackHeader(name^, val^))
--        if budget > 0:
--            while charged < len(headers):
--                decoded += (
--                    headers[charged].name.byte_length()
--                    + headers[charged].value.byte_length()
--                    + 32
--                )
--                charged += 1
--                if decoded > budget:
--                    raise Error(HPACK_BUDGET_ERROR)
-         return headers^
+@@ -568,3 +568,3 @@
+                     h = self.dynamic[d].copy()
+-                if budget > 0:
++                if budget > 0 and off < n:
+                     decoded += h.name.byte_length() + h.value.byte_length() + 32
+@@ -592,3 +592,3 @@
+                 var val = self._decode_str(buf, off)
+-                if budget > 0:
++                if budget > 0 and off < n:
+                     decoded += name.byte_length() + val.byte_length() + 32
+@@ -632,3 +632,3 @@
+                 var val = self._decode_str(buf, off)
+-                if budget > 0:
++                if budget > 0 and off < n:
+                     decoded += name.byte_length() + val.byte_length() + 32

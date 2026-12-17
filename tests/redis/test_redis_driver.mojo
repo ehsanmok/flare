@@ -345,7 +345,7 @@ def _serve_conn(var tcp: TcpStream, mode: Int, ev: c_int) raises:
         try:
             args = chan.read_command()
         except e:
-            if String(e).find("not a") >= 0:
+            if Bool(String(e).find("not a")):
                 _event(ev, "X")
                 chan.say("-ERR Protocol error MOCKTEXT\r\n")
             return
@@ -702,8 +702,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
             srv[].serve(app^)
     except e:
         print("redis driver test: serve raised:", e)
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _start(mut run: _Run) raises -> ThreadHandle:
@@ -816,7 +815,7 @@ def _raw_reply(mut c: TcpStream) raises -> String:
             break
         got.extend(Span[UInt8, _](buf)[0:n])
     var s = String(unsafe_from_utf8=Span[UInt8, _](got))
-    var cut = s.find("\r\n\r\n")
+    var cut = s.find("\r\n\r\n").or_else(-1)
     if s.byte_length() < 12 or cut < 0:
         return s
     return String(s[byte=9:12]) + " " + String(s[byte = cut + 4 :])
@@ -840,7 +839,7 @@ def _sanitized(body: String, what: String) raises:
         _PASSWORD,
     ]
     for bad in bads:
-        assert_false(l.find(bad) >= 0, what + ": body leaks '" + bad + "'")
+        assert_false(Bool(l.find(bad)), what + ": body leaks '" + bad + "'")
 
 
 struct _Env(Movable):
@@ -976,7 +975,7 @@ def test_wrong_password_is_auth_and_closes() raises:
     var r = _get(e.base, "plain.a")
     assert_equal(r.status, 500, "AUTH -> sanitized 500")
     _sanitized(r.text(), "wrong password")
-    assert_false(r.text().find("not-the-password") >= 0)
+    assert_false(Bool(r.text().find("not-the-password")))
     var st = _settle(e.base, 1)
     assert_equal(st.open, 0, "a refused AUTH closes the connection")
     assert_equal(st.closed, 1)

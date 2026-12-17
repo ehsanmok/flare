@@ -159,7 +159,7 @@ def main() raises:
 
     var reply = _read_all(slow)
     slow.close()
-    var at = reply.find("\r\n\r\n")
+    var at = reply.find("\r\n\r\n").value()
     print("GET /kv/alpha ->", String(reply[byte = at + 4 :]))
 
     # A route deadline shorter than the backend's 300 ms: 504 at 100 ms.

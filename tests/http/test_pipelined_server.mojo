@@ -98,7 +98,8 @@ def _hex(n: Int) -> String:
     var out = String()
     var v = n
     while v > 0:
-        out = String(digits[byte=v % 16]) + out
+        var next_out = String(digits[byte=v % 16]) + out
+        out = next_out^
         v //= 16
     return out^
 
@@ -172,7 +173,7 @@ def _make(mut rng: _Rng, i: Int) -> _Req:
             + "\r\nconnection: Keep-Alive\r\n\r\n"
         )
         want = _want("GET", url, "HTTP/1.1", "M" + String(i), "", "")
-    var head_len = wire.find("\r\n\r\n") + 4
+    var head_len = wire.find("\r\n\r\n").or_else(-1) + 4
     return _Req(wire^, want^, is_head, head_len, False)
 
 
@@ -254,9 +255,9 @@ def _check_responses(got: List[UInt8], reqs: List[_Req], label: String) raises:
             head.startswith("HTTP/1.1 200 OK\r\n"),
             label + ": response " + String(k) + " status: " + head,
         )
-        var cl_at = head.find("Content-Length: ")
+        var cl_at = head.find("Content-Length: ").or_else(-1)
         assert_true(cl_at >= 0, label + ": no Content-Length")
-        var cl_end = head.find("\r\n", cl_at)
+        var cl_end = head.find("\r\n", cl_at).or_else(-1)
         var cl = Int(head[byte = cl_at + 16 : cl_end])
         var want = reqs[k].want
         assert_equal(cl, want.byte_length(), label + ": length " + String(k))
@@ -292,8 +293,8 @@ def _run_stream(
         var r = _make(rng, i)
         if not headers_decoded:
             # Without a decoded HeaderMap, tags read back empty.
-            var tag_at = r.want.find(" tag=")
-            var tr_at = r.want.find(" tr=")
+            var tag_at = r.want.find(" tag=").or_else(-1)
+            var tr_at = r.want.find(" tr=").or_else(-1)
             r.want = (
                 String(r.want[byte=:tag_at])
                 + " tag="
@@ -434,7 +435,7 @@ def test_many_keepalive_requests_with_large_bodies_one_by_one() raises:
                 + "\r\n\r\n"
                 + body
             )
-            var head_len = wire.find("\r\n\r\n") + 4
+            var head_len = wire.find("\r\n\r\n").or_else(-1) + 4
             reqs.append(
                 _Req(
                     wire,

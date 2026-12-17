@@ -1,5 +1,6 @@
 """Internal libc event-loop syscall bindings -- not part of the public API."""
 
+from std.collections import Optional
 from std.ffi import external_call, c_int, c_uint
 from std.memory import Pointer
 from std.sys.info import CompilationTarget
@@ -268,6 +269,28 @@ def _epoll_wait(
 def _kqueue() -> c_int:
     comptime if CompilationTarget.is_macos():
         return external_call["kqueue", c_int]()
+    else:
+        return c_int(-1)
+
+
+@always_inline
+def _kevent_no_timeout(
+    kq: c_int,
+    changelist: Pointer[UInt8, _],
+    nchanges: c_int,
+    eventlist: Pointer[UInt8, _],
+    nevents: c_int,
+) -> c_int:
+    comptime if CompilationTarget.is_macos():
+        var null_ts: Optional[Pointer[NoneType, MutUntrackedOrigin]] = None
+        return external_call["kevent", c_int](
+            kq,
+            changelist.unsafe_bitcast[NoneType](),
+            nchanges,
+            eventlist.unsafe_bitcast[NoneType](),
+            nevents,
+            null_ts,
+        )
     else:
         return c_int(-1)
 

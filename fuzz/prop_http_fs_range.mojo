@@ -87,8 +87,9 @@ def _run(data: List[UInt8]) raises:
                     0 <= br.start and br.start <= br.end and br.end < fsize,
                     "out-of-bounds range accepted: " + hdr,
                 )
-                var dash = rest.find("-")
-                _check(dash >= 0, "accepted without dash: " + hdr)
+                var dash_opt = rest.find("-")
+                _check(Bool(dash_opt), "accepted without dash: " + hdr)
+                var dash = dash_opt.value()
                 var s_part = String(unsafe_from_utf8=rest.as_bytes()[:dash])
                 var e_part = String(
                     unsafe_from_utf8=rest.as_bytes()[dash + 1 :]

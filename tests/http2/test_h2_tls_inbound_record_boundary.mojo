@@ -52,8 +52,7 @@ comptime _BURST: Int = _RECORD * _RECORDS
 
 
 def _null() -> Pointer[UInt8, MutUntrackedOrigin]:
-    var z = 0
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=z)
+    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=1)
 
 
 struct _RecordPeer(Movable):

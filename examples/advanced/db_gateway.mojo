@@ -242,26 +242,36 @@ def _config(url: String) raises -> PgConfig:
         rest = String(url[byte=13:])
     else:
         raise Error("DATABASE_URL must start with postgres://")
-    var at = rest.rfind("@")
-    var colon = rest.find(":")
-    var slash = rest.find("/", max(at, 0))
-    if at < 0 or colon < 0 or colon > at or slash < 0:
+    var at_opt = rest.rfind("@")
+    var colon_opt = rest.find(":")
+    var slash_opt = rest.find("/", at_opt.value() if at_opt else 0)
+    if (
+        not at_opt
+        or not colon_opt
+        or colon_opt.value() > at_opt.value()
+        or not slash_opt
+    ):
         raise Error(
             "DATABASE_URL must be postgres://USER:PASSWORD@HOST:PORT/DB"
         )
+    var at = at_opt.value()
+    var colon = colon_opt.value()
+    var slash = slash_opt.value()
     var hostport = String(rest[byte = at + 1 : slash])
     var host: String
     var port_text: String
     if hostport.startswith("["):
-        var close = hostport.find("]:")
-        if close < 0:
+        var close_opt = hostport.find("]:")
+        if not close_opt:
             raise Error("DATABASE_URL: an IPv6 host is [ADDRESS]:PORT")
+        var close = close_opt.value()
         host = String(hostport[byte=1:close])
         port_text = String(hostport[byte = close + 2 :])
     else:
-        var c = hostport.find(":")
-        if c < 0 or hostport.find(":", c + 1) >= 0:
+        var c_opt = hostport.find(":")
+        if not c_opt or Bool(hostport.find(":", c_opt.value() + 1)):
             raise Error("DATABASE_URL: the host must be HOST:PORT")
+        var c = c_opt.value()
         host = String(hostport[byte=:c])
         port_text = String(hostport[byte = c + 1 :])
     var port = _int4(port_text)

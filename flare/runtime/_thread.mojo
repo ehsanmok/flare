@@ -1,5 +1,6 @@
 """Thread handles and CPU pinning for flare's scheduler."""
 
+from std.collections import Optional
 from std.ffi import (
     external_call,
     c_int,
@@ -20,6 +21,7 @@ from ._asyncrt import (
 
 
 comptime _OpaquePtr = Pointer[UInt8, MutUntrackedOrigin]
+comptime _NullableOpaquePtr = Optional[_OpaquePtr]
 
 comptime _KIND_OS: UInt8 = 0
 comptime _KIND_ASYNCRT: UInt8 = 1
@@ -27,8 +29,12 @@ comptime _KIND_ASYNCRT: UInt8 = 1
 
 @always_inline
 def _null_ptr() -> _OpaquePtr:
-    var null_addr = 0
-    return _OpaquePtr(unsafe_from_address=null_addr)
+    """Non-null opaque sentinel for unused thread start-routine returns/args.
+
+    Mojo 1.3 ``Pointer`` is non-nullable and aborts on address 0; C FFI calls
+    that require a real ``NULL`` use ``_NullableOpaquePtr`` (``None``) instead.
+    """
+    return _OpaquePtr(unsafe_from_address=1)
 
 
 struct ThreadHandle(Movable):
@@ -66,13 +72,13 @@ struct ThreadHandle(Movable):
         )
 
         # attr == NULL means default thread attributes (PTHREAD_CREATE_JOINABLE).
-        var null_attr = _null_ptr()
+        var null_attr: _NullableOpaquePtr = None
 
         var rc = external_call[
             "pthread_create",
             c_int,
             Pointer[UInt64, MutUntrackedOrigin],  # thread*
-            _OpaquePtr,  # attr*
+            _NullableOpaquePtr,  # attr*
             def(_OpaquePtr) thin -> _OpaquePtr,  # start routine
             _OpaquePtr,  # arg
         ](tid_ptr, null_attr, start, arg)
@@ -89,12 +95,13 @@ struct ThreadHandle(Movable):
             asyncrt_join(self._thread_id)
             self._thread_id = UInt64(0)
             return
+        var null_retval: _NullableOpaquePtr = None
         var rc = external_call[
             "pthread_join",
             c_int,
             UInt64,  # thread
-            _OpaquePtr,  # retval** (NULL)
-        ](self._thread_id, _null_ptr())
+            _NullableOpaquePtr,  # retval** (NULL)
+        ](self._thread_id, null_retval)
         if rc != c_int(0):
             raise Error("pthread_join failed with rc=" + String(Int(rc)))
         self._thread_id = UInt64(0)

@@ -32,7 +32,7 @@ def _ensure(p: String) raises:
 def _write(p: String, body: String) raises:
     var f = open(p, "w")
     f.write(body)
-    f.close()
+    f^.close()
 
 
 def _symlink(target: String, link: String) raises:

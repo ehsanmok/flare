@@ -681,6 +681,7 @@ from ._libc_event import (
     _epoll_wait,
     _kqueue,
     _kevent,
+    _kevent_no_timeout,
     _eventfd,
     _pipe,
 )

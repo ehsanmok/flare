@@ -20,15 +20,24 @@ diff --git a/flare/grpc/client_stream.mojo b/flare/grpc/client_stream.mojo
 diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
 --- a/flare/grpc/server.mojo
 +++ b/flare/grpc/server.mojo
-@@ -479,7 +479,7 @@
-     except e:
-         return _outcome_from_reply(
-             GrpcUnaryReply.err(
--                GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
-+                GrpcStatus.err(GRPC_STATUS_INTERNAL, String(e))
-             ),
-             accept,
-         )
+@@ -476,7 +476,7 @@
+         except e:
+             return _outcome_from_reply(
+                 GrpcUnaryReply.err(
+-                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
++                    GrpcStatus.err(GRPC_STATUS_INTERNAL, String(e))
+                 ),
+                 accept,
+             )
+@@ -496,7 +496,7 @@
+         except e:
+             return _outcome_from_reply(
+                 GrpcUnaryReply.err(
+-                    GrpcStatus.err(GRPC_STATUS_INTERNAL, _HANDLER_RAISED)
++                    GrpcStatus.err(GRPC_STATUS_INTERNAL, String(e))
+                 ),
+                 accept,
+             )
 diff --git a/flare/grpc/server_stream.mojo b/flare/grpc/server_stream.mojo
 --- a/flare/grpc/server_stream.mojo
 +++ b/flare/grpc/server_stream.mojo

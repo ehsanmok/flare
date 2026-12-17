@@ -3,12 +3,12 @@ authors = ["ehsanmok <ehsanmok@users.noreply.github.com>"]
 channels = ["https://conda.modular.com/max", "conda-forge"]
 name = "flare"
 platforms = ["osx-arm64", "linux-aarch64", "linux-64"]
-version = "0.13.1"
+version = "0.14.0"
 preview = ["pixi-build"]
 
 [package]
 name = "flare"
-version = "0.13.1"
+version = "0.14.0"
 
 [package.build]
 # Lower bound only, deliberately.
@@ -39,7 +39,7 @@ scripts = ["flare/tls/ffi/build.sh", "flare/http/ffi/build.sh", "flare/tls/ffi/b
 # as a library picks up. Contributor-only tooling (docs generator, pre-commit
 # hooks) lives under [feature.dev] and is opted into via `pixi install -e dev`.
 [dependencies]
-mojo             = ">=1.2.0,<2.0.0"
+mojo             = ">=1.3.0,<2.0.0"
 openssl          = ">=3.6.1,<4"    # TLS: libssl + libcrypto (SHA-1 for WS handshake)
 ca-certificates  = ">=2025.1.31"   # TLS default CA bundle → $CONDA_PREFIX/ssl/cacert.pem
 zlib             = ">=1.3.1,<2"    # HTTP: Content-Encoding gzip/deflate decompression
@@ -47,7 +47,7 @@ libbrotlicommon  = ">=1.2.1,<2"        # HTTP: Content-Encoding br (shared brotl
 libbrotlidec     = ">=1.2.1,<2"        # HTTP: brotli decoder
 libbrotlienc     = ">=1.2.1,<2"        # HTTP: brotli encoder
 libdeflate       = ">=1.22,<2"     # HTTP: gzip encoder for Content-Encoding responses
-json             = { git = "git://127.0.0.1:9418/json", rev = "c0017f5a3321dbc0c661e2516c3818af19ed7f3b" }
+json             = { git = "https://github.com/ehsanmok/json.git", tag = "v0.4.3" }
 
 # g++ is a BUILD-time dep on Linux: the activation scripts
 # (flare/tls/ffi/build.sh, flare/http/ffi/build.sh) invoke g++ to compile
@@ -66,7 +66,7 @@ gxx = ">=13"
 # feature.dev automatically).
 [feature.dev.dependencies]
 pre-commit = ">=4.2.0,<5"
-mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.1.2" }
+mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.1.3" }
 
 # Linux-only: native debug + race-detection tooling for io_uring
 # root-causing and allocation profiling. gdb -- post-mortem on core
@@ -94,7 +94,7 @@ heaptrack  = ">=1.5"
 # into Error messages -- is fixed in
 # flare/http/_server/parse_util.mojo::_ascii_safe.)
 [feature.fuzz.dependencies]
-mozz = { git = "https://github.com/ehsanmok/mozz.git", tag = "v0.2.2" }
+mozz = { git = "https://github.com/ehsanmok/mozz.git", tag = "v0.2.3" }
 
 # ── Code-metrics tooling (complexity + coverage proxy) ───────────────────────
 # Opt in with: pixi run -e metrics metrics

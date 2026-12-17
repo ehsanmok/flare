@@ -1,22 +1,30 @@
 diff --git a/flare/http2/server.mojo b/flare/http2/server.mojo
 --- a/flare/http2/server.mojo
 +++ b/flare/http2/server.mojo
-@@ -244,17 +244,7 @@
-             var hdr = got.take()
-             var payload = buf[off + 9 : off + 9 + hdr.length]
-             off += 9 + hdr.length
--            var reply: List[Frame]
--            if not self.peer_settings_seen and not (
--                hdr.type.value == FrameType.SETTINGS().value
--                and not hdr.flags.has(FrameFlags.ACK())
--            ):
--                reply = self.conn._conn_error(
+@@ -264,23 +264,10 @@
+             off += 9 + declared
+-            if self.peer_settings_seen:
+-                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
+-                if (
+-                    ft == FrameType.SETTINGS().value
+-                    and (fl & FrameFlags.ACK()) == 0
+-                ):
+-                    self._enc_dyn.on_peer_cap(self.conn.peer_header_table_size)
+-            elif (
++            self.peer_settings_seen = True
++            self.conn.handle_frame_span_into(hdr, payload, self.outbox)
++            if (
+                 ft == FrameType.SETTINGS().value
+                 and (fl & FrameFlags.ACK()) == 0
+             ):
+-                self.peer_settings_seen = True
+-                self.conn.handle_frame_span_into(hdr, payload, self.outbox)
+                 self._enc_dyn.on_peer_cap(self.conn.peer_header_table_size)
+                 max_fs = self.conn.local_max_frame_size
+-            else:
+-                var reply = self.conn._conn_error(
 -                    Http2ErrorCode.PROTOCOL_ERROR().value
 -                )
--            else:
--                self.peer_settings_seen = True
--                reply = self.conn.handle_frame_span(hdr, payload)
-+            var reply = self.conn.handle_frame_span(hdr, payload)
-             for i in range(len(reply)):
-                 encode_frame_into(reply[i], self.outbox)
+-                for i in range(len(reply)):
+-                    encode_frame_into(reply[i], self.outbox)
              if len(self.pending_body) > 0:

@@ -157,7 +157,7 @@ def _send_str(fd: c_int, s: String) -> Bool:
 
 def _content_length(head: String) -> Int:
     var lower = head.lower()
-    var i = lower.find("content-length:")
+    var i = lower.find("content-length:").or_else(-1)
     if i < 0:
         return -1
     var j = i + 15
@@ -180,7 +180,7 @@ def _read_response(fd: c_int) -> String:
     var got = String("")
     var buf = stack_allocation[4096, UInt8]()
     while True:
-        var end = got.find("\r\n\r\n")
+        var end = got.find("\r\n\r\n").or_else(-1)
         if end >= 0:
             var cl = _content_length(String(got[byte=0:end]))
             if cl >= 0 and got.byte_length() >= end + 4 + cl:
@@ -608,7 +608,7 @@ def _check_reader_pause_inside_write_timeout(loop: Int) raises:
         # Read exactly the head and the body, nothing more.
         var buf = stack_allocation[65536, UInt8]()
         var head = String("")
-        while head.find("\r\n\r\n") < 0:
+        while not Bool(head.find("\r\n\r\n")):
             var n = _recv(c, buf, c_size_t(1), c_int(0))
             if Int(n) <= 0:
                 break

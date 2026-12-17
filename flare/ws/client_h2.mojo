@@ -102,7 +102,7 @@ struct WsOverH2Stream(Movable):
             dr = WsFrame.decode_one(slice, max_payload=self.max_frame_size)
         except e:
             var msg = String(e)
-            if msg.find("decode_one: need") >= 0 or msg.find("truncated") >= 0:
+            if "decode_one: need" in msg or "truncated" in msg:
                 return None
             if WS_TOO_BIG_MARKER in msg:
                 try:

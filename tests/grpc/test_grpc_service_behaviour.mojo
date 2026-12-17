@@ -604,7 +604,7 @@ def test_error_reply_trailers_in_order() raises:
         grpc_message_encode(String("no such row: 100% gone\n")),
     )
     assert_true(
-        resp.trailers.value_at(1).find("%25") >= 0, "percent is escaped"
+        Bool(resp.trailers.value_at(1).find("%25")), "percent is escaped"
     )
     assert_equal(resp.trailers.name_at(2), "grpc-status-details-bin")
     assert_equal(
@@ -644,8 +644,8 @@ def test_handler_raise_is_sanitized() raises:
     var resp = _serve(MODE_RAISE, _req(_sframe("x")))
     _expect_rejected(resp, GRPC_STATUS_INTERNAL, "handler raised")
     for i in range(resp.trailers.len()):
-        assert_true(resp.trailers.value_at(i).find("passwd") < 0)
-        assert_true(resp.trailers.value_at(i).find("SELECT") < 0)
+        assert_true(not Bool(resp.trailers.value_at(i).find("passwd")))
+        assert_true(not Bool(resp.trailers.value_at(i).find("SELECT")))
 
 
 def test_deadline_exceeded_and_met() raises:

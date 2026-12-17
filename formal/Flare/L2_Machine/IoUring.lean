@@ -206,10 +206,10 @@ structure CQ where
 CQEs (it overflows into its own backlog instead). -/
 def KernelCQBound (c : CQ) : Prop := c.ktail - c.khead_user ≤ c.mask + 1
 
-/-- mirrors flare/runtime/io_uring_driver.mojo#IoUringDriver.submit_nop sha=f1291e9d0ea5 at=59bda50f -/
+/-- mirrors flare/runtime/io_uring_driver.mojo#IoUringDriver.submit_nop sha=a4c91d69ae4c at=739ea6bb -/
 def cqeCount (c : CQ) : UInt32 := ringDistance c.ktail c.khead_user
 
-/-- mirrors flare/runtime/io_uring_driver.mojo#IoUringDriver.submit_nop sha=f1291e9d0ea5 at=59bda50f
+/-- mirrors flare/runtime/io_uring_driver.mojo#IoUringDriver.submit_nop sha=a4c91d69ae4c at=739ea6bb
 Returns the slot read and the new ring. -/
 def reapCqe (c : CQ) : Option (UInt32 × CQ) :=
   if c.khead_user = c.ktail then none

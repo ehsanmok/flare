@@ -200,7 +200,7 @@ def test_serving_workers_do_not_hold_pool_threads() raises:
     )
     for i in range(s._workers_len):
         assert_equal(
-            Int(s._workers_ptr.unsafe_offset(i)[]._kind), Int(_KIND_OS)
+            Int(s._workers_ptr.value().unsafe_offset(i)[]._kind), Int(_KIND_OS)
         )
     var n = level - 1 if level > 2 else 2
     var cells = alloc(Layout[Int64](count=3)).unsafe_leak()

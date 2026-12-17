@@ -553,8 +553,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
         srv[].serve(app^)
     except e:
         print("pg driver test: serve raised:", e)
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _start(mut run: _Run) raises -> ThreadHandle:
@@ -661,7 +660,7 @@ def _raw_reply(mut c: TcpStream) raises -> String:
             break
         got.extend(Span[UInt8, _](buf)[0:n])
     var s = String(unsafe_from_utf8=Span[UInt8, _](got))
-    var cut = s.find("\r\n\r\n")
+    var cut = s.find("\r\n\r\n").or_else(-1)
     if s.byte_length() < 12 or cut < 0:
         return s
     return String(s[byte=9:12]) + " " + String(s[byte = cut + 4 :])
@@ -763,7 +762,9 @@ def test_statement_error_is_500_and_keeps_the_connection() raises:
     var e = _Env(M_PLAIN, 1)
     var r = _get(e.base, "error")
     assert_equal(r.status, 500, "SERVER -> sanitized 500")
-    assert_false(r.text().find("MOCKTEXT") >= 0, "server text reached the peer")
+    assert_false(
+        Bool(r.text().find("MOCKTEXT")), "server text reached the peer"
+    )
     assert_equal(_get(e.base, "ok-5").text(), "5")
     var st = _settle(e.base, 1)
     assert_equal(st.opened, 1, "the connection was reused")
@@ -780,8 +781,8 @@ def test_connection_lost_mid_statement_is_discarded() raises:
     # ErrorResponse FATAL 57P01, then the server closes
     var r = _get(e.base, "fatal")
     assert_equal(r.status, 503, "retryable loss, not a statement error")
-    assert_false(r.text().find("MOCKTEXT") >= 0)
-    assert_false(r.text().find("57P01") >= 0)
+    assert_false(Bool(r.text().find("MOCKTEXT")))
+    assert_false(Bool(r.text().find("57P01")))
     var st = _settle(e.base, 1)
     assert_equal(st.open, 0, "the broken connection is discarded")
     assert_equal(st.closed - st0.closed, 1)

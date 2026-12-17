@@ -232,8 +232,7 @@ struct _Run(Movable):
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _serve_entry(arg: _Opaque) -> _Opaque:
@@ -288,10 +287,10 @@ def _read_resp(mut c: TcpStream) -> List[String]:
     var head = String(unsafe_from_utf8=Span[UInt8, _](buf)[0:end]).lower()
     var status = String(head.split(" ")[1])
     var want = 0
-    var at = head.find("content-length:")
+    var at = head.find("content-length:").or_else(-1)
     if at >= 0:
         var rest = String(head[byte = at + 15 :])
-        var eol = rest.find("\r\n")
+        var eol = rest.find("\r\n").or_else(-1)
         if eol >= 0:
             var cut = String(rest[byte=:eol])
             rest = cut^

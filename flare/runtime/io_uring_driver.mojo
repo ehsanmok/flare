@@ -46,11 +46,7 @@ def libc_mmap(
     debug_assert[assert_mode="safe"](
         fd >= -1, "libc_mmap: fd must be >= -1; got ", fd
     )
-    # Pointer is non-nullable; build C NULL from a runtime 0.
-    var null_addr_int = 0
-    var null_addr = Pointer[UInt8, MutUntrackedOrigin](
-        unsafe_from_address=null_addr_int
-    )
+    var null_addr: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None
     var rc = external_call["mmap", Pointer[UInt8, MutUntrackedOrigin]](
         null_addr,
         c_size_t(length),
@@ -294,17 +290,13 @@ struct IoUringDriver(Movable):
         """Return the CQ ring index mask (``cq_entries - 1``)."""
         return self._cq_ring_mask
 
-    def next_sqe(self) -> Pointer[UInt8, MutUntrackedOrigin]:
+    def next_sqe(self) -> Optional[Pointer[UInt8, MutUntrackedOrigin]]:
         """Return a writable 64-byte pointer to the next free SQE slot."""
         # SQ-full check: cached_tail - kernel_head must be < sq_entries.
         var k_head = _atomic_load_u32_acquire(self._sq_head_ptr)
         var pending = _ring_distance(self._sq_local_tail, k_head)
         if pending >= self.sq_entries():
-            # Pointer is non-nullable; C NULL from a runtime 0.
-            var null_addr = 0
-            return Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=null_addr
-            )
+            return None
         var idx = Int(self._sq_local_tail & self._sq_ring_mask)
         return self._sqes_ptr.unsafe_offset(idx * IO_URING_SQE_BYTES)
 
@@ -389,8 +381,8 @@ struct IoUringDriver(Movable):
         """Submit a single ``IORING_OP_NOP`` SQE and return the result-code from ``io_uring_enter``.
         """
         var slot = self.next_sqe()
-        if Int(slot) == 0:
+        if not slot:
             raise Error("submit_nop: SQ is full")
-        prep_nop(slot, user_data)
+        prep_nop(slot.value(), user_data)
         self.commit_sqe()
         return self.submit_and_wait(1)

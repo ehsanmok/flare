@@ -206,15 +206,13 @@ struct HttpDownload[R: Readable](Movable):
             if crlf - self._pos > self._max_header_bytes:
                 raise NetworkError("HTTP download: chunk size line too large")
             var line = String(
-                unsafe_from_utf8=Span[UInt8, origin_of(self._buf)](self._buf)[
-                    self._pos : crlf
-                ]
+                unsafe_from_utf8=Span(self._buf)[self._pos : crlf]
             )
             self._pos = crlf + 2
             # Chunk extensions (";..."): size is the hex prefix.
             var semi = line.find(";")
-            var size_str = line if semi < 0 else String(
-                unsafe_from_utf8=line.as_bytes()[:semi]
+            var size_str = line if not semi else String(
+                unsafe_from_utf8=line.as_bytes()[: semi.value()]
             )
             # line is a request-smuggling primitive: " 3" and "3 " must
             var size = _parse_hex(String(size_str))
@@ -257,9 +255,10 @@ struct HttpDownload[R: Readable](Movable):
             self._pos = crlf + 2
             if line.byte_length() == 0:
                 return
-            var colon = line.find(":")
-            if colon <= 0:
+            var colon_opt = line.find(":")
+            if not colon_opt or colon_opt.value() <= 0:
                 raise NetworkError("HTTP download: malformed trailer")
+            var colon = colon_opt.value()
             var key = String(unsafe_from_utf8=line.as_bytes()[:colon]).lower()
             if (
                 key == "content-length"

@@ -84,9 +84,10 @@ def _parse_response_head(head: List[UInt8]) raises -> _ResponseHead:
         # RFC 9112 sec 5.2: obs-fold is not a field line.
         if raw[0] == 32 or raw[0] == 9:
             raise NetworkError("HTTP response: obs-fold line rejected")
-        var colon = ln.find(":")
-        if colon <= 0:
+        var colon_opt = ln.find(":")
+        if not colon_opt or colon_opt.value() <= 0:
             raise NetworkError("HTTP response: malformed header line")
+        var colon = colon_opt.value()
         # RFC 9112 sec 5.1: no whitespace between name and colon.
         if raw[colon - 1] == 32 or raw[colon - 1] == 9:
             raise NetworkError("HTTP response: whitespace before header colon")
@@ -543,9 +544,9 @@ comptime _MAX_RESPONSE_HEAD_BYTES: Int = 64 * 1024
 
 def _wire_method(wire: String) -> String:
     var sp = wire.find(" ")
-    if sp <= 0:
+    if not sp or sp.value() <= 0:
         return "GET"
-    return String(String(unsafe_from_utf8=wire.as_bytes()[:sp]))
+    return String(String(unsafe_from_utf8=wire.as_bytes()[: sp.value()]))
 
 
 def _read_http_response_framed_tcp(

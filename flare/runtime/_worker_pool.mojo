@@ -65,11 +65,13 @@ def pool_blob(shared: Int, pair: Int, text: Span[UInt8, _]):
 
 def pool_text(shared: Int, pair: Int) -> Span[UInt8, MutUntrackedOrigin]:
     var c = pool_cells(shared)
+    var addr = c[unsafe_offset=pair]
+    var length = c[unsafe_offset=pair + 1]
+    if addr == 0 or length == 0:
+        return Span[UInt8, MutUntrackedOrigin]()
     return Span[UInt8, MutUntrackedOrigin](
-        unsafe_ptr=Pointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=c[unsafe_offset=pair]
-        ),
-        length=c[unsafe_offset=pair + 1],
+        unsafe_ptr=Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr),
+        length=length,
     )
 
 

@@ -240,7 +240,8 @@ def test_resolve_rejects_254_byte_name_without_root_dot() raises:
     """NET-08 boundary: one byte more than the maximum is still too long,
     with or without a trailing dot."""
     var host = _max_name(False)
-    host = String("e") + host  # 254 bytes, no trailing dot
+    var long_host = String("e") + host  # 254 bytes, no trailing dot
+    host = long_host^
     assert_equal(host.byte_length(), 254)
     assert_true(_rejected_as_too_long(host))
     var abs_host = host + "."  # 254 name bytes + root dot

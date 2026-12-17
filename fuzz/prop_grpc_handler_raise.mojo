@@ -112,7 +112,7 @@ def _run(data: List[UInt8]) raises:
     _assert_redacted(
         outcome.status.code, outcome.status.message, len(outcome.response_data)
     )
-    if outcome.status.message.find("deadbeef") >= 0:
+    if "deadbeef" in outcome.status.message:
         raise Error("the exception text reached the unary outcome")
 
     var h2 = RaisingServerStream(text=text)
@@ -120,7 +120,7 @@ def _run(data: List[UInt8]) raises:
     _assert_redacted(
         stream.status.code, stream.status.message, len(stream.response_data)
     )
-    if stream.status.message.find("deadbeef") >= 0:
+    if "deadbeef" in stream.status.message:
         raise Error("the exception text reached the streaming outcome")
 
 

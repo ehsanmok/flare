@@ -88,11 +88,11 @@ def resolve(host: String) raises -> List[IpAddr]:
     var results = List[IpAddr]()
 
     var cur = head
-    var guard = 0
+    var iter_guard = 0
     while cur != 0:
-        if guard >= 64:
+        if iter_guard >= 64:
             break
-        guard += 1
+        iter_guard += 1
 
         var node = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=cur)
         var family = Int(

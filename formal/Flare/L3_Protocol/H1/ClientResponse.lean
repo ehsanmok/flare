@@ -307,7 +307,7 @@ theorem hasBareLF_cons (c : UInt8) (t : Bytes) : hasBareLF (c :: t) =
 
 /-- The shipped head parser (H1-07 fix): a head holding a bare LF, or an empty
 line before its end, is refused.
-mirrors flare/http/_client/parse.mojo#_parse_response_head+_response_framing sha=1c48ba592512 at=ea1b9282 (fixed, H1-07) -/
+mirrors flare/http/_client/parse.mojo#_parse_response_head+_response_framing sha=20befaa1b88a at=739ea6bb (fixed, H1-07) -/
 def headImpl (m : Bytes) : Option (List Bytes × Bytes) :=
   match findCRLF2 m with
   | none => none

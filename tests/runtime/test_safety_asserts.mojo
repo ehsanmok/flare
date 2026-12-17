@@ -189,7 +189,7 @@ def test_huffman_encode_byte_range_assert_holds() raises:
     for i in range(256):
         input.append(UInt8(i))
     var output = List[UInt8]()
-    huffman_encode(Span[UInt8, origin_of(input)](input), output)
+    huffman_encode(Span[UInt8, _](input), output)
     assert_true(len(output) > 0)
 
 
@@ -200,7 +200,7 @@ def test_huffman_decode_empty_input_is_legal() raises:
     """
     var empty = List[UInt8]()
     var output = List[UInt8]()
-    huffman_decode(Span[UInt8, origin_of(empty)](empty), output)
+    huffman_decode(Span[UInt8, _](empty), output)
     assert_equal(len(output), 0)
 
 
@@ -215,8 +215,8 @@ def test_simd_memmem_empty_haystack_no_assert() raises:
     var needle = List[UInt8]()
     needle.append(UInt8(65))
     var off = simd_memmem(
-        Span[UInt8, origin_of(hay)](hay),
-        Span[UInt8, origin_of(needle)](needle),
+        Span[UInt8, _](hay),
+        Span[UInt8, _](needle),
     )
     assert_equal(off, -1)
 
@@ -225,7 +225,7 @@ def test_simd_percent_decode_empty_input_no_assert() raises:
     """Empty input → empty output, no assert fires."""
     var input = List[UInt8]()
     var output = List[UInt8]()
-    simd_percent_decode(Span[UInt8, origin_of(input)](input), output)
+    simd_percent_decode(Span[UInt8, _](input), output)
     assert_equal(len(output), 0)
 
 
@@ -233,7 +233,7 @@ def test_simd_cookie_scan_empty_input_no_assert() raises:
     """Empty input → no offsets appended, no assert fires."""
     var input = List[UInt8]()
     var offsets = List[Int]()
-    simd_cookie_scan(Span[UInt8, origin_of(input)](input), offsets)
+    simd_cookie_scan(Span[UInt8, _](input), offsets)
     assert_equal(len(offsets), 0)
 
 

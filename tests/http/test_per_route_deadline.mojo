@@ -330,8 +330,7 @@ struct _App(Copyable, Handler):
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 struct _Run(Movable):
@@ -407,7 +406,7 @@ struct _Resp(Movable):
         var lines = self.head.split("\r\n")
         for i in range(1, len(lines)):
             var line = String(lines[i])
-            var c = line.find(":")
+            var c = line.find(":").or_else(-1)
             if c > 0 and String(line[byte=:c]).strip().lower() == want:
                 return String(String(line[byte = c + 1 :]).strip())
         return String("")

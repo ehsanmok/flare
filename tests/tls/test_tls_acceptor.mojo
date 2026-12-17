@@ -15,6 +15,7 @@ Re-exports from ``flare.tls`` and the root ``flare`` package
 resolve.
 """
 
+from std.collections import Optional
 from std.testing import (
     assert_equal,
     assert_true,
@@ -364,7 +365,7 @@ def test_tls_server_error_writes_message_and_code() raises:
 
 def test_tls_server_not_implemented_default_message() raises:
     var e = TlsServerNotImplemented()
-    assert_true(e.message.find("blocking handshake_fd path") >= 0)
+    assert_true(Bool(e.message.find("blocking handshake_fd path")))
 
 
 # ── FFI path NUL-termination hardening (follow-up to the SNI fix) ──────────
@@ -442,8 +443,7 @@ def _sigpipe_handler_word() raises -> Int:
     var buf = stack_allocation[256, UInt8]()
     for i in range(256):
         buf.unsafe_offset(i).unsafe_write(UInt8(0))
-    var null_addr = 0
-    var none = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=null_addr)
+    var none: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None
     if external_call["sigaction", c_int](c_int(13), none, buf) != c_int(0):
         raise Error("sigaction failed")
     return Int(buf.unsafe_bitcast[Int64]()[])

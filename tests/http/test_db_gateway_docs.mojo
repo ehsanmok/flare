@@ -36,7 +36,7 @@ def _read(path: String) raises -> String:
 
 def _require(text: String, needle: String, place: String) raises:
     assert_true(
-        text.find(needle) >= 0, String(place, " must mention `", needle, "`")
+        Bool(text.find(needle)), String(place, " must mention `", needle, "`")
     )
 
 
@@ -99,7 +99,7 @@ def test_cookbook_gives_the_postgres_command_and_seed_sql() raises:
     var doc = _read("docs/cookbook.md")
     var found = False
     for line in doc.splitlines():
-        if line.find("docker run") >= 0 and line.find("postgres:18") >= 0:
+        if Bool(line.find("docker run")) and Bool(line.find("postgres:18")):
             found = True
             break
     assert_true(

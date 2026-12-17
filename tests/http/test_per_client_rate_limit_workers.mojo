@@ -692,9 +692,9 @@ struct _Conn(Movable):
         var head = String(unsafe_from_utf8=self.buf[:head_end])
         var lower = head.lower()
         var clen = 0
-        var ci = lower.find("content-length:")
+        var ci = lower.find("content-length:").or_else(-1)
         if ci >= 0:
-            var e = lower.find("\r\n", ci)
+            var e = lower.find("\r\n", ci).or_else(-1)
             if e < 0:
                 e = lower.byte_length()
             clen = Int(String(lower[byte = ci + 15 : e]).strip())
@@ -743,15 +743,15 @@ def _wait_ready(port: UInt16) raises:
 def _assert_raw_429(head: String, body: String) raises:
     var lower = head.lower()
     assert_equal(body.byte_length(), 0, "429 body must be empty")
-    assert_true(lower.find("content-length: 0") >= 0, "429 needs CL: 0")
-    var ri = lower.find("retry-after:")
+    assert_true(Bool(lower.find("content-length: 0")), "429 needs CL: 0")
+    var ri = lower.find("retry-after:").or_else(-1)
     assert_true(ri >= 0, "429 without Retry-After")
-    var e = lower.find("\r\n", ri)
+    var e = lower.find("\r\n", ri).or_else(-1)
     if e < 0:
         e = lower.byte_length()
     var v = String(String(lower[byte = ri + 12 : e]).strip())
     assert_true(_is_digits(v) and Int(v) >= 1, "bad Retry-After: " + v)
-    assert_true(head.find("127.0.0.1") < 0, "429 leaks the client key")
+    assert_true(not Bool(head.find("127.0.0.1")), "429 leaks the client key")
 
 
 def test_multi_worker_one_client_16_connections_shares_one_budget() raises:

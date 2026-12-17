@@ -201,13 +201,13 @@ def _read_n_responses(mut c: TcpStream, count: Int) raises -> String:
         var pos = 0
         var whole = 0
         while whole < count:
-            var he = got.find("\r\n\r\n", pos)
+            var he = got.find("\r\n\r\n", pos).or_else(-1)
             if he < 0:
                 break
-            var cl_at = got.find("Content-Length: ", pos)
+            var cl_at = got.find("Content-Length: ", pos).or_else(-1)
             if cl_at < 0 or cl_at > he:
                 raise Error("response without Content-Length")
-            var cl_end = got.find("\r\n", cl_at)
+            var cl_end = got.find("\r\n", cl_at).or_else(-1)
             var cl = Int(String(got[byte = cl_at + 16 : cl_end]))
             if got.byte_length() < he + 4 + cl:
                 break
@@ -225,12 +225,12 @@ def _mask_dates(s: String) raises -> String:
     var out = String("")
     var pos = 0
     while True:
-        var at = s.find("\r\nDate: ", pos)
+        var at = s.find("\r\nDate: ", pos).or_else(-1)
         if at < 0:
             out += String(s[byte=pos:])
             return out^
         var start = at + 8
-        var end = s.find("\r\n", start)
+        var end = s.find("\r\n", start).or_else(-1)
         if end < 0:
             raise Error("unterminated Date line")
         out += String(s[byte=pos:start]) + "<date>"
@@ -241,7 +241,7 @@ def _count(s: String, needle: String) -> Int:
     var n = 0
     var pos = 0
     while True:
-        var at = s.find(needle, pos)
+        var at = s.find(needle, pos).or_else(-1)
         if at < 0:
             return n
         n += 1

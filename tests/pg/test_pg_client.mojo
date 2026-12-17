@@ -131,7 +131,7 @@ def _str(a: List[UInt8]) -> String:
 
 
 def _contains(hay: String, needle: String) -> Bool:
-    return hay.find(needle) >= 0
+    return Bool(hay.find(needle))
 
 
 def _be32(mut o: List[UInt8], v: Int):
@@ -535,11 +535,12 @@ struct _Scram(Movable):
         var data = _str(_sub(m[0].body, i, len(m[0].body)))
         assert_true(data.startswith("n,,"), "gs2 header must be n,, : " + data)
         self.client_first_bare = String(data[byte=3:])
-        var r = self.client_first_bare.find(",r=")
+        var r_opt = self.client_first_bare.find(",r=")
         assert_true(
-            self.client_first_bare.startswith("n=") and r >= 0,
+            self.client_first_bare.startswith("n=") and Bool(r_opt),
             "client-first-bare shape",
         )
+        var r = r_opt.value()
         var cnonce = String(self.client_first_bare[byte = r + 3 :])
         assert_equal(cnonce, _NONCE, "session must use the given nonce")
         self.nonce = cnonce + "3rfcNHYJY1ZVvWVs7j"
@@ -558,8 +559,11 @@ struct _Scram(Movable):
         assert_equal(len(m), 1, "one SASLResponse")
         assert_equal(chr(Int(m[0].tag)), "p")
         var cf = _str(m[0].body)
-        var pp = cf.find(",p=")
-        assert_true(pp > 0, "client-final has a proof")
+        var pp_opt = cf.find(",p=")
+        assert_true(
+            Bool(pp_opt) and pp_opt.value() > 0, "client-final has a proof"
+        )
+        var pp = pp_opt.value()
         var without = String(cf[byte=:pp])
         assert_equal(without, "c=biws,r=" + self.nonce)
         var proof = base64_decode(String(cf[byte = pp + 3 :]))
@@ -1834,7 +1838,7 @@ def test_session_fatal_during_statement() raises:
 def _expect_tags_refused(stage: Int, skip: String, what: String) raises:
     var failed = _failed_state()
     for t in _all_tags():
-        if skip.find(t) >= 0:
+        if Bool(skip.find(t)):
             continue
         var s = _at(stage)
         var pend = List[UInt8]()

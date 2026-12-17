@@ -223,10 +223,10 @@ struct RedisReply(Movable):
     def bytes(self) raises -> Span[UInt8, origin_of(self._value)]:
         if self._cmd != CMD_GET or self._nil:
             raise Error("RedisReply: no value")
-        return Span(self._value)
+        return Span(self._value).unsafe_origin_cast[origin_of(self._value)]()
 
-    def text(self) raises -> StringSlice[origin_of(self._value)]:
-        return StringSlice(from_utf8=self.bytes())
+    def text(self) raises -> StringSpan[origin_of(self._value)]:
+        return StringSpan(from_utf8=self.bytes())
 
     def deleted(self) raises -> Int:
         if self._cmd != CMD_DEL:

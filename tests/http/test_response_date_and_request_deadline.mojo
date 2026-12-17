@@ -37,6 +37,7 @@ of staleness plus truncation to whole seconds.
 from std.collections import Optional
 from std.ffi import c_int, c_size_t, external_call
 from std.memory import stack_allocation
+from std.os import setenv
 from std.testing import assert_equal, assert_true, assert_false, TestSuite
 
 from flare.http import (
@@ -197,10 +198,10 @@ def _lower(s: String) -> String:
 
 def _count(hay: String, needle: String) -> Int:
     var n = 0
-    var i = hay.find(needle)
+    var i = hay.find(needle).or_else(-1)
     while i >= 0:
         n += 1
-        i = hay.find(needle, i + needle.byte_length())
+        i = hay.find(needle, i + needle.byte_length()).or_else(-1)
     return n
 
 
@@ -212,7 +213,7 @@ def _dates(wire: String) raises -> List[Int]:
     """
     var out = List[Int]()
     var marker = "\r\nDate: "
-    var i = wire.find(marker)
+    var i = wire.find(marker).or_else(-1)
     while i >= 0:
         var start = i + marker.byte_length()
         var value = String(
@@ -222,7 +223,7 @@ def _dates(wire: String) raises -> List[Int]:
         assert_true(t >= 0, "not an IMF-fixdate: '" + value + "'")
         assert_equal(String(wire[byte = start + 29 : start + 31]), "\r\n")
         out.append(t)
-        i = wire.find(marker, start)
+        i = wire.find(marker, start).or_else(-1)
     assert_equal(
         _count(_lower(wire), "\r\ndate:"), len(out), "stray Date field casing"
     )
@@ -258,13 +259,13 @@ def _mask_dates(wire: String) -> String:
     var out = String("")
     var marker = "\r\nDate: "
     var pos = 0
-    var i = wire.find(marker)
+    var i = wire.find(marker).or_else(-1)
     while i >= 0:
         var start = i + marker.byte_length()
         out += String(wire[byte=pos:start])
         out += "D" * 29
         pos = min(start + 29, wire.byte_length())
-        i = wire.find(marker, pos)
+        i = wire.find(marker, pos).or_else(-1)
     out += String(wire[byte=pos:])
     return out^
 
@@ -370,15 +371,9 @@ def _spawn(
         # Backend switches are set in the child only, so the test
         # process's own environment is never changed.
         if mode == SERVE_BUFFER_RING:
-            _ = external_call["setenv", c_int](
-                "FLARE_BUFRING_HANDLER".unsafe_ptr(), "1".unsafe_ptr(), c_int(1)
-            )
+            _ = setenv("FLARE_BUFRING_HANDLER", "1", True)
         elif mode == SERVE_NO_IO_URING:
-            _ = external_call["setenv", c_int](
-                "FLARE_DISABLE_IO_URING".unsafe_ptr(),
-                "1".unsafe_ptr(),
-                c_int(1),
-            )
+            _ = setenv("FLARE_DISABLE_IO_URING", "1", True)
         try:
             if mode == SERVE_CANCELLABLE:
                 srv.serve_cancellable(WithCancel(FnHandler(_app)))
@@ -491,11 +486,11 @@ def _read_until_close(fd: c_int) -> String:
 
 def _content_length(head: String) -> Int:
     var lo = _lower(head)
-    var i = lo.find("\r\ncontent-length: ")
+    var i = lo.find("\r\ncontent-length: ").or_else(-1)
     if i < 0:
         return -1
     var start = i + "\r\ncontent-length: ".byte_length()
-    var end = lo.find("\r\n", start)
+    var end = lo.find("\r\n", start).or_else(-1)
     var v = 0
     for c in lo[byte=start:end].as_bytes():
         v = v * 10 + Int(c) - 48
@@ -513,7 +508,7 @@ def _read_one(fd: c_int, head_only: Bool = False) -> String:
         if Int(n) <= 0:
             return got
         got += chr(Int(buf[unsafe_offset=0]))
-        var he = got.find("\r\n\r\n")
+        var he = got.find("\r\n\r\n").or_else(-1)
         if he < 0:
             continue
         if head_only:
@@ -719,8 +714,8 @@ def test_pipelined_response_behind_a_slow_one_has_a_current_date() raises:
     except:
         pass
     _stop(srv[0])
-    var a = got.find("\r\n\r\nslow")
-    var b = got.find("\r\n\r\nhi /after")
+    var a = got.find("\r\n\r\nslow").or_else(-1)
+    var b = got.find("\r\n\r\nhi /after").or_else(-1)
     assert_true(a >= 0 and b > a, "responses missing or out of order: " + got)
     var ds = _dates(got)
     assert_equal(len(ds), 2)
@@ -845,7 +840,7 @@ def test_pipelined_burst_dates_are_valid_and_in_order() raises:
     var at = 0
     for i in range(32):
         var body = "\r\n\r\nhi /p" + String(i)
-        var j = got.find(body, at)
+        var j = got.find(body, at).or_else(-1)
         assert_true(j >= at, "response " + String(i) + " out of order")
         at = j + body.byte_length()
     var ds = _dates(got)
@@ -884,7 +879,7 @@ def _check_trickled_head_408(mode: Int, method: String) raises:
     )
     assert_true("\r\nConnection: close\r\n" in got, ctx + ": " + got)
     _ = _one_date(got)
-    var he = got.find("\r\n\r\n")
+    var he = got.find("\r\n\r\n").or_else(-1)
     if method == "HEAD":
         assert_equal(he + 4, got.byte_length(), ctx + ": HEAD 408 has a body")
     assert_true(t1 > 0 and t1 - t0 <= 6, ctx + ": 408 arrived too late")
@@ -1026,9 +1021,9 @@ def test_partial_request_behind_pipelined_ones_is_served() raises:
         pass
     _stop(srv[0])
     assert_equal(_count(got, "HTTP/1.1 200 OK\r\n"), 3, got)
-    var a = got.find("hi /1")
-    var b = got.find("hi /2")
-    var d = got.find("hi /3")
+    var a = got.find("hi /1").or_else(-1)
+    var b = got.find("hi /2").or_else(-1)
+    var d = got.find("hi /3").or_else(-1)
     assert_true(a >= 0 and b > a and d > b, "out of order: " + got)
     assert_equal(len(_dates(got)), 3)
 
@@ -1102,7 +1097,7 @@ def test_random_splits_of_a_pipelined_stream_are_served_in_order() raises:
         var at = 0
         for i in range(8):
             var body = "got 11" if i == 3 else "hi /r" + String(i)
-            var j = got.find("\r\n\r\n" + body, at)
+            var j = got.find("\r\n\r\n" + body, at).or_else(-1)
             assert_true(j >= at, ctx + ": response " + String(i) + " missing")
             at = j + 4
         var ds = _dates(got)

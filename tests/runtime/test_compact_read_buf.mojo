@@ -169,10 +169,10 @@ def test_tail_shifts_in_place_for_every_overlap() raises:
     var n = 1000
     for drop in [1, 2, 3, 333, 499, 500, 501, 997, 999]:
         var buf = _filled(n, 8192)
-        var ptr = buf.unsafe_ptr()
+        var ptr = Int(buf.unsafe_ptr())
         _compact_read_buf_drop_prefix(buf, drop)
         assert_equal(len(buf), n - drop)
-        assert_true(buf.unsafe_ptr() == ptr, "drop " + String(drop))
+        assert_true(Int(buf.unsafe_ptr()) == ptr, "drop " + String(drop))
         assert_equal(buf.capacity(), 8192)
         for i in range(len(buf)):
             var j = i + drop
@@ -183,9 +183,9 @@ def test_tail_kept_in_place_at_the_retention_cap() raises:
     """A buffer of exactly 16 KiB, the size the read path grows to after
     a kept tail, keeps its allocation."""
     var buf = _filled(16384, 16384)
-    var ptr = buf.unsafe_ptr()
+    var ptr = Int(buf.unsafe_ptr())
     _compact_read_buf_drop_prefix(buf, 16000)
-    assert_true(buf.unsafe_ptr() == ptr)
+    assert_true(Int(buf.unsafe_ptr()) == ptr)
     assert_equal(len(buf), 384)
     assert_equal(Int(buf[0]), (16000 * 7 + 16000 // 251) & 0xFF)
 

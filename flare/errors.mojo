@@ -2,7 +2,7 @@
 
 from std.collections import Optional
 from std.format import Writable, Writer
-from std.io.file_descriptor import RawFileDescriptor
+from std.sys import stderr
 
 
 comptime HTTP_STATUS_ERROR_PREFIX: String = "HttpStatusError("
@@ -97,17 +97,18 @@ def parse_status_error(error_str: String) -> Optional[MappedHandlerError]:
     if not error_str.startswith(HTTP_STATUS_ERROR_PREFIX):
         return Optional[MappedHandlerError]()
     var lp = HTTP_STATUS_ERROR_PREFIX.byte_length() - 1  # index of the '('
-    var rp = error_str.find(")", lp)
-    if rp <= lp + 1:
+    var rp_opt = error_str.find(")", lp)
+    if not rp_opt or rp_opt.value() <= lp + 1:
         return Optional[MappedHandlerError]()
+    var rp = rp_opt.value()
     try:
         var status = Int(String(error_str[byte = lp + 1 : rp]))
         if status < 100 or status > 599:
             return Optional[MappedHandlerError]()
         var marker = error_str.find("): ", lp)
         var message = http_reason_phrase(status)
-        if marker != -1:
-            message = String(error_str[byte = marker + 3 :])
+        if marker:
+            message = String(error_str[byte = marker.value() + 3 :])
         return Optional[MappedHandlerError](MappedHandlerError(status, message))
     except:
         return Optional[MappedHandlerError]()
@@ -157,9 +158,7 @@ def format_error_log(
 
 def log_error_response(kind: String, request_id: String, message: String):
     """Log the full message of an error whose response body is sanitised."""
-    print(
-        format_error_log(kind, request_id, message), file=RawFileDescriptor(2)
-    )
+    print(format_error_log(kind, request_id, message), file=stderr)
 
 
 def log_handler_error(request_id: String, error_str: String):

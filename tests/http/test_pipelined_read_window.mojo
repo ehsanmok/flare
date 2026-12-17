@@ -134,15 +134,15 @@ struct _Wire:
     def pump(mut self, cfg: ServerConfig) raises:
         """One readable event, then flush, and again while a whole request
         is still buffered -- what the reactor loops do."""
-        var guard = 0
-        while guard < 1000:
+        var iter_guard = 0
+        while iter_guard < 1000:
             self.read_once(cfg)
             while self.ch.state == STATE_WRITING:
                 var step = self.ch.on_writable(cfg)
                 self.drain_client()
                 if step.done or not step.want_write:
                     break
-            guard += 1
+            iter_guard += 1
             if not (
                 self.ch.state == STATE_READING
                 and self.ch.has_buffered_request()

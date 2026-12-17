@@ -124,8 +124,8 @@ def _read_response(mut s: TlsStream, mut pending: List[UInt8]) raises -> String:
             var cl = 0
             var low = head.lower()
             var at = low.find("\r\ncontent-length:")
-            if at >= 0:
-                var j = at + 17
+            if at:
+                var j = at.value() + 17
                 while j < low.byte_length() and low.as_bytes()[j] == 32:
                     j += 1
                 while (
@@ -156,9 +156,9 @@ def _status(resp: String) -> String:
 
 def _body(resp: String) -> String:
     var at = resp.find("\r\n\r\n")
-    if at < 0:
+    if not at:
         return ""
-    return String(resp[byte = at + 4 :])
+    return String(resp[byte = at.value() + 4 :])
 
 
 # ── HTTP/1.1 over TLS ───────────────────────────────────────────────────────

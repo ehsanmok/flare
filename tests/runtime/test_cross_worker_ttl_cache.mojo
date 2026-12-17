@@ -542,7 +542,7 @@ struct _CacheHandler(Copyable, Handler):
         var tid = String(Int(current_thread_id()))
         var k = req.query_param("k")
         var q = req.url.find("?")
-        var path = String(req.url[byte=:q]) if q >= 0 else req.url
+        var path = String(req.url[byte = : q.value()]) if q else req.url
         if path == "/put":
             var ok_put = self.cache.put(k, _bytes(req.query_param("v")), 60_000)
             return ok(String("PUT" if ok_put else "REJECT", "|", tid, "|"))
@@ -606,14 +606,18 @@ def _http(port: UInt16, target: String) raises -> Tuple[String, String, String]:
         _ = _close(fd)
     if not got.startswith("HTTP/1.1 200"):
         raise Error("non-200 response: " + got)
-    var head_end = got.find("\r\n\r\n")
-    if head_end < 0:
+    var head_end_opt = got.find("\r\n\r\n")
+    if not head_end_opt:
         raise Error("response incomplete: " + got)
-    var body = String(got[byte = head_end + 4 :])
-    var p1 = body.find("|")
-    var p2 = body.find("|", p1 + 1)
-    if p1 < 0 or p2 < 0:
+    var body = String(got[byte = head_end_opt.value() + 4 :])
+    var p1_opt = body.find("|")
+    if not p1_opt:
         raise Error("malformed body: " + body)
+    var p1 = p1_opt.value()
+    var p2_opt = body.find("|", p1 + 1)
+    if not p2_opt:
+        raise Error("malformed body: " + body)
+    var p2 = p2_opt.value()
     return (
         String(body[byte=:p1]),
         String(body[byte = p1 + 1 : p2]),

@@ -69,16 +69,18 @@ def parse_alt_svc(value: String) raises -> AltSvcParse:
 def _parse_alt_value(alt: String) raises -> AltSvcEntry:
     var parts = alt.split(";")
     var head = String(parts[0].strip())
-    var eq = head.find("=")
-    if eq < 0:
+    var eq_opt = head.find("=")
+    if not eq_opt:
         raise Error("alt-svc: missing '=' in alt-value")
+    var eq = eq_opt.value()
     var protocol = String(String(head[byte=:eq]).strip())
     var authority = _unquote(String(String(head[byte = eq + 1 :]).strip()))
     if len(protocol.as_bytes()) == 0:
         raise Error("alt-svc: empty protocol-id")
-    var colon = authority.rfind(":")
-    if colon < 0:
+    var colon_opt = authority.rfind(":")
+    if not colon_opt:
         raise Error("alt-svc: alt-authority without ':'")
+    var colon = colon_opt.value()
     var host = String(String(authority[byte=:colon]).strip())
     var port_s = String(String(authority[byte = colon + 1 :]).strip())
     var port = atol(port_s)
@@ -88,9 +90,10 @@ def _parse_alt_value(alt: String) raises -> AltSvcEntry:
     var persist = False
     for j in range(1, len(parts)):
         var param = String(parts[j].strip())
-        var peq = param.find("=")
-        if peq < 0:
+        var peq_opt = param.find("=")
+        if not peq_opt:
             continue
+        var peq = peq_opt.value()
         var name = ascii_lower(String(String(param[byte=:peq]).strip()))
         var pval = String(String(param[byte = peq + 1 :]).strip())
         if name == "ma":
@@ -258,9 +261,9 @@ struct AltSvcStore(Copyable):
 
 def _origin_host(origin: String) -> String:
     var colon = origin.rfind(":")
-    if colon < 0:
+    if not colon:
         return origin
-    return String(origin[byte=:colon])
+    return String(origin[byte = : colon.value()])
 
 
 struct Http3WireChoice:

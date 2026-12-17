@@ -151,9 +151,7 @@ def _block_thunk[
     # The submitter owns the result / err / success buffers; it
     task_ptr.unsafe_free()
 
-    # Pointer is non-nullable; build C NULL from a runtime 0.
-    var null_addr = 0
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=null_addr)
+    return arg
 
 
 def _raise_cancel(prefix: String, reason: Int) raises:
@@ -238,9 +236,7 @@ def block_in_pool[
     msg_bytes.resize(n, UInt8(0))
     if n > 0:
         unsafe_memcpy(dest=msg_bytes.unsafe_ptr(), src=err_buf, count=n)
-    var msg = String(
-        unsafe_from_utf8=Span[UInt8, origin_of(msg_bytes)](msg_bytes)
-    )
+    var msg = String(unsafe_from_utf8=Span(msg_bytes))
 
     result_ptr.unsafe_free()
     err_buf.unsafe_free()

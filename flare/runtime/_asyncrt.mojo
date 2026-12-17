@@ -197,9 +197,10 @@ def _process_thread_count(pid: Int32) -> Int:
             var stat: String
             with open("/proc/self/stat", "r") as f:
                 stat = f.read()
-            var close = stat.rfind(")")
-            if close < 0:
+            var close_opt = stat.rfind(")")
+            if not close_opt:
                 return -1
+            var close = close_opt.value()
             # After ")": field 3 (state) is index 0, so field 20 is 17.
             var fields = stat[byte = close + 1 :].split()
             if len(fields) <= 17:

@@ -137,8 +137,8 @@ def _eq_static_slice(url: String, path_end: Int, pat: StaticString) -> Bool:
 
 @always_inline
 def _all_literal_routes[routes: List[ComptimeRoute]]() -> Bool:
-    for i in range(len(routes)):
-        if not _is_literal_pattern(routes[i].pattern):
+    comptime for i in range(len(routes)):
+        comptime if not _is_literal_pattern(routes[i].pattern):
             return False
     return True
 

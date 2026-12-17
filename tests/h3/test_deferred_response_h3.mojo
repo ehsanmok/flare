@@ -259,8 +259,7 @@ def _wait_started(run: _Run) raises:
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _serve_entry(arg: _Opaque) -> _Opaque:

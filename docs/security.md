@@ -79,7 +79,7 @@ runs at every release tag.
 
 ## Fuzz / property-test budget
 
-81 harnesses today (67 fuzz + 14 property), covering:
+92 harnesses today (67 fuzz + 25 property), covering:
 
 - HTTP parsing (request, response, headers, URL, cookies, auth,
   Accept-Encoding negotiation)
@@ -111,7 +111,7 @@ runs at every release tag.
   budget, the unary driver's typed errors and the `te` trailers
   token (RFC 9110 §10.1.4)
 
-81 harnesses, 9M+ runs combined, zero crashes to date.
+92 harnesses, 9M+ runs combined, zero crashes to date.
 
 **All 81 run nightly.** Until v0.11 the scheduled job ran ten of
 them by name, so the entire QUIC, HTTP/3 and QPACK family and both

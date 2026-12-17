@@ -30,10 +30,9 @@ from flare.runtime._thread import (
 
 
 @always_inline
-def _null_out() -> Pointer[UInt8, MutUntrackedOrigin]:
-    # Pointer is non-nullable; build C NULL from a runtime 0.
-    var null_addr = 0
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=null_addr)
+def _dummy_arg() -> Pointer[UInt8, MutUntrackedOrigin]:
+    # Non-null sentinel never dereferenced by _nop (Pointer is non-nullable).
+    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=1)
 
 
 def _write_42(
@@ -42,7 +41,7 @@ def _write_42(
     """Treat ``arg`` as a ``Pointer[Int]`` and write 42 to it."""
     var as_int_ptr = arg.unsafe_bitcast[Int]()
     as_int_ptr[] = 42
-    return _null_out()
+    return arg
 
 
 def _increment_counter(
@@ -53,14 +52,14 @@ def _increment_counter(
     """
     var p = arg.unsafe_bitcast[Int]()
     p[] = p[] + 1
-    return _null_out()
+    return arg
 
 
 def _nop(
     arg: Pointer[UInt8, MutUntrackedOrigin],
 ) -> Pointer[UInt8, MutUntrackedOrigin]:
     """Do nothing; used to probe join semantics in isolation."""
-    return _null_out()
+    return arg
 
 
 # ── num_cpus ────────────────────────────────────────────────────────────────
@@ -94,7 +93,7 @@ def test_current_thread_id_nonzero() raises:
 
 def test_spawn_join_noop() raises:
     """A spawned thread that does nothing still joins cleanly."""
-    var h = ThreadHandle.spawn[_nop](_null_out())
+    var h = ThreadHandle.spawn[_nop](_dummy_arg())
     h.join()
 
 
@@ -162,7 +161,7 @@ def test_pin_to_cpu_min_of_available() raises:
     var target = 0
     if n > 1:
         target = 1
-    var h = ThreadHandle.spawn_os[_nop](_null_out())
+    var h = ThreadHandle.spawn_os[_nop](_dummy_arg())
     h.pin_to_cpu(target)
     h.join()
 
@@ -173,7 +172,7 @@ def test_pin_to_cpu_min_of_available() raises:
 def test_many_spawn_join_cycles() raises:
     """Spawning + joining 8 threads in sequence does not leak resources."""
     for _ in range(8):
-        var h = ThreadHandle.spawn[_nop](_null_out())
+        var h = ThreadHandle.spawn[_nop](_dummy_arg())
         h.join()
 
 
@@ -182,7 +181,7 @@ def _write_tid(
 ) -> Pointer[UInt8, MutUntrackedOrigin]:
     var as_u64_ptr = arg.unsafe_bitcast[UInt64]()
     as_u64_ptr[] = current_thread_id()
-    return _null_out()
+    return _dummy_arg()
 
 
 def test_thread_id_unique_across_os_threads() raises:

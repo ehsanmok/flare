@@ -67,14 +67,14 @@ def jit_invocation(line: String) -> Bool:
     var bytes = line.as_bytes()
     var start = 0
     while True:
-        var k = line.find("mojo ", start)
+        var k = line.find("mojo ", start).or_else(-1)
         if k < 0:
             return False
         start = k + 5
         if k > 0 and _is_word_byte(bytes[k - 1]):
             continue
         var tail = String(line[byte = k + 5 :])
-        var tick = tail.find("`")
+        var tick = tail.find("`").or_else(-1)
         var rest = String(tail[byte=0:tick]) if tick >= 0 else tail
         var raw = rest.split(" ")
         var toks = List[String]()
@@ -106,7 +106,7 @@ def jit_invocation(line: String) -> Bool:
             continue
         if first == "run":
             for m in range(j + 1, len(toks)):
-                if toks[m].find(".mojo") >= 0:
+                if Bool(toks[m].find(".mojo")):
                     return True
                 if (
                     toks[m].startswith("$") or toks[m].startswith('"$')
@@ -114,7 +114,7 @@ def jit_invocation(line: String) -> Bool:
                     return True
             continue
         if (
-            first.find(".mojo") >= 0
+            Bool(first.find(".mojo"))
             or first.startswith("$")
             or first.startswith('"$')
         ):
@@ -187,9 +187,9 @@ comptime GEN = "tests/tools/gen_test_aggregates.py"
 
 def _standalone() raises -> List[String]:
     var t = _read(RUNNER)
-    var a = t.find("STANDALONE=(")
+    var a = t.find("STANDALONE=(").or_else(-1)
     assert_true(a >= 0, "STANDALONE=( array not found in " + RUNNER)
-    var b = t.find(")", a)
+    var b = t.find(")", a).or_else(-1)
     assert_true(b > a, "STANDALONE array not closed")
     var out = List[String]()
     for ln in String(t[byte = a + 12 : b]).split("\n"):
@@ -201,15 +201,15 @@ def _standalone() raises -> List[String]:
 
 def _exclude() raises -> List[String]:
     var t = _read(GEN)
-    var a = t.find("EXCLUDE = {")
+    var a = t.find("EXCLUDE = {").or_else(-1)
     assert_true(a >= 0, "EXCLUDE = { not found in " + GEN)
-    var b = t.find("\n}", a)
+    var b = t.find("\n}", a).or_else(-1)
     assert_true(b > a, "EXCLUDE set not closed")
     var out = List[String]()
     for ln in String(t[byte=a:b]).split("\n"):
         var s = String(String(ln).strip())
         if s.startswith('"tests/'):
-            var e = s.find('"', 1)
+            var e = s.find('"', 1).or_else(-1)
             out.append(String(s[byte=1:e]))
     return out^
 
@@ -222,7 +222,7 @@ def test_runner_never_jits() raises:
         assert_false(
             jit_invocation(ln), RUNNER + " JIT-invokes mojo: " + String(ln)
         )
-        if ln.find("mojo build") >= 0:
+        if Bool(ln.find("mojo build")):
             saw_build = True
     assert_true(saw_build, RUNNER + " never runs `mojo build`")
 
@@ -262,7 +262,7 @@ def _fuzz_task_lines() raises -> List[String]:
         var s = String(ln)
         if not (s.startswith("fuzz-") or s.startswith("prop-")):
             continue
-        var key_end = s.find("=")
+        var key_end = s.find("=").or_else(-1)
         var key = String(String(s[byte=0:key_end]).strip())
         if key.endswith("-all"):
             continue
@@ -284,10 +284,10 @@ def test_fuzz_and_prop_tasks_build_then_run() raises:
     for t in tasks:
         assert_false(jit_invocation(t), "pixi.toml JIT task: " + t)
         # A task that delegates to a script: the script must not JIT either.
-        var b = t.find("bash ")
+        var b = t.find("bash ").or_else(-1)
         if b >= 0:
             var rest = String(String(t[byte = b + 5 :]).strip())
-            var sp = rest.find(" ")
+            var sp = rest.find(" ").or_else(-1)
             var tok = String(rest[byte=0:sp]) if sp >= 0 else rest
             var script = String(
                 tok[byte = 0 : tok.byte_length() - 1]
@@ -300,7 +300,7 @@ def test_fuzz_and_prop_tasks_build_then_run() raises:
     for h in hs:
         var found = False
         for t in tasks:
-            if t.find(h) >= 0:
+            if Bool(t.find(h)):
                 found = True
         assert_true(found, "no fuzz/prop task runs fuzz/" + h + ".mojo")
 
@@ -315,8 +315,8 @@ def _check_doc(path: String) raises:
             jit_invocation(String(ln)),
             path + " has a JIT instruction: " + String(ln),
         )
-    assert_true(t.find("mojo build") >= 0, path + " shows no `mojo build`")
-    assert_true(t.find(" -o ") >= 0, path + " shows no `mojo build ... -o`")
+    assert_true(Bool(t.find("mojo build")), path + " shows no `mojo build`")
+    assert_true(Bool(t.find(" -o ")), path + " shows no `mojo build ... -o`")
 
 
 def test_build_md_single_file_is_aot() raises:
@@ -372,7 +372,7 @@ def test_fuzz_harness_counts_in_docs() raises:
         var t = _read(d)
         var at = 0
         while True:
-            var k = t.find(" harnesses", at)
+            var k = t.find(" harnesses", at).or_else(-1)
             if k < 0:
                 break
             at = k + 1
@@ -383,7 +383,7 @@ def test_fuzz_harness_counts_in_docs() raises:
             assert_equal(v, n, d + ": stale harness count " + String(v))
         at = 0
         while True:
-            var k = t.find(" fuzz + ", at)
+            var k = t.find(" fuzz + ", at).or_else(-1)
             if k < 0:
                 break
             at = k + 1
@@ -446,7 +446,7 @@ def test_build_md_describes_standalone_and_exclude() raises:
             " files",
             " of them",
         ]:
-            if t.find(String(form) + String(noun)) >= 0:
+            if t.find(String(form) + String(noun)).or_else(-1) >= 0:
                 ok = True
     assert_true(
         ok,
@@ -458,7 +458,9 @@ def test_build_md_describes_standalone_and_exclude() raises:
         + " or ' of them'",
     )
     if n != 9:
-        assert_true(t.find("nine tests") < 0, "docs/build.md still says nine")
+        assert_true(
+            not Bool(t.find("nine tests")), "docs/build.md still says nine"
+        )
     for e in ex:
         var in_sa = False
         for s in sa:
@@ -466,9 +468,9 @@ def test_build_md_describes_standalone_and_exclude() raises:
                 in_sa = True
         if in_sa:
             continue
-        var base = String(e[byte = e.rfind("/") + 1 :]).lower()
+        var base = String(e[byte = e.rfind("/").or_else(-1) + 1 :]).lower()
         assert_true(
-            t.find(base) >= 0,
+            Bool(t.find(base)),
             "docs/build.md does not name EXCLUDE-only test " + base,
         )
 

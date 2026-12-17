@@ -192,7 +192,7 @@ def _responses(raw: String) raises -> List[String]:
     var out = List[String]()
     var rest = raw
     while rest.byte_length() > 0:
-        var head_end = rest.find("\r\n\r\n")
+        var head_end = rest.find("\r\n\r\n").or_else(-1)
         if head_end < 0:
             raise Error("truncated head: " + rest)
         var head = String(rest[byte=0:head_end])
@@ -203,7 +203,7 @@ def _responses(raw: String) raises -> List[String]:
         var allow = String("")
         for i in range(1, len(lines)):
             var line = String(lines[i])
-            var colon = line.find(":")
+            var colon = line.find(":").or_else(-1)
             if colon < 0:
                 continue
             var name = _lower(String(line[byte=0:colon]))
@@ -291,9 +291,9 @@ def test_pipelined_batch_split_mid_request_line() raises:
     """The same batch delivered in pieces cut inside request lines and
     inside a param segment routes the same way."""
     var all = _batch()
-    var cut1 = all.find("/users/4") + 8
-    var cut2 = all.find("/files//a") + 3
-    var cut3 = all.find("/api/ite") + 6
+    var cut1 = all.find("/users/4").or_else(-1) + 8
+    var cut2 = all.find("/files//a").or_else(-1) + 3
+    var cut3 = all.find("/api/ite").or_else(-1) + 6
     assert_true(cut1 < cut2 and cut2 < cut3)
     var parts = List[String]()
     parts.append(String(all[byte=0:cut1]))

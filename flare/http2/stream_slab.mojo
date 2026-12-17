@@ -249,7 +249,7 @@ struct StreamSlab[S: Copyable & Defaultable & Deinitable & SlabEntry](
                 if old_a != new_a or old_r != new_r:
                     self._forget(sid, old_a, old_r)
                     self._remember(sid, new_a, new_r)
-                vp[] = value^
+                self.fast.unsafe_ptr().unsafe_offset(slot)[] = value^
                 return
         var prior = self._flags(sid)
         self._forget(sid, prior[0], prior[1])

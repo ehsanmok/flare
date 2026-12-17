@@ -1,6 +1,7 @@
 """Multicore scheduler: 1 shared listener, N reactors, N workers."""
 
 from std.atomic import Atomic, Ordering
+from std.collections import Optional
 from std.ffi import c_int, external_call
 from std.memory import Layout, Pointer, alloc, stack_allocation
 
@@ -94,7 +95,7 @@ struct Scheduler[F: Frontend](Movable):
     """Owns ``num_workers`` workers, each running a frontend's serving loop sharing a single listener fd (or its own
     """
 
-    var _workers_ptr: Pointer[ThreadHandle, MutUntrackedOrigin]
+    var _workers_ptr: Optional[Pointer[ThreadHandle, MutUntrackedOrigin]]
     var _workers_len: Int
     var _shared_listener_addr: Int
     var _shared_listener_fd: Int
@@ -107,11 +108,7 @@ struct Scheduler[F: Frontend](Movable):
 
     def __init__(out self):
         """Build an empty scheduler; use ``Scheduler.start`` instead."""
-        # Pointer is non-nullable; build C NULL from a runtime 0.
-        var null_addr = 0
-        self._workers_ptr = Pointer[ThreadHandle, MutUntrackedOrigin](
-            unsafe_from_address=null_addr
-        )
+        self._workers_ptr = None
         self._workers_len = 0
         self._shared_listener_addr = 0
         self._shared_listener_fd = -1
@@ -154,11 +151,9 @@ struct Scheduler[F: Frontend](Movable):
             use_reuseport_workers = False
 
         var listener_fd: Int = -1
-        # Pointer is non-nullable; build C NULL from a runtime 0.
-        var null_addr = 0
-        var listener_ptr = Pointer[TcpListener, MutUntrackedOrigin](
-            unsafe_from_address=null_addr
-        )
+        var listener_ptr: Optional[
+            Pointer[TcpListener, MutUntrackedOrigin]
+        ] = None
         var prebind_per_worker = (
             frontend_demands_per_worker
             or use_reuseport_workers
@@ -288,7 +283,9 @@ struct Scheduler[F: Frontend](Movable):
             var spawned = False
             try:
                 var th = ThreadHandle.spawn_os[_worker_entry[Self.F]](arg)
-                s._workers_ptr.unsafe_offset(s._workers_len).unsafe_write(th^)
+                s._workers_ptr.value().unsafe_offset(
+                    s._workers_len
+                ).unsafe_write(th^)
                 s._workers_len += 1
                 s._ctx_addrs.append(ctx_addr)
                 spawned = True
@@ -296,18 +293,15 @@ struct Scheduler[F: Frontend](Movable):
                 pass
             if not spawned:
                 store_stop_flag(stopping_addr, True)
+                var wp = s._workers_ptr.value()
                 for j in range(s._workers_len):
                     try:
-                        s._workers_ptr.unsafe_offset(j)[].join()
+                        wp.unsafe_offset(j)[].join()
                     except:
                         pass
-                    s._workers_ptr.unsafe_offset(j).unsafe_deinit_pointee()
-                _scheduler_free_raw(s._workers_ptr.unsafe_bitcast[UInt8]())
-                # Pointer is non-nullable; C NULL from a runtime 0.
-                var null_addr = 0
-                s._workers_ptr = Pointer[ThreadHandle, MutUntrackedOrigin](
-                    unsafe_from_address=null_addr
-                )
+                    wp.unsafe_offset(j).unsafe_deinit_pointee()
+                _scheduler_free_raw(wp.unsafe_bitcast[UInt8]())
+                s._workers_ptr = None
                 s._workers_len = 0
                 _scheduler_free_ctxs[Self.F](s._ctx_addrs)
                 s._ctx_addrs.clear()
@@ -322,9 +316,10 @@ struct Scheduler[F: Frontend](Movable):
                 balance_group_free(s._balance_addr)
                 s._balance_addr = 0
                 s._free_per_worker_listeners()
-                if Int(listener_ptr) != 0:
-                    listener_ptr.unsafe_deinit_pointee()
-                    _scheduler_free_raw(listener_ptr.unsafe_bitcast[UInt8]())
+                if listener_ptr:
+                    var lp_clean = listener_ptr.value()
+                    lp_clean.unsafe_deinit_pointee()
+                    _scheduler_free_raw(lp_clean.unsafe_bitcast[UInt8]())
                 s._shared_listener_addr = 0
                 s._shared_listener_fd = -1
                 _scheduler_free_raw(stop_raw)
@@ -337,12 +332,11 @@ struct Scheduler[F: Frontend](Movable):
         """Undo a ``start`` that failed before any worker was spawned: free the listeners, stats cells, stop flag and worker array.
         """
         self._free_resources()
-        if Int(self._workers_ptr) != 0:
-            _scheduler_free_raw(self._workers_ptr.unsafe_bitcast[UInt8]())
-            var null_addr = 0
-            self._workers_ptr = Pointer[ThreadHandle, MutUntrackedOrigin](
-                unsafe_from_address=null_addr
+        if self._workers_ptr:
+            _scheduler_free_raw(
+                self._workers_ptr.value().unsafe_bitcast[UInt8]()
             )
+            self._workers_ptr = None
         self._workers_len = 0
 
     def _signal_stop(mut self):
@@ -350,18 +344,16 @@ struct Scheduler[F: Frontend](Movable):
             store_stop_flag(self._stopping_addr, True)
 
     def _join_workers(mut self):
-        for i in range(self._workers_len):
-            try:
-                self._workers_ptr.unsafe_offset(i)[].join()
-            except:
-                pass
-            self._workers_ptr.unsafe_offset(i).unsafe_deinit_pointee()
-        if self._workers_len > 0:
-            _scheduler_free_raw(self._workers_ptr.unsafe_bitcast[UInt8]())
-            var null_addr = 0
-            self._workers_ptr = Pointer[ThreadHandle, MutUntrackedOrigin](
-                unsafe_from_address=null_addr
-            )
+        if self._workers_len > 0 and self._workers_ptr:
+            var wp = self._workers_ptr.value()
+            for i in range(self._workers_len):
+                try:
+                    wp.unsafe_offset(i)[].join()
+                except:
+                    pass
+                wp.unsafe_offset(i).unsafe_deinit_pointee()
+            _scheduler_free_raw(wp.unsafe_bitcast[UInt8]())
+            self._workers_ptr = None
             self._workers_len = 0
 
     def _record_crash_count(mut self):
@@ -455,22 +447,20 @@ struct Scheduler[F: Frontend](Movable):
                     break
                 _ = external_call["sched_yield", c_int]()
         var stuck = List[Int]()
-        for i in range(n):
-            try:
-                if done[i]:
-                    self._workers_ptr.unsafe_offset(i)[].join()
-                else:
-                    self._workers_ptr.unsafe_offset(i)[].detach()
-                    stuck.append(i)
-            except:
-                pass
-            self._workers_ptr.unsafe_offset(i).unsafe_deinit_pointee()
-        if n > 0:
-            _scheduler_free_raw(self._workers_ptr.unsafe_bitcast[UInt8]())
-            var null_addr = 0
-            self._workers_ptr = Pointer[ThreadHandle, MutUntrackedOrigin](
-                unsafe_from_address=null_addr
-            )
+        if n > 0 and self._workers_ptr:
+            var wp = self._workers_ptr.value()
+            for i in range(n):
+                try:
+                    if done[i]:
+                        wp.unsafe_offset(i)[].join()
+                    else:
+                        wp.unsafe_offset(i)[].detach()
+                        stuck.append(i)
+                except:
+                    pass
+                wp.unsafe_offset(i).unsafe_deinit_pointee()
+            _scheduler_free_raw(wp.unsafe_bitcast[UInt8]())
+            self._workers_ptr = None
             self._workers_len = 0
 
         var reports = List[ShutdownReport]()

@@ -6,7 +6,7 @@ diff --git a/flare/grpc/server.mojo b/flare/grpc/server.mojo
          raise Error("grpc adapter: content-type must be application/grpc")
      # RFC 9110 §10.1.4: TE holds a comma-separated list of tokens and
 -    if not _te_has_trailers_token(headers.te):
-+    if headers.te.find("trailers") < 0:
++    if "trailers" not in headers.te:
          raise Error("grpc adapter: te header must include 'trailers'")
      var deadline_us = UInt64(0)
      if Bool(headers.timeout):

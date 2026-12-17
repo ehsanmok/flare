@@ -324,7 +324,7 @@ def test_render_into_reuses_caller_buffer() raises:
     var roomy = expected.byte_length() * 2 + 64
     var out = List[UInt8](capacity=roomy)
     var capacity_before = out.capacity()
-    var addr_before = out.unsafe_ptr()
+    var addr_before = Int(out.unsafe_ptr())
 
     t.render_into(ctx, out)
     assert_equal(_to_string(out), expected)
@@ -336,7 +336,7 @@ def test_render_into_reuses_caller_buffer() raises:
     t.render_into(ctx, out)
     assert_equal(_to_string(out), expected)
     assert_equal(out.capacity(), capacity_after_first)
-    assert_true(out.unsafe_ptr() == addr_before)
+    assert_true(Int(out.unsafe_ptr()) == addr_before)
 
 
 def test_render_into_does_not_expose_stale_buffer_bytes() raises:

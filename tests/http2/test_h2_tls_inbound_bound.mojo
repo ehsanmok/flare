@@ -56,8 +56,7 @@ comptime _READ_CAP: Int = _INBOUND_BOUND + _READ_CHUNK
 
 
 def _null() -> Pointer[UInt8, MutUntrackedOrigin]:
-    var z = 0
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=z)
+    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=1)
 
 
 # ── Fill-bound test ─────────────────────────────────────────────────────────

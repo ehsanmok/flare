@@ -162,8 +162,7 @@ struct _Run(Movable):
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _serve_entry(arg: _Opaque) -> _Opaque:
@@ -215,12 +214,12 @@ def _req(path: String) -> String:
 def _count(hay: String, needle: String) -> Int:
     var n = 0
     var left = hay
-    var at = left.find(needle)
+    var at = left.find(needle).or_else(-1)
     while at >= 0:
         n += 1
         var rest = String(left[byte = at + needle.byte_length() :])
         left = rest^
-        at = left.find(needle)
+        at = left.find(needle).or_else(-1)
     return n
 
 
@@ -272,7 +271,7 @@ def test_pipelined_batch_flushes_before_a_later_request_parks() raises:
     )
     assert_true(early.endswith("plain"))
     assert_equal(_count(all, "HTTP/1.1 200"), 3)
-    var second = all.find("second")
+    var second = all.find("second").or_else(-1)
     assert_true(second > 0 and all.endswith("plain"))
     assert_equal(_ld(ctr, C_REL), 1)
     assert_equal(_ld(ctr, C_REASON) - 1, CancelReason.NONE)
@@ -378,7 +377,7 @@ def test_parked_read_cap_holds_pipelined_bytes_then_serves_them() raises:
     assert_false(got_early, "a pipelined request was served while parked")
     assert_equal(_count(all, "HTTP/1.1 200"), N + 1)
     # The parked request's answer is the first one on the wire.
-    var head_end = all.find("\r\n\r\n")
+    var head_end = all.find("\r\n\r\n").or_else(-1)
     assert_true(String(all[byte = head_end + 4 :]).startswith("first"))
     assert_true(all.endswith("plain"))
     assert_equal(_ld(ctr, C_REL), 1)

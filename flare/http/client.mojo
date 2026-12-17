@@ -160,7 +160,7 @@ struct PoolStats(Copyable):
     var quic_dials: Int
 
 
-comptime FLARE_VERSION: String = "0.13.1"
+comptime FLARE_VERSION: String = "0.14.0"
 
 comptime DEFAULT_USER_AGENT: String = "flare/" + FLARE_VERSION
 
@@ -1448,7 +1448,7 @@ struct HttpClient(Movable):
         var el = String(enc.strip()).lower()
         if el == "identity" or el == "":
             return resp^
-        if el.find(",") >= 0:
+        if "," in el:
             return resp^  # stacked encodings unsupported: leave raw
         try:
             var decoded = decode_content(

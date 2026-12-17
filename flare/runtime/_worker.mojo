@@ -83,5 +83,4 @@ def _worker_entry[F: Frontend](arg: _OpaquePtr) -> _OpaquePtr:
     restore_thread_affinity(saved_mask)
     store_worker_stat(ctx_ptr[].stats_addr, WORKER_STAT_DONE, 1)
 
-    var null_addr = 0
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=null_addr)
+    return arg

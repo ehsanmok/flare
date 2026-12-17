@@ -41,6 +41,7 @@ from flare.net._libc import (
     KEVENT_SIZE,
     _kqueue,
     _kevent,
+    _kevent_no_timeout,
     _kevent_set,
     _kevent_read_ident,
     _kevent_read_filter,
@@ -420,18 +421,12 @@ struct Reactor(Movable):
                     ts,
                 )
             else:
-                # Pointer is non-nullable; C NULL from a runtime 0.
-                var null_addr = 0
-                var null_ts = Pointer[UInt8, MutUntrackedOrigin](
-                    unsafe_from_address=null_addr
-                )
-                n = _kevent(
+                n = _kevent_no_timeout(
                     self._fd,
                     changes,
                     c_int(0),
                     buf_ptr,
                     c_int(max_events),
-                    null_ts,
                 )
             if n < c_int(0):
                 var e = get_errno()

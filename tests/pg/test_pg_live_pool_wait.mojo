@@ -119,7 +119,7 @@ def _read(mut c: TcpStream) raises -> _Resp:
     var s = String(unsafe_from_utf8=Span[UInt8, _](got))
     if s.byte_length() < 12:
         return _Resp(String(""), s)
-    var cut = s.find("\r\n\r\n")
+    var cut = s.find("\r\n\r\n").or_else(-1)
     var body = String(s[byte = cut + 4 :]) if cut >= 0 else String("")
     return _Resp(String(s[byte=9:12]), body)
 
@@ -149,7 +149,7 @@ def _assert_sanitized(body: String, what: String) raises:
         "connection",
     ]
     for bad in bads:
-        assert_false(l.find(bad) >= 0, what + ": body leaks '" + bad + "'")
+        assert_false(Bool(l.find(bad)), what + ": body leaks '" + bad + "'")
 
 
 def _broken(c: HttpClient, base: String) raises -> Int:

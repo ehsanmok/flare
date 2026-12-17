@@ -35,7 +35,7 @@ def _serve(req: Request) raises -> Response:
         return r^
     if req.url.endswith("/empty"):
         return Response(status=204)
-    var at = req.url.find("/size/")
+    var at = req.url.find("/size/").or_else(-1)
     if at >= 0:
         var n = Int(req.url[byte = at + 6 :])
         var r = Response(status=200, body=_pattern(n))

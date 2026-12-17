@@ -36,20 +36,17 @@ from flare.net import SocketAddr
 
 
 @always_inline
-def _null_arg() -> _OpaquePtr:
-    # Pointer is non-nullable; build C NULL from a runtime 0.
-    var null_addr = 0
-    return _OpaquePtr(unsafe_from_address=null_addr)
+def _dummy_arg() -> _OpaquePtr:
+    # Non-null sentinel (Pointer is non-nullable).
+    return _OpaquePtr(unsafe_from_address=1)
 
 
 def _increment(arg: _OpaquePtr) -> _OpaquePtr:
-    """Increment the int at ``arg`` and return NULL."""
-    # Pointer dropped __bool__; check the address explicitly.
-    if Int(arg) != 0:
+    """Increment the int at ``arg`` when it is a real pointer."""
+    if Int(arg) > 1:
         var p = arg.unsafe_bitcast[Int]()
         p[] = p[] + 1
-    var null_addr = 0
-    return _OpaquePtr(unsafe_from_address=null_addr)
+    return arg
 
 
 def target(data: List[UInt8]) raises:
@@ -60,7 +57,7 @@ def target(data: List[UInt8]) raises:
         return
 
     # Stage 1: spawn + join, with optional pinning.
-    var h = ThreadHandle.spawn[_increment](_null_arg())
+    var h = ThreadHandle.spawn[_increment](_dummy_arg())
     var cpu = Int(data[0]) % max(1, num_cpus())
     try:
         h.pin_to_cpu(cpu)

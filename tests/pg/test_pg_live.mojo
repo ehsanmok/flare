@@ -154,8 +154,7 @@ def _add(base: Int, i: Int, v: Int = 1) -> Int:
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 # ── The app ─────────────────────────────────────────────────────────────────
@@ -601,8 +600,8 @@ def _check_items(c: HttpClient, base: String, upd_id: Int) raises:
     r = c.get(base + "/items/3")
     assert_equal(r.status, 500, "NULL through text")
     var body = r.text()
-    assert_false(body.find("NULL") >= 0 or body.find("null") >= 0, body)
-    assert_false(body.find("pg") >= 0, body)
+    assert_false(Bool(body.find("NULL")) or Bool(body.find("null")), body)
+    assert_false(Bool(body.find("pg")), body)
     # UPDATE with parameters, then the new value is read back
     var newp = 700 + upd_id
     r = c.post(base + "/items/" + String(upd_id), String(newp))
@@ -618,7 +617,7 @@ def _check_items(c: HttpClient, base: String, upd_id: Int) raises:
     # value that fails the int cast server-side (SERVER -> 500)
     r = c.get(base + "/text/1%20OR%201=1")
     assert_equal(r.status, 500)
-    assert_false(r.text().find("invalid input") >= 0, "server text leaked")
+    assert_false(Bool(r.text().find("invalid input")), "server text leaked")
     r = c.get(base + "/items/1")
     assert_equal(r.status, 200, "connection reusable after a SERVER error")
 
@@ -803,9 +802,9 @@ def test_live_wrong_password_is_auth() raises:
     var r = c.get(_base(srv) + "/items/1")
     assert_equal(r.status, 500, "AUTH -> sanitized 500")
     var body = r.text()
-    assert_false(body.find("password") >= 0, body)
-    assert_false(body.find("authentication") >= 0, body)
-    assert_false(body.find("definitely-wrong-pw") >= 0, body)
+    assert_false(Bool(body.find("password")), body)
+    assert_false(Bool(body.find("authentication")), body)
+    assert_false(Bool(body.find("definitely-wrong-pw")), body)
     var st = _settle(c, _base(srv), 2)
     assert_equal(st.open, 0)
     assert_true(st.closed >= 1 and st.calls_failed >= 1)

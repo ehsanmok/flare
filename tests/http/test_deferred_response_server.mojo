@@ -376,7 +376,7 @@ struct _Probe(Pending):
 def _seg(url: String, i: Int) -> String:
     """``i``-th '/'-separated segment of the path (query stripped)."""
     var path = url
-    var q = url.find("?")
+    var q = url.find("?").or_else(-1)
     if q >= 0:
         path = String(url[byte=:q])
     var parts = path.split("/")
@@ -508,8 +508,7 @@ struct _StuffBody[Inner: Handler & Copyable](Copyable, Handler):
 
 
 def _null() -> _Opaque:
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 struct _Run[H: Handler & Copyable](Movable):
@@ -610,7 +609,7 @@ struct _Resp(Movable):
         var lines = self.head.split("\r\n")
         for i in range(1, len(lines)):
             var line = String(lines[i])
-            var c = line.find(":")
+            var c = line.find(":").or_else(-1)
             if c > 0 and String(line[byte=:c]).strip().lower() == want:
                 return String(String(line[byte = c + 1 :]).strip())
         return String("")
@@ -621,7 +620,7 @@ struct _Resp(Movable):
         var lines = self.head.split("\r\n")
         for i in range(1, len(lines)):
             var line = String(lines[i])
-            var c = line.find(":")
+            var c = line.find(":").or_else(-1)
             if c > 0 and String(line[byte=:c]).strip().lower() == want:
                 n += 1
         return n
@@ -1239,13 +1238,13 @@ struct _MuxGet(Pending):
             raise Error("mux upstream closed")
         m.partial += String(unsafe_from_utf8=Span[UInt8, _](buf)[0:n])
         while True:
-            var nl = m.partial.find("\n")
+            var nl = m.partial.find("\n").or_else(-1)
             if nl < 0:
                 break
             var line = String(m.partial[byte=:nl])
             var rest = String(m.partial[byte = nl + 1 :])
             m.partial = rest^
-            var colon = line.find(":")
+            var colon = line.find(":").or_else(-1)
             var t = atol(String(line[byte=:colon]))
             m.replies[t] = String(line[byte = colon + 1 :])
             if t != self.tag and t in m.wakers:

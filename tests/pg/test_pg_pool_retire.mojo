@@ -495,8 +495,7 @@ def _serve_entry(arg: _Opaque) -> _Opaque:
         srv[].serve(app^)
     except e:
         print("pg retire test:serve raised:", e)
-    var z = 0
-    return _Opaque(unsafe_from_address=z)
+    return _Opaque(unsafe_from_address=1)
 
 
 def _start(mut run: _Run) raises -> ThreadHandle:
@@ -583,7 +582,7 @@ def _raw_reply(mut c: TcpStream) raises -> String:
             break
         got.extend(Span[UInt8, _](buf)[0:n])
     var s = String(unsafe_from_utf8=Span[UInt8, _](got))
-    var cut = s.find("\r\n\r\n")
+    var cut = s.find("\r\n\r\n").or_else(-1)
     if s.byte_length() < 12 or cut < 0:
         return s
     return String(s[byte=9:12]) + " " + String(s[byte = cut + 4 :])
