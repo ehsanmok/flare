@@ -23,6 +23,7 @@ which worker holds each connection. Scenarios:
 from std.collections import Dict
 from std.ffi import c_int, c_size_t, c_uint, external_call
 from std.memory import stack_allocation
+from std.sys.info import CompilationTarget
 from std.testing import assert_equal, assert_true, TestSuite
 
 from flare.utils import SIGKILL, exit, fork, kill, usleep, waitpid
@@ -55,7 +56,9 @@ struct _TidHandler(Copyable, Handler):
     var unused: Int
 
     def serve(self, req: Request) raises -> Response:
-        var tid = Int(external_call["gettid", c_int]())
+        var tid = 0
+        comptime if CompilationTarget.is_linux():
+            tid = Int(external_call["gettid", c_int]())
         var s = String(tid)
         var padded = String("")
         for _ in range(_TID_WIDTH - s.byte_length()):
@@ -142,6 +145,8 @@ comptime _CLOSE = (
 
 
 def test_connections_spread_evenly_across_workers() raises:
+    comptime if not CompilationTarget.is_linux():
+        return
     var started = _start_server()
     var pid = started[0]
     var port = started[1]
@@ -186,6 +191,8 @@ def test_connections_spread_evenly_across_workers() raises:
 
 
 def test_short_connections_complete_while_workers_are_loaded() raises:
+    comptime if not CompilationTarget.is_linux():
+        return
     var started = _start_server()
     var pid = started[0]
     var port = started[1]
