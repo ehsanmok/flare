@@ -146,8 +146,7 @@ def _run(sub: Int, data: List[UInt8]) raises:
         var idle = sp[].ledger.idle
         var handoff = queue[0] if len(queue) > 0 else -1
         if op <= 1:
-            var call = sp[].next_call
-            sp[].next_call += 1
+            var call = sp[].waiters.alloc_call_id()
             var r = sp[].ledger.acquire(call, now)
             if r == ACQ_REFUSED:
                 ended += 1
