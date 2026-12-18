@@ -49,22 +49,27 @@ def main() raises:
 
 ## Install
 
+Add `flare` from [mojo-forge](https://prefix.dev/channels/mojo-forge) to your project's `pixi.toml`:
+
 ```toml
 [workspace]
-channels = ["https://conda.modular.com/max", "conda-forge"]
-preview = ["pixi-build"]
+channels = [
+  "https://prefix.dev/mojo-forge",
+  "https://conda.modular.com/max",
+  "https://prefix.dev/conda-forge",
+]
 
 [dependencies]
-flare = { git = "https://github.com/ehsanmok/flare.git", tag = "<latest-release>" }
+flare = ">=0.14.0,<0.15"
 ```
 
 ```bash
 pixi install
 ```
 
-Requires [pixi](https://pixi.sh) (pulls Mojo automatically). Pin to a [released tag](https://github.com/ehsanmok/flare/releases) for reproducible builds.
+Requires [pixi](https://pixi.sh) (pulls Mojo, `json`, OpenSSL, zlib, and brotli automatically for `linux-64` and `osx-arm64`).
 
-To track unreleased work (breaking changes possible between tags):
+To track unreleased work from git (requires `preview = ["pixi-build"]` under `[workspace]`; breaking changes possible between tags):
 
 ```toml
 [dependencies]
