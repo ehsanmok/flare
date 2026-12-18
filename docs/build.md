@@ -268,7 +268,7 @@ platform list alone.
 | | linux-64 | linux-aarch64 | osx-arm64 |
 |---|---|---|---|
 | Build | yes | yes | yes |
-| Test suite | yes, in CI on `ubuntu-latest` | yes, locally | yes, in CI on `macos-15` (advisory) |
+| Test suite | yes, in CI on `ubuntu-latest` | yes, locally | yes, nightly / manual on `macos-15` (optional) |
 | Reactor backend | io_uring, epoll fallback | io_uring, epoll fallback | kqueue |
 | io_uring buffer rings | yes, opt-in | yes, opt-in | no |
 | Sanitizers (ASan / TSan) | yes | yes | **no runtime shipped** |

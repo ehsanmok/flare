@@ -32,7 +32,7 @@ jobs:
         # fix, or when a future GHA image rolls a kernel that
         # doesn't trip the crash.
         #
-        # macOS: ``macos-15``, matching ci.yml. This sat on
+        # macOS: ``macos-15``, matching macos.yml. This sat on
         # ``macos-14`` while ci.yml moved on, so the nightly fuzz run
         # and the per-push test run were on different macOS images.
         os: [ubuntu-22.04, macos-15]

@@ -1,0 +1,68 @@
+name: macOS
+
+on:
+  schedule:
+    - cron: '0 4 * * *'   # nightly at 04:00 UTC (after fuzz at 02:00 UTC)
+  workflow_dispatch:        # manual trigger from GitHub UI or `gh workflow run macos.yml`
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Optional / advisory macOS test suite, split out of `ci.yml` so per-push
+  # and PR CI finishes on Linux (~42 min) without waiting ~91 min for the
+  # macos-15 runner. Run on demand before releases via `workflow_dispatch`
+  # and automatically on the nightly schedule.
+  test-macos:
+    name: Tests (macos-15)
+    runs-on: macos-15
+
+    env:
+      MODULAR_CACHE_DIR: ${{ github.workspace }}/.mojo-cache
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache Mojo compile cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.mojo-cache
+          key: mojo-cache-macos-15-${{ hashFiles('pixi.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            mojo-cache-macos-15-${{ hashFiles('pixi.lock') }}-
+            mojo-cache-macos-15-
+
+      - name: Setup Pixi
+        uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          pixi-version: v0.83.0
+          environments: default
+          locked: true
+          cache: false
+          post-cleanup: false
+
+      - name: Check formatting
+        run: pixi run format-check
+
+      - name: Generate self-signed cert for TLS tests
+        run: pixi run bash benchmark/scripts/_make_self_signed.sh
+
+      - name: Run tests (macOS)
+        # macos-15 has an intermittent full-suite hang (confirmed running
+        # to GitHub's 6h default job timeout instead of the normal
+        # baseline; root cause not yet identified). A plain bash watchdog
+        # (this image has no GNU coreutils ``timeout``) SIGTERMs the run
+        # at 90 min so a hang surfaces as an ordinary step failure instead
+        # of burning 6h. `continue-on-error` keeps that failure advisory.
+        continue-on-error: true
+        run: |
+          set +e
+          pixi run tests &
+          pid=$!
+          ( sleep 5400; kill -TERM "$pid" 2>/dev/null ) &
+          watcher=$!
+          wait "$pid"
+          rc=$?
+          kill "$watcher" 2>/dev/null
+          exit $rc
