@@ -91,7 +91,7 @@ struct ServerHeaderValidator:
                 var vp = val.unsafe_ptr()
                 for k in range(vlen):
                     var c = Int(vp[unsafe_offset=k])
-                    if c < 48 or c > 57 or acc > (Int.MAX - (c - 48)) // 10:
+                    if c < 48 or c > 57 or acc > (Int.max - (c - 48)) // 10:
                         self.cl_bad = True
                         break
                     acc = acc * 10 + (c - 48)

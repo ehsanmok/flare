@@ -4,7 +4,7 @@ Covers the high-level abstractions that hide the low-level details a
 front should not have to handle:
 
 - ``StreamConn.send`` byte-type overloads -- a front sends a
-  ``StringSlice`` or a ``List[UInt8]`` directly, no ``Span[UInt8, _]``
+  ``StringSpan`` or a ``List[UInt8]`` directly, no ``Span[UInt8, _]``
   wrapping at the call site (in-process loopback pair).
 - ``UpstreamChunkSource.connect`` + ``StreamConn.attach_upstream(source)``
   + ``StreamConn.relay_upstream`` -- the framework owns the source
@@ -35,7 +35,7 @@ def _test_send_overloads() raises:
     var client = TcpStream.connect(SocketAddr.localhost(port))
     var conn = StreamConn(lis.accept(), 1)
 
-    conn.send("hello ")  # StringSlice overload
+    conn.send("hello ")  # StringSpan overload
 
     var world = String("world")
     var wb = world.as_bytes()

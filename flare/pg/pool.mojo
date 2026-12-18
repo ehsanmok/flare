@@ -841,7 +841,7 @@ struct PgPool(Copyable):
         if pool_dec_ref_is_last(self._shared):
             _free_shared(self._shared)
 
-    def prepare(mut self, sql: StringSlice) raises -> PgStatement:
+    def prepare(mut self, sql: StringSpan) raises -> PgStatement:
         var c = pool_cells(self._shared)
         if Atomic[Int64].load(pool_atomic(self._shared, _P_FROZEN)) != Int64(0):
             raise Error("PgPool.prepare: the pool has been shared")
@@ -869,7 +869,7 @@ struct PgPool(Copyable):
         return PgStatement(c[unsafe_offset=_P_ID], n)
 
     def prepare(mut self, sql: String) raises -> PgStatement:
-        return self.prepare(StringSlice(sql))
+        return self.prepare(StringSpan(sql))
 
     def call(self, stmt: PgStatement, var params: PgParams) raises -> PgCall:
         var c = pool_cells(self._shared)

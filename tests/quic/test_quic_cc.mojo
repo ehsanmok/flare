@@ -96,7 +96,7 @@ def test_cubic_hystart_exits_on_rtt_rise() raises:
     for _ in range(20):
         cc.on_packet_acked(MAX_DATAGRAM_SIZE, rtt_ms=60, now_ms=now)
         now += 1
-    assert_true(cc.ssthresh < UInt64.MAX)
+    assert_true(cc.ssthresh < UInt64.max)
 
 
 def test_cubic_minimum_window_floor() raises:

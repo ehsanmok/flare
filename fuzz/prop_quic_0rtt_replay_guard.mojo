@@ -1,6 +1,6 @@
 """Property: QUIC 0-RTT ``EarlyDataReplayGuard`` never wraps UInt64 budget or admits replays.
 
-Drives ``EarlyDataReplayGuard`` with both normal budgets and near-``UInt64.MAX``
+Drives ``EarlyDataReplayGuard`` with both normal budgets and near-``UInt64.max``
 budgets and asserts exact agreement with a reference set model plus non-wrapping
 ``accepted_bytes <= max_bytes``.
 
@@ -25,9 +25,9 @@ def _run(data: List[UInt8]) raises:
         return
     var mode = Int(data[0]) % 3
     if mode == 0:
-        # Near-UInt64.MAX budget stress: remaining budget is small.
+        # Near-UInt64.max budget stress: remaining budget is small.
         var rem = UInt64(Int(data[1]))
-        var max_b = UInt64.MAX - UInt64(Int(data[2]) % 16)
+        var max_b = UInt64.max - UInt64(Int(data[2]) % 16)
         if rem > max_b:
             rem = max_b
         var g = EarlyDataReplayGuard(max_bytes=max_b)
@@ -35,19 +35,19 @@ def _run(data: List[UInt8]) raises:
         var add = Int(data[3]) + 1
         var got = g.admit(UInt64(Int(data[1])), add)
         var want = UInt64(add) <= rem
-        _check(got == want, "near-UInt64.MAX budget mismatch")
+        _check(got == want, "near-UInt64.max budget mismatch")
         _check(g.accepted_bytes <= max_b, "accepted_bytes exceeded max_bytes")
     elif mode == 1:
-        # Near-UInt64.MAX strike expiry saturation.
+        # Near-UInt64.max strike expiry saturation.
         var win = UInt64(1 + (Int(data[1]) << 4))
         var offset = UInt64(Int(data[2]))
-        var now_ms = UInt64.MAX - offset
+        var now_ms = UInt64.max - offset
         var s = EarlyDataStrikeSet(window_ms=win)
         _check(s.strike(String("k"), now_ms), "first strike should succeed")
-        if now_ms < UInt64.MAX:
+        if now_ms < UInt64.max:
             _check(
                 not s.strike(String("k"), now_ms),
-                "immediate replay accepted near UInt64.MAX",
+                "immediate replay accepted near UInt64.max",
             )
     else:
         # Multi-step sequence vs reference model.

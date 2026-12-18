@@ -78,4 +78,4 @@ def _pbuf_ring_set_tail(ring_addr: Int, new_tail: UInt16) -> None:
     )
     # barrier; on ARM it emits the proper release-store instruction.
     var typed = tail_ptr.unsafe_bitcast[Scalar[DType.uint16]]()
-    Atomic[UInt16].store[ordering=Ordering.RELEASE](typed, new_tail)
+    Atomic[UInt16].store[ordering=Ordering.release](typed, new_tail)

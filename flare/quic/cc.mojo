@@ -83,7 +83,7 @@ struct RenoController(CongestionController, Copyable):
 
     def __init__(out self):
         self.cwnd = INITIAL_WINDOW
-        self.ssthresh = UInt64.MAX
+        self.ssthresh = UInt64.max
         self.recovery_start_ms = 0
         self._recovered = False
 
@@ -139,7 +139,7 @@ struct CubicController(CongestionController, Copyable):
 
     def __init__(out self):
         self.cwnd = INITIAL_WINDOW
-        self.ssthresh = UInt64.MAX
+        self.ssthresh = UInt64.max
         self.recovery_start_ms = 0
         self._recovered = False
         self.w_max = 0.0
@@ -148,8 +148,8 @@ struct CubicController(CongestionController, Copyable):
         self._cwnd_at_epoch = 0.0
         self._w_est = 0.0
         self._in_slow_start = True
-        self._last_round_min_rtt = UInt64.MAX
-        self._curr_round_min_rtt = UInt64.MAX
+        self._last_round_min_rtt = UInt64.max
+        self._curr_round_min_rtt = UInt64.max
         self._rtt_sample_count = 0
         self._round_bytes_acked = 0
         self._round_end_window = INITIAL_WINDOW
@@ -168,8 +168,8 @@ struct CubicController(CongestionController, Copyable):
         self._rtt_sample_count += 1
         if (
             self._rtt_sample_count >= _HS_N_RTT_SAMPLE
-            and self._last_round_min_rtt != UInt64.MAX
-            and self._curr_round_min_rtt != UInt64.MAX
+            and self._last_round_min_rtt != UInt64.max
+            and self._curr_round_min_rtt != UInt64.max
         ):
             var thresh = self._last_round_min_rtt // 8
             if thresh < _HS_MIN_RTT_THRESH_MS:
@@ -187,7 +187,7 @@ struct CubicController(CongestionController, Copyable):
         self._round_bytes_acked += bytes
         if self._round_bytes_acked >= self._round_end_window:
             self._last_round_min_rtt = self._curr_round_min_rtt
-            self._curr_round_min_rtt = UInt64.MAX
+            self._curr_round_min_rtt = UInt64.max
             self._rtt_sample_count = 0
             self._round_bytes_acked = 0
             self._round_end_window = self.cwnd

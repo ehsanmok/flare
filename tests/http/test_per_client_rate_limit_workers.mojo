@@ -104,7 +104,7 @@ comptime SKEW = 2
 
 
 def _new_counters(n: Int) -> Int:
-    var p = alloc(Layout[Int64](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=n)).unsafe_leak()
     for i in range(n):
         p.unsafe_offset(i).unsafe_write(Int64(0))
     return Int(p)
@@ -533,7 +533,7 @@ def _run_threads(
 ) raises:
     var hs = List[ThreadHandle]()
     for t in range(_T):
-        var arg = alloc(Layout[_StressArg](count=1)).unsafe_leak()
+        var arg = alloc(Layout[_StressArg](length=1)).unsafe_leak()
         arg.unsafe_write(
             _StressArg(rl.copy(), t, counters, keys, ops, deadline_ns, cap)
         )

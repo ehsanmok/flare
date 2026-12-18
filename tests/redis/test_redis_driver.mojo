@@ -676,7 +676,7 @@ struct _Run(Movable):
         self.srv = srv
         self.app = app^
         self.workers = workers
-        var p = alloc(Layout[Int64](count=1)).unsafe_leak()
+        var p = alloc(Layout[Int64](length=1)).unsafe_leak()
         p[] = Int64(0)
         self.started = Int(p)
 

@@ -57,7 +57,7 @@ def _bytes_at(addr: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
 
 
 def _alloc_cells(n: Int) -> Int:
-    var p = alloc(Layout[Int](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = 0
     return Int(p)
@@ -183,7 +183,7 @@ struct SharedCache(Copyable):
         s[unsafe_offset=_S_NBUCKETS] = nbuckets
         for i in range(shards):
             var sh = s.unsafe_offset(_S_SHARDS + i * _SH_CELLS)
-            var mu = alloc(Layout[UInt8](count=_MUTEX_BYTES)).unsafe_leak()
+            var mu = alloc(Layout[UInt8](length=_MUTEX_BYTES)).unsafe_leak()
             for j in range(_MUTEX_BYTES):
                 mu[unsafe_offset=j] = UInt8(0)
             locks_ok = _mutex_init(mu) and locks_ok
@@ -237,14 +237,14 @@ struct SharedCache(Copyable):
         if fits:
             e = Int(
                 alloc(
-                    Layout[Int](count=_E_DATA + (klen + vlen + 7) // 8)
+                    Layout[Int](length=_E_DATA + (klen + vlen + 7) // 8)
                 ).unsafe_leak()
             )
             var c = _cells(e)
             c[unsafe_offset=_E_HASH] = h
             # Saturate: a huge ttl must not wrap into the past.
             c[unsafe_offset=_E_DEADLINE] = (
-                now + ttl_ms if ttl_ms <= Int.MAX - now else Int.MAX
+                now + ttl_ms if ttl_ms <= Int.max - now else Int.max
             )
             c[unsafe_offset=_E_KLEN] = klen
             c[unsafe_offset=_E_VLEN] = vlen

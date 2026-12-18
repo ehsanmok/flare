@@ -15,7 +15,7 @@ def ascii_unchecked_string(span: Span[UInt8, _]) -> String:
 
 
 @always_inline
-def ascii_eq_ignore_case(s: String, lowercase_literal: StringSlice) -> Bool:
+def ascii_eq_ignore_case(s: String, lowercase_literal: StringSpan) -> Bool:
     """Case-insensitive ASCII equality against an already-lowercase literal."""
     var n = s.byte_length()
     if n != lowercase_literal.byte_length():

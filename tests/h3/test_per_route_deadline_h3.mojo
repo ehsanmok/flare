@@ -55,7 +55,7 @@ comptime _MAX_IDS = 16
 
 def _ctr_new() -> Int:
     var n = C_IDS + _STRIDE * _MAX_IDS
-    var p = alloc(Layout[Int64](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)
@@ -146,7 +146,7 @@ struct _Pipes(Movable):
     var w: List[Int]
 
     def __init__(out self, n: Int) raises:
-        var p = alloc(Layout[Int64](count=_MAX_IDS)).unsafe_leak()
+        var p = alloc(Layout[Int64](length=_MAX_IDS)).unsafe_leak()
         for i in range(_MAX_IDS):
             p[unsafe_offset=i] = Int64(-1)
         self.tbl = Int(p)

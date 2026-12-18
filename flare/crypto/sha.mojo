@@ -50,7 +50,7 @@ def pbkdf2_hmac_sha256(
     password: Span[UInt8, _], salt: Span[UInt8, _], iterations: Int
 ) raises -> Array[UInt8, 32]:
     """PBKDF2-HMAC-SHA256 with a 32-byte output (RFC 8018; SCRAM ``Hi``)."""
-    if iterations < 1 or iterations > Int(Int32.MAX):
+    if iterations < 1 or iterations > Int(Int32.max):
         raise Error("pbkdf2_hmac_sha256: iterations out of range")
     var out = Array[UInt8, 32](fill=0)
     var lib = OwnedDLHandle(_find_flare_lib())

@@ -5,7 +5,6 @@ from std.collections import Optional
 from std.ffi import OwnedDLHandle, _get_global, c_int
 from std.memory import (
     Layout,
-    OptionalPointer,
     Pointer,
     alloc,
     unsafe_memcpy,
@@ -69,19 +68,19 @@ struct _FsFns(Movable):
         self.blob_release = dl_sym[_BlobReleaseFn](lib, "flare_fs_blob_release")
 
 
-def _fs_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+def _fs_fns_init() -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
     try:
         var fns = _FsFns(pinned_flare_lib["fs"]()[])
-        var cell = alloc(Layout[_FsFns](count=1)).unsafe_leak()
+        var cell = alloc(Layout[_FsFns](length=1)).unsafe_leak()
         cell.unsafe_write(fns^)
         return Pointer[NoneType, UntrackedOrigin[mut=True]](
             unsafe_from_address=Int(cell)
         )
     except:
-        return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+        return None
 
 
-def _fs_fns_keep(p: OptionalPointer[NoneType, UntrackedOrigin[mut=True]]):
+def _fs_fns_keep(p: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]):
     pass
 
 
@@ -255,7 +254,7 @@ def _lower_ascii(b: UInt8) -> UInt8:
 
 
 def _content_type_from_bytes(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], n: Int
+    ptr: Pointer[UInt8, ImmAnyOrigin], n: Int
 ) -> StaticString:
     """Zero-alloc extension-to-MIME lookup directly from path bytes."""
     var i = n - 1
@@ -371,7 +370,7 @@ def _string_from_addr(addr: Int, length: Int) -> String:
     if length > 0:
         unsafe_memcpy(
             dest=out.unsafe_ptr_mut(),
-            src=Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=addr),
+            src=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=addr),
             count=length,
         )
     return out^
@@ -426,7 +425,7 @@ def _parse_range_digits(s: String, saturate_at: Int = -1) raises -> Int:
     if n == 0:
         raise Error("parse_range: empty number")
     var acc = 0
-    var cap = saturate_at if saturate_at >= 0 else Int.MAX
+    var cap = saturate_at if saturate_at >= 0 else Int.max
     for i in range(n):
         var c = b[i]
         if c < UInt8(48) or c > UInt8(57):
@@ -710,7 +709,7 @@ struct FileServer(Copyable, Defaultable, Handler):
                         body.resize(unsafe_uninit_length=slice_len)
                         unsafe_memcpy(
                             dest=body.unsafe_ptr(),
-                            src=Pointer[UInt8, ImmutAnyOrigin](
+                            src=Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=data_addr + start
                             ),
                             count=slice_len,
@@ -723,13 +722,13 @@ struct FileServer(Copyable, Defaultable, Handler):
                         6 if (partial or self.precompressed) else 5
                     )
                 )
-                var url_ptr = Pointer[UInt8, ImmutAnyOrigin](
+                var url_ptr = Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(req.url.unsafe_ptr())
                 )
                 var ct: StaticString
                 if url_ptr[unsafe_offset=cut - 1] == 47:
                     ct = _content_type_from_bytes(
-                        Pointer[UInt8, ImmutAnyOrigin](
+                        Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(
                                 self.index_file.unsafe_ptr()
                             )

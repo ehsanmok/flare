@@ -89,7 +89,7 @@ comptime _MAX_IDS = 512
 
 def _ctr_new() -> Int:
     var n = C_IDS + 3 * _MAX_IDS
-    var p = alloc(Layout[Int64](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)
@@ -193,7 +193,7 @@ def _fd_close(fd: Int):
 
 
 def _fd_table_new() -> Int:
-    var p = alloc(Layout[Int64](count=_MAX_IDS)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=_MAX_IDS)).unsafe_leak()
     for i in range(_MAX_IDS):
         p[unsafe_offset=i] = Int64(-1)
     return Int(p)
@@ -212,7 +212,7 @@ def _fd_table_get(tbl: Int, id: Int) -> Int:
 
 def _wk_new() -> Int:
     var p = alloc(
-        Layout[UInt8](count=_MAX_IDS * size_of[Waker]())
+        Layout[UInt8](length=_MAX_IDS * size_of[Waker]())
     ).unsafe_leak()
     return Int(p)
 
@@ -462,7 +462,7 @@ struct _App(Copyable, Handler):
 def _wk_with_vals() -> Int:
     """Waker registry followed by an Int64 value table (zeroed)."""
     var bytes = _MAX_IDS * size_of[Waker]() + _MAX_IDS * 8
-    var p = alloc(Layout[UInt8](count=bytes)).unsafe_leak()
+    var p = alloc(Layout[UInt8](length=bytes)).unsafe_leak()
     for i in range(bytes):
         p[unsafe_offset=i] = UInt8(0)
     return Int(p)
@@ -1345,7 +1345,7 @@ def test_deferred_multiplexed_upstream_out_of_order() raises:
     var mt = ThreadHandle.spawn_os[_mux_mock_entry](
         _Opaque(unsafe_from_address=Int(Pointer[_MuxMock, _](to=mock)))
     )
-    var mp = alloc(Layout[_Mux](count=1)).unsafe_leak()
+    var mp = alloc(Layout[_Mux](length=1)).unsafe_leak()
     mp.unsafe_write(_Mux(mport))
     var srv = HttpServer.bind(SocketAddr.localhost(0))
     var addr = srv.local_addr()

@@ -45,7 +45,7 @@ struct IdleConnPool[T: PoolableConn](Copyable):
         idle_timeout_ms: Int = 90_000,
     ) -> Self:
         """Allocate an enabled pool."""
-        var p = alloc(Layout[_PoolState](count=1)).unsafe_leak()
+        var p = alloc(Layout[_PoolState](length=1)).unsafe_leak()
         p.unsafe_write(
             _PoolState(
                 Dict[String, List[Int]](),

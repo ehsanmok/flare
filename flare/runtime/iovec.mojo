@@ -25,7 +25,7 @@ struct IoVecBuf(Movable):
             n > 0, "IoVecBuf: n must be positive; got ", n
         )
         var bytes = n * _IOVEC_BYTES
-        var raw = alloc(Layout[UInt8](count=bytes)).unsafe_leak()
+        var raw = alloc(Layout[UInt8](length=bytes)).unsafe_leak()
         for i in range(bytes):
             (raw.unsafe_offset(i)).unsafe_write(UInt8(0))
         self._buf = Pointer[UInt8, MutUntrackedOrigin](

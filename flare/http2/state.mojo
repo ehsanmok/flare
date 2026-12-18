@@ -765,7 +765,7 @@ struct Connection(Copyable, Defaultable):
                     var c = Int(p[unsafe_offset=k])
                     if c < 48 or c > 57:
                         return -2
-                    if acc > (Int.MAX - (c - 48)) // 10:
+                    if acc > (Int.max - (c - 48)) // 10:
                         return -2
                     acc = acc * 10 + (c - 48)
                 if declared >= 0 and acc != declared:
@@ -898,7 +898,7 @@ struct Connection(Copyable, Defaultable):
                             if (
                                 b < 48
                                 or b > 57
-                                or n > (Int.MAX - Int(b - 48)) // 10
+                                or n > (Int.max - Int(b - 48)) // 10
                             ):
                                 num_ok = False
                                 break

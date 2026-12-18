@@ -341,7 +341,7 @@ struct Http3ResponseReader(Copyable):
                         if (
                             b < 48
                             or b > 57
-                            or n > (Int.MAX - Int(b - 48)) // 10
+                            or n > (Int.max - Int(b - 48)) // 10
                         ):
                             self._fail("invalid Content-Length")
                             return

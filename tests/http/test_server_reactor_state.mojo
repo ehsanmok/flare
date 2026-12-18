@@ -758,7 +758,7 @@ def test_error_after_head_on_keepalive_conn_keeps_body() raises:
 
 def test_unlimited_body_cap_serves_request() raises:
     """APP-06: ``max_header_size + max_body_size`` used to wrap for
-    ``max_body_size = Int.MAX`` and every request got 413."""
+    ``max_body_size = Int.max`` and every request got 413."""
     var r = Reactor()
     var listener = TcpListener.bind(SocketAddr.localhost(0))
     var port = listener.local_addr().port
@@ -768,7 +768,7 @@ def test_unlimited_body_cap_serves_request() raises:
     listener.close()
     var ch = ConnHandle(server^)
     var cfg = _default_config()
-    cfg.max_body_size = Int.MAX
+    cfg.max_body_size = Int.max
     _ = client.write(
         Span[UInt8](_bytes_of("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
     )
@@ -791,7 +791,7 @@ def test_unlimited_body_cap_bufring_path() raises:
     listener.close()
     var ch = ConnHandle(server^)
     var cfg = _default_config()
-    cfg.max_body_size = Int.MAX
+    cfg.max_body_size = Int.max
     var h = FnHandler(_echo_handler)
     var req = _bytes_of("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
     _ = ch.on_readable_from_buf(Span[UInt8](req), h, cfg)

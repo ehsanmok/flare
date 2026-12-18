@@ -182,15 +182,15 @@ def block_in_pool[
             + " concurrent pool threads)"
         )
 
-    var result_ptr = alloc(Layout[T](count=1)).unsafe_leak()
-    var err_buf = alloc(Layout[UInt8](count=_ERR_BUF_CAP)).unsafe_leak()
-    var err_len_ptr = alloc(Layout[Int](count=1)).unsafe_leak()
-    var success_ptr = alloc(Layout[UInt8](count=1)).unsafe_leak()
+    var result_ptr = alloc(Layout[T](length=1)).unsafe_leak()
+    var err_buf = alloc(Layout[UInt8](length=_ERR_BUF_CAP)).unsafe_leak()
+    var err_len_ptr = alloc(Layout[Int](length=1)).unsafe_leak()
+    var success_ptr = alloc(Layout[UInt8](length=1)).unsafe_leak()
 
     err_len_ptr[unsafe_offset=0] = 0
     success_ptr[unsafe_offset=0] = UInt8(0)
 
-    var task_ptr = alloc(Layout[_Task[T]](count=1)).unsafe_leak()
+    var task_ptr = alloc(Layout[_Task[T]](length=1)).unsafe_leak()
     task_ptr.unsafe_write(
         _Task[T](
             work=work,

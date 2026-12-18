@@ -58,7 +58,7 @@ def _ascii_lower(s: String) -> String:
     return out^
 
 
-def _strip(s: StringSlice[_]) raises -> String:
+def _strip(s: StringSpan[_]) raises -> String:
     var bytes = s.as_bytes()
     var n = len(bytes)
     var i = 0

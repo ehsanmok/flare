@@ -411,7 +411,7 @@ struct PgSession(Movable):
     def begin(
         mut self,
         stmt_idx: Int,
-        sql: StringSlice,
+        sql: StringSpan,
         params: PgParams,
         mut out: List[UInt8],
     ) raises PgError:

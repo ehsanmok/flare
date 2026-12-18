@@ -47,7 +47,7 @@ row can be in the two windows invalidation does not close (above
 comptime INT4_MAX = 2147483647
 
 
-def _int4(s: StringSlice) -> Optional[Int]:
+def _int4(s: StringSpan) -> Optional[Int]:
     """A non-negative Postgres ``integer``: digits only, no sign, at most
     ``INT4_MAX``, so the database never sees an out-of-range value."""
     var b = s.as_bytes()

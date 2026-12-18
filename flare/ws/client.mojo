@@ -337,33 +337,33 @@ struct WsMessage(Movable):
         return m^
 
     @always_inline
-    def as_bytes(self) -> Span[UInt8, ImmutAnyOrigin]:
+    def as_bytes(self) -> Span[UInt8, ImmAnyOrigin]:
         """Return a zero-copy byte view over the message payload."""
         if self._inline_len >= 0:
-            return Span[UInt8, ImmutAnyOrigin](
+            return Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self._inline.unsafe_ptr()
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin](),
+                .unsafe_origin_cast[ImmAnyOrigin](),
                 length=self._inline_len,
             )
         if self.is_text:
             if len(self._text_bytes) > 0:
-                return Span[UInt8, ImmutAnyOrigin](
+                return Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=self._text_bytes.unsafe_ptr()
                     .unsafe_mut_cast[False]()
-                    .unsafe_origin_cast[ImmutAnyOrigin](),
+                    .unsafe_origin_cast[ImmAnyOrigin](),
                     length=len(self._text_bytes),
                 )
-            return Span[UInt8, ImmutAnyOrigin](
+            return Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self._text.unsafe_ptr().unsafe_origin_cast[
-                    ImmutAnyOrigin
+                    ImmAnyOrigin
                 ](),
                 length=self._text.byte_length(),
             )
-        return Span[UInt8, ImmutAnyOrigin](
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=self._binary.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(self._binary),
         )
 

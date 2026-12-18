@@ -139,7 +139,9 @@ struct Request(Movable):
         """Lazily allocate and return a mutable reference to the path-params dict.
         """
         if not self._params:
-            var ptr = alloc(Layout[Dict[String, String]](count=1)).unsafe_leak()
+            var ptr = alloc(
+                Layout[Dict[String, String]](length=1)
+            ).unsafe_leak()
             ptr.unsafe_write(Dict[String, String]())
             self._params = ptr
         return self._params.value()[]

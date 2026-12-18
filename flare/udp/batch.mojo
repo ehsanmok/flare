@@ -114,9 +114,9 @@ struct BatchReceiver(Movable):
             raise Error(
                 "BatchReceiver: capacity and max_payload must be positive"
             )
-        if capacity > Int.MAX // max_payload:
+        if capacity > Int.max // max_payload:
             raise Error("BatchReceiver: capacity * max_payload overflows Int")
-        if capacity > Int.MAX // _MMSGHDR:
+        if capacity > Int.max // _MMSGHDR:
             raise Error("BatchReceiver: capacity * 64 overflows Int")
         self._capacity = capacity
         self._max_payload = max_payload
@@ -226,7 +226,7 @@ struct BatchReceiver(Movable):
 
 
 def _alloc_zeroed(n: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
-    var raw = alloc(Layout[UInt8](count=n)).unsafe_leak()
+    var raw = alloc(Layout[UInt8](length=n)).unsafe_leak()
     for i in range(n):
         raw.unsafe_offset(i).unsafe_write(UInt8(0))
     return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(raw))

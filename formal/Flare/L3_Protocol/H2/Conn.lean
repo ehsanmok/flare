@@ -4,12 +4,12 @@ import Flare.L3_Protocol.H2.Validate
 # HTTP/2 connection state machine (impl)
 
 An executable transliteration of `Connection.handle_frame`
-(`flare/http2/state.mojo#Connection.handle_frame sha=6e4462ad49f5 at=228e3736`) and the code it calls:
+(`flare/http2/state.mojo#Connection.handle_frame sha=6e4462ad49f5 at=774590b9`) and the code it calls:
 `_commit_header_block` (781-1003), `_ensure_stream` / pruning (538-566),
 `_rst_stream_frame` (587-605), `_conn_error` (676-688),
 `_strip_pad_and_priority` (690-716), `_declared_content_length` (748-765),
 `_active_stream_count` (767-779), `release_request_credit` (619-633),
-plus the server driver's frame loop (`flare/http2/server.mojo#Http2Connection.feed sha=985da5c0bddc at=228e3736`)
+plus the server driver's frame loop (`flare/http2/server.mojo#Http2Connection.feed sha=b1023df53f47 at=774590b9`)
 and the local actions that change stream or window state
 (`emit_response` 603-681, `queue_stream_data` 870-921, client
 `send_request` 788-798 and `take_response` 1021).
@@ -278,7 +278,7 @@ def stripLen (f : Fr) (prioField : Bool) : Option Nat :=
 /-- The shipped parser: `1*DIGIT` with an overflow guard (`acc > (Int.MAX -
 d) // 10`), every content-length field checked, disagreeing values
 rejected. `-1` absent, `-2` malformed.
-mirrors flare/http2/state.mojo#Connection._declared_content_length sha=29c8cdca2d57 at=228e3736 (fixed, H2-05) -/
+mirrors flare/http2/state.mojo#Connection._declared_content_length sha=eb9fd5fbdf92 at=774590b9 (fixed, H2-05) -/
 def clParse : Bytes → Nat → Option Nat
   | [], acc => some acc
   | b :: t, acc =>
@@ -286,7 +286,7 @@ def clParse : Bytes → Nat → Option Nat
     else if acc > (I64MAX - (b.toNat - 48)) / 10 then none
     else clParse t (acc * 10 + (b.toNat - 48))
 
-/-- mirrors flare/http2/state.mojo#Connection._declared_content_length sha=29c8cdca2d57 at=228e3736 (fixed, H2-05) -/
+/-- mirrors flare/http2/state.mojo#Connection._declared_content_length sha=eb9fd5fbdf92 at=774590b9 (fixed, H2-05) -/
 def declaredCLGo : List Header → Int → Int
   | [], d => d
   | h :: t, d =>
@@ -297,7 +297,7 @@ def declaredCLGo : List Header → Int → Int
         | some n => if (0 : Int) ≤ d && d ≠ (n : Int) then -2 else declaredCLGo t n
     else declaredCLGo t d
 
-/-- `_declared_content_length`. mirrors flare/http2/state.mojo#Connection._declared_content_length sha=29c8cdca2d57 at=228e3736 (fixed, H2-05) -/
+/-- `_declared_content_length`. mirrors flare/http2/state.mojo#Connection._declared_content_length sha=eb9fd5fbdf92 at=774590b9 (fixed, H2-05) -/
 def declaredCL (hs : List Header) : Int := declaredCLGo hs (-1)
 
 /-! ## Client response checks (`state.mojo:851-956`) -/
@@ -736,7 +736,7 @@ def handleW (dec : Dec) (c : Conn) (f : Fr) : Res :=
 
 /-- The connection preface rule (RFC 9113 §3.4): until a SETTINGS (non-ACK)
 frame was received (`peer_settings_seen`), any other frame is refused.
-mirrors flare/http2/server.mojo#Http2Connection.feed sha=985da5c0bddc at=228e3736 -/
+mirrors flare/http2/server.mojo#Http2Connection.feed sha=b1023df53f47 at=774590b9 -/
 def prefaceGate (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if !c.peerSettingsSeen then
     if f.ty = tSETTINGS && !f.f1 then handleW dec { c with peerSettingsSeen := true } f
@@ -750,7 +750,7 @@ frame must be SETTINGS. A read is a run of `.frame` events followed by
 `.release 0`, the driver's end-of-read return of the connection credit
 the read's DATA left in `withheld` (skipped once a GOAWAY was queued: the
 connection is ending).
-mirrors flare/http2/server.mojo#Http2Connection.feed sha=985da5c0bddc at=228e3736 -/
+mirrors flare/http2/server.mojo#Http2Connection.feed sha=b1023df53f47 at=774590b9 -/
 def driveFrame (dec : Dec) (c : Conn) (f : Fr) : Res :=
   if c.goawaySent then .ok (c, [])
   else if f.plen > c.localMaxFrame then .ok (connErr c eFRAME_SIZE)

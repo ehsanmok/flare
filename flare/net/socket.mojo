@@ -255,32 +255,34 @@ struct RawSocket(Movable):
 
 def _build_sockaddr_in(
     addr: SocketAddr,
-) raises -> Tuple[type_of(alloc(Layout[UInt8](count=0)).unsafe_leak()), c_uint]:
+) raises -> Tuple[
+    type_of(alloc(Layout[UInt8](length=0)).unsafe_leak()), c_uint
+]:
     """Allocate and populate a heap ``sockaddr_in`` or ``sockaddr_in6`` buffer.
     """
     if addr.ip.is_v6():
-        var ip_buf = alloc(Layout[UInt8](count=16)).unsafe_leak()
+        var ip_buf = alloc(Layout[UInt8](length=16)).unsafe_leak()
         for i in range(16):
             ip_buf.unsafe_offset(i).unsafe_write(0)
         var rc = _inet_pton(AF_INET6, String(addr.ip), ip_buf)
         if rc != 1:
             ip_buf.unsafe_free()
             raise AddressParseError(String(addr.ip))
-        var sa = alloc(Layout[UInt8](count=28)).unsafe_leak()
+        var sa = alloc(Layout[UInt8](length=28)).unsafe_leak()
         for i in range(28):
             sa.unsafe_offset(i).unsafe_write(0)
         _fill_sockaddr_in6(sa, addr.port, ip_buf)
         ip_buf.unsafe_free()
         return Tuple(sa, SOCKADDR_IN6_SIZE)
     else:
-        var ip_buf = alloc(Layout[UInt8](count=4)).unsafe_leak()
+        var ip_buf = alloc(Layout[UInt8](length=4)).unsafe_leak()
         for i in range(4):
             ip_buf.unsafe_offset(i).unsafe_write(0)
         var rc = _inet_pton(AF_INET, String(addr.ip), ip_buf)
         if rc != 1:
             ip_buf.unsafe_free()
             raise AddressParseError(String(addr.ip))
-        var sa = alloc(Layout[UInt8](count=16)).unsafe_leak()
+        var sa = alloc(Layout[UInt8](length=16)).unsafe_leak()
         for i in range(16):
             sa.unsafe_offset(i).unsafe_write(0)
         _fill_sockaddr_in(sa, addr.port, ip_buf)

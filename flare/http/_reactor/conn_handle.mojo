@@ -572,7 +572,7 @@ struct ConnHandle(Movable):
                 # The cap sum wraps for an "unlimited" body cap.
                 if (
                     config.max_body_size
-                    <= Int.MAX - config.max_header_size - 8192
+                    <= Int.max - config.max_header_size - 8192
                 ):
                     grow = min(
                         grow,
@@ -598,7 +598,7 @@ struct ConnHandle(Movable):
                 var got_int = Int(got)
                 # Compare without the sum: ``max_header_size +
                 # max_body_size`` wraps for an "unlimited" body cap such
-                # as ``Int.MAX`` (APP-06). ``len`` and ``max_header_size``
+                # as ``Int.max`` (APP-06). ``len`` and ``max_header_size``
                 # are non-negative, so the subtraction cannot overflow.
                 if (
                     len(self.read_buf) - config.max_header_size

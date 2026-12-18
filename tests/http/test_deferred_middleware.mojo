@@ -47,7 +47,7 @@ comptime C_REASON = 2
 
 
 def _cells() -> Int:
-    var p = alloc(Layout[Int64](count=4)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=4)).unsafe_leak()
     for i in range(4):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)

@@ -111,12 +111,12 @@ def test_eviction_is_oldest_written_first() raises:
 
 
 def test_huge_ttl_saturates() raises:
-    """A TTL near ``Int.MAX`` must not wrap the deadline into the past."""
+    """A TTL near ``Int.max`` must not wrap the deadline into the past."""
     var c = SharedCache(max_entries=16, max_bytes=4096)
     var out = List[UInt8]()
-    assert_true(c.put("forever", _filled(2, 1), Int.MAX))
+    assert_true(c.put("forever", _filled(2, 1), Int.max))
     assert_true(c.get("forever", out))
-    assert_true(c.put("almost", _filled(2, 1), Int.MAX - 1))
+    assert_true(c.put("almost", _filled(2, 1), Int.max - 1))
     assert_true(c.get("almost", out))
 
 

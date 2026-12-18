@@ -2,11 +2,11 @@
 
 Verifies:
 1. ``accepted_bytes`` never wraps ``UInt64`` and never exceeds ``max_bytes``,
-   even when ``max_bytes`` is near ``UInt64.MAX`` and large payloads arrive.
+   even when ``max_bytes`` is near ``UInt64.max`` and large payloads arrive.
 2. Sliding anti-replay window rejects every duplicate and every packet older
    than ``highest_pn - 63``, and admits fresh packets within budget.
 3. Rejected packets never mutate ``accepted_bytes`` or the replay window.
-4. ``EarlyDataStrikeSet.strike`` saturates expiry at ``UInt64.MAX`` so a large
+4. ``EarlyDataStrikeSet.strike`` saturates expiry at ``UInt64.max`` so a large
    ``now_ms`` never wraps the strike into an already-expired timestamp.
 """
 
@@ -35,12 +35,12 @@ struct Rng(Movable):
 
 
 def test_admit_near_u64_max_never_wraps() raises:
-    var max_b = UInt64.MAX - UInt64(10)
+    var max_b = UInt64.max - UInt64(10)
     var g = EarlyDataReplayGuard(max_bytes=max_b)
     # Force accepted_bytes close to max_b without waiting for billions of calls.
     g.accepted_bytes = max_b - UInt64(50)
     # 100 bytes exceeds the 50-byte remaining budget; previously
-    # (UInt64.MAX - 60) + 100 wrapped to 39 <= max_b and was admitted!
+    # (UInt64.max - 60) + 100 wrapped to 39 <= max_b and was admitted!
     assert_false(g.admit(UInt64(1), 100))
     assert_equal(g.accepted_bytes, max_b - UInt64(50))
     assert_false(g.any_seen)
@@ -55,12 +55,12 @@ def test_admit_near_u64_max_never_wraps() raises:
 
 def test_strike_expiry_saturates_near_u64_max() raises:
     var s = EarlyDataStrikeSet(window_ms=UInt64(10_000))
-    var near_max = UInt64.MAX - UInt64(500)
+    var near_max = UInt64.max - UInt64(500)
     assert_true(s.strike(String("odcid_hi"), near_max))
     # Without saturation, near_max + 10_000 wrapped to 9499 <= near_max and
     # immediately allowed a replay at the exact same timestamp!
     assert_false(s.strike(String("odcid_hi"), near_max))
-    assert_false(s.strike(String("odcid_hi"), UInt64.MAX - UInt64(1)))
+    assert_false(s.strike(String("odcid_hi"), UInt64.max - UInt64(1)))
 
 
 def test_replay_guard_matches_reference_model() raises:

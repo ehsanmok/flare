@@ -54,7 +54,7 @@ struct DnsCache(Movable):
         if key not in self._by_host and len(self._by_host) >= self._max_entries:
             var expired = List[String]()
             var oldest = String("")
-            var oldest_at = Int.MAX
+            var oldest_at = Int.max
             for kv in self._by_host.items():
                 if kv.value.expires_at_ms <= now:
                     expired.append(kv.key)
@@ -72,7 +72,7 @@ struct DnsCache(Movable):
                 except:
                     pass
         var expires_at = (
-            Int.MAX if self._ttl_ms > Int.MAX - now else now + self._ttl_ms
+            Int.max if self._ttl_ms > Int.max - now else now + self._ttl_ms
         )
         self._by_host[key] = _CachedAddrs(
             addrs=addrs^, expires_at_ms=expires_at

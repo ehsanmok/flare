@@ -188,7 +188,7 @@ def parse_request_headers(
     )
 
 
-def _starts_icase(s: String, lowercase_prefix: StringSlice) -> Bool:
+def _starts_icase(s: String, lowercase_prefix: StringSpan) -> Bool:
     """Return ``True`` when ``s`` starts with ``lowercase_prefix`` ignoring ASCII case.
     """
     var b = s.as_bytes()

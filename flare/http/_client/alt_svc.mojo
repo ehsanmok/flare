@@ -17,7 +17,7 @@ comptime _CLOCK_MONOTONIC: c_int = c_int(
 def monotonic_now_s() -> UInt64:
     """Return ``CLOCK_MONOTONIC`` whole seconds for Alt-Svc expiry bookkeeping.
     """
-    var ts_buf = alloc(Layout[Int](count=2)).unsafe_leak()
+    var ts_buf = alloc(Layout[Int](length=2)).unsafe_leak()
     ts_buf[unsafe_offset=0] = 0
     ts_buf[unsafe_offset=1] = 0
     var rc = external_call["clock_gettime", c_int](_CLOCK_MONOTONIC, ts_buf)
@@ -204,7 +204,7 @@ struct AltSvcStore(Copyable):
     @staticmethod
     def new() -> AltSvcStore:
         """Allocate a fresh, empty store."""
-        var p = alloc(Layout[_AltSvcState](count=1)).unsafe_leak()
+        var p = alloc(Layout[_AltSvcState](length=1)).unsafe_leak()
         p.unsafe_write(_AltSvcState(AltSvcCache()))
         return AltSvcStore(Int(p))
 

@@ -443,7 +443,7 @@ struct Http3Connection(Copyable, Defaultable):
         self.config = Http3Config()
         self.peer_settings_received = False
         self.goaway_emitted = False
-        self.goaway_id = UInt64.MAX
+        self.goaway_id = UInt64.max
         self.streams = Dict[Int, _Http3StreamState]()
         self.control_stream_id = -1
         self.qpack_encoder_stream_id = -1
@@ -692,7 +692,7 @@ struct Http3Connection(Copyable, Defaultable):
                                 state.tunnel = True
                     if self.config.stream_request_bodies and not state.tunnel:
                         state.streaming = True
-                        state.reader.max_body_bytes = UInt64.MAX
+                        state.reader.max_body_bytes = UInt64.max
             if t_fired:
                 swap(state.trailers, trls)
             if e_fired:
@@ -739,11 +739,11 @@ struct Http3Connection(Copyable, Defaultable):
             self._finish_stream_feed(stream_id)
             return
         self.streams[stream_id].inbox.extend(data)
-        var inbox_span = Span[UInt8, ImmutAnyOrigin](
+        var inbox_span = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=self.streams[stream_id]
             .inbox.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(self.streams[stream_id].inbox),
         )
         var cursor = self._drain_stream_buf(stream_id, inbox_span)

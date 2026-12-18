@@ -1,7 +1,7 @@
 """Mojo bindings for the server-side TLS FFI helpers."""
 
 from std.ffi import c_int, OwnedDLHandle, _get_global
-from std.memory import Layout, OptionalPointer, Pointer, alloc
+from std.memory import Layout, Pointer, alloc
 
 from ..net import _find_flare_lib
 from ..net.cstr import EMPTY_PASS, EMPTY_REJECT, c_str_addr
@@ -294,19 +294,23 @@ struct _TlsHotFns(Copyable, ImplicitlyCopyable, Movable):
         self.free = dl_sym[_FnSslFree](lib, "flare_ssl_free")
 
 
-def _tls_hot_fns_init() -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+def _tls_hot_fns_init() -> (
+    Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+):
     try:
         var fns = _TlsHotFns(pinned_flare_lib["tls"]()[])
-        var cell = alloc(Layout[_TlsHotFns](count=1)).unsafe_leak()
+        var cell = alloc(Layout[_TlsHotFns](length=1)).unsafe_leak()
         cell.unsafe_write(fns^)
         return Pointer[NoneType, UntrackedOrigin[mut=True]](
             unsafe_from_address=Int(cell)
         )
     except:
-        return OptionalPointer[NoneType, UntrackedOrigin[mut=True]]()
+        return None
 
 
-def _tls_hot_fns_keep(p: OptionalPointer[NoneType, UntrackedOrigin[mut=True]]):
+def _tls_hot_fns_keep(
+    p: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+):
     pass
 
 

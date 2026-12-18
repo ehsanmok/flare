@@ -300,7 +300,7 @@ def _ctl_cell(addr: Int, i: Int) -> Pointer[Int64, MutUntrackedOrigin]:
 def park_ctl_new() -> Int:
     """The heap block a server shares with its workers: the :struct:`ParkStats` counters (in field order) and the drain flag.
     """
-    var p = alloc(Layout[Int64](count=_PARK_CTL_CELLS)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=_PARK_CTL_CELLS)).unsafe_leak()
     for i in range(_PARK_CTL_CELLS):
         p[unsafe_offset=i] = 0
     return Int(p)
@@ -320,7 +320,7 @@ def park_ctl_add(addr: Int, i: Int, delta: Int):
 
 def park_ctl_set(addr: Int, i: Int, value: Int):
     if addr != 0:
-        Atomic[Int64].store[ordering=Ordering.RELEASE](
+        Atomic[Int64].store[ordering=Ordering.release](
             _ctl_cell(addr, i), Int64(value)
         )
 
@@ -329,7 +329,7 @@ def park_ctl_get(addr: Int, i: Int) -> Int:
     if addr == 0:
         return 0
     return Int(
-        Atomic[Int64].load[ordering=Ordering.ACQUIRE](_ctl_cell(addr, i))
+        Atomic[Int64].load[ordering=Ordering.acquire](_ctl_cell(addr, i))
     )
 
 

@@ -56,7 +56,7 @@ comptime C_IDS = 16
 
 def _ctr_new() -> Int:
     var n = C_IDS + 3 * N
-    var p = alloc(Layout[Int64](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)

@@ -124,8 +124,8 @@ def sha1_digest[o: Origin[mut=False]](data: Span[UInt8, o]) -> Array[UInt8, 20]:
     """
     return sha1_digest_two(
         data,
-        Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=data.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+        Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=data.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
             length=0,
         ),
     )

@@ -115,7 +115,7 @@ build_one() {
   rm -f "$out"
   # shellcheck disable=SC2086
   if ! mojo build $MOJO_DEFINES -I . -I "$inc" -I build/gen "$src" -o "$out" 2>"$out.log"; then
-    echo "BUILD FAILED: $src"; sed -n '1,20p' "$out.log"; return 1
+    echo "BUILD FAILED: $src"; (grep -E 'error:|Undefined symbols|ld:' -C 2 "$out.log" | head -n 40; tail -n 20 "$out.log"); return 1
   fi
 }
 export -f build_one; export BUILD_DIR MOJO_DEFINES
@@ -155,7 +155,7 @@ build_prog() {
   rm -f "$out"  # same reason as build_one: never run a stale binary
   # shellcheck disable=SC2086
   if ! mojo build $MOJO_DEFINES -I . "$src" -o "$out" 2>"$out.log"; then
-    echo "BUILD FAILED: $src"; sed -n '1,20p' "$out.log"; return 1
+    echo "BUILD FAILED: $src"; (grep -E 'error:|Undefined symbols|ld:' -C 2 "$out.log" | head -n 40; tail -n 20 "$out.log"); return 1
   fi
 }
 export -f prog_bin build_prog

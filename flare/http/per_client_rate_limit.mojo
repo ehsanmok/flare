@@ -72,7 +72,7 @@ def _key_at(e: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
 
 
 def _alloc_cells(n: Int) -> Int:
-    var p = alloc(Layout[Int](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = 0
     return Int(p)
@@ -99,7 +99,7 @@ struct _BucketTable(Copyable):
         var nbuckets = 1
         while nbuckets < max_keys:
             nbuckets <<= 1
-        var mu = alloc(Layout[UInt8](count=_MUTEX_BYTES)).unsafe_leak()
+        var mu = alloc(Layout[UInt8](length=_MUTEX_BYTES)).unsafe_leak()
         for j in range(_MUTEX_BYTES):
             mu[unsafe_offset=j] = UInt8(0)
         if not _mutex_init(mu):

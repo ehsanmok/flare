@@ -34,7 +34,7 @@ def pool_atomic(
 
 
 def pool_alloc_shared(cell_count: Int) -> Int:
-    var p = alloc(Layout[Int](count=cell_count)).unsafe_leak()
+    var p = alloc(Layout[Int](length=cell_count)).unsafe_leak()
     for i in range(cell_count):
         p[unsafe_offset=i] = 0
     p[unsafe_offset=0] = 1
@@ -56,7 +56,7 @@ def pool_dec_ref_is_last(shared: Int) -> Bool:
 def pool_blob(shared: Int, pair: Int, text: Span[UInt8, _]):
     """Copy ``text`` into an owned heap block stored at ``pair``..``pair+1``."""
     var n = len(text)
-    var p = alloc(Layout[UInt8](count=max(n, 1))).unsafe_leak()
+    var p = alloc(Layout[UInt8](length=max(n, 1))).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = text[i]
     pool_cells(shared)[unsafe_offset=pair] = Int(p)

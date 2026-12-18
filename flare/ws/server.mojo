@@ -3,7 +3,7 @@
 from std.builtin.debug_assert import debug_assert
 from std.atomic import Atomic
 from std.ffi import _get_global, c_int
-from std.memory import Layout, OptionalPointer, Pointer, alloc
+from std.memory import Layout, Pointer, alloc
 
 from ._sha1 import (
     _WS_GUID,
@@ -856,16 +856,18 @@ comptime DEFAULT_MAX_OFFLOADED_WS: Int = 4096
 
 
 def _offload_cell_init() -> (
-    OptionalPointer[NoneType, UntrackedOrigin[mut=True]]
+    Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 ):
-    var raw = alloc(Layout[Int64](count=1)).unsafe_leak()
+    var raw = alloc(Layout[Int64](length=1)).unsafe_leak()
     raw.unsafe_write(Int64(0))
     return Pointer[NoneType, UntrackedOrigin[mut=True]](
         unsafe_from_address=Int(raw)
     )
 
 
-def _offload_cell_keep(p: OptionalPointer[NoneType, UntrackedOrigin[mut=True]]):
+def _offload_cell_keep(
+    p: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+):
     pass
 
 

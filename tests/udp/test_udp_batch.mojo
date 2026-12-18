@@ -204,8 +204,8 @@ def test_batch_receiver_refuses_overflowing_data_region() raises:
         "16 x 2^60 must be refused, not wrapped to a 0-byte region",
     )
     assert_true(
-        _batch_receiver_refuses(3, Int.MAX // 2),
-        "3 x (Int.MAX // 2) must be refused",
+        _batch_receiver_refuses(3, Int.max // 2),
+        "3 x (Int.max // 2) must be refused",
     )
 
 
@@ -213,8 +213,8 @@ def test_batch_receiver_refuses_overflowing_header_arrays() raises:
     """The mmsghdr array needs capacity * 64 bytes; refuse a capacity whose
     product with the per-slot size overflows, whatever max_payload is."""
     assert_true(
-        _batch_receiver_refuses(Int.MAX // 64 + 1, 1),
-        "capacity > Int.MAX // 64 must be refused",
+        _batch_receiver_refuses(Int.max // 64 + 1, 1),
+        "capacity > Int.max // 64 must be refused",
     )
 
 

@@ -237,7 +237,7 @@ def _alloc_recv_buffer_pool() raises -> Int:
     """Allocate the worker-local recv buffer pool: ``_URING_BR_NBUFS`` contiguous buffers of ``_URING_BR_BUF_SIZE`` bytes.
     """
     var size = _URING_BR_NBUFS * _URING_BR_BUF_SIZE
-    var raw = alloc(Layout[UInt8](count=size)).unsafe_leak()
+    var raw = alloc(Layout[UInt8](length=size)).unsafe_leak()
     unsafe_memset_zero(raw, size)
     return Int(raw)
 

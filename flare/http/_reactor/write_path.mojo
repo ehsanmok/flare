@@ -57,7 +57,7 @@ def _decimal_digits(n: Int) -> Int:
 
 
 @always_inline
-def _put_str(mut buf: List[UInt8], off: Int, s: StringSlice) -> Int:
+def _put_str(mut buf: List[UInt8], off: Int, s: StringSpan) -> Int:
     var n = s.byte_length()
     if n > 0:
         unsafe_memcpy(

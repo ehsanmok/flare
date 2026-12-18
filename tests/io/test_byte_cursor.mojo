@@ -136,16 +136,16 @@ def test_skip() raises:
 
 
 def test_huge_length_rejected_without_moving_cursor() raises:
-    """ENC-04: ``pos + n`` wrapped for ``n > Int.MAX - pos``, so ``skip`` /
+    """ENC-04: ``pos + n`` wrapped for ``n > Int.max - pos``, so ``skip`` /
     ``read_bytes`` / ``read_utf8`` accepted it and moved ``pos`` negative."""
     var raw = _bytes(0x01, 0x02, 0x03, 0x04)
     var r = ByteReader(Span[UInt8, _](raw))
     _ = r.read_u8()
     var huge = List[Int]()
-    huge.append(Int.MAX)
-    huge.append(Int.MAX - 1)
-    huge.append(Int.MAX - 2)  # == Int.MAX - pos - 1 for pos == 1: wraps
-    huge.append(Int.MAX - 3)
+    huge.append(Int.max)
+    huge.append(Int.max - 1)
+    huge.append(Int.max - 2)  # == Int.max - pos - 1 for pos == 1: wraps
+    huge.append(Int.max - 3)
     for k in range(len(huge)):
         var n = huge[k]
         var raised = False

@@ -45,7 +45,7 @@ struct BufferPool(Movable):
 
 def buf_pool_new() -> Int:
     """Allocate a worker-local :struct:`BufferPool` and return its address."""
-    var p = alloc(Layout[BufferPool](count=1)).unsafe_leak()
+    var p = alloc(Layout[BufferPool](length=1)).unsafe_leak()
     p.unsafe_write(BufferPool())
     return Int(p)
 

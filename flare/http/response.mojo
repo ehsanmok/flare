@@ -240,28 +240,28 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
         return self._shared_body.length
 
     @always_inline
-    def _body_ptr(self) -> Pointer[UInt8, ImmutAnyOrigin]:
+    def _body_ptr(self) -> Pointer[UInt8, ImmAnyOrigin]:
         """Immutable byte pointer to the buffered body."""
         if len(self.body) > 0:
             return (
                 self.body.unsafe_ptr()
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin]()
+                .unsafe_origin_cast[ImmAnyOrigin]()
             )
         if self._inline_len > 0:
             return (
                 self._inline_body.unsafe_ptr()
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin]()
+                .unsafe_origin_cast[ImmAnyOrigin]()
             )
-        return Pointer[UInt8, ImmutAnyOrigin](
+        return Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=self._shared_body.ptr
         )
 
     @always_inline
-    def _body_span(self) -> Span[UInt8, ImmutAnyOrigin]:
+    def _body_span(self) -> Span[UInt8, ImmAnyOrigin]:
         """Read-only byte span over the buffered body."""
-        return Span[UInt8, ImmutAnyOrigin](
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=self._body_ptr(), length=self._body_len()
         )
 

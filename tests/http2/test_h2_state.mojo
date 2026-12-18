@@ -699,7 +699,7 @@ def test_content_length_overflow_and_duplicates_are_rejected() raises:
     with PROTOCOL_ERROR instead of a 5-byte body completing."""
     var bad = List[List[String]]()
     bad.append([String("18446744073709551621")])
-    bad.append([String("9223372036854775808")])  # 2^63, one past Int.MAX
+    bad.append([String("9223372036854775808")])  # 2^63, one past Int.max
     bad.append([String("5"), String("10")])
     bad.append([String("10"), String("5")])
     bad.append([String("5"), String("18446744073709551621")])
@@ -726,7 +726,7 @@ def test_content_length_valid_forms_still_complete() raises:
     assert_true(_five_byte_body_completes(c, 1, [String("5")]))
     assert_true(_five_byte_body_completes(c, 3, [String("5"), String("5")]))
     assert_true(_five_byte_body_completes(c, 5, [String("05")]))
-    # Int.MAX itself parses (and then the body is too short: PROTOCOL_ERROR
+    # Int.max itself parses (and then the body is too short: PROTOCOL_ERROR
     # for the mismatch, not for the parse).
     var out = c.handle_frame(
         _post_with_content_lengths(7, [String("9223372036854775807")])

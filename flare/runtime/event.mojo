@@ -14,7 +14,7 @@ comptime EVENT_HUP: Int = 8
 
 
 # Sentinel token used for the reactor's internal wakeup fd.
-# Caller tokens MUST NOT collide with this value. Any UInt64 < UInt64.MAX is
+# Caller tokens MUST NOT collide with this value. Any UInt64 < UInt64.max is
 # safe for user code.
 comptime WAKEUP_TOKEN: UInt64 = 0xFFFF_FFFF_FFFF_FFFF
 

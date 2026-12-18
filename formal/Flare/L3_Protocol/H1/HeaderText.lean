@@ -91,7 +91,7 @@ def ieqPrefix : Bytes → Bytes → Bool
   | _ :: _, [] => false
   | n :: ns, h :: hs => lower h == n && ieqPrefix ns hs
 
-/-- `ascii_eq_ignore_case`. mirrors flare/http/proto/ascii.mojo#ascii_eq_ignore_case sha=a94678a128f6 at=918cb630 -/
+/-- `ascii_eq_ignore_case`. mirrors flare/http/proto/ascii.mojo#ascii_eq_ignore_case sha=cc7c96692e9c at=774590b9 -/
 def ieq (k lit : Bytes) : Bool := k.length == lit.length && ieqPrefix lit k
 
 theorem ieqPrefix_append_left : ∀ (n h t : Bytes), ieqPrefix n h = true → ieqPrefix n (h ++ t) = true

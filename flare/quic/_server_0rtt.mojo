@@ -105,8 +105,8 @@ struct EarlyDataStrikeSet(Movable):
             if len(self.seen) >= _STRIKE_MAX_ENTRIES:
                 return False  # fail-closed: capacity reached
         var expiry = (
-            UInt64.MAX if now_ms
-            > UInt64.MAX - self.window_ms else now_ms + self.window_ms
+            UInt64.max if now_ms
+            > UInt64.max - self.window_ms else now_ms + self.window_ms
         )
         self.seen[key] = expiry
         return True

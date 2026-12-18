@@ -60,7 +60,7 @@ comptime _MAX_IDS = 128
 
 def _ctr_new() -> Int:
     var n = C_IDS + 3 * _MAX_IDS
-    var p = alloc(Layout[Int64](count=n)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=n)).unsafe_leak()
     for i in range(n):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)
@@ -128,7 +128,7 @@ def _fd_close(fd: Int):
 
 
 def _fd_table_new() -> Int:
-    var p = alloc(Layout[Int64](count=_MAX_IDS)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=_MAX_IDS)).unsafe_leak()
     for i in range(_MAX_IDS):
         p[unsafe_offset=i] = Int64(-1)
     return Int(p)

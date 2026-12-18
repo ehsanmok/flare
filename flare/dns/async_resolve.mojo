@@ -193,7 +193,7 @@ def _background_entry(arg: _OpaquePtr) -> _OpaquePtr:
     except:
         res = 0
     _rcell(block, _R_RESULT)[] = res
-    Atomic[Int64].store[ordering=Ordering.RELEASE](
+    Atomic[Int64].store[ordering=Ordering.release](
         _ratomic(block, _R_DONE), Int64(1)
     )
     var one = UInt8(1)
@@ -232,10 +232,10 @@ struct BackgroundResolver(Movable):
             _ = _close(fds[1])
             raise e^
         var b = host.as_bytes()
-        var h = alloc(Layout[UInt8](count=max(len(b), 1))).unsafe_leak()
+        var h = alloc(Layout[UInt8](length=max(len(b), 1))).unsafe_leak()
         for i in range(len(b)):
             h[unsafe_offset=i] = b[i]
-        var p = alloc(Layout[Int](count=_R_CELLS)).unsafe_leak()
+        var p = alloc(Layout[Int](length=_R_CELLS)).unsafe_leak()
         self._block = Int(p)
         for i in range(_R_CELLS):
             p[unsafe_offset=i] = 0
@@ -288,7 +288,7 @@ struct BackgroundResolver(Movable):
         while True:
             if self._io.read(self.fd(), buf, c_size_t(16)) <= 0:
                 break
-        return Atomic[Int64].load[ordering=Ordering.ACQUIRE](
+        return Atomic[Int64].load[ordering=Ordering.acquire](
             _ratomic(self._block, _R_DONE)
         ) == Int64(1)
 

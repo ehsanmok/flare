@@ -48,7 +48,7 @@ def _alloc_tls_mem_from_fd(fd: Int, tls_ctx_addr: Int) raises -> Int:
     var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, True)
     raw.set_tcp_nodelay(True)
     var stream = TcpStream(raw^, SocketAddr.localhost(0))
-    ref ctx = Pointer[ServerCtx, ImmutAnyOrigin](
+    ref ctx = Pointer[ServerCtx, ImmAnyOrigin](
         unsafe_from_address=tls_ctx_addr
     )[]
     return _tls_conn_alloc_addr_mem(stream^, ctx)
@@ -287,13 +287,11 @@ def _uring_tls_drive_h1_post_rbio[
     var pt_ptr = (
         tls_pt_buf.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin]()
+        .unsafe_origin_cast[ImmAnyOrigin]()
     )
     try:
         buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
-        var empty_span = Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=pt_ptr, length=0
-        )
+        var empty_span = Span[UInt8, ImmAnyOrigin](unsafe_ptr=pt_ptr, length=0)
         var need_flush = True
         while (
             not step_done
@@ -320,7 +318,7 @@ def _uring_tls_drive_h1_post_rbio[
             var n = ch_ptr[].tls.value().read_raw_mem(pt_addr, _TLS_PT_CHUNK)
             if n > 0:
                 need_flush = True
-                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                var pt_span = Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=pt_ptr, length=n
                 )
                 var last_step = ch_ptr[].on_readable_from_buf(
@@ -417,7 +415,7 @@ def _uring_tls_drive_h1[
         var pt_ptr = (
             tls_pt_buf.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
+            .unsafe_origin_cast[ImmAnyOrigin]()
         )
         var more = c_int(0)
         var n = (
@@ -428,13 +426,13 @@ def _uring_tls_drive_h1[
         if n > 0:
             var step_done = False
             var need_flush = True
-            var empty_span = Span[UInt8, ImmutAnyOrigin](
+            var empty_span = Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=pt_ptr, length=0
             )
             var ext_attached = Int(more) != 0
             try:
                 buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
-                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                var pt_span = Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=pt_ptr, length=n
                 )
                 var last_step = ch_ptr[].on_readable_from_buf(
@@ -553,7 +551,7 @@ def _uring_tls_drive_h2[
     var pt_ptr = (
         tls_pt_buf.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin]()
+        .unsafe_origin_cast[ImmAnyOrigin]()
     )
     var closed_by_tls = False
     var saw_tls_ctrl = False
@@ -568,7 +566,7 @@ def _uring_tls_drive_h2[
                 .rbio_read_ext(bytes, pt_addr, _TLS_PT_CHUNK, more)
             )
             if n > 0:
-                var pt_span = Span[UInt8, ImmutAnyOrigin](
+                var pt_span = Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=pt_ptr, length=n
                 )
                 h2_ptr[].h2.feed(pt_span)
@@ -590,7 +588,7 @@ def _uring_tls_drive_h2[
                     h2_ptr[].tls.value().read_raw_mem(pt_addr, _TLS_PT_CHUNK)
                 )
                 if m > 0:
-                    var s2 = Span[UInt8, ImmutAnyOrigin](
+                    var s2 = Span[UInt8, ImmAnyOrigin](
                         unsafe_ptr=pt_ptr, length=m
                     )
                     h2_ptr[].h2.feed(s2)
@@ -728,10 +726,10 @@ def _uring_tls_drive_handshake[
         h2_ptr[].tls_wire_buf = wire_buf^
         h2_ptr[].tls_wire_pos = wire_pos
         h2_ptr[].send_in_flight = send_in_flight
-        var empty_h2 = Span[UInt8, ImmutAnyOrigin](
+        var empty_h2 = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=tls_pt_buf.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=0,
         )
         return _uring_tls_drive_h2[H](

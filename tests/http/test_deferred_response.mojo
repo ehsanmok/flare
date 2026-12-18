@@ -48,7 +48,7 @@ comptime C_IN = 5  # 1 once /gate is inside the handler
 
 
 def _cells() -> Int:
-    var p = alloc(Layout[Int64](count=8)).unsafe_leak()
+    var p = alloc(Layout[Int64](length=8)).unsafe_leak()
     for i in range(8):
         p[unsafe_offset=i] = Int64(0)
     return Int(p)
@@ -475,7 +475,7 @@ struct _Wide(Pending):
 
 
 def test_park_deadline_ms_only_shortens_the_server_bound() raises:
-    var big = Int.MAX
+    var big = Int.max
     assert_equal(park_deadline_ms(0, 30_000), 30_000)
     assert_equal(park_deadline_ms(-1, 30_000), 30_000)
     assert_equal(park_deadline_ms(-big, 30_000), 30_000)
@@ -491,11 +491,11 @@ def test_defer_stores_the_deadline_in_the_box() raises:
     var a = defer(_P(ctr, K_READ, -1))
     var b = defer(_P(ctr, K_READ, -1), deadline_ms=200)
     var c = defer(_Wide(ctr))
-    var d = defer(_Wide(ctr), deadline_ms=Int.MAX)
+    var d = defer(_Wide(ctr), deadline_ms=Int.max)
     assert_equal(pending_deadline_ms(a.deferred.addr), 0)
     assert_equal(pending_deadline_ms(b.deferred.addr), 200)
     assert_equal(pending_deadline_ms(c.deferred.addr), 0)
-    assert_equal(pending_deadline_ms(d.deferred.addr), Int.MAX)
+    assert_equal(pending_deadline_ms(d.deferred.addr), Int.max)
     # The deadline travels with the box through ``lower``.
     var e = defer(_Wide(ctr), deadline_ms=-5).lower()
     assert_equal(pending_deadline_ms(e.deferred.addr), -5)

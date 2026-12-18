@@ -209,7 +209,7 @@ struct LossRecovery(Movable):
         mut self,
         acked: List[UInt64],
         now_ms: UInt64 = 0,
-        next_pn: UInt64 = UInt64.MAX,
+        next_pn: UInt64 = UInt64.max,
     ) -> Bool:
         """Retire every in-flight packet whose number appears in ``acked``; see :meth:`on_ack_ranges`.
         """
@@ -227,7 +227,7 @@ struct LossRecovery(Movable):
         mut self,
         ranges: List[UInt64],
         now_ms: UInt64 = 0,
-        next_pn: UInt64 = UInt64.MAX,
+        next_pn: UInt64 = UInt64.max,
     ) -> Bool:
         """Retire every in-flight packet inside the acknowledged ranges (flat ``[lo, hi]`` pairs, descending, as an ACK frame carries
         """

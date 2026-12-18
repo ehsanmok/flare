@@ -488,12 +488,12 @@ def test_stress_concurrent_put_get_invalidate_no_corruption() raises:
     both caps still hold. Handle copies are dropped on the worker threads,
     so the shared-lifetime accounting is exercised concurrently too."""
     var c = SharedCache(max_entries=_S_MAX_ENTRIES, max_bytes=_S_MAX_BYTES)
-    var counters = alloc(Layout[Int64](count=3)).unsafe_leak()
+    var counters = alloc(Layout[Int64](length=3)).unsafe_leak()
     for i in range(3):
         counters.unsafe_offset(i).unsafe_write(Int64(0))
     var hs = List[ThreadHandle]()
     for t in range(_S_THREADS):
-        var arg = alloc(Layout[_StressArg](count=1)).unsafe_leak()
+        var arg = alloc(Layout[_StressArg](length=1)).unsafe_leak()
         arg.unsafe_write(_StressArg(c.copy(), t, Int(counters)))
         hs.append(
             ThreadHandle.spawn_os[_stress_worker](

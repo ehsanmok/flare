@@ -531,7 +531,7 @@ struct _Run(Movable):
     def __init__(out self, srv: Int, var app: App):
         self.srv = srv
         self.app = app^
-        var p = alloc(Layout[Int64](count=1)).unsafe_leak()
+        var p = alloc(Layout[Int64](length=1)).unsafe_leak()
         p[] = Int64(0)
         self.started = Int(p)
 

@@ -45,7 +45,7 @@ def main() raises:
 - **Composable by types, not callbacks:** `Handler` is a trait; `Router`, middleware and typed extractors compose by nesting structs, monomorphised into one direct call sequence per request type.
 - **Hard to misuse under load:** per-request `Cancel` tokens, graceful drain, sanitized 4xx/5xx, TLS cert hot reload, structured logging, Prometheus metrics and an in-process `TestClient[H]`.
 - **Fast, with a tight tail:** thread-per-core reactor (`kqueue` / `epoll`, opt-in `io_uring`). At 4 workers the handler path reaches `0.96-1.00x` of `actix_web` and the static path `1.08-1.16x`, with p99 about 3 ms at the peak; see [Performance](#performance).
-- **Fuzzed and formally modelled:** 74 fuzz harnesses (9M+ runs, zero known crashes) and Lean 4 models of the codecs, state machines and scheduler, proved against the RFCs; see [Formal verification](#formal-verification).
+- **Fuzzed and formally modelled:** 92 fuzz and property harnesses (9M+ runs, zero known crashes) and Lean 4 models of the codecs, state machines and scheduler, proved against the RFCs; see [Formal verification](#formal-verification).
 
 ## Install
 
@@ -170,7 +170,8 @@ Every tier has runnable, tested equivalents:
 | Start with routing, JSON, a client, raw TCP/UDP/TLS/WebSocket | [`examples/basic/`](examples/basic/) |
 | Add middleware, state, sessions, forms, SSE, caching, CORS, static files | [`examples/intermediate/`](examples/intermediate/) |
 | Go to HTTP/2, HTTP/3, gRPC, mTLS, compile-time routing, streaming proxies, the raw reactor | [`examples/advanced/`](examples/advanced/) |
-| Wait on a database or another service without blocking a worker | [`examples/intermediate/deferred_response.mojo`](examples/intermediate/deferred_response.mojo), [`examples/advanced/db_gateway.mojo`](examples/advanced/db_gateway.mojo) |
+| Wait on a database or another service without blocking a worker | [`examples/intermediate/deferred_response.mojo`](examples/intermediate/deferred_response.mojo), [`examples/advanced/db_gateway.mojo`](examples/advanced/db_gateway.mojo), [`examples/advanced/redis_cache.mojo`](examples/advanced/redis_cache.mojo) |
+| Share a TTL cache, per-client rate limits, or typed templates across workers | [`examples/intermediate/shared_cache.mojo`](examples/intermediate/shared_cache.mojo), [`examples/intermediate/per_client_rate_limit.mojo`](examples/intermediate/per_client_rate_limit.mojo), [`examples/intermediate/template_records.mojo`](examples/intermediate/template_records.mojo) |
 | Find the example for a use case | [`docs/cookbook.md`](docs/cookbook.md) |
 | Browse the API | <https://ehsanmok.github.io/flare/> |
 

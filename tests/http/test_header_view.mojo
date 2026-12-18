@@ -11,7 +11,7 @@ Covers:
 - ``into_owned()`` materialises an owned ``HeaderMap`` whose
   contents match the view's.
 - Malformed inputs (missing colon, empty header name) raise.
-- Returned ``StringSlice`` borrows from the underlying buffer
+- Returned ``StringSpan`` borrows from the underlying buffer
   (lifetime is enforced by Mojo's borrow checker; tested by
   reading after the parse function returns).
 

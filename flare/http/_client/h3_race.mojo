@@ -72,14 +72,14 @@ def race_http3_h2_connect(
 ) raises -> Int:
     """Race the h3 and h2/h1 connection legs concurrently and return the winning protocol (:data:`RACE_H3` preferred, then :data:`RACE_H2`,
     """
-    var h3_res = alloc(Layout[_RaceResult](count=1)).unsafe_leak()
+    var h3_res = alloc(Layout[_RaceResult](length=1)).unsafe_leak()
     h3_res.unsafe_write(_RaceResult())
-    var h2_res = alloc(Layout[_RaceResult](count=1)).unsafe_leak()
+    var h2_res = alloc(Layout[_RaceResult](length=1)).unsafe_leak()
     h2_res.unsafe_write(_RaceResult())
 
-    var h3_arg = alloc(Layout[_RaceArg](count=1)).unsafe_leak()
+    var h3_arg = alloc(Layout[_RaceArg](length=1)).unsafe_leak()
     h3_arg.unsafe_write(_RaceArg(leg, client_addr, Int(h3_res), True, url))
-    var h2_arg = alloc(Layout[_RaceArg](count=1)).unsafe_leak()
+    var h2_arg = alloc(Layout[_RaceArg](length=1)).unsafe_leak()
     h2_arg.unsafe_write(_RaceArg(leg, client_addr, Int(h2_res), False, url))
 
     var h3_ptr = Pointer[UInt8, MutUntrackedOrigin](

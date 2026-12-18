@@ -39,7 +39,7 @@ comptime _FnVoid1 = def(Int) thin abi("C") -> None
 
 def _ptr_to_string(p: Pointer[UInt8, MutUntrackedOrigin]) -> String:
     return String(
-        StringSlice(
+        StringSpan(
             unsafe_from_utf8=CStringSpan(
                 unsafe_from_ptr=p.unsafe_bitcast[c_char]()
             )

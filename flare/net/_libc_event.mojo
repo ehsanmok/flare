@@ -238,16 +238,22 @@ def _kevent_read_udata(buf: Pointer[UInt8, _]) -> UInt64:
 
 @always_inline
 def _epoll_create1(flags: c_int) -> c_int:
-    return external_call["epoll_create1", c_int](flags)
+    comptime if CompilationTarget.is_linux():
+        return external_call["epoll_create1", c_int](flags)
+    else:
+        return c_int(-1)
 
 
 @always_inline
 def _epoll_ctl(
     epfd: c_int, op: c_int, fd: c_int, event: Pointer[UInt8, _]
 ) -> c_int:
-    return external_call["epoll_ctl", c_int](
-        epfd, op, fd, event.unsafe_bitcast[NoneType]()
-    )
+    comptime if CompilationTarget.is_linux():
+        return external_call["epoll_ctl", c_int](
+            epfd, op, fd, event.unsafe_bitcast[NoneType]()
+        )
+    else:
+        return c_int(-1)
 
 
 @always_inline
@@ -257,9 +263,12 @@ def _epoll_wait(
     maxevents: c_int,
     timeout_ms: c_int,
 ) -> c_int:
-    return external_call["epoll_wait", c_int](
-        epfd, events.unsafe_bitcast[NoneType](), maxevents, timeout_ms
-    )
+    comptime if CompilationTarget.is_linux():
+        return external_call["epoll_wait", c_int](
+            epfd, events.unsafe_bitcast[NoneType](), maxevents, timeout_ms
+        )
+    else:
+        return c_int(-1)
 
 
 # Kqueue syscalls (macOS)
@@ -282,7 +291,7 @@ def _kevent_no_timeout(
     nevents: c_int,
 ) -> c_int:
     comptime if CompilationTarget.is_macos():
-        var null_ts: Optional[Pointer[NoneType, MutUntrackedOrigin]] = None
+        var null_ts: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None
         return external_call["kevent", c_int](
             kq,
             changelist.unsafe_bitcast[NoneType](),
@@ -322,7 +331,10 @@ def _kevent(
 
 @always_inline
 def _eventfd(initval: c_uint, flags: c_int) -> c_int:
-    return external_call["eventfd", c_int](initval, flags)
+    comptime if CompilationTarget.is_linux():
+        return external_call["eventfd", c_int](initval, flags)
+    else:
+        return c_int(-1)
 
 
 @always_inline

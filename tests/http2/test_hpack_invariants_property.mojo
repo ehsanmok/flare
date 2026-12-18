@@ -13,7 +13,7 @@ Covers five historical RFC 7541 / RFC 9113 defects:
     colons (``:`` at index > 0) in field names, as well as CR/LF/NUL and
     leading/trailing SP/HTAB in values.
   * H2-05 (6c062bde): ``Connection._declared_content_length`` rejects
-    empty, non-digit, overflowing (> Int.MAX), and conflicting duplicate
+    empty, non-digit, overflowing (> Int.max), and conflicting duplicate
     ``content-length`` headers with ``-2``.
 """
 
@@ -192,7 +192,7 @@ def test_declared_content_length_invariants() raises:
     h_conflict.append(HpackHeader("content-length", "6"))
     assert_equal(Connection._declared_content_length(h_conflict), -2)
 
-    # Overflow (> Int.MAX, including 2^64 + 5 which wraps to 5 under 64-bit wrap) -> -2.
+    # Overflow (> Int.max, including 2^64 + 5 which wraps to 5 under 64-bit wrap) -> -2.
     var bad_vals = List[String]()
     bad_vals.append("")
     bad_vals.append(" 5")
@@ -200,7 +200,7 @@ def test_declared_content_length_invariants() raises:
     bad_vals.append("+5")
     bad_vals.append("-1")
     bad_vals.append("12a")
-    bad_vals.append("9223372036854775808")  # Int64.MAX + 1
+    bad_vals.append("9223372036854775808")  # Int64.max + 1
     bad_vals.append("18446744073709551621")  # 2^64 + 5
     bad_vals.append("999999999999999999999999999999")
     for i in range(len(bad_vals)):

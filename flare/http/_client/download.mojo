@@ -302,7 +302,7 @@ def _parse_hex(s: String) raises -> Int:
             d = c - 65 + 10
         else:
             raise NetworkError("HTTP download: bad hex in chunk size")
-        if acc > (Int.MAX - d) // 16:
+        if acc > (Int.max - d) // 16:
             raise NetworkError("HTTP download: chunk size overflow")
         acc = acc * 16 + d
     return acc

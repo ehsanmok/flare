@@ -178,7 +178,7 @@ struct Http3ClientConnection(Movable, PoolableConn):
         self._ctrl_off = 0
         self._ctrl_pending = Dict[UInt64, List[UInt8]]()
         self._ctrl_typed = False
-        self.goaway_id = UInt64.MAX
+        self.goaway_id = UInt64.max
         self.peer_settings = False
         self.peer_connect_protocol = False
 
@@ -229,7 +229,7 @@ struct Http3ClientConnection(Movable, PoolableConn):
         """Open a fresh bidi stream, write the request ``HEADERS [+ DATA]`` with FIN, and return the stream id the
         """
         self.open_streams(early)
-        if self.goaway_id != UInt64.MAX:
+        if self.goaway_id != UInt64.max:
             raise Error("h3 client: server sent GOAWAY; open a new connection")
         var sid = self.quic.open_bidi_stream()
         var wire = List[UInt8]()
@@ -312,7 +312,7 @@ struct Http3ClientConnection(Movable, PoolableConn):
         """Send request headers without FIN and register its response reader; a non-empty ``protocol`` makes it an extended CONNECT.
         """
         self.open_streams()
-        if self.goaway_id != UInt64.MAX:
+        if self.goaway_id != UInt64.max:
             raise Error("h3 client: server sent GOAWAY; open a new connection")
         var sid = self.quic.open_bidi_stream()
         self._pending[sid] = _PendingRequest(
@@ -566,7 +566,7 @@ struct Http3ClientConnection(Movable, PoolableConn):
     def is_usable(self) -> Bool:
         """Established and not told to go away: a pool may reuse it for a new request.
         """
-        return self.quic.is_established() and self.goaway_id == UInt64.MAX
+        return self.quic.is_established() and self.goaway_id == UInt64.max
 
     def _scan_control(mut self, events: ConnectionEvents) raises:
         """Follow the server's control stream (stream 3) for its SETTINGS and GOAWAY.

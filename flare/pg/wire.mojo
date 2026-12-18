@@ -84,13 +84,13 @@ struct PgParams(Movable):
         self.buf.extend(s.as_bytes())
         self.count += 1
 
-    def add(mut self, v: StringSlice):
+    def add(mut self, v: StringSpan):
         _put32(self.buf, v.byte_length())
         self.buf.extend(v.as_bytes())
         self.count += 1
 
     def add(mut self, v: String):
-        self.add(StringSlice(v))
+        self.add(StringSpan(v))
 
     def add_null(mut self):
         _put32(self.buf, -1)
@@ -243,7 +243,7 @@ def decode_row_description(
         if z < 0:
             raise _protocol("column name without NUL")
         try:
-            _ = StringSlice(from_utf8=body[i:z])
+            _ = StringSpan(from_utf8=body[i:z])
         except:
             raise _protocol("column name is not UTF-8")
         names.append(i)

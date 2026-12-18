@@ -322,10 +322,10 @@ struct Http2Connection(Defaultable, Movable):
             self.conn.preface_seen = True
             self._emit_initial_settings()
 
-        var inbox_span = Span[UInt8, ImmutAnyOrigin](
+        var inbox_span = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=self.inbox.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(self.inbox),
         )
         var off = self._feed_frames(inbox_span)

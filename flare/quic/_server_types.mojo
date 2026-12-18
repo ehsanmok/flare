@@ -67,7 +67,7 @@ struct _StreamTx(Copyable):
         self.done = False
         self.src_addr = 0
         self.trailer_bytes = List[UInt8]()
-        self.blocked_at = UInt64.MAX
+        self.blocked_at = UInt64.max
 
     @always_inline
     def _body_total_len(self) -> Int:
@@ -96,11 +96,11 @@ struct _StreamTx(Copyable):
             var b = self.pos + max(start - head_left, 0)
             var count = n - from_head
             if self.shared:
-                var ptr = Pointer[UInt8, ImmutAnyOrigin](
+                var ptr = Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=self.shared.value()[].ptr
                 )
                 out.extend(
-                    Span[UInt8, ImmutAnyOrigin](
+                    Span[UInt8, ImmAnyOrigin](
                         unsafe_ptr=ptr.unsafe_offset(b), length=count
                     )
                 )
@@ -358,7 +358,7 @@ struct QuicConnection(Copyable):
         self.fc_consumed = 0
         self.fc_closed_bidi = 0
         self.fc_tx_sent = 0
-        self.fc_blocked_at = UInt64.MAX
+        self.fc_blocked_at = UInt64.max
         self.fc_stream_window = initial_max_data
         self.fc_last_grant_ms = 0
         self.fc_grants = List[Int]()

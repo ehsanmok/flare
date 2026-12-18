@@ -556,7 +556,7 @@ def ws_frame_length(data: Span[UInt8, _]) -> Int:
     for i in range(2, 10):
         plen = (plen << 8) | Int(data[i])
         if plen > (1 << 40):
-            return Int.MAX
+            return Int.max
     return 10 + mask + plen
 
 

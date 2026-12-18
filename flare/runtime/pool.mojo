@@ -1,7 +1,6 @@
 """Typed heap-allocator wrapper."""
 
-from std.memory import Layout, Pointer
-from std.memory.alloc import unsafe_alloc
+from std.memory import Layout, Pointer, alloc
 from std.sys.info import size_of
 
 
@@ -24,11 +23,11 @@ struct Pool[T: Deinitable & Movable]:
         """
 
         comptime if size_of[Self.T]() > 0:
-            var p = alloc(Layout[Self.T](count=1)).unsafe_leak()
+            var p = alloc(Layout[Self.T](length=1)).unsafe_leak()
             p.unsafe_write(value^)
             return Int(p)
         else:
-            var raw = alloc(Layout[UInt8](count=1)).unsafe_leak()
+            var raw = alloc(Layout[UInt8](length=1)).unsafe_leak()
             raw.unsafe_bitcast[Self.T]().unsafe_write(value^)
             return Int(raw)
 
