@@ -1,6 +1,5 @@
 """Internal libc event-loop syscall bindings -- not part of the public API."""
 
-from std.collections import Optional
 from std.ffi import external_call, c_int, c_uint
 from std.memory import Pointer
 from std.sys.info import CompilationTarget
@@ -291,14 +290,13 @@ def _kevent_no_timeout(
     nevents: c_int,
 ) -> c_int:
     comptime if CompilationTarget.is_macos():
-        var null_ts: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None
         return external_call["kevent", c_int](
             kq,
             changelist.unsafe_bitcast[NoneType](),
             nchanges,
             eventlist.unsafe_bitcast[NoneType](),
             nevents,
-            null_ts,
+            Int(0),
         )
     else:
         return c_int(-1)
@@ -320,7 +318,7 @@ def _kevent(
             nchanges,
             eventlist.unsafe_bitcast[NoneType](),
             nevents,
-            timeout.unsafe_bitcast[NoneType](),
+            Int(timeout),
         )
     else:
         return c_int(-1)
