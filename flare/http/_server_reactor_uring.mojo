@@ -16,7 +16,7 @@ from flare.http.handler import Handler
 from flare.http.server import ServerConfig
 from flare.http.static_response import StaticResponse
 from flare.net import SocketAddr
-from flare.net._libc import _close
+from flare.net._libc import SHUT_RDWR, _close, _shutdown
 from flare.tcp import TcpStream, TcpListener
 from flare.runtime import Pool
 from flare.runtime.scheduler import (
@@ -270,6 +270,7 @@ def _cleanup_conn_uring_br(
     mut conns: FdMap[Int],
     mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
+    mut retiring_sends: Dict[UInt64, Int],
 ):
     var fd = _br_unpack_fd(conn_id)
     if conn_ids.get_or_zero(fd) == conn_id:
@@ -280,6 +281,14 @@ def _cleanup_conn_uring_br(
         _ = conn_ids.pop(fd)
         var addr = conns.pop(fd)
         if addr != 0:
+            if _conn_ptr_from_int(addr)[].send_in_flight:
+                try:
+                    ureactor.cancel_send(conn_id)
+                except:
+                    pass
+                _ = _shutdown(c_int(fd), SHUT_RDWR)
+                retiring_sends[conn_id] = addr
+                return
             _conn_free_addr(addr)
 
 
@@ -347,6 +356,7 @@ def _on_send_cqe_complete[
 ) raises -> Bool:
     """Handle a ``URING_OP_SEND`` CQE that sent ``res`` bytes (or failed with ``-errno``): send the rest of the response if the kernel took
     """
+    ch_ptr[].send_in_flight = False
     if res <= 0:
         return True
     ch_ptr[].write_pos += res
@@ -361,10 +371,10 @@ def _on_send_cqe_complete[
                 rest,
                 conn_id,
             )
+            ch_ptr[].send_in_flight = True
         except:
             return True
         return False
-    ch_ptr[].send_in_flight = False
     ch_ptr[].write_buf.clear()
     ch_ptr[].write_pos = 0
     if ch_ptr[].should_close:
@@ -504,6 +514,7 @@ def run_uring_bufring_reactor_loop_shared[
     ureactor.arm_listener_multishot(listener_fd, UInt64(0))
 
     var completions = List[UringCompletion](capacity=512)
+    var retiring_sends = Dict[UInt64, Int]()
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     while not load_stop_flag(stopping_addr):
@@ -540,7 +551,9 @@ def run_uring_bufring_reactor_loop_shared[
                         True,
                     )
                 except:
-                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
+                    _cleanup_conn_uring_br(
+                        conn_id, conns, conn_ids, ureactor, retiring_sends
+                    )
                 continue
 
             if comp.op == URING_OP_PROVIDE_BUFFERS:
@@ -550,6 +563,10 @@ def run_uring_bufring_reactor_loop_shared[
                 var send_conn_id = comp.conn_id
                 var send_fd = _br_unpack_fd(send_conn_id)
                 if conn_ids.get_or_zero(send_fd) != send_conn_id:
+                    if len(retiring_sends) > 0:
+                        var raddr = retiring_sends.pop(send_conn_id, 0)
+                        if raddr != 0:
+                            _conn_free_addr(raddr)
                     continue
                 var send_ch_ptr = _conn_ptr_from_int(conns[send_fd])
                 var send_done = _on_send_cqe_complete[H](
@@ -563,7 +580,7 @@ def run_uring_bufring_reactor_loop_shared[
                 )
                 if send_done:
                     _cleanup_conn_uring_br(
-                        send_conn_id, conns, conn_ids, ureactor
+                        send_conn_id, conns, conn_ids, ureactor, retiring_sends
                     )
                 continue
 
@@ -581,14 +598,18 @@ def run_uring_bufring_reactor_loop_shared[
                         fd, _URING_BR_BGID, conn_id, True
                     )
                 except:
-                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
+                    _cleanup_conn_uring_br(
+                        conn_id, conns, conn_ids, ureactor, retiring_sends
+                    )
                 continue
             var decision = classify_recv(is_live, comp.res, has_buf)
             if decision.action != RECV_STAGE:
                 if decision.return_buf:
                     _br_return_buf(ring_addr, pool_addr, bid)
                 if decision.action == RECV_CLOSE:
-                    _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
+                    _cleanup_conn_uring_br(
+                        conn_id, conns, conn_ids, ureactor, retiring_sends
+                    )
                 continue
 
             var n = Int(comp.res)
@@ -665,7 +686,9 @@ def run_uring_bufring_reactor_loop_shared[
                     step_done = True
 
             if step_done:
-                _cleanup_conn_uring_br(conn_id, conns, conn_ids, ureactor)
+                _cleanup_conn_uring_br(
+                    conn_id, conns, conn_ids, ureactor, retiring_sends
+                )
 
     store_worker_stat(stats_addr, WORKER_STAT_STATUS, exit_status)
 
@@ -673,11 +696,38 @@ def run_uring_bufring_reactor_loop_shared[
     conns.keys_into(leftover)
     for i in range(len(leftover)):
         var lfd = leftover[i]
-        _cleanup_conn_uring_br(conn_ids[lfd], conns, conn_ids, ureactor)
+        _cleanup_conn_uring_br(
+            conn_ids[lfd], conns, conn_ids, ureactor, retiring_sends
+        )
+    if len(retiring_sends) > 0:
+        for _ in range(8):
+            if len(retiring_sends) == 0:
+                break
+            completions.clear()
+            var nr: Int
+            try:
+                nr = ureactor.poll(0, completions, 512, 5)
+            except:
+                break
+            for ri in range(nr):
+                var rc = completions[ri]
+                if rc.op == URING_OP_SEND:
+                    var raddr = retiring_sends.pop(rc.conn_id, 0)
+                    if raddr != 0:
+                        _conn_free_addr(raddr)
     try:
         ureactor.unregister_pbuf_ring(
             _URING_BR_BGID, ring_addr, _URING_BR_NBUFS
         )
     except:
         pass
+    _ = ureactor^
+    if len(retiring_sends) > 0:
+        var rem_keys = List[UInt64]()
+        for rk in retiring_sends.keys():
+            rem_keys.append(rk)
+        for ri in range(len(rem_keys)):
+            var raddr = retiring_sends.pop(rem_keys[ri], 0)
+            if raddr != 0:
+                _conn_free_addr(raddr)
     _free_recv_buffer_pool(pool_addr)

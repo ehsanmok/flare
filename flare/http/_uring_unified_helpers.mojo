@@ -1,6 +1,6 @@
 """Connection lifecycle and migration helpers for the unified io_uring reactor."""
 
-from std.collections import Optional
+from std.collections import Dict, Optional
 from std.ffi import ErrNo, c_int, c_size_t, get_errno
 from std.memory import Pointer, stack_allocation
 from std.os import getenv
@@ -13,9 +13,11 @@ from flare.net._libc import (
     AF_INET,
     MSG_DONTWAIT,
     MSG_NOSIGNAL,
+    SHUT_RDWR,
     SOCK_STREAM,
     _close,
     _send,
+    _shutdown,
 )
 from flare.runtime import Reactor
 from flare.runtime.uring_reactor import UringReactor, _pbuf_ring_add
@@ -56,7 +58,10 @@ from ._reactor.tagged_dispatch import (
     _kind,
     _pack,
 )
-from ._reactor.tls_conn_handle import _tls_conn_free_addr
+from ._reactor.tls_conn_handle import (
+    _tls_conn_free_addr,
+    _tls_conn_ptr_from_int,
+)
 from ._server_reactor_uring import (
     _URING_BR_BGID,
     _URING_BR_BUF_SIZE,
@@ -200,6 +205,7 @@ def _uring_adopt_fd(
     mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
     mut park_reactor: Reactor,
+    mut retiring_sends: Dict[UInt64, Int],
     buf_pool: Int,
 ):
     """Register an accepted or handed-off ``client_fd`` on this worker's ring.
@@ -236,6 +242,7 @@ def _uring_adopt_fd(
             conn_ids,
             ureactor,
             park_reactor,
+            retiring_sends,
             buf_pool,
         )
 
@@ -278,12 +285,60 @@ def _parse_inline_send_cap() -> Int:
     return val
 
 
+@always_inline
+def _uring_has_send_in_flight(packed: Int) -> Bool:
+    """Return True iff the handle has an uncompleted ``IORING_OP_SEND``."""
+    var k = _kind(packed)
+    var a = _addr(packed)
+    if k == KIND_H1:
+        return _conn_ptr_from_int(a)[].send_in_flight
+    if k == KIND_H2:
+        return _h2_conn_ptr_from_int(a)[].send_in_flight
+    if k == KIND_WS:
+        return _ws_conn_ptr_from_int(a)[].send_in_flight
+    if k == KIND_TLS:
+        return _tls_conn_ptr_from_int(a)[].send_in_flight
+    return False
+
+
+def _uring_free_packed(packed: Int, fd: Int, buf_pool: Int = 0):
+    """Release pooled buffers and destroy the connection handle (closing ``fd``).
+
+    Must ONLY be called once no ``IORING_OP_SEND`` SQE still references this
+    handle's buffers or ``fd``.
+    """
+    var k = _kind(packed)
+    var a = _addr(packed)
+    if k == KIND_FRESH:
+        var c = c_int(fd)
+        _ = _close(c)
+    elif k == KIND_PENDING:
+        _pending_conn_free_addr(a)
+    elif k == KIND_H1:
+        var ch = _conn_ptr_from_int(a)
+        if buf_pool != 0:
+            buf_pool_release(buf_pool, ch[].write_buf)
+            buf_pool_release(buf_pool, ch[].read_buf)
+        _conn_free_addr(a)
+    elif k == KIND_H2:
+        _h2_conn_free_addr(a)
+    elif k == KIND_WS:
+        if buf_pool != 0:
+            var ws_p = _ws_conn_ptr_from_int(a)
+            buf_pool_release(buf_pool, ws_p[].session.proto.outbox)
+            buf_pool_release(buf_pool, ws_p[].session.proto.inbox)
+        _ws_conn_free_addr(a)
+    elif k == KIND_TLS:
+        _tls_conn_free_addr(a)
+
+
 def _uring_cleanup_unified(
     conn_id: UInt64,
     mut conns: FdMap[Int],
     mut conn_ids: FdMap[UInt64],
     mut ureactor: UringReactor,
     mut park_reactor: Reactor,
+    mut retiring_sends: Dict[UInt64, Int],
     buf_pool: Int = 0,
 ):
     var fd = _br_unpack_fd(conn_id)
@@ -299,33 +354,28 @@ def _uring_cleanup_unified(
         return
     var k = _kind(packed)
     var a = _addr(packed)
-    if k == KIND_FRESH:
-        var c = c_int(fd)
-        _ = _close(c)
-    elif k == KIND_PENDING:
-        _pending_conn_free_addr(a)
-    elif k == KIND_H1:
-        var ch = _conn_ptr_from_int(a)
-        var parks = ch[].parks
+    if k == KIND_H1:
+        var parks = _conn_ptr_from_int(a)[].parks
         if parks != 0 and park_table(parks)[].active():
             park_table(parks)[].close_conn(fd, park_reactor)
-        if buf_pool != 0:
-            buf_pool_release(buf_pool, ch[].write_buf)
-            buf_pool_release(buf_pool, ch[].read_buf)
-        _conn_free_addr(a)
     elif k == KIND_H2:
         var parks2 = _h2_conn_ptr_from_int(a)[].parks
         if parks2 != 0 and park_table(parks2)[].active():
             park_table(parks2)[].close_conn(fd, park_reactor)
-        _h2_conn_free_addr(a)
-    elif k == KIND_WS:
-        if buf_pool != 0:
-            var ws_p = _ws_conn_ptr_from_int(a)
-            buf_pool_release(buf_pool, ws_p[].session.proto.outbox)
-            buf_pool_release(buf_pool, ws_p[].session.proto.inbox)
-        _ws_conn_free_addr(a)
-    elif k == KIND_TLS:
-        _tls_conn_free_addr(a)
+    if _uring_has_send_in_flight(packed):
+        # An IORING_OP_SEND SQE is still queued or executing in the kernel
+        # referencing this handle's buffer and fd. Keep both the buffer and
+        # fd alive until its URING_OP_SEND CQE arrives so accept() cannot
+        # reuse fd under an unsubmitted SQE and buf_pool cannot hand the
+        # buffer to another connection mid-send.
+        try:
+            ureactor.cancel_send(conn_id)
+        except:
+            pass
+        _ = _shutdown(c_int(fd), SHUT_RDWR)
+        retiring_sends[conn_id] = packed
+        return
+    _uring_free_packed(packed, fd, buf_pool)
 
 
 def _uring_flush_h2(
@@ -513,6 +563,7 @@ def _uring_drive_h1[
                     step_done = last_step.done
                 elif (
                     inline_send
+                    and not ch_ptr[].park_resume
                     and ch_ptr[].state == STATE_WRITING
                     and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
                 ):

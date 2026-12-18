@@ -1,6 +1,6 @@
 """Unified plaintext io_uring buffer-ring reactor loop (HTTP/1.1 + HTTP/2 + WebSocket)."""
 
-from std.collections import Optional
+from std.collections import Dict, Optional
 from std.memory import Layout, Pointer, alloc, stack_allocation
 from std.os import getenv
 from std.sys.info import CompilationTarget
@@ -56,6 +56,7 @@ from ._park import (
     park_take_ready,
 )
 from ._reactor import ConnHandle, STATE_READING, STATE_WRITING, StepResult
+from ._reactor.keepalive_scan import STATE_PARKED
 from ._reactor.buf_pool import (
     buf_pool_acquire,
     buf_pool_free,
@@ -115,6 +116,7 @@ from ._uring_unified_helpers import (
     _uring_drive_pending,
     _uring_drive_ws_recv,
     _uring_flush_h2,
+    _uring_free_packed,
     _uring_migrate_h1_to_h2,
     _uring_migrate_h1_to_ws,
     _uring_submit_h1_write,
@@ -141,8 +143,6 @@ def _uring_on_send_complete[
     mut tls_pt_buf: List[UInt8],
     buf_pool: Int = 0,
 ) raises -> Bool:
-    if res <= 0:
-        return True
     var packed = conns.get_or_zero(fd)
     if packed == 0:
         return False
@@ -176,6 +176,9 @@ def _uring_on_send_complete[
                 tls_pt_buf,
                 buf_pool,
             )
+        ch_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         ch_ptr[].write_pos += res
         var rest = len(ch_ptr[].write_buf) - ch_ptr[].write_pos
         if rest > 0:
@@ -187,10 +190,38 @@ def _uring_on_send_complete[
                 rest,
                 conn_id,
             )
+            ch_ptr[].send_in_flight = True
             return False
-        ch_ptr[].send_in_flight = False
         buf_pool_release(buf_pool, ch_ptr[].write_buf)
         ch_ptr[].write_pos = 0
+        if ch_ptr[].park_resume and not ch_ptr[].body_src:
+            ch_ptr[].park_resume = False
+            if ch_ptr[].park_done:
+                buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
+                _ = ch_ptr[]._finalise_response(
+                    ch_ptr[].park_done.take(), ch_ptr[].should_close
+                )
+                if (
+                    submit_send
+                    and not ch_ptr[].body_src
+                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+                ):
+                    _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+                    return False
+                if len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
+                    var wr = ch_ptr[].on_writable(config)
+                    if wr.done:
+                        return True
+                    if wr.want_write:
+                        if ch_ptr[].body_src:
+                            return True
+                        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+                        return False
+                if len(ch_ptr[].write_buf) == 0:
+                    buf_pool_release(buf_pool, ch_ptr[].write_buf)
+            else:
+                ch_ptr[].state = STATE_PARKED
+                return False
         if ch_ptr[]._ws_upgrade_pending:
             return _uring_migrate_h1_to_ws(
                 fd, conn_id, config, conns, ureactor, buf_pool
@@ -238,6 +269,9 @@ def _uring_on_send_complete[
                 tls_pt_buf,
                 buf_pool,
             )
+        h2_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         h2_ptr[].write_pos += res
         var rest = len(h2_ptr[].write_buf) - h2_ptr[].write_pos
         if rest > 0:
@@ -249,8 +283,8 @@ def _uring_on_send_complete[
                 rest,
                 conn_id,
             )
+            h2_ptr[].send_in_flight = True
             return False
-        h2_ptr[].send_in_flight = False
         h2_ptr[].write_buf.clear()
         h2_ptr[].write_pos = 0
         if h2_ptr[].should_close:
@@ -266,12 +300,15 @@ def _uring_on_send_complete[
         return False
     if k == KIND_WS:
         var ws_ptr = _ws_conn_ptr_from_int(a)
+        ws_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         ws_ptr[].session.proto.consumed(res)
         ref out = ws_ptr[].session.proto.outbox
         if len(out) > 0:
             ureactor.submit_send(fd, out.unsafe_ptr(), len(out), conn_id)
+            ws_ptr[].send_in_flight = True
             return False
-        ws_ptr[].send_in_flight = False
         var ws_over = (
             ws_ptr[].session.proto.close_sent
             or ws_ptr[].session.proto.finished()
@@ -399,6 +436,10 @@ def run_uring_unified_reactor_loop_shared[
 
     var completions = List[UringCompletion](capacity=cqe_batch)
     var enobufs_rearm = List[UInt64](capacity=64)
+    # Retired connections waiting for their in-flight IORING_OP_SEND CQE before
+    # releasing pooled buffers and closing their fd. Keyed by conn_id so a
+    # later connection can never collide on fd reuse.
+    var retiring_sends = Dict[UInt64, Int]()
     var exit_status = WORKER_STATUS_CLEAN
     var stopping_addr = Int(Pointer[Bool, _](to=stopping))
     while not load_stop_flag(stopping_addr):
@@ -444,6 +485,7 @@ def run_uring_unified_reactor_loop_shared[
                     conn_ids,
                     ureactor,
                     park_reactor,
+                    retiring_sends,
                     buf_pool,
                 )
                 continue
@@ -464,6 +506,10 @@ def run_uring_unified_reactor_loop_shared[
                 var send_conn_id = comp.conn_id
                 var send_fd = _br_unpack_fd(send_conn_id)
                 if conn_ids.get_or_zero(send_fd) != send_conn_id:
+                    if len(retiring_sends) > 0:
+                        var rpacked = retiring_sends.pop(send_conn_id, 0)
+                        if rpacked != 0:
+                            _uring_free_packed(rpacked, send_fd, buf_pool)
                     continue
                 var send_done: Bool
                 try:
@@ -490,6 +536,7 @@ def run_uring_unified_reactor_loop_shared[
                         conn_ids,
                         ureactor,
                         park_reactor,
+                        retiring_sends,
                         buf_pool,
                     )
                 continue
@@ -518,6 +565,7 @@ def run_uring_unified_reactor_loop_shared[
                         conn_ids,
                         ureactor,
                         park_reactor,
+                        retiring_sends,
                         buf_pool,
                     )
                 continue
@@ -552,7 +600,9 @@ def run_uring_unified_reactor_loop_shared[
                             ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
                 elif (
-                    len(ch_ptr[].read_buf) == 0 and not ch_ptr[].send_in_flight
+                    len(ch_ptr[].read_buf) == 0
+                    and not ch_ptr[].send_in_flight
+                    and ch_ptr[].state == STATE_READING
                 ):
                     step_done = _uring_drive_h1[H](
                         fd,
@@ -578,7 +628,10 @@ def run_uring_unified_reactor_loop_shared[
                         _stage_pbuf_return(
                             ring_addr, pool_addr, bid, pbuf_tail, pbuf_returned
                         )
-                    if not ch_ptr[].send_in_flight:
+                    if (
+                        not ch_ptr[].send_in_flight
+                        and ch_ptr[].state == STATE_READING
+                    ):
                         var empty_buf = stack_allocation[1, UInt8]()
                         step_done = _uring_drive_h1[H](
                             fd,
@@ -726,7 +779,13 @@ def run_uring_unified_reactor_loop_shared[
 
             if step_done:
                 _uring_cleanup_unified(
-                    conn_id, conns, conn_ids, ureactor, park_reactor, buf_pool
+                    conn_id,
+                    conns,
+                    conn_ids,
+                    ureactor,
+                    park_reactor,
+                    retiring_sends,
+                    buf_pool,
                 )
 
             if pbuf_returned >= 64:
@@ -754,6 +813,7 @@ def run_uring_unified_reactor_loop_shared[
                             conn_ids,
                             ureactor,
                             park_reactor,
+                            retiring_sends,
                             buf_pool,
                         )
             enobufs_rearm.clear()
@@ -807,7 +867,8 @@ def run_uring_unified_reactor_loop_shared[
                     var pdone = False
                     if pk == KIND_H1:
                         var pch = _conn_ptr_from_int(pa)
-                        buf_pool_acquire(buf_pool, pch[].write_buf)
+                        if not pch[].send_in_flight:
+                            buf_pool_acquire(buf_pool, pch[].write_buf)
                         _ = pch[].finish_parked(d.resp.take(), d.close)
                         try:
                             if pch[].tls:
@@ -817,7 +878,8 @@ def run_uring_unified_reactor_loop_shared[
                                 if len(pch[].write_buf) == 0:
                                     buf_pool_release(buf_pool, pch[].write_buf)
                             elif (
-                                submit_send
+                                not pch[].send_in_flight
+                                and submit_send
                                 and not pch[].body_src
                                 and len(pch[].write_buf) > pch[].write_pos
                             ):
@@ -826,7 +888,10 @@ def run_uring_unified_reactor_loop_shared[
                                 if park_sends >= 256:
                                     _ = ureactor.flush_sq()
                                     park_sends = 0
-                            elif len(pch[].write_buf) > pch[].write_pos:
+                            elif (
+                                not pch[].send_in_flight
+                                and len(pch[].write_buf) > pch[].write_pos
+                            ):
                                 var wr = pch[].on_writable(config)
                                 pdone = wr.done
                                 if (not pdone) and wr.want_write:
@@ -887,6 +952,7 @@ def run_uring_unified_reactor_loop_shared[
                             conn_ids,
                             ureactor,
                             park_reactor,
+                            retiring_sends,
                             buf_pool,
                         )
                 park_table(parks)[].flush_batch()
@@ -907,11 +973,13 @@ def run_uring_unified_reactor_loop_shared[
                 if _kind(lpacked) == KIND_H1:
                     var lch = _conn_ptr_from_int(_addr(lpacked))
                     _ = lch[].finish_parked(left[li].resp.take(), True)
-                    _ = lch[].on_writable(config)
+                    if not lch[].send_in_flight:
+                        _ = lch[].on_writable(config)
                 elif _kind(lpacked) == KIND_H2:
                     var lh2 = _h2_conn_ptr_from_int(_addr(lpacked))
                     lh2[].finish_parked(left[li].sid, left[li].resp.take())
-                    _ = lh2[].on_writable(config)
+                    if not lh2[].send_in_flight:
+                        _ = lh2[].on_writable(config)
             except:
                 pass
 
@@ -920,14 +988,51 @@ def run_uring_unified_reactor_loop_shared[
     for i in range(len(leftover)):
         var lfd = leftover[i]
         _uring_cleanup_unified(
-            conn_ids[lfd], conns, conn_ids, ureactor, park_reactor, buf_pool
+            conn_ids[lfd],
+            conns,
+            conn_ids,
+            ureactor,
+            park_reactor,
+            retiring_sends,
+            buf_pool,
         )
-    buf_pool_free(buf_pool)
-    park_table_free(parks, park_reactor)
+    if len(retiring_sends) > 0:
+        for _ in range(8):
+            if len(retiring_sends) == 0:
+                break
+            completions.clear()
+            var nr: Int
+            try:
+                nr = ureactor.poll(0, completions, cqe_batch, 5)
+            except:
+                break
+            for ri in range(nr):
+                var rc = completions[ri]
+                if rc.op == URING_OP_SEND:
+                    var rpacked = retiring_sends.pop(rc.conn_id, 0)
+                    if rpacked != 0:
+                        _uring_free_packed(
+                            rpacked, _br_unpack_fd(rc.conn_id), buf_pool
+                        )
     try:
         ureactor.unregister_pbuf_ring(
             _URING_BR_BGID, ring_addr, _URING_BR_NBUFS
         )
     except:
         pass
+    # Tear down the io_uring instance synchronously BEFORE freeing any still-
+    # retiring handles, pooled buffers, or the recv buffer pool so the kernel
+    # cancels and drops all pending SQEs before their memory is reclaimed.
+    _ = ureactor^
+    if len(retiring_sends) > 0:
+        var rem_keys = List[UInt64]()
+        for rk in retiring_sends.keys():
+            rem_keys.append(rk)
+        for ri in range(len(rem_keys)):
+            var rcid = rem_keys[ri]
+            var rpacked = retiring_sends.pop(rcid, 0)
+            if rpacked != 0:
+                _uring_free_packed(rpacked, _br_unpack_fd(rcid), buf_pool)
+    buf_pool_free(buf_pool)
+    park_table_free(parks, park_reactor)
     _free_recv_buffer_pool(pool_addr)

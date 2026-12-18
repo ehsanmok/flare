@@ -370,13 +370,25 @@ struct UringReactor(Movable):
         self._driver.commit_sqe()
 
     def cancel_conn(mut self, conn_id: UInt64) raises -> None:
-        """Submit an ``IORING_OP_ASYNC_CANCEL`` for any in-flight op tagged with ``conn_id`` (the kernel cancels the
+        """Submit an ``IORING_OP_ASYNC_CANCEL`` for any in-flight recv op tagged with ``conn_id``.
         """
         var slot_opt = self._driver.next_sqe()
         if not slot_opt:
             raise Error("UringReactor.cancel_conn: SQ is full")
         var slot = slot_opt.value()
         var target = pack_user_data(URING_OP_RECV, conn_id)
+        var ud = pack_user_data(URING_OP_CANCEL, conn_id)
+        prep_async_cancel(slot, target, ud)
+        self._driver.commit_sqe()
+
+    def cancel_send(mut self, conn_id: UInt64) raises -> None:
+        """Submit an ``IORING_OP_ASYNC_CANCEL`` for any in-flight send op tagged with ``conn_id``.
+        """
+        var slot_opt = self._driver.next_sqe()
+        if not slot_opt:
+            raise Error("UringReactor.cancel_send: SQ is full")
+        var slot = slot_opt.value()
+        var target = pack_user_data(URING_OP_SEND, conn_id)
         var ud = pack_user_data(URING_OP_CANCEL, conn_id)
         prep_async_cancel(slot, target, ud)
         self._driver.commit_sqe()

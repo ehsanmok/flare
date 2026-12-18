@@ -771,11 +771,11 @@ def _uring_tls_on_send_complete[
     buf_pool: Int = 0,
 ) raises -> Bool:
     """Handle ``IORING_OP_SEND`` completion for memory-BIO TLS handles."""
-    if res <= 0:
-        return True
-
     if k == KIND_TLS:
         var tls_ptr = _tls_conn_ptr_from_int(a)
+        tls_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         tls_ptr[].wire_pos += res
         var rest = len(tls_ptr[].wire_buf) - tls_ptr[].wire_pos
         if rest > 0:
@@ -787,8 +787,8 @@ def _uring_tls_on_send_complete[
                 rest,
                 conn_id,
             )
+            tls_ptr[].send_in_flight = True
             return False
-        tls_ptr[].send_in_flight = False
         tls_ptr[].wire_buf.clear()
         tls_ptr[].wire_pos = 0
         if not _uring_tls_flush_wbio(
@@ -805,6 +805,9 @@ def _uring_tls_on_send_complete[
 
     if k == KIND_H1:
         var ch_ptr = _conn_ptr_from_int(a)
+        ch_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         ch_ptr[].tls_wire_pos += res
         var rest = len(ch_ptr[].tls_wire_buf) - ch_ptr[].tls_wire_pos
         if rest > 0:
@@ -816,8 +819,8 @@ def _uring_tls_on_send_complete[
                 rest,
                 conn_id,
             )
+            ch_ptr[].send_in_flight = True
             return False
-        ch_ptr[].send_in_flight = False
         ch_ptr[].tls_wire_buf.clear()
         ch_ptr[].tls_wire_pos = 0
         if (
@@ -868,6 +871,9 @@ def _uring_tls_on_send_complete[
 
     if k == KIND_H2:
         var h2_ptr = _h2_conn_ptr_from_int(a)
+        h2_ptr[].send_in_flight = False
+        if res <= 0:
+            return True
         h2_ptr[].tls_wire_pos += res
         var rest = len(h2_ptr[].tls_wire_buf) - h2_ptr[].tls_wire_pos
         if rest > 0:
@@ -879,8 +885,8 @@ def _uring_tls_on_send_complete[
                 rest,
                 conn_id,
             )
+            h2_ptr[].send_in_flight = True
             return False
-        h2_ptr[].send_in_flight = False
         h2_ptr[].tls_wire_buf.clear()
         h2_ptr[].tls_wire_pos = 0
         if (
