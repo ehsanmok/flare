@@ -20,7 +20,12 @@ from flare.net._libc import (
     _shutdown,
 )
 from flare.runtime import Reactor
-from flare.runtime.uring_reactor import UringReactor, _pbuf_ring_add
+from flare.runtime.uring_reactor import (
+    URING_OP_SEND,
+    UringCompletion,
+    UringReactor,
+    _pbuf_ring_add,
+)
 from flare.tcp import TcpStream
 from flare.ws.server_h2 import WsH2Hooks
 
@@ -40,6 +45,7 @@ from ._h2_conn_handle import (
 )
 from ._park import park_table
 from ._reactor import ConnHandle, STATE_READING, STATE_WRITING
+from ._reactor.keepalive_scan import STATE_PARKED
 from ._reactor.buf_pool import buf_pool_acquire, buf_pool_release
 from ._reactor.fd_map import FdMap
 from ._reactor.lifecycle import (
@@ -823,3 +829,89 @@ def _uring_drive_pending[
     except:
         _ = conns.pop(fd)
         return True
+
+
+def _uring_h1_finish_park_resume(
+    fd: Int,
+    conn_id: UInt64,
+    ch_ptr: Pointer[ConnHandle, MutUntrackedOrigin],
+    config: ServerConfig,
+    mut ureactor: UringReactor,
+    submit_send: Bool,
+    buf_pool: Int,
+) raises -> Int:
+    """Complete a deferred-response handoff after a pipelined H1 send finishes.
+
+    Returns ``0`` to return ``False`` (parked or new send submitted), ``1`` to
+    close the connection, or ``-1`` to fall through to normal post-send checks.
+    """
+    ch_ptr[].park_resume = False
+    if not ch_ptr[].park_done:
+        ch_ptr[].state = STATE_PARKED
+        return 0
+    buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
+    _ = ch_ptr[]._finalise_response(
+        ch_ptr[].park_done.take(), ch_ptr[].should_close
+    )
+    if (
+        submit_send
+        and not ch_ptr[].body_src
+        and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
+    ):
+        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+        return 0
+    if len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
+        var wr = ch_ptr[].on_writable(config)
+        if wr.done:
+            return 1
+        if wr.want_write:
+            if ch_ptr[].body_src:
+                return 1
+            _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
+            return 0
+    if len(ch_ptr[].write_buf) == 0:
+        buf_pool_release(buf_pool, ch_ptr[].write_buf)
+    return -1
+
+
+def _uring_drain_retiring_sends(
+    mut retiring_sends: Dict[UInt64, Int],
+    mut ureactor: UringReactor,
+    mut completions: List[UringCompletion],
+    cqe_batch: Int,
+    buf_pool: Int,
+):
+    """Best-effort short drain for cancelled ``IORING_OP_SEND`` CQEs on exit."""
+    for _ in range(8):
+        if len(retiring_sends) == 0:
+            break
+        completions.clear()
+        var nr: Int
+        try:
+            nr = ureactor.poll(0, completions, cqe_batch, 5)
+        except:
+            break
+        for ri in range(nr):
+            var rc = completions[ri]
+            if rc.op == URING_OP_SEND:
+                var rpacked = retiring_sends.pop(rc.conn_id, 0)
+                if rpacked != 0:
+                    _uring_free_packed(
+                        rpacked, _br_unpack_fd(rc.conn_id), buf_pool
+                    )
+
+
+def _uring_free_remaining_retiring(
+    mut retiring_sends: Dict[UInt64, Int], buf_pool: Int
+):
+    """Free any remaining retiring handles AFTER ``ureactor`` is destroyed."""
+    if len(retiring_sends) == 0:
+        return
+    var rem_keys = List[UInt64]()
+    for rk in retiring_sends.keys():
+        rem_keys.append(rk)
+    for ri in range(len(rem_keys)):
+        var rcid = rem_keys[ri]
+        var rpacked = retiring_sends.pop(rcid, 0)
+        if rpacked != 0:
+            _uring_free_packed(rpacked, _br_unpack_fd(rcid), buf_pool)

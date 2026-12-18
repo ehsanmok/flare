@@ -56,7 +56,6 @@ from ._park import (
     park_take_ready,
 )
 from ._reactor import ConnHandle, STATE_READING, STATE_WRITING, StepResult
-from ._reactor.keepalive_scan import STATE_PARKED
 from ._reactor.buf_pool import (
     buf_pool_acquire,
     buf_pool_free,
@@ -111,12 +110,15 @@ from ._uring_unified_helpers import (
     _stage_pbuf_return,
     _uring_adopt_fd,
     _uring_cleanup_unified,
+    _uring_drain_retiring_sends,
     _uring_drive_fresh,
     _uring_drive_h1,
     _uring_drive_pending,
     _uring_drive_ws_recv,
     _uring_flush_h2,
     _uring_free_packed,
+    _uring_free_remaining_retiring,
+    _uring_h1_finish_park_resume,
     _uring_migrate_h1_to_h2,
     _uring_migrate_h1_to_ws,
     _uring_submit_h1_write,
@@ -195,33 +197,11 @@ def _uring_on_send_complete[
         buf_pool_release(buf_pool, ch_ptr[].write_buf)
         ch_ptr[].write_pos = 0
         if ch_ptr[].park_resume and not ch_ptr[].body_src:
-            ch_ptr[].park_resume = False
-            if ch_ptr[].park_done:
-                buf_pool_acquire(buf_pool, ch_ptr[].write_buf)
-                _ = ch_ptr[]._finalise_response(
-                    ch_ptr[].park_done.take(), ch_ptr[].should_close
-                )
-                if (
-                    submit_send
-                    and not ch_ptr[].body_src
-                    and len(ch_ptr[].write_buf) > ch_ptr[].write_pos
-                ):
-                    _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
-                    return False
-                if len(ch_ptr[].write_buf) > ch_ptr[].write_pos:
-                    var wr = ch_ptr[].on_writable(config)
-                    if wr.done:
-                        return True
-                    if wr.want_write:
-                        if ch_ptr[].body_src:
-                            return True
-                        _uring_submit_h1_write(fd, conn_id, ch_ptr, ureactor)
-                        return False
-                if len(ch_ptr[].write_buf) == 0:
-                    buf_pool_release(buf_pool, ch_ptr[].write_buf)
-            else:
-                ch_ptr[].state = STATE_PARKED
-                return False
+            var pr = _uring_h1_finish_park_resume(
+                fd, conn_id, ch_ptr, config, ureactor, submit_send, buf_pool
+            )
+            if pr >= 0:
+                return pr == 1
         if ch_ptr[]._ws_upgrade_pending:
             return _uring_migrate_h1_to_ws(
                 fd, conn_id, config, conns, ureactor, buf_pool
@@ -997,23 +977,9 @@ def run_uring_unified_reactor_loop_shared[
             buf_pool,
         )
     if len(retiring_sends) > 0:
-        for _ in range(8):
-            if len(retiring_sends) == 0:
-                break
-            completions.clear()
-            var nr: Int
-            try:
-                nr = ureactor.poll(0, completions, cqe_batch, 5)
-            except:
-                break
-            for ri in range(nr):
-                var rc = completions[ri]
-                if rc.op == URING_OP_SEND:
-                    var rpacked = retiring_sends.pop(rc.conn_id, 0)
-                    if rpacked != 0:
-                        _uring_free_packed(
-                            rpacked, _br_unpack_fd(rc.conn_id), buf_pool
-                        )
+        _uring_drain_retiring_sends(
+            retiring_sends, ureactor, completions, cqe_batch, buf_pool
+        )
     try:
         ureactor.unregister_pbuf_ring(
             _URING_BR_BGID, ring_addr, _URING_BR_NBUFS
@@ -1024,15 +990,7 @@ def run_uring_unified_reactor_loop_shared[
     # retiring handles, pooled buffers, or the recv buffer pool so the kernel
     # cancels and drops all pending SQEs before their memory is reclaimed.
     _ = ureactor^
-    if len(retiring_sends) > 0:
-        var rem_keys = List[UInt64]()
-        for rk in retiring_sends.keys():
-            rem_keys.append(rk)
-        for ri in range(len(rem_keys)):
-            var rcid = rem_keys[ri]
-            var rpacked = retiring_sends.pop(rcid, 0)
-            if rpacked != 0:
-                _uring_free_packed(rpacked, _br_unpack_fd(rcid), buf_pool)
+    _uring_free_remaining_retiring(retiring_sends, buf_pool)
     buf_pool_free(buf_pool)
     park_table_free(parks, park_reactor)
     _free_recv_buffer_pool(pool_addr)
