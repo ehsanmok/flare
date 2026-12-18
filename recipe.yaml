@@ -1,9 +1,9 @@
 # rattler-build recipe for flare
-# Distributes flare and its inlined json dependency as their *source* trees
-# under $PREFIX/lib/mojo/ rather than as pre-compiled .mojopkg artifacts —
-# same shape as ehsanmok/sqlite. Consumers' Mojo resolves
-# ``from flare.http import ...`` and the transitive ``from json import ...``
-# directly from these source files at their own compile time.
+# Distributes flare as its *source* tree under $PREFIX/lib/mojo/ rather than
+# as a pre-compiled .mojopkg artifact — same shape as ehsanmok/sqlite and
+# ehsanmok/json. Consumers' Mojo resolves ``from flare.http import ...``
+# directly from these source files at their own compile time, while
+# ``json`` is installed as a regular conda dependency from mojo-forge.
 #
 # Why source-level distribution rather than ``mojo package``:
 #   1. A ``.mojopkg`` produced by ``mojo package`` embeds the compiler
@@ -17,16 +17,10 @@
 #      issue can break in ways unrelated to flare's own source.
 # Source distribution sidesteps both: the .conda has zero ABI-locked
 # binary content from Mojo, only the source files plus the C++ FFI .so's.
-# The ``run: mojo == ...`` pin in the requirements still tells solvers
+# The ``run: mojo >= ...`` pin in the requirements still tells solvers
 # which compiler to use — the difference is the lock now lives where
 # it's easy to update (a one-line bump in this recipe), not embedded in
 # a binary blob.
-#
-# json source is inlined from the git commit named in the ``source:``
-# block below (whose own recipe pins the same Mojo version) until json
-# publishes to a public conda channel; at that point the inline ``json``
-# source step + the ``cp -r json-src/json`` can be replaced with a
-# ``host: [json]`` requirement.
 #
 # What this package does NOT ship: ``libflare_rustls_quic.so``, the
 # rustls cdylib that backs QUIC and therefore HTTP/3 TLS. Building it
@@ -47,24 +41,15 @@ package:
   version: ${{ version }}
 
 source:
-  # flare source
   - path: .
-  # json source (inlined), pinned to the commit pixi.lock resolves. It
-  # tracked `branch: main`, so the same flare tag built different json
-  # sources on different days, and an upstream break reached a rebuild
-  # with no change here. Bump together with pixi.lock.
-  - git: https://github.com/ehsanmok/json.git
-    target_directory: json-src
-    rev: ba7d7ef588851c69b01ad0fd45021f5b926c05c0
 
 build:
   script:
     - mkdir -p $PREFIX/lib/mojo
-    # ── Source trees (flare + json) staged under $PREFIX/lib/mojo/ ───────
-    # Mojo discovers these the same way it discovers .mojopkg files in
+    # ── Source tree staged under $PREFIX/lib/mojo/ ───────────────────────
+    # Mojo discovers this the same way it discovers .mojopkg files in
     # that directory; no ``mojo package`` step required.
     - cp -r flare $PREFIX/lib/mojo/
-    - cp -r json-src/json $PREFIX/lib/mojo/
     # ── flare: OpenSSL TLS FFI wrapper ───────────────────────────────────
     - $CXX -O2 -std=c++17 -fPIC -DNDEBUG -shared
         -o $PREFIX/lib/libflare_tls.so
@@ -101,19 +86,11 @@ build:
     - $CC -O2 -fPIC -shared
         -o $PREFIX/lib/libflare_fs.so
         flare/http/ffi/fs_wrapper.c
-    # ── json: simdjson FFI wrapper (loaded at runtime by json) ───────────
-    - $CXX -O3 -std=c++17 -fPIC -DNDEBUG -shared
-        -o $PREFIX/lib/libsimdjson_wrapper.so
-        json-src/json/cpu/simdjson_ffi/simdjson_wrapper.cpp
-        -I$PREFIX/include
-        -L$PREFIX/lib
-        -lsimdjson
 
 requirements:
   build:
-    - ${{ compiler('c') }}     # zlib wrapper
-    - ${{ compiler('cxx') }}   # OpenSSL + simdjson wrappers
-    - git   # needed to clone json source
+    - ${{ compiler('c') }}     # zlib / brotli / fs wrappers
+    - ${{ compiler('cxx') }}   # OpenSSL wrapper
   host:
     # Matches the pin in pixi.toml. This read `>=3.0,<4`, which would
     # solve to an OpenSSL the library has never been built against.
@@ -124,9 +101,9 @@ requirements:
     - libbrotlicommon >=1.2.1,<2 # flare's brotli wrapper
     - libbrotlidec >=1.2.1,<2
     - libbrotlienc >=1.2.1,<2
-    - simdjson >=4.2.4,<5    # json's simdjson FFI wrapper
   run:
     - mojo >=1.3.0,<2.0.0
+    - json >=0.4.3,<0.5
     - openssl >=3.6.1,<4
     - ca-certificates
     - zlib >=1.3.1,<2        # libflare_zlib.so is loaded at runtime
@@ -134,7 +111,6 @@ requirements:
     - libbrotlicommon >=1.2.1,<2 # libflare_brotli.so is loaded at runtime
     - libbrotlidec >=1.2.1,<2
     - libbrotlienc >=1.2.1,<2
-    - simdjson >=4.2.4,<5    # libsimdjson_wrapper.so is loaded at runtime
 
 tests:
   # The package had no test, which is how the missing zlib, brotli and fs

@@ -1,6 +1,6 @@
 [workspace]
 authors = ["ehsanmok <ehsanmok@users.noreply.github.com>"]
-channels = ["https://conda.modular.com/max", "conda-forge"]
+channels = ["https://prefix.dev/mojo-forge", "https://conda.modular.com/max", "conda-forge"]
 name = "flare"
 platforms = ["osx-arm64", "linux-aarch64", "linux-64"]
 version = "0.14.0"
@@ -9,6 +9,7 @@ preview = ["pixi-build"]
 [package]
 name = "flare"
 version = "0.14.0"
+publish = true
 
 [package.build]
 # Lower bound only, deliberately.
@@ -94,7 +95,7 @@ heaptrack  = ">=1.5"
 # into Error messages -- is fixed in
 # flare/http/_server/parse_util.mojo::_ascii_safe.)
 [feature.fuzz.dependencies]
-mozz = { git = "https://github.com/ehsanmok/mozz.git", tag = "v0.2.3" }
+mozz = ">=0.2.3,<0.3"
 
 # ── Code-metrics tooling (complexity + coverage proxy) ───────────────────────
 # Opt in with: pixi run -e metrics metrics
