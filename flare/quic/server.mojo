@@ -1123,6 +1123,7 @@ struct QuicListener(Movable):
             mark_handshake_complete(
                 self.connections[slot].conn, UInt64(0), hs_events
             )
+            _ = self.schedule_idle_timeout(slot)
 
         # exist and 0-RTT was accepted (RFC 9001 sec 4.1).
         var early_budget = self.config.rustls_config.max_early_data_size
@@ -1924,6 +1925,12 @@ struct QuicListener(Movable):
             qc.addr_validated = True  # the Retry token proved it
         var live = len(self.connections) - len(self.free_slots)
         if live >= self.config.max_connections or self._drain_deadline_ms != 0:
+            return -1
+        if (
+            self.config.max_pending_handshakes > 0
+            and self._pending_handshake_count()
+            >= self.config.max_pending_handshakes
+        ):
             return -1
         var reuse = len(self.free_slots) > 0
         var slot: Int
@@ -2802,10 +2809,10 @@ struct QuicListener(Movable):
         # Short header + 4-byte packet number + AEAD tag.
         var overhead = 1 + len(self.connections[slot].peer_cid.bytes) + 4 + 16
         frames.resize(size - overhead, UInt8(0))
-        var pn = self.connections[slot].tx_1rtt_pn
         var dg = self._build_1rtt_response(slot, frames^, pn_length=4)
         if len(dg) == 0:
             return False
+        var pn = self.connections[slot].tx_1rtt_pn - UInt64(1)
         self.connections[slot].pmtu.on_probe_sent(pn, len(dg), now)
         try:
             _ = self.send_to(Span[UInt8, _](dg), peer)
@@ -3356,7 +3363,7 @@ struct QuicListener(Movable):
             raise Error(
                 "_seal_1rtt_into: pn_length out of [1, 4]: " + String(pn_length)
             )
-        var pn = self.connections[slot].tx_1rtt_pn
+        var pn = self.connections[slot].alloc_tx_1rtt_pn()
         if slot < len(self.loss):
             pn_length = max(
                 pn_length,
@@ -3502,6 +3509,18 @@ struct QuicListener(Movable):
         """Request the event loop to exit."""
         self._stopping = True
 
+    def _pending_handshake_count(self) -> Int:
+        var count = 0
+        for i in range(len(self.connections)):
+            if (
+                i < len(self.slot_free)
+                and not self.slot_free[i]
+                and self.connections[i].alive
+                and not self.connections[i].conn.handshake_complete
+            ):
+                count += 1
+        return count
+
     def schedule_idle_timeout(mut self, slot: Int) raises -> UInt64:
         """Arm the idle timer for ``slot`` from the current wheel tick."""
         if slot < 0 or slot >= len(self.connections):
@@ -3519,6 +3538,16 @@ struct QuicListener(Movable):
             self.connections[slot].peer_idle_ms,
             pto_ms,
         )
+        # NDSS 2026 Connection Hold-On Flood defense: bound incomplete
+        # handshakes to handshake_timeout_ms until 1-RTT completes (while still
+        # honouring effective == 0 when both sides disable idle timeouts).
+        if (
+            not self.connections[slot].conn.handshake_complete
+            and effective > UInt64(0)
+            and self.config.handshake_timeout_ms > UInt64(0)
+            and self.config.handshake_timeout_ms < effective
+        ):
+            effective = self.config.handshake_timeout_ms
         if effective == UInt64(0):
             self.connections[slot].idle_timer_id = UInt64(0)
             return UInt64(0)
@@ -3624,6 +3653,14 @@ struct QuicListener(Movable):
                 slot,
                 QUIC_PROTOCOL_VIOLATION,
                 "ACK for a packet that was never sent",
+            )
+            return
+        # RFC 9000 sec 21.4 / CVE-2025-4820: Optimistic ACK trap.
+        if self.connections[slot].ack_hits_skipped_1rtt_pn(events.acked_ranges):
+            self._close_for(
+                slot,
+                QUIC_PROTOCOL_VIOLATION,
+                "ACK for a skipped packet number",
             )
             return
         var prev_largest = self.loss[slot].largest_acked

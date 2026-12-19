@@ -152,6 +152,8 @@ struct QuicServerConfig(Copyable, Defaultable):
 
     var max_idle_timeout_ms: UInt64
 
+    var handshake_timeout_ms: UInt64
+
     var max_udp_payload_size: UInt64
 
     var initial_max_data: UInt64
@@ -161,6 +163,7 @@ struct QuicServerConfig(Copyable, Defaultable):
     var initial_max_streams_uni: UInt64
 
     var max_connections: Int
+    var max_pending_handshakes: Int
     var local_cid_length: Int
 
     var early_data_strike_window_ms: UInt64
@@ -185,12 +188,14 @@ struct QuicServerConfig(Copyable, Defaultable):
         self.rustls_config = RustlsQuicConfig()
         self.aead_choice = QuicAead.AES_128_GCM
         self.max_idle_timeout_ms = UInt64(30_000)
+        self.handshake_timeout_ms = UInt64(5_000)
         self.max_udp_payload_size = UInt64(1452)
         self.initial_max_data = UInt64(1 << 20)  # 1 MiB
         self.initial_max_streams_bidi = UInt64(100)
         self.initial_max_streams_uni = UInt64(3)
         self.local_cid_length = 8
         self.max_connections = 10_000
+        self.max_pending_handshakes = 1_024
         self.early_data_strike_window_ms = UInt64(10_000)
         self.require_address_validation = False
         self.retry_token_max_age_ms = UInt64(10_000)
@@ -240,6 +245,10 @@ struct QuicConnection(Copyable):
     var tx_handshake_offset: UInt64
 
     var tx_1rtt_pn: UInt64
+
+    var skipped_1rtt_pns: List[UInt64]
+    var next_skip_1rtt_pn: UInt64
+    var skip_1rtt_seed: UInt64
 
     var send_timer_id: UInt64
     var ctrl_off: UInt64
@@ -346,6 +355,11 @@ struct QuicConnection(Copyable):
         self.tx_handshake_pn = UInt64(0)
         self.tx_handshake_offset = UInt64(0)
         self.tx_1rtt_pn = UInt64(0)
+        self.skipped_1rtt_pns = List[UInt64]()
+        var cid_k = CidKey(local_cid)
+        var seed = cid_k.a ^ (cid_k.b * UInt64(0x9E3779B97F4A7C15)) ^ UInt64(1)
+        self.skip_1rtt_seed = seed
+        self.next_skip_1rtt_pn = UInt64(16) + (seed & UInt64(0x3F))
         self.send_timer_id = 0
         self.ctrl_off = 0
         self.ctrl_tx = List[UInt8]()
@@ -402,6 +416,41 @@ struct QuicConnection(Copyable):
         """Stamp the inbound 0-RTT (EarlyData) readiness marker (RFC 9001 §4.1) once the listener has confirmed rustls
         """
         self.rx_early_secret = rx_secret^
+
+    def alloc_tx_1rtt_pn(mut self) -> UInt64:
+        """Return the next 1-RTT packet number to send, periodically skipping
+        one unsent PN as an Optimistic ACK trap (RFC 9000 §21.4 / CVE-2025-4820).
+        """
+        if self.tx_1rtt_pn == self.next_skip_1rtt_pn:
+            if len(self.skipped_1rtt_pns) >= 8:
+                _ = self.skipped_1rtt_pns.pop(0)
+            self.skipped_1rtt_pns.append(self.tx_1rtt_pn)
+            self.tx_1rtt_pn += UInt64(1)
+            var x = self.skip_1rtt_seed | UInt64(1)
+            x ^= x >> UInt64(12)
+            x ^= x << UInt64(25)
+            x ^= x >> UInt64(27)
+            self.skip_1rtt_seed = x
+            self.next_skip_1rtt_pn = (
+                self.tx_1rtt_pn + UInt64(32) + (x & UInt64(0x5F))
+            )
+        return self.tx_1rtt_pn
+
+    def ack_hits_skipped_1rtt_pn(self, acked_ranges: List[UInt64]) -> Bool:
+        """Return True if any [lo, hi] ACK range covers a skipped 1-RTT PN."""
+        var n_skip = len(self.skipped_1rtt_pns)
+        if n_skip == 0:
+            return False
+        var i = 0
+        while i + 1 < len(acked_ranges):
+            var lo = acked_ranges[i]
+            var hi = acked_ranges[i + 1]
+            for j in range(n_skip):
+                var sp = self.skipped_1rtt_pns[j]
+                if sp >= lo and sp <= hi:
+                    return True
+            i += 2
+        return False
 
     def on_idle_expired(mut self):
         """RFC 9000 §10.1.2 -- silent close on idle timeout."""
