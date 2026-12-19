@@ -48,6 +48,17 @@ struct PgError(Copyable, Writable):
         self.sqlstate = sqlstate
         self.message = _sanitize(message)
 
+    def http_status(self) -> Int:
+        """Map this Postgres error kind to an appropriate HTTP status code."""
+        if (
+            self.kind == PgErrorKind.UNAVAILABLE
+            or self.kind == PgErrorKind.LIMIT
+        ):
+            return 503
+        if self.kind == PgErrorKind.SERVER:
+            return 500
+        return 502
+
     def write_to[W: Writer](self, mut writer: W):
         writer.write("PgError(", self.kind)
         if self.sqlstate.byte_length() > 0:

@@ -1,6 +1,7 @@
 """HTTP request type."""
 
 from std.collections import Dict, Optional
+from std.collections.span import Span
 from std.memory import Layout, Pointer, alloc
 from json import loads, Value
 from std.memory import ArcPointer
@@ -13,6 +14,101 @@ from .proto.ascii import ascii_unchecked_string
 from .proto.utf8 import utf8_lossy_string
 from ._scan import parse_content_length
 from ..net import IpAddr, SocketAddr
+
+
+def _parse_strict_int(b: Span[UInt8, _]) -> Optional[Int]:
+    """Parse an optional leading ``-`` + 1..18 ASCII digits, or ``None``."""
+    var n = len(b)
+    if n == 0:
+        return Optional[Int]()
+    var start = 0
+    var neg = False
+    if b[0] == UInt8(45):  # '-'
+        neg = True
+        start = 1
+    var digits = n - start
+    if digits <= 0 or digits > 18:
+        return Optional[Int]()
+    var acc: Int = 0
+    for i in range(start, n):
+        var c = Int(b[i])
+        if c < 48 or c > 57:
+            return Optional[Int]()
+        acc = acc * 10 + (c - 48)
+    return Optional[Int](-acc if neg else acc)
+
+
+def _is_valid_utf8(b: Span[UInt8, _]) -> Bool:
+    """Validate strict RFC 3629 UTF-8 (rejects overlongs, surrogates, > U+10FFFF).
+    """
+    var n = len(b)
+    var i = 0
+    while i < n:
+        var c = Int(b[i])
+        if c < 0x80:
+            i += 1
+        elif c >= 0xC2 and c <= 0xDF:
+            if i + 1 >= n or (Int(b[i + 1]) & 0xC0) != 0x80:
+                return False
+            i += 2
+        elif c == 0xE0:
+            if (
+                i + 2 >= n
+                or Int(b[i + 1]) < 0xA0
+                or Int(b[i + 1]) > 0xBF
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 3
+        elif (c >= 0xE1 and c <= 0xEC) or (c >= 0xEE and c <= 0xEF):
+            if (
+                i + 2 >= n
+                or (Int(b[i + 1]) & 0xC0) != 0x80
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 3
+        elif c == 0xED:
+            if (
+                i + 2 >= n
+                or Int(b[i + 1]) < 0x80
+                or Int(b[i + 1]) > 0x9F
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 3
+        elif c == 0xF0:
+            if (
+                i + 3 >= n
+                or Int(b[i + 1]) < 0x90
+                or Int(b[i + 1]) > 0xBF
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+                or (Int(b[i + 3]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 4
+        elif c >= 0xF1 and c <= 0xF3:
+            if (
+                i + 3 >= n
+                or (Int(b[i + 1]) & 0xC0) != 0x80
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+                or (Int(b[i + 3]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 4
+        elif c == 0xF4:
+            if (
+                i + 3 >= n
+                or Int(b[i + 1]) < 0x80
+                or Int(b[i + 1]) > 0x8F
+                or (Int(b[i + 2]) & 0xC0) != 0x80
+                or (Int(b[i + 3]) & 0xC0) != 0x80
+            ):
+                return False
+            i += 4
+        else:
+            return False
+    return True
 
 
 struct Method:
@@ -158,17 +254,68 @@ struct Request(Movable):
             return False
         return name in self._params.value()[]
 
-    def param_opt(self, name: String) raises -> Optional[String]:
+    def param_opt(self, name: String) -> Optional[String]:
         """Return path param ``name`` as ``Optional[String]`` (``None`` on miss).
         """
         if not self.has_param(name):
             return Optional[String]()
-        return Optional[String](self.param(name))
+        try:
+            return Optional[String](self._params.value()[][name])
+        except:
+            return Optional[String]()
 
-    def param_or(self, name: String, default: String = "") raises -> String:
+    def param_or(self, name: String, default: String = "") -> String:
         """Return path param ``name``, or ``default`` when absent."""
         var v = self.param_opt(name)
         return v.value() if v else default
+
+    def param_int(self, name: String) -> Optional[Int]:
+        """Parse path param ``name`` as a base-10 integer, or ``None`` if absent or invalid.
+        """
+        var v = self.param_opt(name)
+        if not v:
+            return Optional[Int]()
+        return _parse_strict_int(v.value().as_bytes())
+
+    def path(self) -> StringSpan[origin_of(self.url)]:
+        """Zero-copy path component of ``self.url`` (before ``?`` or ``#``)."""
+        var b = self.url.as_bytes()
+        var end = len(b)
+        for i in range(end):
+            var c = b[i]
+            if c == UInt8(63) or c == UInt8(35):  # '?' or '#'
+                end = i
+                break
+        return StringSpan(
+            unsafe_from_utf8=b[0:end].unsafe_origin_cast[origin_of(self.url)]()
+        )
+
+    def query_string(self) -> StringSpan[origin_of(self.url)]:
+        """Zero-copy raw query string (between ``?`` and ``#``), or empty if absent.
+        """
+        var b = self.url.as_bytes()
+        var n = len(b)
+        var start = -1
+        for i in range(n):
+            if b[i] == UInt8(63):  # '?'
+                start = i + 1
+                break
+        if start < 0:
+            return StringSpan(
+                unsafe_from_utf8=b[0:0].unsafe_origin_cast[
+                    origin_of(self.url)
+                ]()
+            )
+        var end = n
+        for i in range(start, n):
+            if b[i] == UInt8(35):  # '#'
+                end = i
+                break
+        return StringSpan(
+            unsafe_from_utf8=b[start:end].unsafe_origin_cast[
+                origin_of(self.url)
+            ]()
+        )
 
     def query_param(self, name: String) -> String:
         """Return the first query-string value for ``name``, or ``""``."""
@@ -275,6 +422,38 @@ struct Request(Movable):
         if not self.has_query_param(name):
             return default
         return self.query_param(name)
+
+    def query_int(self, name: String) -> Optional[Int]:
+        """Parse query param ``name`` as a base-10 integer, or ``None`` if absent or invalid.
+        """
+        if not self.has_query_param(name):
+            return Optional[Int]()
+        var val = self.query_param(name)
+        return _parse_strict_int(val.as_bytes())
+
+    def query_int_or(self, name: String, default: Int) -> Int:
+        """Parse query param ``name`` as a base-10 integer, or return ``default``.
+        """
+        var v = self.query_int(name)
+        return v.value() if v else default
+
+    def body_span(self) -> Span[UInt8, origin_of(self.body)]:
+        """Zero-copy read-only byte span over ``self.body``."""
+        return Span(self.body).unsafe_origin_cast[origin_of(self.body)]()
+
+    def body_utf8(self) raises -> StringSpan[origin_of(self.body)]:
+        """Zero-copy strictly validated RFC 3629 UTF-8 view over ``self.body``.
+        Raises ``Error`` if the body contains any invalid UTF-8 byte sequence.
+        """
+        var sp = self.body_span()
+        if not _is_valid_utf8(sp):
+            raise Error("Request.body_utf8: invalid UTF-8 sequence")
+        return StringSpan(unsafe_from_utf8=sp)
+
+    def text_strict(self) raises -> String:
+        """Decode ``self.body`` as strictly valid RFC 3629 UTF-8, raising on invalid bytes.
+        """
+        return String(self.body_utf8())
 
     def body_stream(self) raises -> Optional[ChunkSourceBox]:
         """The body as a source that yields it as it arrives, or ``None`` when the body is already whole in :attr:`body`.

@@ -651,6 +651,13 @@ flare_ssl_ctx_t flare_ssl_ctx_new_server(
     if (SSL_CTX_check_private_key(ctx) != 1) {
         capture_openssl_errors(); SSL_CTX_free(ctx); return nullptr;
     }
+    /* Eagerly initialize CertStore and cert_cb before any worker thread
+     * clones SSL handles from this SSL_CTX, eliminating the lazy-init race
+     * on the first concurrent flare_ssl_ctx_reload() call. */
+    if (flare_ssl_ctx_set_cert(ctx, "", cert_path, key_path) != 0) {
+        SSL_CTX_free(ctx);
+        return nullptr;
+    }
     return static_cast<void*>(ctx);
 }
 

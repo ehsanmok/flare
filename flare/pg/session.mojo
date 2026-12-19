@@ -1,5 +1,6 @@
 """``PgSession``: one PostgreSQL v3 connection as a state machine (sans-I/O)."""
 
+from std.collections import Optional
 from std.memory import unsafe_memcpy
 
 from .error import PgError, PgErrorKind, _auth, _limit, _protocol
@@ -232,6 +233,195 @@ struct PgResult(Movable):
         if u >= top:
             raise Error("PgResult: integer overflow")
         return Int(u)
+
+    def bool(self, r: Int, c: Int) raises -> Bool:
+        """The cell as a PostgreSQL text-format boolean (``t``/``true`` vs ``f``/``false``).
+        """
+        var b = self.bytes(r, c)
+        if len(b) == 1:
+            if b[0] == UInt8(ord("t")) or b[0] == UInt8(ord("1")):
+                return True
+            if b[0] == UInt8(ord("f")) or b[0] == UInt8(ord("0")):
+                return False
+        if _eq(b, "true"):
+            return True
+        if _eq(b, "false"):
+            return False
+        raise Error("PgResult: not a boolean")
+
+    def float(self, r: Int, c: Int) raises -> Float64:
+        """The cell as a floating-point number. Raises for NULL or invalid syntax.
+        """
+        var s = String(self.text(r, c))
+        return Float64(s)
+
+    def int_opt(self, r: Int, c: Int) raises -> Optional[Int]:
+        """The cell as an ``Optional[Int]`` (``None`` for SQL NULL)."""
+        if self.is_null(r, c):
+            return None
+        return Optional[Int](self.int(r, c))
+
+    def bool_opt(self, r: Int, c: Int) raises -> Optional[Bool]:
+        """The cell as an ``Optional[Bool]`` (``None`` for SQL NULL)."""
+        if self.is_null(r, c):
+            return None
+        return Optional[Bool](self.bool(r, c))
+
+    def text_opt(
+        self, r: Int, c: Int
+    ) raises -> Optional[StringSpan[origin_of(self._buf)]]:
+        """The cell as an ``Optional[StringSpan]`` (``None`` for SQL NULL)."""
+        if self.is_null(r, c):
+            return None
+        return Optional[StringSpan[origin_of(self._buf)]](self.text(r, c))
+
+    def bytes_opt(
+        self, r: Int, c: Int
+    ) raises -> Optional[Span[UInt8, origin_of(self._buf)]]:
+        """The cell as an ``Optional[Span[UInt8]]`` (``None`` for SQL NULL)."""
+        if self.is_null(r, c):
+            return None
+        return Optional[Span[UInt8, origin_of(self._buf)]](self.bytes(r, c))
+
+    @always_inline
+    def cell_bytes(self, r: Int, c: Int) -> Span[UInt8, origin_of(self._buf)]:
+        """Non-raising zero-copy cell bytes (empty span when out of range or NULL).
+        """
+        if r < 0 or r >= self._nrows or c < 0 or c >= self._ncols:
+            return Span(self._buf)[0:0].unsafe_origin_cast[
+                origin_of(self._buf)
+            ]()
+        var i = 2 * (r * self._ncols + c)
+        var n = self._cells[i + 1]
+        if n <= 0:
+            return Span(self._buf)[0:0].unsafe_origin_cast[
+                origin_of(self._buf)
+            ]()
+        var at = self._cells[i]
+        return Span(self._buf)[at : at + n].unsafe_origin_cast[
+            origin_of(self._buf)
+        ]()
+
+    @staticmethod
+    @always_inline
+    def compare_bytes(a: Span[UInt8, _], b: Span[UInt8, _]) -> Int:
+        """Fast unsigned lexicographical byte comparison (``<0``, ``0``, ``>0``).
+        """
+        var an = len(a)
+        var bn = len(b)
+        var n = an if an < bn else bn
+        var ap = a.unsafe_ptr()
+        var bp = b.unsafe_ptr()
+        var i = 0
+        while i + 8 <= n:
+            var wa = (
+                ap.unsafe_offset(i)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+            var wb = (
+                bp.unsafe_offset(i)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+            if wa != wb:
+                break
+            i += 8
+        while i < n:
+            var ca = Int(ap[unsafe_offset=i])
+            var cb = Int(bp[unsafe_offset=i])
+            if ca != cb:
+                return ca - cb
+            i += 1
+        return an - bn
+
+    def sorted_row_indices(self, col: Int) -> List[Int]:
+        """Return row indices ``[0, nrows)`` sorted ascending by unsigned byte
+        order of column ``col`` (zero-unsafe fast helper for template/JSON rows).
+        """
+        var n = self._nrows
+        var idx = List[Int](capacity=n)
+        for r in range(n):
+            idx.append(r)
+        if n <= 1 or col < 0 or col >= self._ncols:
+            return idx^
+        # Insertion sort is optimal for small/medium result sets (e.g. Fortunes)
+        # and uses zero extra heap allocations; fall back to mergesort-like
+        # heapsort for large n to stay O(n log n) worst-case.
+        if n <= 64:
+            for i in range(1, n):
+                var key = idx[i]
+                var kb = self.cell_bytes(key, col)
+                var j = i - 1
+                while (
+                    j >= 0
+                    and Self.compare_bytes(self.cell_bytes(idx[j], col), kb) > 0
+                ):
+                    idx[j + 1] = idx[j]
+                    j -= 1
+                idx[j + 1] = key
+            return idx^
+        # In-place heapsort for n > 64 (guaranteed O(n log n), zero extra alloc).
+        for start in range(n // 2 - 1, -1, -1):
+            var root = start
+            while True:
+                var child = 2 * root + 1
+                if child >= n:
+                    break
+                if (
+                    child + 1 < n
+                    and Self.compare_bytes(
+                        self.cell_bytes(idx[child], col),
+                        self.cell_bytes(idx[child + 1], col),
+                    )
+                    < 0
+                ):
+                    child += 1
+                if (
+                    Self.compare_bytes(
+                        self.cell_bytes(idx[root], col),
+                        self.cell_bytes(idx[child], col),
+                    )
+                    < 0
+                ):
+                    var tmp = idx[root]
+                    idx[root] = idx[child]
+                    idx[child] = tmp
+                    root = child
+                else:
+                    break
+        for end in range(n - 1, 0, -1):
+            var tmp = idx[0]
+            idx[0] = idx[end]
+            idx[end] = tmp
+            var root = 0
+            while True:
+                var child = 2 * root + 1
+                if child >= end:
+                    break
+                if (
+                    child + 1 < end
+                    and Self.compare_bytes(
+                        self.cell_bytes(idx[child], col),
+                        self.cell_bytes(idx[child + 1], col),
+                    )
+                    < 0
+                ):
+                    child += 1
+                if (
+                    Self.compare_bytes(
+                        self.cell_bytes(idx[root], col),
+                        self.cell_bytes(idx[child], col),
+                    )
+                    < 0
+                ):
+                    var t2 = idx[root]
+                    idx[root] = idx[child]
+                    idx[child] = t2
+                    root = child
+                else:
+                    break
+        return idx^
 
 
 struct PgSession(Movable):

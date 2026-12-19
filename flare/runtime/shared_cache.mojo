@@ -1,6 +1,7 @@
 """Cross-worker TTL cache."""
 
 from std.atomic import Atomic
+from std.collections import Optional
 from std.memory import Layout, Pointer, alloc, unsafe_memcpy
 
 from ._libc_time import monotonic_now_ms
@@ -295,6 +296,135 @@ struct SharedCache(Copyable):
     def put(self, key: String, value: List[UInt8], ttl_ms: Int) -> Bool:
         """``put`` for a ``List[UInt8]`` value."""
         return self.put(key, Span[UInt8, _](value), ttl_ms)
+
+    def put(
+        self, key: Span[UInt8, _], value: Span[UInt8, _], ttl_ms: Int
+    ) -> Bool:
+        """Store ``value`` under byte-span ``key`` for ``ttl_ms`` milliseconds.
+        """
+        var klen = len(key)
+        var vlen = len(value)
+        if klen == 0 or klen > MAX_KEY_BYTES or ttl_ms <= 0:
+            return False
+        var s = _cells(self._store)
+        var cap_bytes = s[unsafe_offset=_S_CAP_BYTES]
+        if vlen > cap_bytes:
+            return False
+        var now = monotonic_now_ms()
+        var h = _hash(self._store, key)
+        var total = _E_DATA * 8 + klen + vlen
+        var p = alloc(Layout[UInt8](length=total)).unsafe_leak()
+        var e = Int(p)
+        var c = _cells(e)
+        c[unsafe_offset=_E_CHAIN] = 0
+        c[unsafe_offset=_E_PREV] = 0
+        c[unsafe_offset=_E_NEXT] = 0
+        c[unsafe_offset=_E_HASH] = h
+        c[unsafe_offset=_E_DEADLINE] = now + ttl_ms
+        c[unsafe_offset=_E_KLEN] = klen
+        c[unsafe_offset=_E_VLEN] = vlen
+        unsafe_memcpy(dest=_entry_key(e), src=key.unsafe_ptr(), count=klen)
+        unsafe_memcpy(dest=_entry_value(e), src=value.unsafe_ptr(), count=vlen)
+        var nbuckets = s[unsafe_offset=_S_NBUCKETS]
+        var shard = self._shard(h)
+        var sh = _cells(shard)
+        var dead = 0
+        _mutex_lock(_bytes_at(sh[unsafe_offset=_SH_MUTEX]))
+        var old = _find(shard, nbuckets, h, key)
+        if old != 0:
+            _unlink(shard, nbuckets, old)
+            _cells(old)[unsafe_offset=_E_CHAIN] = dead
+            dead = old
+        while (
+            sh[unsafe_offset=_SH_ENTRIES] >= s[unsafe_offset=_S_CAP_ENTRIES]
+            or sh[unsafe_offset=_SH_BYTES] + vlen > cap_bytes
+        ):
+            var victim = sh[unsafe_offset=_SH_OLDEST]
+            _unlink(shard, nbuckets, victim)
+            _cells(victim)[unsafe_offset=_E_CHAIN] = dead
+            dead = victim
+        var head = _cells(sh[unsafe_offset=_SH_BUCKETS]).unsafe_offset(
+            h & (nbuckets - 1)
+        )
+        c[unsafe_offset=_E_CHAIN] = head[]
+        head[] = e
+        var newest = sh[unsafe_offset=_SH_NEWEST]
+        c[unsafe_offset=_E_PREV] = newest
+        c[unsafe_offset=_E_NEXT] = 0
+        if newest != 0:
+            _cells(newest)[unsafe_offset=_E_NEXT] = e
+        else:
+            sh[unsafe_offset=_SH_OLDEST] = e
+        sh[unsafe_offset=_SH_NEWEST] = e
+        sh[unsafe_offset=_SH_ENTRIES] += 1
+        sh[unsafe_offset=_SH_BYTES] += vlen
+        _mutex_unlock(_bytes_at(sh[unsafe_offset=_SH_MUTEX]))
+        _free_chain(dead)
+        return True
+
+    def get(self, key: Span[UInt8, _], mut out: List[UInt8]) -> Bool:
+        """Copy the live value for byte-span ``key`` into ``out``."""
+        out.clear()
+        if len(key) == 0 or len(key) > MAX_KEY_BYTES:
+            return False
+        var s = _cells(self._store)
+        var now = monotonic_now_ms()
+        var h = _hash(self._store, key)
+        var nbuckets = s[unsafe_offset=_S_NBUCKETS]
+        var shard = self._shard(h)
+        var mu = _bytes_at(_cells(shard)[unsafe_offset=_SH_MUTEX])
+        var hit = False
+        var dead = 0
+        _mutex_lock(mu)
+        var e = _find(shard, nbuckets, h, key)
+        if e != 0:
+            var c = _cells(e)
+            if now >= c[unsafe_offset=_E_DEADLINE]:
+                _unlink(shard, nbuckets, e)
+                c[unsafe_offset=_E_CHAIN] = 0
+                dead = e
+            else:
+                var vlen = c[unsafe_offset=_E_VLEN]
+                out.resize(unsafe_uninit_length=vlen)
+                unsafe_memcpy(
+                    dest=out.unsafe_ptr(), src=_entry_value(e), count=vlen
+                )
+                hit = True
+        _mutex_unlock(mu)
+        _free_chain(dead)
+        return hit
+
+    def get_bytes(self, key: String) -> Optional[List[UInt8]]:
+        """Return the cached bytes for ``key``, or ``None`` on miss / expiry."""
+        var out = List[UInt8]()
+        if self.get(key, out):
+            return Optional[List[UInt8]](out^)
+        return None
+
+    def get_bytes(self, key: Span[UInt8, _]) -> Optional[List[UInt8]]:
+        """Return the cached bytes for byte-span ``key``, or ``None`` on miss / expiry.
+        """
+        var out = List[UInt8]()
+        if self.get(key, out):
+            return Optional[List[UInt8]](out^)
+        return None
+
+    def invalidate(self, key: Span[UInt8, _]) -> Bool:
+        """Remove byte-span ``key``."""
+        if len(key) == 0 or len(key) > MAX_KEY_BYTES:
+            return False
+        var h = _hash(self._store, key)
+        var nbuckets = _cells(self._store)[unsafe_offset=_S_NBUCKETS]
+        var shard = self._shard(h)
+        var mu = _bytes_at(_cells(shard)[unsafe_offset=_SH_MUTEX])
+        _mutex_lock(mu)
+        var e = _find(shard, nbuckets, h, key)
+        if e != 0:
+            _unlink(shard, nbuckets, e)
+            _cells(e)[unsafe_offset=_E_CHAIN] = 0
+        _mutex_unlock(mu)
+        _free_chain(e)
+        return e != 0
 
     def get(self, key: String, mut out: List[UInt8]) -> Bool:
         """Copy the live value for ``key`` into ``out``."""

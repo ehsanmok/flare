@@ -60,6 +60,30 @@ int64_t flare_fs_size(const char* path) {
     return (int64_t)s;
 }
 
+/* Stat ``path`` and write (mtime_ns, size, ino) into the caller's out
+ * pointers for cheap file-change detection (e.g. TLS cert hot-reload).
+ * Returns 0 on success, -1 on stat(2) failure. */
+int flare_fs_stat_fingerprint(
+    const char* path,
+    int64_t* out_mtime_ns,
+    int64_t* out_size,
+    int64_t* out_ino
+) {
+    if (!path || !out_mtime_ns || !out_size || !out_ino) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+#if defined(__APPLE__)
+    *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL
+                  + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL
+                  + (int64_t)st.st_mtim.tv_nsec;
+#endif
+    *out_size = (int64_t)st.st_size;
+    *out_ino = (int64_t)st.st_ino;
+    return 0;
+}
+
 /* Read exactly ``n`` bytes at ``offset`` unless EOF comes first. A
  * single read() may return less than asked for, which silently
  * truncated large bodies. Returns the byte count, or -1 on error. */

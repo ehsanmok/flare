@@ -35,6 +35,7 @@ comptime _InotifyFdFn = def() thin abi("C") -> c_int
 comptime _DrainInotifyFn = def() thin abi("C") -> None
 comptime _SetReactorManagedFn = def(c_int) thin abi("C") -> None
 comptime _BlobReleaseFn = def(Int) thin abi("C") -> None
+comptime _StatFingerprintFn = def(Int, Int, Int, Int) thin abi("C") -> c_int
 
 
 struct _FsFns(Movable):
@@ -49,6 +50,7 @@ struct _FsFns(Movable):
     var drain_inotify: _DrainInotifyFn
     var set_reactor_managed: _SetReactorManagedFn
     var blob_release: _BlobReleaseFn
+    var stat_fingerprint: _StatFingerprintFn
 
     def __init__(out self, lib: OwnedDLHandle) raises:
         self.open_under = dl_sym[_OpenFn](lib, "flare_fs_open_under")
@@ -66,6 +68,9 @@ struct _FsFns(Movable):
             lib, "flare_fs_set_reactor_managed"
         )
         self.blob_release = dl_sym[_BlobReleaseFn](lib, "flare_fs_blob_release")
+        self.stat_fingerprint = dl_sym[_StatFingerprintFn](
+            lib, "flare_fs_stat_fingerprint"
+        )
 
 
 def _fs_fns_init() -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
@@ -112,6 +117,34 @@ def _fs_drain_inotify():
         _fs_fns()[].drain_inotify()
     except:
         pass
+
+
+def _fs_stat_fingerprint(path: String) -> String:
+    """Return a ``mtime_ns:size:ino`` fingerprint string for ``path``, or ``""`` on stat error.
+    """
+    try:
+        var fns = _fs_fns()
+        var pbuf = List[UInt8](capacity=path.byte_length() + 1)
+        var pb = path.as_bytes()
+        for i in range(len(pb)):
+            pbuf.append(pb[i])
+        pbuf.append(UInt8(0))
+        var mtime: Int64 = 0
+        var sz: Int64 = 0
+        var ino: Int64 = 0
+        var rc = Int(
+            fns[].stat_fingerprint(
+                Int(pbuf.unsafe_ptr()),
+                Int(Pointer(to=mtime)),
+                Int(Pointer(to=sz)),
+                Int(Pointer(to=ino)),
+            )
+        )
+        if rc != 0:
+            return String("")
+        return String(mtime) + ":" + String(sz) + ":" + String(ino)
+    except:
+        return String("")
 
 
 def _fs_set_reactor_managed(managed: Bool):

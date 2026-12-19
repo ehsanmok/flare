@@ -64,6 +64,11 @@ from ._h3_workers import (
     serve_h3,
 )
 from ..tls._server_ffi import ServerCtx
+from ._tls_watch import (
+    TlsReloader,
+    _SingleWorkerTlsWatcher,
+    _TlsWatchState,
+)
 from ..tls.acceptor import TlsAcceptor, TlsServerConfig, TlsSniCert
 
 
@@ -87,6 +92,7 @@ struct HttpServer(Movable):
     var _http3_addr: Optional[SocketAddr]
     var _tls_ctx: Optional[ServerCtx]
     var _tls_certs: List[TlsSniCert]
+    var _tls_watch_interval_ms: Int
 
     var _ws_h3_hooks: Optional[WsH3Hooks]
     var _ws_h2_hooks: Optional[WsH2Hooks]
@@ -114,6 +120,7 @@ struct HttpServer(Movable):
         self._http3_addr = None
         self._tls_ctx = None
         self._tls_certs = List[TlsSniCert]()
+        self._tls_watch_interval_ms = 0
         self._ws_h2_hooks = None
         self._ws_h3_hooks = None
 
@@ -237,11 +244,20 @@ struct HttpServer(Movable):
         var listener = TcpListener.bind(addr)
         var certs = tls.sni_certs.copy()
         certs.append(TlsSniCert("", tls.cert_file, tls.key_file))
+        var watch_ms = tls.watch_interval_ms
         var ctx = TlsAcceptor(tls^).into_ctx()
         var srv = HttpServer(listener^, config^)
         srv._tls_ctx = Optional[ServerCtx](ctx^)
         srv._tls_certs = certs^
+        srv._tls_watch_interval_ms = watch_ms
         return srv^
+
+    def tls_reloader(self) raises -> TlsReloader:
+        """Return a copyable handle that can trigger TLS certificate reloads
+        while this server is running."""
+        if not self._tls_ctx:
+            raise Error("HttpServer.tls_reloader: not a TLS server")
+        return TlsReloader(self._tls_ctx.value()._addr, self._tls_certs.copy())
 
     def reload_tls(self) raises:
         """Re-read every certificate and key file the server was bound with and serve them to new handshakes.
@@ -420,40 +436,45 @@ struct HttpServer(Movable):
         self._stopping = False
         park_ctl_set(self._park_ctl, PARK_CTL_DRAIN, 0)
         self._resolve_bufring()
-        comptime if CompilationTarget.is_linux():
-            if (
-                use_uring_backend()
-                and (
-                    self.config.use_uring_unified
-                    or getenv("FLARE_URING_UNIFIED") == "1"
-                )
-                and len(self._extra_listener_fds) == 0
-                and not self._ws_h2_hooks
-            ):
-                run_uring_unified_reactor_loop[H](
-                    self._listener,
-                    self.config,
-                    self.config.h2.copy(),
-                    handler,
-                    self._stopping,
-                    tls_ctx_addr=self._tls_ctx_addr(),
-                )
-                return
-            if (
-                use_uring_backend()
-                and self.config.use_bufring
-                and len(self._extra_listener_fds) == 0
-                and not self._tls_ctx
-                and not self._ws_h2_hooks
-            ):
-                run_uring_bufring_reactor_loop[H](
-                    self._listener, self.config, handler, self._stopping
-                )
-                return
-        var hooks = Optional[WsH2Hooks](None)
-        if self._ws_h2_hooks:
-            hooks = Optional[WsH2Hooks](self._ws_h2_hooks.value().copy())
+        var watcher = _SingleWorkerTlsWatcher()
+        if self._tls_ctx and self._tls_watch_interval_ms > 0:
+            watcher = _SingleWorkerTlsWatcher.start(
+                self.tls_reloader(), self._tls_watch_interval_ms
+            )
         try:
+            comptime if CompilationTarget.is_linux():
+                if (
+                    use_uring_backend()
+                    and (
+                        self.config.use_uring_unified
+                        or getenv("FLARE_URING_UNIFIED") == "1"
+                    )
+                    and len(self._extra_listener_fds) == 0
+                    and not self._ws_h2_hooks
+                ):
+                    run_uring_unified_reactor_loop[H](
+                        self._listener,
+                        self.config,
+                        self.config.h2.copy(),
+                        handler,
+                        self._stopping,
+                        tls_ctx_addr=self._tls_ctx_addr(),
+                    )
+                    return
+                if (
+                    use_uring_backend()
+                    and self.config.use_bufring
+                    and len(self._extra_listener_fds) == 0
+                    and not self._tls_ctx
+                    and not self._ws_h2_hooks
+                ):
+                    run_uring_bufring_reactor_loop[H](
+                        self._listener, self.config, handler, self._stopping
+                    )
+                    return
+            var hooks = Optional[WsH2Hooks](None)
+            if self._ws_h2_hooks:
+                hooks = Optional[WsH2Hooks](self._ws_h2_hooks.value().copy())
             run_unified_reactor_loop(
                 self._listener,
                 self.config,
@@ -466,6 +487,7 @@ struct HttpServer(Movable):
                 self._park_ctl,
             )
         finally:
+            watcher.stop_and_join()
             self._drop_ws_h2_hooks()
 
     def _drop_ws_h2_hooks(mut self):
@@ -628,8 +650,17 @@ struct HttpServer(Movable):
             extra_addrs=extra_addrs,
         )
 
+        var watch_state = _TlsWatchState(
+            self._tls_watch_interval_ms if self._tls_ctx else 0,
+            self._tls_certs,
+        )
+        var reloader = TlsReloader(
+            self._tls_ctx.value()._addr if self._tls_ctx else 0,
+            self._tls_certs.copy(),
+        )
         while not self._stopping and scheduler.is_running():
             _ = libc_nanosleep_ms(50)
+            _ = watch_state.poll_if_due(reloader, self._tls_certs)
 
         scheduler.shutdown()
         self._drop_ws_h2_hooks()
@@ -788,6 +819,7 @@ from ._server.responses import (
     internal_error,
     not_found,
     ok,
+    ok_html,
     ok_json,
     ok_json_value,
     ok_json_of,

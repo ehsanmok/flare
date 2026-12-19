@@ -16,7 +16,7 @@ from ._extract_core import (
     _parse_float64_param,
     _parse_int_param,
 )
-from ._extract_state import State
+from ._extract_state import SharedState, State
 from ..net import IpAddr, SocketAddr
 from ..errors import log_error_response
 

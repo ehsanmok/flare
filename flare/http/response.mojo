@@ -14,6 +14,59 @@ from .proto.utf8 import utf8_lossy_string
 from .response_stream import ChunkSourceBox
 
 
+def _default_reason(status: Int) -> String:
+    """Standard HTTP reason phrase for common status codes."""
+    if status == 200:
+        return String("OK")
+    if status == 201:
+        return String("Created")
+    if status == 202:
+        return String("Accepted")
+    if status == 204:
+        return String("No Content")
+    if status == 206:
+        return String("Partial Content")
+    if status == 301:
+        return String("Moved Permanently")
+    if status == 302:
+        return String("Found")
+    if status == 304:
+        return String("Not Modified")
+    if status == 307:
+        return String("Temporary Redirect")
+    if status == 308:
+        return String("Permanent Redirect")
+    if status == 400:
+        return String("Bad Request")
+    if status == 401:
+        return String("Unauthorized")
+    if status == 403:
+        return String("Forbidden")
+    if status == 404:
+        return String("Not Found")
+    if status == 405:
+        return String("Method Not Allowed")
+    if status == 409:
+        return String("Conflict")
+    if status == 413:
+        return String("Content Too Large")
+    if status == 415:
+        return String("Unsupported Media Type")
+    if status == 422:
+        return String("Unprocessable Content")
+    if status == 429:
+        return String("Too Many Requests")
+    if status == 500:
+        return String("Internal Server Error")
+    if status == 502:
+        return String("Bad Gateway")
+    if status == 503:
+        return String("Service Unavailable")
+    if status == 504:
+        return String("Gateway Timeout")
+    return String("")
+
+
 struct Status:
     """Common HTTP status code constants (RFC 7231 §6)."""
 
@@ -186,6 +239,72 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
                 src=data.unsafe_ptr(),
                 count=n,
             )
+
+    @staticmethod
+    def empty(status: Int) -> ResponseImpl[InlineBody]:
+        """Empty response with ``status`` and standard HTTP reason phrase."""
+        return ResponseImpl[InlineBody](status, _default_reason(status))
+
+    @staticmethod
+    def no_content() -> ResponseImpl[InlineBody]:
+        """204 No Content response with empty body."""
+        return ResponseImpl[InlineBody](204, "No Content")
+
+    @staticmethod
+    def text(body: String, status: Int = 200) -> ResponseImpl[InlineBody]:
+        """``text/plain; charset=utf-8`` response with ``body``."""
+        var r = ResponseImpl[InlineBody](status, _default_reason(status))
+        r.headers._append_validated("Content-Type", "text/plain; charset=utf-8")
+        r._set_inline_bytes(body.as_bytes())
+        return r^
+
+    @staticmethod
+    def html(body: String, status: Int = 200) -> ResponseImpl[InlineBody]:
+        """``text/html; charset=utf-8`` response with ``body``."""
+        var r = ResponseImpl[InlineBody](status, _default_reason(status))
+        r.headers._append_validated("Content-Type", "text/html; charset=utf-8")
+        r._set_inline_bytes(body.as_bytes())
+        return r^
+
+    @staticmethod
+    def html_bytes(
+        var body: List[UInt8], status: Int = 200
+    ) -> ResponseImpl[InlineBody]:
+        """``text/html; charset=utf-8`` response taking ownership of ``body``.
+        """
+        var r = ResponseImpl[InlineBody](
+            status, _default_reason(status), body=body^
+        )
+        r.headers._append_validated("Content-Type", "text/html; charset=utf-8")
+        return r^
+
+    @staticmethod
+    def json_bytes(
+        var body: List[UInt8], status: Int = 200
+    ) -> ResponseImpl[InlineBody]:
+        """``application/json`` response taking ownership of ``body``."""
+        var r = ResponseImpl[InlineBody](
+            status, _default_reason(status), body=body^
+        )
+        r.headers._append_validated("Content-Type", "application/json")
+        return r^
+
+    @staticmethod
+    def bytes(
+        var body: List[UInt8],
+        content_type: String = "application/octet-stream",
+        status: Int = 200,
+    ) -> ResponseImpl[InlineBody]:
+        """Response taking ownership of ``body`` with an explicit ``Content-Type``.
+        """
+        var r = ResponseImpl[InlineBody](
+            status, _default_reason(status), body=body^
+        )
+        try:
+            r.headers.set("Content-Type", content_type)
+        except:
+            pass
+        return r^
 
     @staticmethod
     @always_inline

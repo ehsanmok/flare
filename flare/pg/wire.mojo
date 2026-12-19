@@ -92,6 +92,20 @@ struct PgParams(Movable):
     def add(mut self, v: String):
         self.add(StringSpan(v))
 
+    def add(mut self, v: Bool):
+        self.add(StringSpan("t") if v else StringSpan("f"))
+
+    def add(mut self, v: Float64):
+        var s = String(v)
+        _put32(self.buf, s.byte_length())
+        self.buf.extend(s.as_bytes())
+        self.count += 1
+
+    def add(mut self, v: Span[UInt8, _]):
+        _put32(self.buf, len(v))
+        self.buf.extend(v)
+        self.count += 1
+
     def add_null(mut self):
         _put32(self.buf, -1)
         self.count += 1

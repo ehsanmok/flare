@@ -90,6 +90,7 @@ struct TlsServerConfig(Copyable):
     var ticket_lifetime_s: Int
     var sni_certs: List[TlsSniCert]
     var handshake_timeout_ms: Int
+    var watch_interval_ms: Int
 
     def __init__(
         out self,
@@ -103,6 +104,7 @@ struct TlsServerConfig(Copyable):
         ticket_lifetime_s: Int = 7200,
         handshake_timeout_ms: Int = 10_000,
         var sni_certs: List[TlsSniCert] = List[TlsSniCert](),
+        watch_interval_ms: Int = 0,
     ) raises:
         """Construct the config; validates inter-field invariants."""
         if require_client_cert and client_ca_bundle == "":
@@ -125,6 +127,9 @@ struct TlsServerConfig(Copyable):
             if sni_certs[i].host.byte_length() == 0:
                 raise Error("TlsServerConfig: an SNI certificate needs a host")
         self.sni_certs = sni_certs^
+        self.watch_interval_ms = (
+            watch_interval_ms if watch_interval_ms > 0 else 0
+        )
 
 
 comptime TLS_PROTOCOL_TLS12: Int = 0x0303

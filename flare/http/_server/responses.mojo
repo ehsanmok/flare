@@ -37,6 +37,15 @@ def ok(body: String = "") -> Response:
     return resp^
 
 
+def ok_html(body: String) -> Response:
+    """Create a 200 OK response with an HTML body."""
+    var resp = Response(
+        status=Status.OK, reason="OK", body=_string_to_bytes(body)
+    )
+    resp.headers._append_validated("Content-Type", "text/html; charset=utf-8")
+    return resp^
+
+
 def ok_json(body: String) -> Response:
     """Create a 200 OK response with a JSON body."""
     var resp = Response(

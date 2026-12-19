@@ -189,6 +189,161 @@ struct PgConfig(Copyable):
         self.port = port
         self._by_host = True
 
+    @staticmethod
+    def from_url(
+        url: String,
+        *,
+        max_connections: Int = 4,
+        pipeline_depth: Int = 1,
+        max_waiters: Int = 1024,
+        max_result_bytes: Int = 1 << 20,
+        max_wait_ms: Int = 10_000,
+        allow_trust: Optional[Bool] = None,
+        idle_timeout_ms: Int = 0,
+        max_lifetime_ms: Int = 0,
+    ) raises -> PgConfig:
+        """Parse a PostgreSQL connection URL (``postgres://`` or ``postgresql://``).
+
+        Never includes the raw URL or password in error messages.
+        """
+        var rest: String
+        if url.startswith("postgresql://"):
+            rest = String(url[byte=13:])
+        elif url.startswith("postgres://"):
+            rest = String(url[byte=11:])
+        else:
+            raise Error(
+                "PgConfig.from_url: URL must start with postgres:// or"
+                " postgresql://"
+            )
+        # Split optional query string.
+        var query = String("")
+        var qpos = rest.find("?")
+        if qpos:
+            var qi = qpos.value()
+            query = String(rest[byte = qi + 1 :])
+            var rest_no_q = String(rest[byte=:qi])
+            rest = rest_no_q^
+        # Split optional user[:password]@authority.
+        var user = String("postgres")
+        var password = String("")
+        var at_pos = rest.find("@")
+        if at_pos:
+            var ai = at_pos.value()
+            var userinfo = String(rest[byte=:ai])
+            var rest_after_at = String(rest[byte = ai + 1 :])
+            rest = rest_after_at^
+            var colon = userinfo.find(":")
+            if colon:
+                var ci = colon.value()
+                user = String(userinfo[byte=:ci])
+                password = String(userinfo[byte = ci + 1 :])
+            else:
+                user = userinfo
+        # Split host[:port] and optional /database.
+        var database = user
+        var slash = rest.find("/")
+        var hostport = rest
+        if slash:
+            var si = slash.value()
+            hostport = String(rest[byte=:si])
+            var db_part = String(rest[byte = si + 1 :])
+            if db_part.byte_length() > 0:
+                database = db_part
+        var host = String("127.0.0.1")
+        var port: UInt16 = UInt16(5432)
+        if hostport.byte_length() > 0:
+            if hostport.startswith("["):
+                var rb = hostport.find("]")
+                if not rb:
+                    raise Error("PgConfig.from_url: malformed IPv6 host")
+                var rbi = rb.value()
+                host = String(hostport[byte=1:rbi])
+                if rbi + 1 < hostport.byte_length():
+                    if hostport[byte = rbi + 1 : rbi + 2] != ":":
+                        raise Error("PgConfig.from_url: malformed host:port")
+                    var pstr = String(hostport[byte = rbi + 2 :])
+                    var pv = atol(pstr)
+                    if pv < 1 or pv > 65535:
+                        raise Error("PgConfig.from_url: port out of [1, 65535]")
+                    port = UInt16(pv)
+            else:
+                var colon = hostport.rfind(":")
+                if colon:
+                    var ci = colon.value()
+                    host = String(hostport[byte=:ci])
+                    var pstr = String(hostport[byte = ci + 1 :])
+                    var pv = atol(pstr)
+                    if pv < 1 or pv > 65535:
+                        raise Error("PgConfig.from_url: port out of [1, 65535]")
+                    port = UInt16(pv)
+                else:
+                    host = hostport
+        if host.byte_length() == 0:
+            raise Error("PgConfig.from_url: host is empty")
+        var tls_opt = Optional[TlsConfig](None)
+        if (
+            "sslmode=require" in query
+            or "sslmode=verify-ca" in query
+            or "sslmode=verify-full" in query
+        ):
+            var tc = TlsConfig()
+            tc.server_name = host
+            tls_opt = Optional[TlsConfig](tc^)
+        var trust: Bool
+        if allow_trust:
+            trust = allow_trust.value()
+        else:
+            trust = (
+                password.byte_length() == 0
+                or host == "localhost"
+                or host == "127.0.0.1"
+                or host == "::1"
+            )
+        var parsed_ip = False
+        var ip = IpAddr.localhost()
+        try:
+            ip = IpAddr.parse(host)
+            parsed_ip = True
+        except:
+            pass
+        if parsed_ip:
+            var cfg = PgConfig(
+                addr=SocketAddr(ip, port),
+                user=user,
+                password=password,
+                database=database,
+                tls=tls_opt^,
+                max_connections=max_connections,
+                max_result_bytes=max_result_bytes,
+                max_wait_ms=max_wait_ms,
+                max_waiters=max_waiters,
+                allow_trust=trust,
+                idle_timeout_ms=idle_timeout_ms,
+                max_lifetime_ms=max_lifetime_ms,
+                pipeline_depth=pipeline_depth,
+            )
+            cfg.check()
+            return cfg^
+        var cfg = PgConfig(
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=database,
+            tls=tls_opt^,
+            max_connections=max_connections,
+            max_result_bytes=max_result_bytes,
+            max_wait_ms=max_wait_ms,
+            max_waiters=max_waiters,
+            allow_trust=trust,
+            idle_timeout_ms=idle_timeout_ms,
+            max_lifetime_ms=max_lifetime_ms,
+            pipeline_depth=pipeline_depth,
+        )
+        cfg.check()
+        return cfg^
+
     def _host_name(self) -> String:
         if not self._by_host:
             return String()
@@ -880,6 +1035,10 @@ struct PgPool(Copyable):
         ):
             raise Error("PgPool.call: statement of another pool")
         return PgCall(self.copy(), stmt._idx, params^)
+
+    def call(self, stmt: PgStatement) raises -> PgCall:
+        """Start a zero-parameter execution of prepared statement ``stmt``."""
+        return self.call(stmt, PgParams())
 
     def _find_sub(self, claim: Bool) raises PgError -> Int:
         var cell = pool_find_thread_cell(self._shared, _P_THREADS, claim)

@@ -262,6 +262,37 @@ def defer[P: Pending](var pending: P, deadline_ms: Int = 0) -> Response:
     return resp^
 
 
+struct Delay(Pending):
+    """A ``Pending`` that waits ``delay_ms`` milliseconds on the reactor timer
+    wheel and then completes with ``resp``."""
+
+    var _delay_ms: Int
+    var _armed: Bool
+    var _resp: Optional[Response]
+
+    def __init__(out self, delay_ms: Int, var resp: Response):
+        self._delay_ms = delay_ms if delay_ms > 0 else 0
+        self._armed = False
+        self._resp = Optional[Response](resp^)
+
+    def poll(mut self, mut park: Park) raises -> Poll:
+        if not self._armed and self._delay_ms > 0:
+            self._armed = True
+            return Poll.after_ms(self._delay_ms)
+        return Poll.ready(self._resp.take())
+
+    def release(mut self, reason: Int):
+        pass
+
+
+def defer_after(ms: Int, var resp: Response, deadline_ms: Int = 0) -> Response:
+    """Deliver ``resp`` after ``ms`` milliseconds without blocking the worker.
+    """
+    if ms <= 0:
+        return resp^
+    return defer(Delay(ms, resp^), deadline_ms=deadline_ms)
+
+
 struct ParkStats(Copyable, ImplicitlyCopyable):
     """Deferred-request counters summed over a server's workers (``HttpServer.park_stats()``).
     """

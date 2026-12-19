@@ -244,6 +244,7 @@ struct Router(Copyable, Defaultable, Handler):
     var _mounts: List[_Mount]
     var _struct_registry: ArcPointer[_StructHandlerRegistry]
     var _fallback: Optional[FnHandler]
+    var _fallback_struct_idx: Int
     var _lit_methods: List[String]
     var _lit_paths: List[String]
     var _lit_idx: List[Int]
@@ -258,6 +259,7 @@ struct Router(Copyable, Defaultable, Handler):
             _StructHandlerRegistry()
         )
         self._fallback = Optional[FnHandler]()
+        self._fallback_struct_idx = -1
         self._lit_methods = List[String]()
         self._lit_paths = List[String]()
         self._lit_idx = List[Int]()
@@ -391,6 +393,48 @@ struct Router(Copyable, Defaultable, Handler):
     ):
         """Set a custom fallback handler."""
         self._fallback = Optional[FnHandler](FnHandler(handler))
+        self._fallback_struct_idx = -1
+
+    def fallback[H: Handler & Copyable](mut self, var handler: H) raises:
+        """Set a custom fallback ``Handler`` struct."""
+        var addr = Pool[H].alloc_move(handler^)
+        ref reg = self._struct_registry[]
+        reg.addrs.append(addr)
+        reg.serve_thunks.append(_struct_serve_thunk[H])
+        reg.destroy_thunks.append(_struct_destroy_thunk[H])
+        self._fallback = Optional[FnHandler]()
+        self._fallback_struct_idx = len(reg.addrs) - 1
+
+    def route(
+        mut self,
+        method: String,
+        path: String,
+        handler: def(Request) raises thin -> Response,
+    ) raises:
+        """Register ``handler`` for an explicit ``method`` and ``path``."""
+        self._add_fn(method, path, handler)
+
+    def route[
+        H: Handler & Copyable
+    ](mut self, method: String, path: String, var handler: H) raises:
+        """Register ``handler`` (a Handler struct) for an explicit ``method`` and ``path``.
+        """
+        self._add_struct[H](method, path, handler^)
+
+    def any(
+        mut self,
+        path: String,
+        handler: def(Request) raises thin -> Response,
+    ) raises:
+        """Register ``handler`` for any HTTP method matching ``path``."""
+        self._add_fn(String("*"), path, handler)
+
+    def any[
+        H: Handler & Copyable
+    ](mut self, path: String, var handler: H) raises:
+        """Register ``handler`` (a Handler struct) for any HTTP method matching ``path``.
+        """
+        self._add_struct[H](String("*"), path, handler^)
 
     def _add_fn(
         mut self,
@@ -480,6 +524,38 @@ struct Router(Copyable, Defaultable, Handler):
         )
         self._index_literal(len(self._routes) - 1)
 
+    def mount_handler[
+        H: Handler & Copyable
+    ](
+        mut self,
+        prefix: String,
+        var handler: H,
+        strip_prefix: Bool = True,
+    ) raises:
+        """Mount any ``Handler`` struct under the literal path ``prefix``.
+
+        When ``strip_prefix=True`` (the default, ideal for ``FileServer``), the
+        matched prefix segments are stripped from ``req.url`` before forwarding.
+        When ``strip_prefix=False`` (ideal for ``GrpcService`` or middleware
+        such as ``Compress``), ``req`` is forwarded without copying its URL.
+        """
+        var psegs = _compile_segments(prefix)
+        for i in range(len(psegs)):
+            if psegs[i].kind != 0:
+                raise Error(
+                    "mount_handler prefix must be literal segments only (no"
+                    " ':param' or '*')"
+                )
+        if len(psegs) == 0:
+            raise Error("mount_handler prefix must have at least one segment")
+        var wrapper = _MountedHandler[H](handler^, len(psegs), strip_prefix)
+        var addr = Pool[_MountedHandler[H]].alloc_move(wrapper^)
+        ref reg = self._struct_registry[]
+        reg.addrs.append(addr)
+        reg.serve_thunks.append(_struct_serve_thunk[_MountedHandler[H]])
+        reg.destroy_thunks.append(_struct_destroy_thunk[_MountedHandler[H]])
+        self._mounts.append(_Mount(psegs^, len(reg.addrs) - 1))
+
     def mount(mut self, prefix: String, var sub: Router) raises:
         """Mount ``sub`` under the literal path ``prefix``."""
         var psegs = _compile_segments(prefix)
@@ -548,11 +624,21 @@ struct Router(Copyable, Defaultable, Handler):
                     return self._call_route(ridx, req)
                 slot = (slot + 1) & mask
         var allowed = List[String]()
+        var head_get_idx = -1
         for i in range(len(self._routes)):
             ref segs = self._routes[i].segs
             if not _match(req.url, end, segs):
                 continue
-            if self._routes[i].method != req.method:
+            if (
+                self._routes[i].method != req.method
+                and self._routes[i].method != "*"
+            ):
+                if (
+                    req.method == "HEAD"
+                    and self._routes[i].method == "GET"
+                    and head_get_idx < 0
+                ):
+                    head_get_idx = i
                 if not _contains(allowed, self._routes[i].method):
                     allowed.append(self._routes[i].method)
                 continue
@@ -564,6 +650,19 @@ struct Router(Copyable, Defaultable, Handler):
             if captures:
                 _capture(req.url, end, segs, child)
             return self._call_route(i, child)
+
+        # RFC 9110 §9.3.2: HEAD automatically falls back to GET when no
+        # explicit HEAD route is registered; the wire writer suppresses body
+        # bytes while preserving the GET Content-Length.
+        if head_get_idx >= 0:
+            ref segs = self._routes[head_get_idx].segs
+            var captures = _has_captures(segs)
+            if not captures and not req.has_params():
+                return self._call_route(head_get_idx, req)
+            var child = _child_request(req, req.url)
+            if captures:
+                _capture(req.url, end, segs, child)
+            return self._call_route(head_get_idx, child)
 
         if len(self._mounts) > 0:
             var segs_in = _split_path(_path_only(req.url))
@@ -580,12 +679,51 @@ struct Router(Copyable, Defaultable, Handler):
 
         if len(allowed) > 0:
             return _method_not_allowed(allowed)
+        if self._fallback_struct_idx >= 0:
+            ref reg = self._struct_registry[]
+            var idx = self._fallback_struct_idx
+            if not req.has_params():
+                return reg.serve_thunks[idx](reg.addrs[idx], req)
+            var child = _child_request(req, req.url)
+            return reg.serve_thunks[idx](reg.addrs[idx], child)
         if self._fallback:
             if not req.has_params():
                 return self._fallback.value().serve(req)
             var child = _child_request(req, req.url)
             return self._fallback.value().serve(child)
         return not_found(req.url)
+
+
+struct _MountedHandler[H: Handler & Copyable](Copyable, Handler):
+    """Boxed wrapper that forwards a mounted prefix to any ``Handler`` struct.
+    """
+
+    var inner: Self.H
+    var prefix_segs: Int
+    var strip_prefix: Bool
+
+    def __init__(
+        out self, var inner: Self.H, prefix_segs: Int, strip_prefix: Bool
+    ):
+        self.inner = inner^
+        self.prefix_segs = prefix_segs
+        self.strip_prefix = strip_prefix
+
+    def serve(self, req: Request) raises -> Response:
+        if not self.strip_prefix:
+            return self.inner.serve(req).lower()
+        var segs = _split_path(_path_only(req.url))
+        var rebuilt = String("/")
+        for i in range(self.prefix_segs, len(segs)):
+            if i > self.prefix_segs:
+                rebuilt += "/"
+            rebuilt += segs[i]
+        var q = _query_of(req.url)
+        if q.byte_length() > 0:
+            rebuilt += "?"
+            rebuilt += q
+        var child = _child_request(req, rebuilt)
+        return self.inner.serve(child).lower()
 
 
 struct _MountedRouter(Copyable, Handler):

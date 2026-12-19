@@ -51,6 +51,16 @@ struct TemplateError(Copyable, Equatable, ImplicitlyCopyable, Writable):
     def __ne__(self, other: TemplateError) -> Bool:
         return self._variant != other._variant
 
+    @staticmethod
+    def unknown_field(detail: String) -> TemplateError:
+        """Construct an ``UNKNOWN_FIELD`` error with human-readable ``detail``.
+        """
+        return TemplateError(_variant=13, detail=detail)
+
+    def with_detail(self, detail: String) -> TemplateError:
+        """Return a copy of this error variant with ``detail`` attached."""
+        return TemplateError(_variant=self._variant, detail=detail)
+
     def variant_name(self) -> String:
         if self._variant == 1:
             return String("UNTERMINATED_VAR")
@@ -1000,6 +1010,16 @@ struct TemplateFieldWriter[o: MutOrigin]:
         else:
             if not _append_escaped_span(bytes, self.out[], self.remaining):
                 raise TemplateError(_variant=16, detail=String(""))
+
+    @always_inline
+    def write_str(mut self, s: StringSpan) raises TemplateError:
+        """Append ``s``, HTML-escaped unless the template used ``| safe``."""
+        self.write_bytes(s.as_bytes())
+
+    @always_inline
+    def write_str(mut self, s: String) raises TemplateError:
+        """Append ``s``, HTML-escaped unless the template used ``| safe``."""
+        self.write_bytes(s.as_bytes())
 
     @always_inline
     def write_int(mut self, value: Int) raises TemplateError:
