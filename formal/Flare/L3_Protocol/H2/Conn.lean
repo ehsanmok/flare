@@ -121,7 +121,7 @@ structure Stream where
   buf : Bytes := []
   deriving DecidableEq, Repr
 
-/-- mirrors flare/http2/state.mojo#Connection+Connection.__init__ sha=3b41a71519bb at=228e3736
+/-- mirrors flare/http2/state.mojo#Connection+Connection.__init__ sha=af9f08002b7b at=a10a6e39
 (`maxLocalSid` is `max_local_stream_id`; `peerSettingsSeen` is the
 client's first-frame SETTINGS check (`prefaceGate`); `decLog` is a ghost
 log of the header blocks handed to the decoder; `reset_streams`, the peer
@@ -226,7 +226,7 @@ def ceiling (c : Conn) : Nat := if headerListCap c * 4 > 262144 then headerListC
 
 /-- The bookkeeping half of `_rst_stream_frame`: remember `k` in the
 bounded `reset_by_us` list (the frame itself is `Out.rst k code`).
-mirrors flare/http2/state.mojo#Connection._rst_stream_frame sha=28f4983941a8 at=228e3736 -/
+mirrors flare/http2/state.mojo#Connection._rst_stream_frame sha=850c8d953e6d at=a10a6e39 -/
 def rstC (c : Conn) (k : Nat) : Conn :=
   let l := c.resetByUs ++ [k]
   { c with resetByUs := if l.length > RESET_REMEMBERED then l.tail else l }

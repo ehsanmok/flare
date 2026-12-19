@@ -448,6 +448,27 @@ struct Http2ConnHandle(Movable):
             idle_timeout_ms=config.idle_timeout_ms,
         )
 
+    def _drain_reset_streams(mut self) raises:
+        """Drain client- and server-initiated stream resets so parked handlers
+        and streaming responses cancel immediately (CVE-2025-8671 MadeYouReset)
+        and ``reset_streams`` stays bounded even without parked work."""
+        if len(self.h2.conn.reset_streams) == 0:
+            return
+        var resets = self.h2.take_reset_streams()
+        var has_parked = len(self.parked) > 0
+        var has_stream_out = len(self._stream_out) > 0
+        for i in range(len(resets)):
+            var rsid = resets[i]
+            if has_parked and rsid in self.parked:
+                park_table(self.parks)[].cancel(
+                    self.parked.pop(rsid),
+                    Int(self.fd()),
+                    rsid,
+                    CancelReason.PEER_CLOSED,
+                )
+            if has_stream_out and rsid in self._stream_out:
+                self._clear_stream(rsid)
+
     def dispatch_fed[
         H: Handler
     ](mut self, ref handler: H, config: ServerConfig) raises -> StepResult:
@@ -455,16 +476,7 @@ struct Http2ConnHandle(Movable):
         """
         if self._ws_hooks:
             self._ws_dispatch()
-        if len(self.parked) > 0:
-            var resets = self.h2.take_reset_streams()
-            for i in range(len(resets)):
-                if resets[i] in self.parked:
-                    park_table(self.parks)[].cancel(
-                        self.parked.pop(resets[i]),
-                        Int(self.fd()),
-                        resets[i],
-                        CancelReason.PEER_CLOSED,
-                    )
+        self._drain_reset_streams()
         self.h2.take_completed_streams_into(self._completed_ids)
         var has_stream_out = len(self._stream_out) > 0
         var has_parked = len(self.parked) > 0
@@ -539,16 +551,7 @@ struct Http2ConnHandle(Movable):
             return early.value()
         if self._ws_hooks:
             self._ws_dispatch()
-        if len(self.parked) > 0:
-            var resets = self.h2.take_reset_streams()
-            for i in range(len(resets)):
-                if resets[i] in self.parked:
-                    park_table(self.parks)[].cancel(
-                        self.parked.pop(resets[i]),
-                        Int(self.fd()),
-                        resets[i],
-                        CancelReason.PEER_CLOSED,
-                    )
+        self._drain_reset_streams()
         self.h2.take_completed_streams_into(self._completed_ids)
         var has_stream_out = len(self._stream_out) > 0
         var has_parked = len(self.parked) > 0
@@ -817,6 +820,8 @@ struct Http2ConnHandle(Movable):
         var resets = self.h2.take_reset_streams()
         for i in range(len(resets)):
             self._flip_stream_cell(resets[i], CancelReason.PEER_CLOSED)
+            if resets[i] in self._stream_out:
+                self._clear_stream(resets[i])
         if self.h2.goaway_received_flag():
             self._flip_all_stream_cells(CancelReason.PEER_CLOSED)
             self.should_close = True

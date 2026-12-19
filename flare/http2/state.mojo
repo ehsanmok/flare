@@ -245,6 +245,9 @@ comptime _CONTINUATION_FRAME_CAP: Int = 64
 comptime _DEFAULT_HARD_HEADER_CAP: Int = 1 << 20
 comptime _MAX_WINDOW: Int = 2147483647
 comptime _RST_FLOOD_THRESHOLD: Int = 500
+comptime _SERVER_RST_FLOOD_THRESHOLD: Int = 200
+comptime _CONTROL_FLOOD_THRESHOLD: Int = 4000
+comptime _EMPTY_DATA_FLOOD_THRESHOLD: Int = 500
 
 
 struct Http2Error(Copyable, Defaultable):
@@ -414,6 +417,9 @@ struct Connection(Copyable, Defaultable):
 
     var peer_enable_connect_protocol: Bool
     var rst_stream_count: Int
+    var server_rst_count: Int
+    var control_flood_count: Int
+    var empty_data_count: Int
     var goaway_sent: Bool
     var last_peer_stream_id: Int
     var max_local_stream_id: Int
@@ -449,6 +455,9 @@ struct Connection(Copyable, Defaultable):
         self.peer_header_table_size = 4096
         self.peer_enable_connect_protocol = False
         self.rst_stream_count = 0
+        self.server_rst_count = 0
+        self.control_flood_count = 0
+        self.empty_data_count = 0
         self.goaway_sent = False
         self.last_peer_stream_id = 0
         self.max_local_stream_id = 0
@@ -576,10 +585,14 @@ struct Connection(Copyable, Defaultable):
 
     def _rst_stream_frame(mut self, sid: Int, error_code: Int) -> Frame:
         """Build a RST_STREAM frame (RFC 9113 6.4), and remember that we reset ``sid``: frames the peer sent before our RST arrived must
+        also cancel any parked server-side work (MadeYouReset, CVE-2025-8671).
         """
         self.reset_by_us.append(sid)
         if len(self.reset_by_us) > _RESET_BY_US_REMEMBERED:
             _ = self.reset_by_us.pop(0)
+        if not self.is_client:
+            self.reset_streams.append(sid)
+            self.server_rst_count += 1
         var f = Frame()
         f.header.type = FrameType.RST_STREAM()
         f.header.stream_id = sid
@@ -592,6 +605,73 @@ struct Connection(Copyable, Defaultable):
         f.payload = p^
         f.header.length = len(f.payload)
         return f^
+
+    def _append_rst_stream(
+        mut self, sid: Int, error_code: Int, mut out: List[Frame]
+    ):
+        """Append RST_STREAM and escalate to GOAWAY(ENHANCE_YOUR_CALM) on
+        client-triggered server reset floods (CVE-2025-8671 MadeYouReset)."""
+        out.append(self._rst_stream_frame(sid, error_code))
+        if (
+            not self.is_client
+            and self.server_rst_count > _SERVER_RST_FLOOD_THRESHOLD
+            and not self.goaway_sent
+        ):
+            self.goaway_sent = True
+            out.append(
+                self._goaway_frame(
+                    self.last_peer_stream_id,
+                    Http2ErrorCode.ENHANCE_YOUR_CALM().value,
+                )
+            )
+
+    def _emit_rst_stream_into(
+        mut self, sid: Int, error_code: Int, mut outbox: List[UInt8]
+    ):
+        """Zero-alloc variant of :meth:`_append_rst_stream`."""
+        encode_frame_into(self._rst_stream_frame(sid, error_code), outbox)
+        if (
+            not self.is_client
+            and self.server_rst_count > _SERVER_RST_FLOOD_THRESHOLD
+            and not self.goaway_sent
+        ):
+            self.goaway_sent = True
+            encode_frame_into(
+                self._goaway_frame(
+                    self.last_peer_stream_id,
+                    Http2ErrorCode.ENHANCE_YOUR_CALM().value,
+                ),
+                outbox,
+            )
+
+    @always_inline
+    def _record_control_frame(mut self) -> Bool:
+        """Increment non-productive control-frame flood counter on the server.
+        Returns True when the connection exceeded ``_CONTROL_FLOOD_THRESHOLD``.
+        """
+        if self.is_client:
+            return False
+        self.control_flood_count += 1
+        return self.control_flood_count > _CONTROL_FLOOD_THRESHOLD
+
+    @always_inline
+    def _record_empty_data(mut self) -> Bool:
+        """Increment empty non-END_STREAM DATA flood counter on the server.
+        Returns True when the connection exceeded ``_EMPTY_DATA_FLOOD_THRESHOLD``.
+        """
+        if self.is_client:
+            return False
+        self.empty_data_count += 1
+        return self.empty_data_count > _EMPTY_DATA_FLOOD_THRESHOLD
+
+    @always_inline
+    def _decay_flood_counters(mut self):
+        """Decay control/empty-DATA flood counters on real progress (never
+        decays ``rst_stream_count`` or ``server_rst_count``)."""
+        if self.control_flood_count > 0:
+            self.control_flood_count -= 1
+        if self.empty_data_count > 0:
+            self.empty_data_count -= 1
 
     def _recount_buffered_request_bytes(mut self) -> Int:
         var n = 0
@@ -808,7 +888,7 @@ struct Connection(Copyable, Defaultable):
         var refuse = self.header_block_refuse
         self.header_block_refuse = 0
         if refuse != 0:
-            out.append(self._rst_stream_frame(sid, refuse))
+            self._append_rst_stream(sid, refuse, out)
             if sid in self.streams:
                 self.streams.edit(sid).state = StreamState.CLOSED()
             return out^
@@ -829,19 +909,15 @@ struct Connection(Copyable, Defaultable):
             )
             if s.header_list_bytes > cap:
                 s.state = StreamState.CLOSED()
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
-                    )
+                self._append_rst_stream(
+                    sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value, out
                 )
                 return out^
 
         if not valid:
             s.state = StreamState.CLOSED()
-            out.append(
-                self._rst_stream_frame(
-                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                )
+            self._append_rst_stream(
+                sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
             )
             return out^
 
@@ -928,10 +1004,8 @@ struct Connection(Copyable, Defaultable):
                 s.state = StreamState.CLOSED()
                 s.data = List[UInt8]()
                 s.headers = List[HpackHeader]()
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
+                self._append_rst_stream(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
                 )
                 return out^
             if informational:
@@ -959,10 +1033,8 @@ struct Connection(Copyable, Defaultable):
             s.state = StreamState.CLOSED()
             s.data = List[UInt8]()
             s.headers = List[HpackHeader]()
-            out.append(
-                self._rst_stream_frame(
-                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                )
+            self._append_rst_stream(
+                sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
             )
             return out^
 
@@ -972,13 +1044,13 @@ struct Connection(Copyable, Defaultable):
                 and s.received_body_bytes != s.content_length
             ):
                 s.state = StreamState.CLOSED()
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
+                self._append_rst_stream(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
                 )
                 return out^
             s.data_complete = True
+            if not is_client:
+                self._decay_flood_counters()
             if (
                 is_client
                 and s.state.value == StreamState.HALF_CLOSED_LOCAL().value
@@ -1040,7 +1112,7 @@ struct Connection(Copyable, Defaultable):
                         outbox,
                     )
                 return
-            encode_frame_into(self._rst_stream_frame(sid, refuse), outbox)
+            self._emit_rst_stream_into(sid, refuse, outbox)
             if sid in self.streams:
                 self.streams.edit(sid).state = StreamState.CLOSED()
             self.recycle_header_list(hdrs^)
@@ -1080,22 +1152,16 @@ struct Connection(Copyable, Defaultable):
         s.header_list_bytes = meta.header_list_bytes
         if meta.over_cap:
             s.state = StreamState.CLOSED()
-            encode_frame_into(
-                self._rst_stream_frame(
-                    sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value
-                ),
-                outbox,
+            self._emit_rst_stream_into(
+                sid, Http2ErrorCode.ENHANCE_YOUR_CALM().value, outbox
             )
             self.recycle_header_list(hdrs^)
             return
 
         if not meta.valid:
             s.state = StreamState.CLOSED()
-            encode_frame_into(
-                self._rst_stream_frame(
-                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                ),
-                outbox,
+            self._emit_rst_stream_into(
+                sid, Http2ErrorCode.PROTOCOL_ERROR().value, outbox
             )
             self.recycle_header_list(hdrs^)
             return
@@ -1116,11 +1182,8 @@ struct Connection(Copyable, Defaultable):
             s.state = StreamState.CLOSED()
             s.data = List[UInt8]()
             s.headers = List[HpackHeader]()
-            encode_frame_into(
-                self._rst_stream_frame(
-                    sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                ),
-                outbox,
+            self._emit_rst_stream_into(
+                sid, Http2ErrorCode.PROTOCOL_ERROR().value, outbox
             )
             return
 
@@ -1130,15 +1193,13 @@ struct Connection(Copyable, Defaultable):
                 and s.received_body_bytes != s.content_length
             ):
                 s.state = StreamState.CLOSED()
-                encode_frame_into(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    ),
-                    outbox,
+                self._emit_rst_stream_into(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value, outbox
                 )
                 return
             s.data_complete = True
             s.state = StreamState.HALF_CLOSED_REMOTE()
+            self._decay_flood_counters()
         else:
             s.state = StreamState.OPEN()
 
@@ -1287,13 +1348,22 @@ struct Connection(Copyable, Defaultable):
                     if clear_headers:
                         s.headers = List[HpackHeader]()
                     if stream_err != 0:
-                        encode_frame_into(
-                            self._rst_stream_frame(sid, stream_err), outbox
-                        )
+                        self._emit_rst_stream_into(sid, stream_err, outbox)
                         if plen > 0:
                             self.recv_window += plen
                             _append_window_update(outbox, 0, plen)
                         return
+                    if plen == 0 and not end_stream:
+                        if self._record_empty_data():
+                            self._emit_frames_into(
+                                self._conn_error(
+                                    Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                                ),
+                                outbox,
+                            )
+                            return
+                    elif plen > 0:
+                        self._decay_flood_counters()
                     self.buffered_request_bytes += plen
                     if plen > 0:
                         if credit > 0 and not end_stream:
@@ -1325,6 +1395,14 @@ struct Connection(Copyable, Defaultable):
 
             if ft == FrameType.PING().value and sid == 0 and plen == 8:
                 if not hdr.flags.has(FrameFlags.ACK()):
+                    if self._record_control_frame():
+                        self._emit_frames_into(
+                            self._conn_error(
+                                Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                            ),
+                            outbox,
+                        )
+                        return
                     _append_ping_ack(outbox, payload)
                 return
 
@@ -1410,10 +1488,8 @@ struct Connection(Copyable, Defaultable):
                     return self._conn_error(
                         Http2ErrorCode.PROTOCOL_ERROR().value
                     )
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
+                self._append_rst_stream(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
                 )
                 self._close_if_known(sid)
                 return out^
@@ -1452,6 +1528,10 @@ struct Connection(Copyable, Defaultable):
             if hdr.flags.has(FrameFlags.ACK()):
                 self.settings_acked = True
                 return out^
+            if self._record_control_frame():
+                return self._conn_error(
+                    Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                )
             if (hdr.length % 6) != 0:
                 raise Error("h2: SETTINGS payload not a multiple of 6")
             var i = 0
@@ -1494,6 +1574,10 @@ struct Connection(Copyable, Defaultable):
         if ft == FrameType.PING().value:
             if hdr.flags.has(FrameFlags.ACK()):
                 return out^
+            if self._record_control_frame():
+                return self._conn_error(
+                    Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                )
             var ack = Frame()
             ack.header.type = FrameType.PING()
             ack.header.flags = FrameFlags(FrameFlags.ACK())
@@ -1518,10 +1602,8 @@ struct Connection(Copyable, Defaultable):
                     return self._conn_error(
                         Http2ErrorCode.PROTOCOL_ERROR().value
                     )
-                out.append(
-                    self._rst_stream_frame(
-                        sid, Http2ErrorCode.PROTOCOL_ERROR().value
-                    )
+                self._append_rst_stream(
+                    sid, Http2ErrorCode.PROTOCOL_ERROR().value, out
                 )
                 self._close_if_known(sid)
                 return out^
@@ -1540,10 +1622,8 @@ struct Connection(Copyable, Defaultable):
                     return out^
                 ref s = self.streams.edit(sid)
                 if s.send_window + inc > _MAX_WINDOW:
-                    out.append(
-                        self._rst_stream_frame(
-                            sid, Http2ErrorCode.FLOW_CONTROL_ERROR().value
-                        )
+                    self._append_rst_stream(
+                        sid, Http2ErrorCode.FLOW_CONTROL_ERROR().value, out
                     )
                     s.state = StreamState.CLOSED()
                     return out^
@@ -1724,11 +1804,18 @@ struct Connection(Copyable, Defaultable):
             if clear_headers:
                 s.headers = List[HpackHeader]()
             if stream_err != 0:
-                out.append(self._rst_stream_frame(sid, stream_err))
+                self._append_rst_stream(sid, stream_err, out)
                 if plen > 0:
                     out.append(self._conn_window_update(plen))
                 return out^
             if not self.is_client:
+                if blen == 0 and not end_stream:
+                    if self._record_empty_data():
+                        return self._conn_error(
+                            Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                        )
+                elif blen > 0:
+                    self._decay_flood_counters()
                 self.buffered_request_bytes += blen
             if plen > 0:
                 if credit > 0 and not end_stream:
@@ -1774,7 +1861,11 @@ struct Connection(Copyable, Defaultable):
             return out^
 
         if ft == FrameType.PRIORITY().value:
-            # Accept and ignore (RFC 9113 §5.3.2 deprecated).
+            # Accept and ignore (RFC 9113 §5.3.2 deprecated), but cap floods.
+            if self._record_control_frame():
+                return self._conn_error(
+                    Http2ErrorCode.ENHANCE_YOUR_CALM().value
+                )
             return out^
 
         # Unknown frame types MUST be ignored (RFC 9113 §4.1).
