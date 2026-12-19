@@ -64,6 +64,7 @@ struct Http3RequestReader(Copyable):
     var max_body_bytes: UInt64
     var body_bytes: UInt64
     var qpack_table: ArcPointer[QpackDynamicTable]
+    var skip_remaining: UInt64
 
     @staticmethod
     def new(
@@ -78,6 +79,7 @@ struct Http3RequestReader(Copyable):
             qpack_table=ArcPointer[QpackDynamicTable](
                 QpackDynamicTable(UInt64(0))
             ),
+            skip_remaining=UInt64(0),
         )
 
     @staticmethod
@@ -92,7 +94,22 @@ struct Http3RequestReader(Copyable):
             max_body_bytes=max_body_bytes,
             body_bytes=UInt64(0),
             qpack_table=qpack_table,
+            skip_remaining=UInt64(0),
         )
+
+
+def _is_disallowed_request_frame(ftype: UInt64) -> Bool:
+    return (
+        ftype == H3_FRAME_TYPE_SETTINGS
+        or ftype == H3_FRAME_TYPE_GOAWAY
+        or ftype == H3_FRAME_TYPE_MAX_PUSH_ID
+        or ftype == H3_FRAME_TYPE_CANCEL_PUSH
+        or ftype == H3_FRAME_TYPE_PUSH_PROMISE
+        or ftype == H3_FRAME_TYPE_H2_PRIORITY
+        or ftype == H3_FRAME_TYPE_H2_PING
+        or ftype == H3_FRAME_TYPE_H2_WINDOW_UPDATE
+        or ftype == H3_FRAME_TYPE_H2_CONTINUATION
+    )
 
 
 def _parse_frame_header(
@@ -127,6 +144,13 @@ def feed_into[
         return 0
     if len(buf) == 0:
         return 0
+    if reader.skip_remaining > UInt64(0):
+        var avail = UInt64(len(buf))
+        var take = Int(
+            reader.skip_remaining if reader.skip_remaining < avail else avail
+        )
+        reader.skip_remaining -= UInt64(take)
+        return take
 
     # Try to read the frame header without committing to advancing
     var ftype: UInt64
@@ -139,6 +163,39 @@ def feed_into[
         header_size = t[2]
     except:
         return 0
+    if _is_disallowed_request_frame(ftype):
+        reader.state = H3_REQUEST_STATE_DONE
+        handler.on_protocol_error(
+            String(
+                "h3 reader: H3_FRAME_UNEXPECTED: frame type "
+                + String(ftype)
+                + " not allowed on request stream"
+            )
+        )
+        return header_size
+    if ftype != H3_FRAME_TYPE_HEADERS and ftype != H3_FRAME_TYPE_DATA:
+        # Unknown / GREASE frame: ignore and stream-skip payload in O(1) memory (RFC 9114 §7.2.8).
+        handler.on_unknown_frame(ftype)
+        var avail = UInt64(len(buf) - header_size)
+        if flen <= avail:
+            return header_size + Int(flen)
+        reader.skip_remaining = flen - avail
+        return len(buf)
+    if (
+        ftype == H3_FRAME_TYPE_HEADERS
+        and reader.state == H3_REQUEST_STATE_TRAILERS
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        handler.on_protocol_error(
+            String("h3 reader: H3_FRAME_UNEXPECTED: HEADERS after trailers")
+        )
+        return header_size
+    if ftype == H3_FRAME_TYPE_DATA and reader.state != H3_REQUEST_STATE_BODY:
+        reader.state = H3_REQUEST_STATE_DONE
+        handler.on_protocol_error(
+            String("h3 reader: H3_FRAME_UNEXPECTED: DATA outside body window")
+        )
+        return header_size
     # Limits are checked from the frame header, before the payload is
     if ftype == H3_FRAME_TYPE_HEADERS and flen > reader.max_field_section_bytes:
         reader.state = H3_REQUEST_STATE_DONE
@@ -146,46 +203,19 @@ def feed_into[
             String("h3 reader: HEADERS field section above limit")
         )
         return header_size
-    if (
-        ftype == H3_FRAME_TYPE_DATA
-        and reader.body_bytes + flen > reader.max_body_bytes
+    if ftype == H3_FRAME_TYPE_DATA and (
+        flen > reader.max_body_bytes
+        or reader.body_bytes > reader.max_body_bytes - flen
     ):
         reader.state = H3_REQUEST_STATE_DONE
         handler.on_protocol_error(String("h3 reader: request body above limit"))
         return header_size
-    # most the caller ever holds is bounded (RFC 9114 sec 10.5).
-    if (
-        ftype != H3_FRAME_TYPE_HEADERS
-        and ftype != H3_FRAME_TYPE_DATA
-        and flen > reader.max_field_section_bytes
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        handler.on_protocol_error(
-            String(
-                "h3 reader: H3_EXCESSIVE_LOAD: frame of "
-                + String(flen)
-                + " bytes above the limit"
-            )
-        )
-        return header_size
-    var total = header_size + Int(flen)
-    if total > len(buf):
+    if flen > UInt64(len(buf) - header_size):
         return 0
+    var total = header_size + Int(flen)
 
     # Frame is fully present. Dispatch on type + state.
     if ftype == H3_FRAME_TYPE_HEADERS:
-        if reader.state == H3_REQUEST_STATE_TRAILERS:
-            reader.state = H3_REQUEST_STATE_DONE
-            handler.on_protocol_error(
-                String("h3 reader: HEADERS after trailers")
-            )
-            return total
-        if flen > reader.max_field_section_bytes:
-            reader.state = H3_REQUEST_STATE_DONE
-            handler.on_protocol_error(
-                String("h3 reader: HEADERS field section above limit")
-            )
-            return total
         var payload = buf[header_size:total]
         var headers: List[QpackHeader]
         try:
@@ -217,53 +247,10 @@ def feed_into[
         handler.on_trailers(headers)
         return total
 
-    if ftype == H3_FRAME_TYPE_DATA:
-        if reader.state != H3_REQUEST_STATE_BODY:
-            reader.state = H3_REQUEST_STATE_DONE
-            handler.on_protocol_error(
-                String("h3 reader: DATA outside body window")
-            )
-            return total
-        var data = List[UInt8](capacity=Int(flen))
-        data.extend(buf[header_size:total])
-        reader.body_bytes += flen
-        handler.on_data(data)
-        return total
-
-    # are all illegal on a request stream (RFC 9114 §6.2). The
-    # streams; emitting them here is a hard protocol error.
-    if (
-        ftype == H3_FRAME_TYPE_SETTINGS
-        or ftype == H3_FRAME_TYPE_GOAWAY
-        or ftype == H3_FRAME_TYPE_MAX_PUSH_ID
-        or ftype == H3_FRAME_TYPE_CANCEL_PUSH
-        or ftype == H3_FRAME_TYPE_PUSH_PROMISE
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        handler.on_protocol_error(
-            String("h3 reader: control-stream frame type on request stream")
-        )
-        return total
-
-    # WINDOW_UPDATE and CONTINUATION frame types, reserved by RFC 9114
-    if (
-        ftype == H3_FRAME_TYPE_H2_PRIORITY
-        or ftype == H3_FRAME_TYPE_H2_PING
-        or ftype == H3_FRAME_TYPE_H2_WINDOW_UPDATE
-        or ftype == H3_FRAME_TYPE_H2_CONTINUATION
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        handler.on_protocol_error(
-            String(
-                "h3 reader: H3_FRAME_UNEXPECTED: HTTP/2-reserved frame type "
-                + String(ftype)
-                + " on request stream"
-            )
-        )
-        return total
-
-    # Unknown / grease -- ignore per RFC 9114 §7.2.8.
-    handler.on_unknown_frame(ftype)
+    var data = List[UInt8](capacity=Int(flen))
+    data.extend(buf[header_size:total])
+    reader.body_bytes += flen
+    handler.on_data(data)
     return total
 
 
@@ -286,6 +273,13 @@ def feed_into_direct(
     error_fired = False
     if reader.state == H3_REQUEST_STATE_DONE or len(buf) == 0:
         return 0
+    if reader.skip_remaining > UInt64(0):
+        var avail = UInt64(len(buf))
+        var take = Int(
+            reader.skip_remaining if reader.skip_remaining < avail else avail
+        )
+        reader.skip_remaining -= UInt64(take)
+        return take
     var ftype: UInt64
     var flen: UInt64
     var header_size: Int
@@ -296,41 +290,56 @@ def feed_into_direct(
         header_size = t[2]
     except:
         return 0
+    if _is_disallowed_request_frame(ftype):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: H3_FRAME_UNEXPECTED: frame type "
+            + String(ftype)
+            + " not allowed on request stream"
+        )
+        error_fired = True
+        return header_size
+    if ftype != H3_FRAME_TYPE_HEADERS and ftype != H3_FRAME_TYPE_DATA:
+        unknown_out.append(ftype)
+        var avail = UInt64(len(buf) - header_size)
+        if flen <= avail:
+            return header_size + Int(flen)
+        reader.skip_remaining = flen - avail
+        return len(buf)
+    if (
+        ftype == H3_FRAME_TYPE_HEADERS
+        and reader.state == H3_REQUEST_STATE_TRAILERS
+    ):
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: H3_FRAME_UNEXPECTED: HEADERS after trailers"
+        )
+        error_fired = True
+        return header_size
+    if ftype == H3_FRAME_TYPE_DATA and reader.state != H3_REQUEST_STATE_BODY:
+        reader.state = H3_REQUEST_STATE_DONE
+        error_out = String(
+            "h3 reader: H3_FRAME_UNEXPECTED: DATA outside body window"
+        )
+        error_fired = True
+        return header_size
     if ftype == H3_FRAME_TYPE_HEADERS and flen > reader.max_field_section_bytes:
         reader.state = H3_REQUEST_STATE_DONE
         error_out = String("h3 reader: HEADERS field section above limit")
         error_fired = True
         return header_size
-    if (
-        ftype == H3_FRAME_TYPE_DATA
-        and reader.body_bytes + flen > reader.max_body_bytes
+    if ftype == H3_FRAME_TYPE_DATA and (
+        flen > reader.max_body_bytes
+        or reader.body_bytes > reader.max_body_bytes - flen
     ):
         reader.state = H3_REQUEST_STATE_DONE
         error_out = String("h3 reader: request body above limit")
         error_fired = True
         return header_size
-    if (
-        ftype != H3_FRAME_TYPE_HEADERS
-        and ftype != H3_FRAME_TYPE_DATA
-        and flen > reader.max_field_section_bytes
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        error_out = String(
-            "h3 reader: H3_EXCESSIVE_LOAD: frame of "
-            + String(flen)
-            + " bytes above the limit"
-        )
-        error_fired = True
-        return header_size
-    var total = header_size + Int(flen)
-    if total > len(buf):
+    if flen > UInt64(len(buf) - header_size):
         return 0
+    var total = header_size + Int(flen)
     if ftype == H3_FRAME_TYPE_HEADERS:
-        if reader.state == H3_REQUEST_STATE_TRAILERS:
-            reader.state = H3_REQUEST_STATE_DONE
-            error_out = String("h3 reader: HEADERS after trailers")
-            error_fired = True
-            return total
         var payload = buf[header_size:total]
         var decoded: List[QpackHeader]
         try:
@@ -359,41 +368,6 @@ def feed_into_direct(
         trailers_out = decoded^
         trailers_fired = True
         return total
-    if ftype == H3_FRAME_TYPE_DATA:
-        if reader.state != H3_REQUEST_STATE_BODY:
-            reader.state = H3_REQUEST_STATE_DONE
-            error_out = String("h3 reader: DATA outside body window")
-            error_fired = True
-            return total
-        body_out.extend(buf[header_size:total])
-        reader.body_bytes += flen
-        return total
-    if (
-        ftype == H3_FRAME_TYPE_SETTINGS
-        or ftype == H3_FRAME_TYPE_GOAWAY
-        or ftype == H3_FRAME_TYPE_MAX_PUSH_ID
-        or ftype == H3_FRAME_TYPE_CANCEL_PUSH
-        or ftype == H3_FRAME_TYPE_PUSH_PROMISE
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        error_out = String(
-            "h3 reader: control-stream frame type on request stream"
-        )
-        error_fired = True
-        return total
-    if (
-        ftype == H3_FRAME_TYPE_H2_PRIORITY
-        or ftype == H3_FRAME_TYPE_H2_PING
-        or ftype == H3_FRAME_TYPE_H2_WINDOW_UPDATE
-        or ftype == H3_FRAME_TYPE_H2_CONTINUATION
-    ):
-        reader.state = H3_REQUEST_STATE_DONE
-        error_out = String(
-            "h3 reader: H3_FRAME_UNEXPECTED: HTTP/2-reserved frame type "
-            + String(ftype)
-            + " on request stream"
-        )
-        error_fired = True
-        return total
-    unknown_out.append(ftype)
+    body_out.extend(buf[header_size:total])
+    reader.body_bytes += flen
     return total

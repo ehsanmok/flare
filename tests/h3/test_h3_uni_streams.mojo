@@ -202,9 +202,9 @@ def test_second_qpack_stream_of_either_type_is_refused() raises:
     var dmsg = _raises_with(d, 6, dec.copy())
     assert_true("H3_STREAM_CREATION_ERROR" in dmsg, "second decoder accepted")
     assert_equal(d.peer_qpack_decoder_stream_id, 2)
-    # More data on the first stream is not a second stream.
+    # More data on the first stream is not a second stream (Stream Cancellation for stream 0).
     var more = List[UInt8]()
-    more.append(UInt8(0x00))
+    more.append(UInt8(0x40))
     d.feed_uni_stream_chunk(2, more^)
     assert_equal(d.peer_qpack_decoder_stream_id, 2)
 
@@ -427,21 +427,33 @@ def test_control_frame_header_split_across_chunks() raises:
 
 
 def test_oversized_control_frame_is_refused_from_its_header() raises:
-    """The control-stream carry grew for as long as a declared frame
-    length stayed unmet."""
+    """Known control frames above 16 KiB are refused from their header; unknown
+    / GREASE frames (RFC 9114 §7.2.8) are stream-skipped in O(1) memory with
+    no carry growth."""
     var c = Http3Connection()
     c.feed_uni_stream_chunk(3, _settings_prefix())
-    var frame = List[UInt8]()
-    frame.append(UInt8(0x21))
+    # 1 GiB GOAWAY (known control frame) -> H3_EXCESSIVE_LOAD from header
+    var bad = List[UInt8]()
+    bad.append(UInt8(0x07))
     var ln = encode_varint(UInt64(1 << 30))
     for b in ln:
-        frame.append(b)
+        bad.append(b)
     var raised = False
     try:
-        c.feed_uni_stream_chunk(3, frame^)
+        c.feed_uni_stream_chunk(3, bad^)
     except:
         raised = True
-    assert_true(raised, "a 1 GiB control frame header was accepted")
+    assert_true(raised, "a 1 GiB GOAWAY control frame header was accepted")
+    # 1 GiB GREASE (0x21) -> stream-skipped without buffering
+    var c2 = Http3Connection()
+    c2.feed_uni_stream_chunk(3, _settings_prefix())
+    var grease = List[UInt8]()
+    grease.append(UInt8(0x21))
+    for b in ln:
+        grease.append(b)
+    c2.feed_uni_stream_chunk(3, grease^)
+    assert_equal(c2.peer_control_skip, UInt64(1 << 30))
+    assert_false(3 in c2.peer_uni_buffers)
 
 
 def _raises_with(
@@ -481,12 +493,12 @@ def test_allowed_control_frames_are_still_accepted() raises:
     var c = Http3Connection()
     c.feed_uni_stream_chunk(3, _settings_prefix())
     var frames = List[UInt8]()
-    frames.append(UInt8(0x03))  # CANCEL_PUSH, push id 0
-    frames.append(UInt8(1))
-    frames.append(UInt8(0))
     frames.append(UInt8(0x0D))  # MAX_PUSH_ID, id 4
     frames.append(UInt8(1))
     frames.append(UInt8(4))
+    frames.append(UInt8(0x03))  # CANCEL_PUSH, push id 0 (<= MAX_PUSH_ID)
+    frames.append(UInt8(1))
+    frames.append(UInt8(0))
     frames.append(UInt8(0x21))  # grease, empty
     frames.append(UInt8(0))
     c.feed_uni_stream_chunk(3, frames^)

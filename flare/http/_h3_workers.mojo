@@ -31,7 +31,7 @@ from .cancel import Cancel, CancelReason
 from .fs import _fs_drain_inotify, _fs_set_reactor_managed
 from .handler import Handler
 from .request import Request
-from .response import Response
+from .response import Response, _SharedBody
 
 
 def new_h3_control() -> Int:
@@ -98,10 +98,18 @@ def _serve_h3_stream_into[
     try:
         listener.take_http3_request_into(slot, stream_id, req)
         expose = req.expose_errors
+        var is_head = req.method == "HEAD"
         try:
             resp = handler.serve(req).lower()
             if resp.is_deferred():
                 request_id = req.headers.get("x-request-id")
+            elif is_head:
+                var blen = resp._body_len()
+                if blen > 0 and not resp.headers.contains("Content-Length"):
+                    resp.headers.set("Content-Length", String(blen))
+                resp.body.clear()
+                resp._inline_len = 0
+                resp._shared_body = _SharedBody()
         except e:
             request_id = req.headers.get("x-request-id")
             log_handler_error(request_id, String(e))
@@ -111,7 +119,10 @@ def _serve_h3_stream_into[
         if "too large" in String(e):
             resp = Response(status=413, reason="Content Too Large")
         else:
-            resp = Response(status=400, reason="Bad Request")
+            # RFC 9114 §4.1.2: malformed HTTP/3 request MUST be treated as
+            # a stream error of type H3_MESSAGE_ERROR (0x10E).
+            listener.reset_http3_stream(slot, stream_id, 0x10E)
+            return
     if resp.is_deferred():
         var parked = park_admit(
             parks,

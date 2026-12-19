@@ -296,31 +296,34 @@ def test_limits_are_checked_before_the_payload_arrives() raises:
     assert_equal(rec2.error_count, 1)
 
 
-def test_oversized_unknown_frame_is_refused_from_its_header() raises:
-    """H3-01: an unknown / grease frame was only checked once its whole
-    declared payload (up to 2^62 - 1 bytes) was buffered, so the caller
-    kept appending to the stream inbox for as long as the peer sent.
-    Like HEADERS and DATA it is acted on from the header alone."""
+def test_oversized_unknown_frame_is_stream_skipped_from_its_header() raises:
+    """RFC 9114 §7.2.8: unknown / grease frames of any declared length (up to
+    2^62 - 1 bytes) are ignored via O(1) streaming skip from the header alone
+    without buffering payload bytes."""
     var r = Http3RequestReader.new(max_field_section_bytes=UInt64(8192))
     var rec = _Recorder.new()
     var h = _header_only(UInt64(0x21), (UInt64(1) << 62) - 1)
     var n = feed_into(r, Span[UInt8, _](h), rec)
-    assert_equal(n, len(h), "an oversized unknown frame was NEEDS_MORE")
-    assert_equal(rec.error_count, 1)
-    assert_equal(rec.unknown_count, 0)
-    assert_true("H3_EXCESSIVE_LOAD" in rec.last_error)
-    assert_equal(r.state, H3_REQUEST_STATE_DONE)
-    # One byte past the cap is refused, the cap itself is skipped.
+    assert_equal(
+        n, len(h), "large unknown frame header must be consumed at once"
+    )
+    assert_equal(rec.error_count, 0)
+    assert_equal(rec.unknown_count, 1)
+    assert_equal(r.skip_remaining, (UInt64(1) << 62) - 1)
+    # Streaming chunks drain skip_remaining without buffering or erroring.
     var r2 = Http3RequestReader.new(max_field_section_bytes=UInt64(16))
     var rec2 = _Recorder.new()
     var over = _header_only(UInt64(0x21), UInt64(17))
     assert_equal(feed_into(r2, Span[UInt8, _](over), rec2), len(over))
-    assert_equal(rec2.error_count, 1)
+    assert_equal(rec2.error_count, 0)
+    assert_equal(rec2.unknown_count, 1)
+    assert_equal(r2.skip_remaining, UInt64(17))
+    var chunk = List[UInt8](length=17, fill=UInt8(0xAA))
+    assert_equal(feed_into(r2, Span[UInt8, _](chunk), rec2), 17)
+    assert_equal(r2.skip_remaining, UInt64(0))
     var r3 = Http3RequestReader.new(max_field_section_bytes=UInt64(16))
     var rec3 = _Recorder.new()
     var at_cap = _header_only(UInt64(0x21), UInt64(16))
-    # Header alone: the payload has not arrived, NEEDS_MORE, no error.
-    assert_equal(feed_into(r3, Span[UInt8, _](at_cap), rec3), 0)
     for _ in range(16):
         at_cap.append(0)
     assert_equal(feed_into(r3, Span[UInt8, _](at_cap), rec3), len(at_cap))
@@ -389,6 +392,6 @@ def main() raises:
     test_small_headers_frame_that_expands_past_the_limit_is_refused()
     test_repeat_headers_after_trailers_is_protocol_error()
     test_limits_are_checked_before_the_payload_arrives()
-    test_oversized_unknown_frame_is_refused_from_its_header()
+    test_oversized_unknown_frame_is_stream_skipped_from_its_header()
     test_h2_reserved_frame_types_are_refused()
     print("test_h3_request_reader: 14 passed")

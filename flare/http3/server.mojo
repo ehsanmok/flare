@@ -5,6 +5,7 @@ from std.memory import ArcPointer
 from std.collections.span import Span
 
 from flare.http3.frame import (
+    H3_FRAME_TYPE_CANCEL_PUSH,
     H3_FRAME_TYPE_DATA,
     H3_FRAME_TYPE_GOAWAY,
     H3_FRAME_TYPE_H2_CONTINUATION,
@@ -12,6 +13,7 @@ from flare.http3.frame import (
     H3_FRAME_TYPE_H2_PRIORITY,
     H3_FRAME_TYPE_H2_WINDOW_UPDATE,
     H3_FRAME_TYPE_HEADERS,
+    H3_FRAME_TYPE_MAX_PUSH_ID,
     H3_FRAME_TYPE_PUSH_PROMISE,
     H3_FRAME_TYPE_SETTINGS,
     H3_SETTINGS_ENABLE_CONNECT_PROTOCOL,
@@ -47,6 +49,7 @@ from flare.qpack import QpackHeader
 from flare.http2.state import validate_request_fields
 from flare.qpack.dynamic import (
     QpackDynamicTable,
+    apply_decoder_instructions_partial,
     apply_encoder_instructions_partial,
     encode_insert_count_increment,
 )
@@ -64,8 +67,10 @@ comptime H3_CLOSED_CRITICAL_STREAM: UInt64 = 0x104
 comptime H3_FRAME_UNEXPECTED: UInt64 = 0x105
 comptime H3_FRAME_ERROR: UInt64 = 0x106
 comptime H3_EXCESSIVE_LOAD: UInt64 = 0x107
+comptime H3_ID_ERROR: UInt64 = 0x108
 comptime H3_SETTINGS_ERROR: UInt64 = 0x109
 comptime H3_MISSING_SETTINGS: UInt64 = 0x10A
+comptime H3_MESSAGE_ERROR: UInt64 = 0x10E
 comptime H3_DATAGRAM_ERROR: UInt64 = 0x33
 comptime QPACK_DECOMPRESSION_FAILED: UInt64 = 0x200
 comptime QPACK_ENCODER_STREAM_ERROR: UInt64 = 0x201
@@ -91,10 +96,14 @@ def h3_error_code(message: String) -> UInt64:
         return H3_FRAME_ERROR
     if "H3_EXCESSIVE_LOAD" in message:
         return H3_EXCESSIVE_LOAD
+    if "H3_ID_ERROR" in message:
+        return H3_ID_ERROR
     if "H3_SETTINGS_ERROR" in message:
         return H3_SETTINGS_ERROR
     if "H3_MISSING_SETTINGS" in message:
         return H3_MISSING_SETTINGS
+    if "H3_MESSAGE_ERROR" in message:
+        return H3_MESSAGE_ERROR
     if "H3_DATAGRAM_ERROR" in message:
         return H3_DATAGRAM_ERROR
     return H3_GENERAL_PROTOCOL_ERROR
@@ -417,6 +426,12 @@ struct Http3Connection(Copyable, Defaultable):
 
     var peer_goaway_max_stream_id: UInt64
 
+    var peer_max_push_id: Optional[UInt64]
+
+    var peer_control_skip: UInt64
+
+    var pending_stream_resets: List[Tuple[Int, Int]]
+
     var reassembly: Dict[Int, _StreamReassembly]
 
     var closed_request_streams: Dict[Int, Bool]
@@ -458,6 +473,9 @@ struct Http3Connection(Copyable, Defaultable):
         self.peer_settings_h3_datagram = False
         self.peer_quic_datagram = False
         self.peer_goaway_max_stream_id = UInt64((1 << 63) - 1)
+        self.peer_max_push_id = None
+        self.peer_control_skip = UInt64(0)
+        self.pending_stream_resets = List[Tuple[Int, Int]]()
         self.reassembly = Dict[Int, _StreamReassembly]()
         self.closed_request_streams = Dict[Int, Bool]()
         self.closed_request_floor = 0
@@ -606,8 +624,34 @@ struct Http3Connection(Copyable, Defaultable):
                 self.feed_uni_stream_chunk(stream_id, ready^)
             else:
                 self.feed_stream_chunk(stream_id, ready^)
-        if fin_now and not is_uni:
-            self.signal_end_of_stream(stream_id)
+        if fin_now:
+            if is_uni:
+                var kind = self.peer_uni_kinds.get(stream_id, -99)
+                if (
+                    kind == Http3StreamType.CONTROL
+                    or kind == Http3StreamType.QPACK_ENCODER
+                    or kind == Http3StreamType.QPACK_DECODER
+                ):
+                    raise Error(
+                        "h3 server: peer closed critical unidirectional stream "
+                        + String(stream_id)
+                        + " (RFC 9114 6.2.1 H3_CLOSED_CRITICAL_STREAM)"
+                    )
+            else:
+                self.signal_end_of_stream(stream_id)
+
+    def on_stream_reset(mut self, stream_id: Int) raises:
+        """Notify H3 that the peer sent RESET_STREAM on ``stream_id``."""
+        if (
+            stream_id == self.peer_control_stream_id
+            or stream_id == self.peer_qpack_encoder_stream_id
+            or stream_id == self.peer_qpack_decoder_stream_id
+        ):
+            raise Error(
+                "h3 server: peer reset critical unidirectional stream "
+                + String(stream_id)
+                + " (RFC 9114 6.2.1 H3_CLOSED_CRITICAL_STREAM)"
+            )
 
     def delivered_offset(self, stream_id: Int) -> UInt64:
         """Bytes of ``stream_id`` delivered in order so far (0 for a stream not seen).
@@ -681,11 +725,37 @@ struct Http3Connection(Copyable, Defaultable):
             if h_fired:
                 if state.headers_complete:
                     state.protocol_error = String(
-                        "h3 server: unexpected duplicate HEADERS"
+                        "h3 server: H3_FRAME_UNEXPECTED: unexpected duplicate"
+                        " HEADERS"
                     )
+                    if self.connection_error_code == 0:
+                        self.connection_error_code = H3_FRAME_UNEXPECTED
+                        self.connection_error_reason = String(
+                            state.protocol_error
+                        )
+                    state.reader.state = H3_REQUEST_STATE_DONE
+                    break
                 else:
                     swap(state.headers, hdrs)
                     state.headers_complete = True
+                    var m_at = -1
+                    var p_at = -1
+                    if not validate_request_fields(
+                        state.headers,
+                        False,
+                        self.config.enable_connect_protocol,
+                        m_at,
+                        p_at,
+                    ):
+                        state.protocol_error = String(
+                            "h3 server: H3_MESSAGE_ERROR: malformed request"
+                            " headers"
+                        )
+                        state.reader.state = H3_REQUEST_STATE_DONE
+                        self.pending_stream_resets.append(
+                            Tuple[Int, Int](stream_id, Int(H3_MESSAGE_ERROR))
+                        )
+                        break
                     if self.config.enable_connect_protocol:
                         for i in range(len(state.headers)):
                             if state.headers[i].name == ":protocol":
@@ -695,6 +765,20 @@ struct Http3Connection(Copyable, Defaultable):
                         state.reader.max_body_bytes = UInt64.max
             if t_fired:
                 swap(state.trailers, trls)
+                var tm_at = -1
+                var tp_at = -1
+                if not validate_request_fields(
+                    state.trailers, True, False, tm_at, tp_at
+                ):
+                    state.protocol_error = String(
+                        "h3 server: H3_MESSAGE_ERROR: malformed request"
+                        " trailers"
+                    )
+                    state.reader.state = H3_REQUEST_STATE_DONE
+                    self.pending_stream_resets.append(
+                        Tuple[Int, Int](stream_id, Int(H3_MESSAGE_ERROR))
+                    )
+                    break
             if e_fired:
                 state.protocol_error = err_msg
                 state.too_large = "body above limit" in state.protocol_error
@@ -780,6 +864,23 @@ struct Http3Connection(Copyable, Defaultable):
             return
         self._feed_stream_span(stream_id, Span[UInt8, _](chunk))
 
+    @staticmethod
+    def _parse_content_length_decimal(val: String) -> Int:
+        """Parse a strict non-negative ASCII decimal Content-Length; returns -1 if invalid.
+        """
+        var b = val.as_bytes()
+        if len(b) == 0:
+            return -1
+        var acc: Int = 0
+        for i in range(len(b)):
+            var c = Int(b[i])
+            if c < 48 or c > 57:
+                return -1
+            if acc > (1 << 58):
+                return -1
+            acc = acc * 10 + (c - 48)
+        return acc
+
     def signal_end_of_stream(mut self, stream_id: Int) raises:
         """Signal that the QUIC layer observed FIN on ``stream_id``. The reader's sans-I/O frame state has
         """
@@ -789,6 +890,49 @@ struct Http3Connection(Copyable, Defaultable):
         state.fin_received = True
         if state.pipe:
             state.pipe.value()[].done = True
+        if state.protocol_error.byte_length() == 0:
+            if state.reader.skip_remaining > UInt64(0) or len(state.inbox) > 0:
+                state.protocol_error = String(
+                    "h3 server: H3_FRAME_ERROR: truncated frame at stream FIN"
+                )
+                state.reader.state = H3_REQUEST_STATE_DONE
+                if self.connection_error_code == 0:
+                    self.connection_error_code = H3_FRAME_ERROR
+                    self.connection_error_reason = String(state.protocol_error)
+                return
+            if not state.headers_complete:
+                state.protocol_error = String(
+                    "h3 server: H3_MESSAGE_ERROR: stream closed without HEADERS"
+                )
+                state.reader.state = H3_REQUEST_STATE_DONE
+                self.pending_stream_resets.append(
+                    Tuple[Int, Int](stream_id, Int(H3_MESSAGE_ERROR))
+                )
+                return
+            if not state.streaming and not state.tunnel:
+                var declared_cl = -2
+                for i in range(len(state.headers)):
+                    if state.headers[i].name == "content-length":
+                        var parsed = Self._parse_content_length_decimal(
+                            state.headers[i].value
+                        )
+                        if parsed < 0 or (
+                            declared_cl >= 0 and parsed != declared_cl
+                        ):
+                            declared_cl = -1
+                            break
+                        declared_cl = parsed
+                if declared_cl == -1 or (
+                    declared_cl >= 0 and declared_cl != len(state.body)
+                ):
+                    state.protocol_error = String(
+                        "h3 server: H3_MESSAGE_ERROR: content-length mismatch"
+                    )
+                    state.reader.state = H3_REQUEST_STATE_DONE
+                    self.pending_stream_resets.append(
+                        Tuple[Int, Int](stream_id, Int(H3_MESSAGE_ERROR))
+                    )
+                    return
         self._maybe_queue_ready(stream_id)
 
     def take_completed_streams_into(self, mut out: List[Int]) raises:
@@ -1190,7 +1334,7 @@ struct Http3Connection(Copyable, Defaultable):
         elif kind == Http3StreamType.QPACK_ENCODER:
             self._feed_peer_qpack_encoder_stream(stream_id, buf^)
         elif kind == Http3StreamType.QPACK_DECODER:
-            pass
+            self._feed_peer_qpack_decoder_stream(stream_id, buf^)
         elif kind == Http3StreamType.PUSH:
             pass
         else:
@@ -1234,11 +1378,41 @@ struct Http3Connection(Copyable, Defaultable):
             return Http3StreamType.QPACK_DECODER
         return -1
 
+    @staticmethod
+    def _is_known_control_frame(ftype: UInt64) -> Bool:
+        return (
+            ftype == H3_FRAME_TYPE_SETTINGS
+            or ftype == H3_FRAME_TYPE_GOAWAY
+            or ftype == H3_FRAME_TYPE_CANCEL_PUSH
+            or ftype == H3_FRAME_TYPE_MAX_PUSH_ID
+        )
+
+    @staticmethod
+    def _is_disallowed_control_frame(ftype: UInt64) -> Bool:
+        return (
+            ftype == H3_FRAME_TYPE_DATA
+            or ftype == H3_FRAME_TYPE_HEADERS
+            or ftype == H3_FRAME_TYPE_PUSH_PROMISE
+            or ftype == H3_FRAME_TYPE_H2_PRIORITY
+            or ftype == H3_FRAME_TYPE_H2_PING
+            or ftype == H3_FRAME_TYPE_H2_WINDOW_UPDATE
+            or ftype == H3_FRAME_TYPE_H2_CONTINUATION
+        )
+
     def _feed_peer_control_stream(mut self, var bytes: List[UInt8]) raises:
-        """Parse one or more SETTINGS / GOAWAY / MAX_PUSH_ID frames from the peer's control stream.
+        """Parse one or more SETTINGS / GOAWAY / CANCEL_PUSH / MAX_PUSH_ID frames from the peer's control stream, streaming-skipping unknown/GREASE frames.
         """
         var cursor = 0
         while cursor < len(bytes):
+            if self.peer_control_skip > UInt64(0):
+                var avail = UInt64(len(bytes) - cursor)
+                var take = Int(
+                    self.peer_control_skip if self.peer_control_skip
+                    < avail else avail
+                )
+                self.peer_control_skip -= UInt64(take)
+                cursor += take
+                continue
             var view = Span[UInt8, _](bytes[cursor:])
             var type_var: Varint
             try:
@@ -1254,25 +1428,70 @@ struct Http3Connection(Copyable, Defaultable):
             except:
                 break
             var header_size = type_var.consumed + len_var.consumed
-            var payload_size = Int(len_var.value)
+            var ftype = type_var.value
+            if Self._is_disallowed_control_frame(ftype):
+                if not self.peer_settings_received:
+                    raise Error(
+                        "h3 server: control-stream frame "
+                        + String(ftype)
+                        + " before SETTINGS (RFC 9114 7.2.4"
+                        " H3_MISSING_SETTINGS)"
+                    )
+                raise Error(
+                    "h3 server: frame type "
+                    + String(ftype)
+                    + " is not allowed on the control stream"
+                    " (RFC 9114 7.2 H3_FRAME_UNEXPECTED)"
+                )
+            if not Self._is_known_control_frame(ftype):
+                # Unknown / GREASE frame on control stream (RFC 9114 §7.2.8):
+                # SETTINGS must still be the first frame (RFC 9114 §6.2.1).
+                if not self.peer_settings_received:
+                    raise Error(
+                        "h3 server: control-stream frame "
+                        + String(ftype)
+                        + " before SETTINGS (RFC 9114 7.2.4"
+                        " H3_MISSING_SETTINGS)"
+                    )
+                var avail = UInt64(len(view) - header_size)
+                if len_var.value <= avail:
+                    cursor += header_size + Int(len_var.value)
+                else:
+                    self.peer_control_skip = len_var.value - avail
+                    cursor = len(bytes)
+                continue
             if len_var.value > UInt64(_MAX_CONTROL_FRAME_BYTES):
                 raise Error(
                     "H3_EXCESSIVE_LOAD: control frame of "
                     + String(len_var.value)
                     + " bytes"
                 )
+            var payload_size = Int(len_var.value)
             if header_size + payload_size > len(view):
                 break
             var payload_start = cursor + header_size
             var payload_end = payload_start + payload_size
             var payload = Span[UInt8, _](bytes[payload_start:payload_end])
-            self._dispatch_control_frame(type_var.value, payload)
+            self._dispatch_control_frame(ftype, payload)
             cursor = payload_end
         if cursor < len(bytes):
             var carry = List[UInt8](capacity=len(bytes) - cursor)
             for k in range(cursor, len(bytes)):
                 carry.append(bytes[k])
             self.peer_uni_buffers[self.peer_control_stream_id] = carry^
+
+    def _feed_peer_qpack_decoder_stream(
+        mut self, stream_id: Int, var bytes: List[UInt8]
+    ) raises:
+        """Validate peer QPACK decoder-stream instructions (RFC 9204 §4.4)."""
+        var consumed = apply_decoder_instructions_partial(
+            Span[UInt8, _](bytes), UInt64(0)
+        )
+        if consumed < len(bytes):
+            var carry = List[UInt8](capacity=len(bytes) - consumed)
+            for k in range(consumed, len(bytes)):
+                carry.append(bytes[k])
+            self.peer_uni_buffers[stream_id] = carry^
 
     def _feed_peer_qpack_encoder_stream(
         mut self, stream_id: Int, var bytes: List[UInt8]
@@ -1315,7 +1534,14 @@ struct Http3Connection(Copyable, Defaultable):
                     "h3 server: peer sent SETTINGS twice "
                     "(RFC 9114 7.2.4 H3_FRAME_UNEXPECTED)"
                 )
-            var settings = decode_http3_settings(payload)
+            var settings: List[Http3Setting]
+            try:
+                settings = decode_http3_settings(payload)
+            except:
+                raise Error(
+                    "h3 server: malformed SETTINGS payload "
+                    "(RFC 9114 7.2.4 H3_FRAME_ERROR)"
+                )
             self._apply_peer_settings(settings^)
             self.peer_settings_received = True
             return
@@ -1351,9 +1577,66 @@ struct Http3Connection(Copyable, Defaultable):
             ):
                 raise Error(
                     "h3 server: peer GOAWAY id increased "
-                    "(RFC 9114 5.2 forbids monotonic increase)"
+                    "(RFC 9114 5.2 H3_ID_ERROR)"
                 )
             self.peer_goaway_max_stream_id = goaway_id.value
+            return
+        if frame_type == H3_FRAME_TYPE_CANCEL_PUSH:
+            if len(payload) == 0:
+                raise Error(
+                    "h3 server: empty CANCEL_PUSH payload "
+                    "(RFC 9114 7.2.3 H3_FRAME_ERROR)"
+                )
+            var push_id: Varint
+            try:
+                push_id = decode_varint(payload)
+            except:
+                raise Error(
+                    "h3 server: truncated CANCEL_PUSH id "
+                    "(RFC 9114 7.2.3 H3_FRAME_ERROR)"
+                )
+            if push_id.consumed != len(payload):
+                raise Error(
+                    "h3 server: CANCEL_PUSH payload has trailing bytes "
+                    "(RFC 9114 7.2.3 H3_FRAME_ERROR)"
+                )
+            if (
+                not self.peer_max_push_id
+                or push_id.value > self.peer_max_push_id.value()
+            ):
+                raise Error(
+                    "h3 server: CANCEL_PUSH exceeds MAX_PUSH_ID "
+                    "(RFC 9114 7.2.3 H3_ID_ERROR)"
+                )
+            return
+        if frame_type == H3_FRAME_TYPE_MAX_PUSH_ID:
+            if len(payload) == 0:
+                raise Error(
+                    "h3 server: empty MAX_PUSH_ID payload "
+                    "(RFC 9114 7.2.7 H3_FRAME_ERROR)"
+                )
+            var max_id: Varint
+            try:
+                max_id = decode_varint(payload)
+            except:
+                raise Error(
+                    "h3 server: truncated MAX_PUSH_ID "
+                    "(RFC 9114 7.2.7 H3_FRAME_ERROR)"
+                )
+            if max_id.consumed != len(payload):
+                raise Error(
+                    "h3 server: MAX_PUSH_ID payload has trailing bytes "
+                    "(RFC 9114 7.2.7 H3_FRAME_ERROR)"
+                )
+            if (
+                self.peer_max_push_id
+                and max_id.value < self.peer_max_push_id.value()
+            ):
+                raise Error(
+                    "h3 server: MAX_PUSH_ID reduced "
+                    "(RFC 9114 7.2.7 H3_ID_ERROR)"
+                )
+            self.peer_max_push_id = Optional[UInt64](max_id.value)
             return
         # H3_FRAME_UNEXPECTED on a control stream (RFC 9114 sec 7.2.1,
         if (
@@ -1373,6 +1656,7 @@ struct Http3Connection(Copyable, Defaultable):
             )
 
     def _apply_peer_settings(mut self, var settings: List[Http3Setting]) raises:
+        var seen = List[UInt64](capacity=len(settings))
         for i in range(len(settings)):
             var reserved = settings[i].identifier
             if reserved >= UInt64(0x02) and reserved <= UInt64(0x05):
@@ -1381,6 +1665,14 @@ struct Http3Connection(Copyable, Defaultable):
                     + String(reserved)
                     + " (RFC 9114 7.2.4.1 H3_SETTINGS_ERROR)"
                 )
+            for j in range(len(seen)):
+                if seen[j] == reserved:
+                    raise Error(
+                        "h3 server: duplicate SETTINGS identifier "
+                        + String(reserved)
+                        + " (RFC 9114 7.2.4 H3_SETTINGS_ERROR)"
+                    )
+            seen.append(reserved)
         for i in range(len(settings)):
             var id_ = settings[i].identifier
             var v = settings[i].value
@@ -1391,6 +1683,11 @@ struct Http3Connection(Copyable, Defaultable):
             elif id_ == H3_SETTINGS_QPACK_BLOCKED_STREAMS:
                 self.peer_settings_qpack_blocked_streams = v
             elif id_ == H3_SETTINGS_ENABLE_CONNECT_PROTOCOL:
+                if v > UInt64(1):
+                    raise Error(
+                        "h3 server: bad SETTINGS_ENABLE_CONNECT_PROTOCOL "
+                        "(RFC 9220 H3_SETTINGS_ERROR)"
+                    )
                 self.peer_settings_enable_connect_protocol = v != UInt64(0)
             elif id_ == H3_SETTINGS_H3_DATAGRAM:
                 if v > 1 or (v == 1 and not self.peer_quic_datagram):

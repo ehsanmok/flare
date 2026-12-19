@@ -195,6 +195,40 @@ def apply_encoder_instructions(
     return inserts
 
 
+comptime _QPACK_INT_MAX: UInt64 = (UInt64(1) << 62) - UInt64(1)
+
+
+def _decode_qpack_int(
+    buf: Span[UInt8, _], offset: Int, prefix_bits: Int, err_tag: String
+) raises -> Tuple[UInt64, Int]:
+    """Decode a 62-bit RFC 7541 / RFC 9204 prefix integer without mutating the
+    pinned HPACK 32-bit decoder. Truncated inputs raise ``qpack: truncated``;
+    integers >= 2^62 raise ``<err_tag>: integer overflow``."""
+    if offset >= len(buf):
+        raise Error("qpack: truncated integer")
+    var mask = UInt64((1 << prefix_bits) - 1)
+    var val = UInt64(buf[offset]) & mask
+    var pos = offset + 1
+    if val < mask:
+        return Tuple[UInt64, Int](val, pos)
+    var shift: UInt64 = 0
+    while True:
+        if pos >= len(buf):
+            raise Error("qpack: truncated integer")
+        var b = buf[pos]
+        pos += 1
+        var low = UInt64(b & UInt8(0x7F))
+        if shift >= UInt64(63) or (low > UInt64(0) and shift >= UInt64(62)):
+            raise Error(err_tag + ": integer overflow")
+        var add = low << shift
+        if (add >> shift) != low or add > _QPACK_INT_MAX - val:
+            raise Error(err_tag + ": integer overflow")
+        val += add
+        if (b & UInt8(0x80)) == UInt8(0):
+            return Tuple[UInt64, Int](val, pos)
+        shift += UInt64(7)
+
+
 def apply_encoder_instructions_partial(
     mut table: QpackDynamicTable, buf: Span[UInt8, _]
 ) raises -> Tuple[Int, Int]:
@@ -210,12 +244,15 @@ def apply_encoder_instructions_partial(
             inserts += step[0]
             consumed = step[1]
         except e:
-            if "QPACK_ENCODER_STREAM_ERROR" in String(e):
+            var msg = String(e)
+            if "QPACK_ENCODER_STREAM_ERROR" in msg:
                 raise e^
-            if "literal is not valid UTF-8" in String(e):
+            if "literal is not valid UTF-8" in msg:
                 raise Error(
                     "QPACK_ENCODER_STREAM_ERROR: literal is not valid UTF-8"
                 )
+            if "overflow" in msg or "huffman" in msg or "Huffman" in msg:
+                raise Error("QPACK_ENCODER_STREAM_ERROR: " + msg)
             inserts = before_inserts
             consumed = instr_start
             break
@@ -243,17 +280,23 @@ def _apply_one_encoder_instruction(
     var b0 = buf[pos]
     if (b0 & UInt8(0x80)) != UInt8(0):
         var is_static = (b0 & UInt8(0x40)) != UInt8(0)
-        var ip = decode_integer(buf, pos, 6)
+        var ip = _decode_qpack_int(
+            buf, pos, 6, String("QPACK_ENCODER_STREAM_ERROR")
+        )
         var name: String
         if is_static:
-            if ip.value < 0 or ip.value >= QPACK_STATIC_TABLE_SIZE:
+            if ip[0] >= UInt64(QPACK_STATIC_TABLE_SIZE):
                 raise Error(
                     "QPACK_ENCODER_STREAM_ERROR: static name index out of range"
                 )
-            name = String(static_name(ip.value))
+            name = String(static_name(Int(ip[0])))
         else:
-            name = table.get_abs(_relative_to_abs(table, ip.value)).name
-        var lit = _decode_string_literal(buf, ip.offset, 7, UInt8(0x80))
+            if ip[0] >= UInt64(len(table.entries)):
+                raise Error(
+                    "QPACK_ENCODER_STREAM_ERROR: relative index out of range"
+                )
+            name = table.get_abs(_relative_to_abs(table, Int(ip[0]))).name
+        var lit = _decode_string_literal(buf, ip[1], 7, UInt8(0x80))
         if not table.insert(QpackHeader(name, lit[0])):
             raise Error("QPACK_ENCODER_STREAM_ERROR: insert exceeds capacity")
         return Tuple[Int, Int](1, lit[1])
@@ -264,17 +307,76 @@ def _apply_one_encoder_instruction(
             raise Error("QPACK_ENCODER_STREAM_ERROR: insert exceeds capacity")
         return Tuple[Int, Int](1, value_lit[1])
     elif (b0 & UInt8(0x20)) != UInt8(0):
-        var ip = decode_integer(buf, pos, 5)
-        table.set_capacity(UInt64(ip.value))
-        return Tuple[Int, Int](0, ip.offset)
+        var ip = _decode_qpack_int(
+            buf, pos, 5, String("QPACK_ENCODER_STREAM_ERROR")
+        )
+        table.set_capacity(ip[0])
+        return Tuple[Int, Int](0, ip[1])
     else:
-        var ip = decode_integer(buf, pos, 5)
-        var dup = table.get_abs(_relative_to_abs(table, ip.value))
+        var ip = _decode_qpack_int(
+            buf, pos, 5, String("QPACK_ENCODER_STREAM_ERROR")
+        )
+        if ip[0] >= UInt64(len(table.entries)):
+            raise Error(
+                "QPACK_ENCODER_STREAM_ERROR: duplicate index out of range"
+            )
+        var dup = table.get_abs(_relative_to_abs(table, Int(ip[0])))
         if not table.insert(dup^):
             raise Error(
                 "QPACK_ENCODER_STREAM_ERROR: duplicate exceeds capacity"
             )
-        return Tuple[Int, Int](1, ip.offset)
+        return Tuple[Int, Int](1, ip[1])
+
+
+def apply_decoder_instructions_partial(
+    buf: Span[UInt8, _], server_insert_count: UInt64 = UInt64(0)
+) raises -> Int:
+    """Validate peer QPACK decoder-stream instructions (RFC 9204 §4.4).
+    Returns the number of bytes consumed; stops cleanly on a truncated
+    instruction and raises ``QPACK_DECODER_STREAM_ERROR`` on protocol violations.
+    """
+    var consumed = 0
+    while consumed < len(buf):
+        var start = consumed
+        var b0 = buf[start]
+        try:
+            if (b0 & UInt8(0x80)) != UInt8(0):
+                var ip = _decode_qpack_int(
+                    buf, start, 7, String("QPACK_DECODER_STREAM_ERROR")
+                )
+                # RFC 9204 §4.4.1: Section Acknowledgment for a stream with no
+                # outstanding dynamic-table references is QPACK_DECODER_STREAM_ERROR.
+                if server_insert_count == UInt64(0):
+                    raise Error(
+                        "QPACK_DECODER_STREAM_ERROR: section acknowledgment"
+                        " with no dynamic table inserts"
+                    )
+                consumed = ip[1]
+            elif (b0 & UInt8(0x40)) != UInt8(0):
+                var ip = _decode_qpack_int(
+                    buf, start, 6, String("QPACK_DECODER_STREAM_ERROR")
+                )
+                consumed = ip[1]
+            else:
+                var ip = _decode_qpack_int(
+                    buf, start, 6, String("QPACK_DECODER_STREAM_ERROR")
+                )
+                # RFC 9204 §4.4.3: increment of 0 or exceeding known inserts
+                # is QPACK_DECODER_STREAM_ERROR.
+                if ip[0] == UInt64(0) or ip[0] > server_insert_count:
+                    raise Error(
+                        "QPACK_DECODER_STREAM_ERROR: invalid insert count"
+                        " increment "
+                        + String(ip[0])
+                    )
+                consumed = ip[1]
+        except e:
+            var msg = String(e)
+            if "QPACK_DECODER_STREAM_ERROR" in msg:
+                raise e^
+            consumed = start
+            break
+    return consumed
 
 
 comptime DEC_INSTR_SECTION_ACK: Int = 0
