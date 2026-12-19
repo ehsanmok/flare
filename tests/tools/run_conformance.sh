@@ -88,7 +88,7 @@ run_h2spec() {
     FAIL=$((FAIL + 1))
     return 0
   fi
-  FLARE_BENCH_PORT="${H2SPEC_PORT}" FLARE_BENCH_WORKERS=1 \
+  FLARE_BENCH_PORT="${H2SPEC_PORT}" FLARE_BENCH_WORKERS=1 FLARE_BENCH_H2C_ONLY=1 \
     "${H2C_SERVER_BIN}" > target/conformance/h2c-server.log 2>&1 &
   local srv=$!
   if ! _wait_for_port "${H2SPEC_PORT}"; then

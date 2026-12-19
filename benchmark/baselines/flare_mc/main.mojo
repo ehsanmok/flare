@@ -148,9 +148,10 @@ def main() raises:
         tls_srv.serve(th^, num_workers=workers)
         return
 
-    var srv = HttpServer.bind(
-        SocketAddr.localhost(UInt16(port)), materialize[BENCH_CONFIG]()
-    )
+    var cfg = materialize[BENCH_CONFIG]()
+    if getenv("FLARE_BENCH_H2C_ONLY", "0") == "1":
+        cfg.h2c_only = True
+    var srv = HttpServer.bind(SocketAddr.localhost(UInt16(port)), cfg^)
     # ``serve`` with ``num_workers >= 2`` takes a runtime handler
     # value because the pthread context carries one ``H.copy()`` per
     # worker; ``FnHandlerCT`` is zero-size so the copy is free and the

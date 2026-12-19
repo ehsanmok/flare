@@ -66,6 +66,17 @@ struct H2StreamOut(Deinitable, Movable):
 
 
 # TODO(2026-07-15 split): the K1 streaming state machine pushed this
+def _apply_h2_head(mut resp: Response) raises:
+    """RFC 9110 §9.3.2: suppress HTTP/2 response body on HEAD while keeping Content-Length.
+    """
+    var blen = resp._body_len()
+    if blen > 0 and not resp.headers.contains("content-length"):
+        resp.headers.set("content-length", String(blen))
+    resp.body.clear()
+    resp._inline_len = 0
+    resp.body_stream = None
+
+
 struct Http2ConnHandle(Movable):
     """State + buffers for a single reactor-managed HTTP/2 connection."""
 
@@ -497,6 +508,8 @@ struct Http2ConnHandle(Movable):
                 else:
                     resp = park_refusal(500)
             try:
+                if self._req.method == "HEAD":
+                    _apply_h2_head(resp)
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
                     has_stream_out = True
@@ -576,6 +589,8 @@ struct Http2ConnHandle(Movable):
                     continue
                 resp = park_refusal(-slot)
             try:
+                if self._req.method == "HEAD":
+                    _apply_h2_head(resp)
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
                     has_stream_out = True
@@ -830,6 +845,8 @@ struct Http2ConnHandle(Movable):
             if resp.is_deferred():
                 resp = park_refusal(500)
             try:
+                if self._req.method == "HEAD":
+                    _apply_h2_head(resp)
                 if resp.body_stream:
                     self._begin_stream(sid, resp^)
                     has_stream_out = True

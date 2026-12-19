@@ -1916,6 +1916,7 @@ def validate_request_fields(
     var n_scheme = 0
     var n_path = 0
     var n_authority = 0
+    var n_protocol = 0
     method_at = -1
     path_at = -1
     var authority_at = -1
@@ -1951,6 +1952,7 @@ def validate_request_fields(
                 n_authority += 1
                 authority_at = i
             elif name == ":protocol":
+                n_protocol += 1
                 has_protocol = True
         else:
             seen_regular = True
@@ -1964,6 +1966,8 @@ def validate_request_fields(
     if is_trailers:
         return True
     if n_method != 1:
+        return False
+    if n_protocol > 1:
         return False
     # RFC 8441 sec 4: :protocol only on CONNECT, and only once we
     if has_protocol and (not is_connect or not allow_extended_connect):

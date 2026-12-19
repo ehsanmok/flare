@@ -910,7 +910,9 @@ def _unified_handle_conn_event[
         decision = pending_ptr[].on_readable()
     except:
         decision = PROTO_HTTP1
-    if decision == PROTO_NEED_MORE:
+    if config.h2c_only:
+        decision = PROTO_HTTP2
+    elif decision == PROTO_NEED_MORE:
         return
     var ok = _migrate_pending(fd, decision, h2_config, conns, ws_hooks, parks)
     if not ok:

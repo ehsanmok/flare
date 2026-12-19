@@ -657,7 +657,7 @@ def _uring_drive_fresh[
     sniffing the HTTP/2 preface directly in the first provided recv buffer and
     constructing ``ConnHandle`` or ``Http2ConnHandle`` immediately.
     """
-    var proto = _sniff_h2_preface(view)
+    var proto = PROTO_HTTP2 if config.h2c_only else _sniff_h2_preface(view)
     if proto == PROTO_HTTP1:
         try:
             var raw = RawSocket(c_int(fd), AF_INET, SOCK_STREAM, _wrap=True)
