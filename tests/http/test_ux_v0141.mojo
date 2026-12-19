@@ -31,7 +31,10 @@ from flare.pg import (
     PgError,
     PgErrorKind,
     PgParams,
+    PgPool,
     PgResult,
+    PgResultHandler,
+    defer_pg,
     pg_error_response,
 )
 from flare.runtime.shared_cache import SharedCache
@@ -324,6 +327,22 @@ def test_pg_ux_helpers() raises:
     )
 
 
+struct _DummyPgHandler(PgResultHandler):
+    def __init__(out self):
+        pass
+
+    def on_result(mut self, var res: PgResult) raises -> Response:
+        return Response.ok_inline_int(res.rows())
+
+
+def test_pg_pending_instantiates() raises:
+    var cfg = PgConfig.from_url("postgres://u:p@127.0.0.1:5432/db")
+    var pool = PgPool(cfg^)
+    var stmt = pool.prepare("SELECT 1")
+    var resp = defer_pg(pool.call(stmt), _DummyPgHandler())
+    assert_true(resp.is_deferred())
+
+
 def test_tls_config_watch_and_reloader() raises:
     var cfg = TlsServerConfig(
         cert_file="tests/tls/fixtures/rustls-quic-client/cert.pem",
@@ -347,5 +366,6 @@ def main() raises:
     test_shared_cache_span_and_get_bytes()
     test_template_error_factories_and_write_str()
     test_pg_ux_helpers()
+    test_pg_pending_instantiates()
     test_tls_config_watch_and_reloader()
-    print("test_ux_v0141: 7 passed")
+    print("test_ux_v0141: 8 passed")

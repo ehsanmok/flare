@@ -6157,6 +6157,9 @@ from test_ux_v0141 import (
     test_pg_ux_helpers as test_ux_v0141__test_pg_ux_helpers,
 )
 from test_ux_v0141 import (
+    test_pg_pending_instantiates as test_ux_v0141__test_pg_pending_instantiates,
+)
+from test_ux_v0141 import (
     test_tls_config_watch_and_reloader as test_ux_v0141__test_tls_config_watch_and_reloader,
 )
 from test_view_handler import (
@@ -10026,6 +10029,7 @@ def main() raises:
     suite.test[test_ux_v0141__test_shared_cache_span_and_get_bytes]()
     suite.test[test_ux_v0141__test_template_error_factories_and_write_str]()
     suite.test[test_ux_v0141__test_pg_ux_helpers]()
+    suite.test[test_ux_v0141__test_pg_pending_instantiates]()
     suite.test[test_ux_v0141__test_tls_config_watch_and_reloader]()
     # tests/http/test_view_handler.mojo
     suite.test[test_view_handler__test_view_handler_body_echo]()

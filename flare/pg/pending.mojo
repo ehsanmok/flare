@@ -13,17 +13,23 @@ def pg_error_response(e: PgError) -> Response:
     return Response.empty(e.http_status())
 
 
-trait PgResultHandler(Movable):
+trait PgResultHandler(Deinitable, Movable):
     """Transforms a completed :class:`PgResult` into an HTTP :class:`Response`.
     """
 
     def on_result(mut self, var res: PgResult) raises -> Response:
         ...
 
+    def on_error(mut self, err: PgError) raises -> Response:
+        return pg_error_response(err)
+
+    def on_release(mut self, reason: Int):
+        pass
+
 
 struct PgPending[H: PgResultHandler](Pending):
     """Generic :trait:`Pending` driving a :class:`PgCall` and mapping its result
-    through ``H`` (and any ``PgError`` through :func:`pg_error_response`)."""
+    through ``H`` (and any ``PgError`` through ``H.on_error``)."""
 
     var _call: PgCall
     var _handler: Self.H
@@ -33,18 +39,18 @@ struct PgPending[H: PgResultHandler](Pending):
         self._handler = handler^
 
     def poll(mut self, mut park: Park) raises -> Poll:
-        var ready = False
+        var ready: Bool
         try:
-            ready = self._call.step(park)
+            ready = self._call.poll(park)
         except e:
-            return Poll.ready(pg_error_response(e))
+            return Poll.ready(self._handler.on_error(e))
         if not ready:
             return self._call.wait()
-        var res = self._call.take()
+        var res = self._call.take_result()
         return Poll.ready(self._handler.on_result(res^))
 
     def release(mut self, reason: Int):
-        self._call.cancel()
+        self._handler.on_release(reason)
 
 
 def defer_pg[
