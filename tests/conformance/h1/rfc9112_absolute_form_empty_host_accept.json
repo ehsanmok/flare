@@ -1,0 +1,11 @@
+{
+  "name": "absolute_form_empty_host",
+  "spec": "RFC 9112 §3.2.2 (empty Host with absolute-form target MUST be ignored)",
+  "input_hex": "47 45 54 20 68 74 74 70 3a 2f 2f 65 78 61 6d 70 6c 65 2e 63 6f 6d 2f 65 63 68 6f 20 48 54 54 50 2f 31 2e 31 0d 0a 48 6f 73 74 3a 0d 0a 0d 0a",
+  "expect": "accept",
+  "expect_reason": "empty Host with absolute-form target derives authority from target",
+  "leniency": {},
+  "expected_method": "GET",
+  "expected_uri": "/echo",
+  "expected_version": "HTTP/1.1"
+}

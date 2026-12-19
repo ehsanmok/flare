@@ -191,6 +191,22 @@ struct ComptimeRouter[routes: List[ComptimeRoute]](Copyable, Handler):
                     if not _contains(allowed, m):
                         allowed.append(m)
 
+        if req.method == "HEAD" and _contains(allowed, "GET"):
+            comptime for i in range(n_routes):
+                comptime r = Self.routes[i]
+                comptime if r.method == "GET":
+                    comptime pat_segs = _split_static(r.pattern)
+                    var rt_pat = materialize[pat_segs]()
+                    var params = Dict[String, String]()
+                    if _match_one(seg_in, rt_pat, params):
+                        if len(params) == 0 and not req.has_params():
+                            return r.handler(req)
+                        var child = _child_request(req, req.url)
+                        if len(params) > 0:
+                            for kv in params.items():
+                                child.params_mut()[kv.key] = kv.value
+                        return r.handler(child)
+
         if len(allowed) > 0:
             return _method_not_allowed(allowed)
         return _not_found(req.url)

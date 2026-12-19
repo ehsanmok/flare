@@ -231,9 +231,9 @@ def test_long_method_last_byte_verdict() raises:
 
 
 def test_every_request_target_byte_verdict() raises:
-    """A byte in the request-target at the first, middle or last
-    position is accepted exactly when it is visible ASCII, and the
-    stored target is the bytes as sent."""
+    """A byte in an origin-form request-target is accepted exactly when it is
+    visible ASCII (RFC 9112 §3.2 requires the leading byte to be ``/`` for
+    origin-form)."""
     for b in range(256):
         if b == 10 or b == 13:
             continue
@@ -243,7 +243,7 @@ def test_every_request_target_byte_verdict() raises:
             for c in target:
                 raw.append(c)
             _add(raw, " HTTP/1.1\r\nHost: h\r\n\r\n")
-            var want = b >= 33 and b <= 126
+            var want = (b == 47) if at == 0 else (b >= 33 and b <= 126)
             assert_equal(
                 _accepts(raw),
                 want,
@@ -618,7 +618,7 @@ def test_property_single_byte_mutation_matches_reference() raises:
     for i in range(70):
         base.append(UInt8(97 + (i % 26)))
     _add(base, "\r\n\r\n")
-    var lines_start = 17
+    var lines_start = 26  # after "GET /p HTTP/1.1\r\nHost: h\r\n"
     for _ in range(4000):
         var at = lines_start + rng.below(len(base) - lines_start - 2)
         if base[at] == 13 or base[at] == 10:

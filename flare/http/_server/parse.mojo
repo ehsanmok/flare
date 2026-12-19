@@ -13,6 +13,11 @@ from ...io.byte_cursor import _is_valid_utf8
 from ...net import IpAddr, SocketAddr
 from ...tcp import TcpStream
 
+from .parse_host import (
+    _is_valid_host_bytes,
+    _is_valid_non_abs_target,
+    _parse_absolute_form,
+)
 from .parse_util import (
     _C_LOWER,
     _C_OBS,
@@ -185,39 +190,59 @@ def _parse_http_request_bytes_into(
         if req_line[i] == 32:
             sp2 = i
             break
-    var target = req_line[sp1 + 1 :]
-    var version: String
     if sp2 < 0:
-        version = "HTTP/1.1"
+        raise Error("malformed request line: missing HTTP version")
+    var target = req_line[sp1 + 1 : sp2]
+    var version: String
+    var ver_span = req_line[sp2 + 1 :]
+    var fast_ver = _match_http_version_fast(ver_span)
+    if fast_ver:
+        version = fast_ver.value()
     else:
-        target = req_line[sp1 + 1 : sp2]
-        var ver_span = req_line[sp2 + 1 :]
-        var fast_ver = _match_http_version_fast(ver_span)
-        if fast_ver:
-            version = fast_ver.value()
-        else:
-            version = _ascii_unchecked_string(ver_span)
-            if not _is_valid_http_version(version):
-                raise Error(
-                    "malformed HTTP version in request line: "
-                    + _ascii_safe(version)
-                )
+        version = _ascii_unchecked_string(ver_span)
+        if not _is_valid_http_version(version):
+            raise Error(
+                "malformed HTTP version in request line: "
+                + _ascii_safe(version)
+            )
 
     # RFC 9112 sec 3.2: the request-target is visible ASCII.
     if len(target) == 0:
         raise Error("empty request target")
-    for i in range(len(target)):
-        if _byte_class(target[i]) & _C_VISIBLE == 0:
-            raise Error("invalid character in request target")
-    var path = _ascii_unchecked_string(target)
-
     if (
         not leniency.allow_oversized_request_uri
-        and path.byte_length() > max_uri_length
+        and len(target) > max_uri_length
     ):
         raise Error(
             "request URI exceeds limit of " + String(max_uri_length) + " bytes"
         )
+    for i in range(len(target)):
+        if _byte_class(target[i]) & _C_VISIBLE == 0:
+            raise Error("invalid character in request target")
+
+    var is_absolute_form = False
+    var abs_host = String("")
+    var path: String
+    var abs_res = _parse_absolute_form(target)
+    if abs_res.kind == 2:
+        raise Error("malformed absolute-form request target")
+    elif abs_res.kind == 1:
+        is_absolute_form = True
+        abs_host = _ascii_unchecked_string(
+            target[abs_res.auth_start : abs_res.auth_end]
+        )
+        if abs_res.path_start >= len(target):
+            path = String("/")
+        elif target[abs_res.path_start] == 47:
+            path = _ascii_unchecked_string(target[abs_res.path_start :])
+        elif target[abs_res.path_start] == 63:
+            path = "/" + _ascii_unchecked_string(target[abs_res.path_start :])
+        else:
+            path = String("/")
+    else:
+        if not _is_valid_non_abs_target(method, target):
+            raise Error("malformed request target")
+        path = _ascii_unchecked_string(target)
 
     # 2. Headers with RFC 7230 token validation
     var header_bytes = 0
@@ -300,6 +325,12 @@ def _parse_http_request_bytes_into(
         if f0 == UInt8(104):  # 'h'
             if name_end == 4 and ascii_eq_ignore_case(k, "host"):
                 host_count += 1
+                if is_absolute_form:
+                    # RFC 9112 §3.2.2: ignore received Host value and derive
+                    # authority from the absolute-form request-target.
+                    v = abs_host
+                elif not _is_valid_host_bytes(v.as_bytes()):
+                    raise Error("malformed Host header")
         elif f0 == UInt8(99):  # 'c'
             if name_end == 14 and ascii_eq_ignore_case(k, "content-length"):
                 var cl_n = parse_content_length(v)
@@ -341,6 +372,8 @@ def _parse_http_request_bytes_into(
 
     if host_count > 1:
         raise Error("more than one Host header")
+    if version == "HTTP/1.1" and host_count == 0:
+        raise Error("missing Host header in HTTP/1.1 request")
 
     if te_seen:
         var framing = classify_transfer_coding(te_joined)
@@ -450,14 +483,10 @@ def _parse_http_request_bytes_minimal(
         if req_line.unsafe_ptr()[unsafe_offset=i] == 32:
             sp2 = i
             break
-    var path: String
-    var version: String
     if sp2 < 0:
-        path = _ascii_unchecked_string(req_line.as_bytes()[sp1 + 1 :])
-        version = "HTTP/1.1"
-    else:
-        path = _ascii_unchecked_string(req_line.as_bytes()[sp1 + 1 : sp2])
-        version = _ascii_unchecked_string(req_line.as_bytes()[sp2 + 1 :])
+        raise Error("malformed request line: missing HTTP version")
+    var path = _ascii_unchecked_string(req_line.as_bytes()[sp1 + 1 : sp2])
+    var version = _ascii_unchecked_string(req_line.as_bytes()[sp2 + 1 :])
 
     if not _is_valid_http_version(version):
         raise Error("malformed HTTP version in request line: " + version)

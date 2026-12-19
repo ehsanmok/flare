@@ -516,7 +516,7 @@ def test_bare_lf_reactor_and_parser_agree() raises:
     assert_equal(te[0], "chunked")
     var te_first = _parsed_framing(
         (
-            "POST / HTTP/1.1\nTransfer-Encoding: chunked\r\n\r\n"
+            "POST / HTTP/1.1\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
             "5\r\nhello\r\n0\r\n\r\n"
         ),
         lenient,

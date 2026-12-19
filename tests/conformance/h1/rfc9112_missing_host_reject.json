@@ -1,0 +1,8 @@
+{
+  "name": "missing_host_http11",
+  "spec": "RFC 9112 §3.2 (HTTP/1.1 request without Host header MUST be rejected)",
+  "input_hex": "47 45 54 20 2f 20 48 54 54 50 2f 31 2e 31 0d 0a 0d 0a",
+  "expect": "reject",
+  "expect_reason": "HTTP/1.1 request missing required Host header",
+  "leniency": {}
+}

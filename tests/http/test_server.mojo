@@ -299,7 +299,11 @@ def test_parse_bytes_malformed_no_space() raises:
 def test_parse_bytes_body_exceeds_limit() raises:
     var body = "x" * 100
     var raw = (
-        "POST /data HTTP/1.1\r\n" + "Content-Length: 100\r\n" + "\r\n" + body
+        "POST /data HTTP/1.1\r\n"
+        + "Host: localhost\r\n"
+        + "Content-Length: 100\r\n"
+        + "\r\n"
+        + body
     )
     var data = raw.as_bytes()
     with assert_raises(contains="body exceeds limit"):
@@ -742,7 +746,7 @@ def test_server_large_headers() raises:
     var client = TcpStream.connect(SocketAddr.localhost(port))
     var server_stream = srv._listener.accept()
 
-    var raw_req = "GET / HTTP/1.1\r\n"
+    var raw_req = "GET / HTTP/1.1\r\nHost: localhost\r\n"
     for i in range(20):
         raw_req += "X-Header-" + String(i) + ": value-" + String(i) + "\r\n"
     raw_req += "\r\n"
@@ -829,7 +833,8 @@ def test_server_empty_body_response() raises:
     var resp_str = String(capacity_bytes=n)
     for i in range(n):
         resp_str += chr(Int(resp_buf[i]))
-    assert_true("Content-Length: 0" in resp_str)
+    assert_true("204 No Content" in resp_str)
+    assert_false("Content-Length:" in resp_str)
     assert_true("204" in resp_str)
 
     server_stream.close()
@@ -971,7 +976,9 @@ def test_parse_bytes_lf_only() raises:
 def test_parse_bytes_long_header_value() raises:
     """Long header value parses correctly."""
     var long_val = "x" * 500
-    var raw = "GET / HTTP/1.1\r\nX-Long: " + long_val + "\r\n\r\n"
+    var raw = (
+        "GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: " + long_val + "\r\n\r\n"
+    )
     var data = raw.as_bytes()
     var req = _parse_http_request_bytes(Span[UInt8, _](data))
     assert_equal(req.headers.get("X-Long").byte_length(), 500)
@@ -979,7 +986,7 @@ def test_parse_bytes_long_header_value() raises:
 
 def test_parse_bytes_empty_header_value() raises:
     """Header with empty value parses correctly."""
-    var raw = "GET / HTTP/1.1\r\nX-Empty:\r\n\r\n"
+    var raw = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Empty:\r\n\r\n"
     var data = raw.as_bytes()
     var req = _parse_http_request_bytes(Span[UInt8, _](data))
     assert_equal(req.headers.get("X-Empty"), "")

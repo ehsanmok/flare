@@ -1,0 +1,8 @@
+{
+  "name": "missing_target",
+  "spec": "RFC 9112 §3 (request line missing target MUST be rejected)",
+  "input_hex": "47 45 54 20 48 54 54 50 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 65 78 61 6d 70 6c 65 2e 63 6f 6d 0d 0a 0d 0a",
+  "expect": "reject",
+  "expect_reason": "GET HTTP/1.1 omits request-target",
+  "leniency": {}
+}

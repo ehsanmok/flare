@@ -14,6 +14,7 @@ from std.memory import Pointer, unsafe_memcpy
 from ..request import Request
 from ...net import SocketAddr
 
+from .parse_host import _is_valid_host_bytes
 from .parse_util import (
     _C_TCHAR,
     _ascii_unchecked_string,
@@ -144,7 +145,11 @@ def _parse_h1_fast_from_span(
             return _FastParseResult(_FP_FALLBACK, 0, False, False)
         return _FastParseResult(_FP_NEED_MORE, 0, False, False)
     var target_len = sp2 - target_start
-    if target_len == 0 or target_len > max_uri_length:
+    if (
+        target_len == 0
+        or target_len > max_uri_length
+        or p[unsafe_offset=target_start] != 47  # origin-form only on fast path
+    ):
         return _FastParseResult(_FP_FALLBACK, 0, False, False)
 
     # Version + CRLF: 8-byte "HTTP/1.1" / "HTTP/1.0" + "\r\n".
@@ -260,7 +265,9 @@ def _parse_h1_fast_from_span(
         if f0 == UInt8(104):  # 'h'
             if name_len == 4 and _eq_icase_bytes(p, line_start, 4, "host"):
                 host_count += 1
-                if host_count > 1:
+                if host_count > 1 or not _is_valid_host_bytes(
+                    data[val_start:val_end]
+                ):
                     return _FastParseResult(_FP_FALLBACK, 0, False, False)
                 if _eq_exact_bytes(p, line_start, 4, "Host"):
                     key_str = "Host"
@@ -352,6 +359,9 @@ def _parse_h1_fast_from_span(
             key_str^,
             _ascii_unchecked_string(data[val_start:val_end]),
         )
+
+    if not is_http10 and host_count == 0:
+        return _FastParseResult(_FP_FALLBACK, 0, False, False)
 
     # 3. Body: Transfer-Encoding: chunked or Content-Length.
     if saw_te_chunked:

@@ -307,7 +307,7 @@ def serialize_response_into(
         var declared = _declared_length(resp)
         if declared >= 0:
             length_value = declared
-        elif not length_known:
+        elif not length_known or (head_request and body_len == 0):
             no_length_field = True
     var emit_len = not no_length_field
     var emit_body = not no_content and body_len > 0

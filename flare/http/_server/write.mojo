@@ -15,15 +15,38 @@ from ..proto.ascii import ascii_lower as _ascii_lower
 
 
 def _write_response_buffered(
-    mut stream: TcpStream, resp: Response, keep_alive: Bool
+    mut stream: TcpStream,
+    resp: Response,
+    keep_alive: Bool,
+    head_request: Bool = False,
 ) raises:
     var reason = resp.reason
     if reason.byte_length() == 0:
         reason = _status_reason(resp.status)
 
     var body_len = resp._body_len()
+    var no_length_field = resp.status < 200 or resp.status == 204
+    var no_content = no_length_field or head_request or resp.status == 304
+    var length_value = body_len
+    if no_content:
+        var declared = -1
+        for i in range(resp.headers.len()):
+            if _eq_icase(resp.headers._key_ref(i), "content-length"):
+                try:
+                    var d = Int(resp.headers._val_ref(i))
+                    if d >= 0:
+                        declared = d
+                except:
+                    pass
+                break
+        if declared >= 0:
+            length_value = declared
+        elif head_request and body_len == 0:
+            no_length_field = True
+    var emit_len = not no_length_field
+    var emit_body = not no_content and body_len > 0
 
-    var estimated = 64 + body_len
+    var estimated = 64 + (body_len if emit_body else 0)
     for i in range(resp.headers.len()):
         estimated += (
             resp.headers._key_ref(i).byte_length()
@@ -47,9 +70,10 @@ def _write_response_buffered(
         _append_str(wire, resp.headers._val_ref(i))
         _append_str(wire, "\r\n")
 
-    _append_str(wire, "Content-Length: ")
-    _append_int(wire, body_len)
-    _append_str(wire, "\r\n")
+    if emit_len:
+        _append_str(wire, "Content-Length: ")
+        _append_int(wire, length_value)
+        _append_str(wire, "\r\n")
 
     if keep_alive:
         _append_str(wire, "Connection: keep-alive\r\n")
@@ -58,7 +82,7 @@ def _write_response_buffered(
 
     _append_str(wire, "\r\n")
 
-    if body_len > 0:
+    if emit_body:
         var old_len = len(wire)
         wire.resize(unsafe_uninit_length=old_len + body_len)
         unsafe_memcpy(

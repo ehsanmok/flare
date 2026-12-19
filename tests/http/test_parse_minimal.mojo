@@ -156,19 +156,21 @@ def test_uri_size_cap_raises() raises:
     assert_true(raised, "expected URI-cap to raise")
 
 
-def test_default_version_when_no_second_space() raises:
-    """Request line ``GET /``: no version, parser defaults to
-    HTTP/1.1 (matches the full parser's behaviour)."""
-    var data = _bytes_of(String("GET /\r\n\r\n"))
+def test_missing_version_when_no_second_space_raises() raises:
+    """Request line ``GET /`` without HTTP-version is rejected per RFC 9112 §3.
+    """
+    var data = _bytes_of(String("GET /\r\nHost: x\r\n\r\n"))
     var span = Span[UInt8, _](data)
-    var req = _parse_http_request_bytes_minimal(
-        span,
-        header_end=len(data),
-        content_length=0,
-    )
-    assert_equal(req.method, String("GET"))
-    assert_equal(req.url, String("/"))
-    assert_equal(req.version, String("HTTP/1.1"))
+    var raised = False
+    try:
+        _ = _parse_http_request_bytes_minimal(
+            span,
+            header_end=len(data),
+            content_length=0,
+        )
+    except:
+        raised = True
+    assert_true(raised, "expected missing HTTP-version to raise")
 
 
 def main() raises:
@@ -179,5 +181,5 @@ def main() raises:
     suite.test[test_empty_request_line_raises]()
     suite.test[test_malformed_request_line_no_space_raises]()
     suite.test[test_uri_size_cap_raises]()
-    suite.test[test_default_version_when_no_second_space]()
+    suite.test[test_missing_version_when_no_second_space_raises]()
     suite^.run()

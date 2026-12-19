@@ -1,0 +1,8 @@
+{
+  "name": "host_with_path",
+  "spec": "RFC 9110 §7.2 (Host header with path MUST be rejected)",
+  "input_hex": "47 45 54 20 2f 20 48 54 54 50 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 65 78 61 6d 70 6c 65 2e 63 6f 6d 2f 70 61 74 68 0d 0a 0d 0a",
+  "expect": "reject",
+  "expect_reason": "Host header contains path separator (/)",
+  "leniency": {}
+}

@@ -1,0 +1,8 @@
+{
+  "name": "host_with_userinfo",
+  "spec": "RFC 9110 §7.2 (Host header with userinfo MUST be rejected)",
+  "input_hex": "47 45 54 20 2f 20 48 54 54 50 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 75 73 65 72 40 65 78 61 6d 70 6c 65 2e 63 6f 6d 0d 0a 0d 0a",
+  "expect": "reject",
+  "expect_reason": "Host header contains userinfo (@)",
+  "leniency": {}
+}

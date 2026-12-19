@@ -189,9 +189,11 @@ def test_field_list_keeps_order_casing_and_repeats() raises:
 
 
 def test_request_without_fields() raises:
-    var req = _parse(_b("GET / HTTP/1.1\r\n\r\n"))
+    # HTTP/1.0 may omit Host; HTTP/1.1 without Host must be rejected (RFC 9112 §3.2).
+    var req = _parse(_b("GET / HTTP/1.0\r\n\r\n"))
     assert_equal(req.headers.len(), 0)
     assert_equal(req.url, "/")
+    assert_true("missing Host header" in _errs("GET / HTTP/1.1\r\n\r\n"))
 
 
 def test_many_fields_all_stored() raises:
@@ -421,9 +423,10 @@ def test_unterminated_input() raises:
 
 
 def test_request_line_shapes() raises:
-    var one_sp = _parse(_b("GET /x\r\nHost: h\r\n\r\n"))
-    assert_equal(one_sp.url, "/x")
-    assert_equal(one_sp.version, "HTTP/1.1")
+    assert_true("missing HTTP version" in _errs("GET /x\r\nHost: h\r\n\r\n"))
+    assert_true(
+        "missing HTTP version" in _errs("GET HTTP/1.1\r\nHost: h\r\n\r\n")
+    )
     var v10 = _parse(_b("GET /x HTTP/1.0\r\nHost: h\r\n\r\n"))
     assert_equal(v10.version, "HTTP/1.0")
     var purge = _parse(_b("PURGE /c HTTP/1.1\r\nHost: h\r\n\r\n"))
@@ -580,7 +583,8 @@ def test_duplicate_content_length_checked_in_line_order() raises:
 
 
 def test_host_count() raises:
-    assert_equal(_errs("GET / HTTP/1.1\r\n\r\n"), "")
+    assert_true("missing Host header" in _errs("GET / HTTP/1.1\r\n\r\n"))
+    assert_equal(_errs("GET / HTTP/1.0\r\n\r\n"), "")
     assert_equal(_errs("GET / HTTP/1.1\r\nhOsT: a\r\n\r\n"), "")
     for second in ["Host", "host", "HOST", "hOST"]:
         var e = _errs(
@@ -807,6 +811,10 @@ def _gen_request(mut rng: _Rng) -> _Gen:
     var g = _Gen()
     g.raw = String("GET /r" + String(rng.below(1000)) + " HTTP/1.1\r\n")
     g.head_start = g.raw.byte_length()
+    var host_line = String("Host: h")
+    g.total += host_line.byte_length()
+    g.raw += host_line + "\r\n"
+    g.expect += "Host=h|"
     var nf = 1 + rng.below(20)
     for i in range(nf):
         var name = String("X-")

@@ -7,6 +7,11 @@ from .header_view import HeaderMapView, _is_token_char, parse_header_view
 from .headers import HeaderMap
 from .proto.ascii import ascii_unchecked_string
 from ._scan import parse_content_length_bytes
+from ._server.parse_host import (
+    _is_valid_host_bytes,
+    _is_valid_non_abs_target,
+    _parse_absolute_form,
+)
 from .request import Request
 from ..net import IpAddr, SocketAddr
 
@@ -176,17 +181,11 @@ def parse_request_view[
             raise Error("invalid character in request method")
     var sp2 = _find_byte(data, sp1 + 1, _SP)
 
-    var url_start: Int
-    var url_len: Int
-    var version: String
     if sp2 < 0 or sp2 >= line_end_excl:
-        url_start = sp1 + 1
-        url_len = line_end_excl - url_start
-        version = "HTTP/1.1"
-    else:
-        url_start = sp1 + 1
-        url_len = sp2 - url_start
-        version = ascii_unchecked_string(data[sp2 + 1 : line_end_excl])
+        raise Error("malformed request line: missing HTTP version")
+    var url_start = sp1 + 1
+    var url_len = sp2 - url_start
+    var version = ascii_unchecked_string(data[sp2 + 1 : line_end_excl])
 
     if url_len > max_uri_length:
         raise Error(
@@ -201,6 +200,21 @@ def parse_request_view[
         raise Error("malformed HTTP version in request line")
 
     var method = ascii_unchecked_string(data[0:sp1])
+    var target_span = data[url_start : url_start + url_len]
+    var is_absolute_form = False
+    var abs_res = _parse_absolute_form(target_span)
+    if abs_res.kind == 2:
+        raise Error("malformed absolute-form request target")
+    elif abs_res.kind == 1:
+        is_absolute_form = True
+        if (
+            abs_res.path_start < url_len
+            and target_span[abs_res.path_start] == 47
+        ):
+            url_start = url_start + abs_res.path_start
+            url_len = url_len - abs_res.path_start
+    elif not _is_valid_non_abs_target(method, target_span):
+        raise Error("malformed request target")
 
     var headers_start = line_end + 1
     if headers_start > n:
@@ -227,8 +241,14 @@ def parse_request_view[
 
     var body_start = headers_end
 
-    if hv.count("host") > 1:
+    var host_count = hv.count("host")
+    if host_count > 1:
         raise Error("more than one Host header")
+    if version == "HTTP/1.1" and host_count == 0:
+        raise Error("missing Host header in HTTP/1.1 request")
+    if host_count == 1 and not is_absolute_form:
+        if not _is_valid_host_bytes(hv.get("host").as_bytes()):
+            raise Error("malformed Host header")
 
     if body_len_override >= 0:
         if body_start + body_len_override > n:

@@ -127,10 +127,13 @@ def test_version_strings_kept_exactly() raises:
         assert_equal(req.version.byte_length(), 8)
 
 
-def test_missing_version_defaults_to_http11() raises:
-    var req = _parse(_b("GET /only\r\nHost: x\r\n\r\n"))
-    assert_equal(req.version, "HTTP/1.1")
-    assert_equal(req.url, "/only")
+def test_missing_version_is_refused() raises:
+    var refused = False
+    try:
+        _ = _parse(_b("GET /only\r\nHost: x\r\n\r\n"))
+    except:
+        refused = True
+    assert_true(refused, "RFC 9112 §3 requires HTTP-version on request-line")
 
 
 def test_bad_versions_are_refused() raises:
