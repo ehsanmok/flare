@@ -230,9 +230,10 @@ def _initial(dcid: ConnectionId, scid: ConnectionId) raises -> List[UInt8]:
     return out^
 
 
-def test_close_before_1rtt_keys_sends_nothing_and_does_not_linger() raises:
-    """Without 1-RTT keys there is no packet to send a CONNECTION_CLOSE in:
-    the slot is closed as before and reclaimed by its next timer."""
+def test_close_before_1rtt_keys_sends_initial_close() raises:
+    """RFC 9000 §10.2.3: before 1-RTT keys are installed, CONNECTION_CLOSE is
+    sent in an Initial packet and enters the closing state until the closing
+    timer reclaims the slot."""
     var server = _bind(with_tls=False)
     var peer = SocketAddr(IpAddr.localhost(), UInt16(1234))
     var b = List[UInt8]()
@@ -244,8 +245,9 @@ def test_close_before_1rtt_keys_sends_nothing_and_does_not_linger() raises:
     assert_equal(server.connection_count(), 1)
     server._close_for(0, UInt64(0x0A), String("early"))
     assert_false(server.connections[0].alive)
-    assert_false(server.connections[0].closing)
-    # Its idle timer (30 s) is the next timer of the slot.
+    assert_true(server.connections[0].closing)
+    assert_equal(server.connections[0].close_level, 0)
+    # Past the closing period the slot is reclaimed.
     _ = server.advance_timers(_monotonic_ms() + UInt64(40_000))
     assert_true(server.slot_free[0])
     server.close()
@@ -256,5 +258,5 @@ def main() raises:
     test_http3_errors_close_with_the_application_frame()
     test_closing_state_answers_packets_and_lasts_three_ptos()
     test_connection_close_answers_are_rate_limited()
-    test_close_before_1rtt_keys_sends_nothing_and_does_not_linger()
+    test_close_before_1rtt_keys_sends_initial_close()
     print("test_quic_server_close: 5 passed")

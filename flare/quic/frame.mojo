@@ -446,14 +446,17 @@ def parse_frame_into[
             var ce = _read_varint(buf, pos)
             ecn.append(EcnCounts(ect0=ect0, ect1=ect1, ce=ce))
         # RFC 9000 sec 19.3.1: every computed packet number must be >= 0.
-        var smallest = Int(largest) - Int(first)
-        if smallest < 0:
+        if first > largest:
             raise Error("FRAME_ENCODING_ERROR: negative ack range")
+        var smallest = largest - first
         for i in range(len(ranges)):
-            var next_largest = smallest - Int(ranges[i].gap) - 2
-            smallest = next_largest - Int(ranges[i].length)
-            if smallest < 0:
+            var gap_plus_2 = ranges[i].gap + UInt64(2)
+            if gap_plus_2 < ranges[i].gap or gap_plus_2 > smallest:
                 raise Error("FRAME_ENCODING_ERROR: negative ack range")
+            var next_largest = smallest - gap_plus_2
+            if ranges[i].length > next_largest:
+                raise Error("FRAME_ENCODING_ERROR: negative ack range")
+            smallest = next_largest - ranges[i].length
         handler.on_ack(
             AckFrame(
                 largest_acknowledged=largest,

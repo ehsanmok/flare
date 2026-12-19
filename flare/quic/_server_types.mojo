@@ -27,8 +27,10 @@ from ._pmtud import PmtuDiscovery
 from .state import (
     MIN_ACK_DELAY_US,
     CONN_STATE_CLOSED,
+    QUIC_PROTOCOL_VIOLATION,
     Connection,
     ConnectionEvents,
+    connection_close,
     dispatch_frames,
     empty_events,
     handle_frame_buf,
@@ -278,6 +280,7 @@ struct QuicConnection(Copyable):
     var closing: Bool
     var closing_rx: Int
     var close_frame: List[UInt8]
+    var close_level: Int
 
     var peer_idle_ms: UInt64
     var idle_sent_since_rx: Bool
@@ -287,6 +290,7 @@ struct QuicConnection(Copyable):
     var dg_rx_bytes: Int
     var dg_tx_bytes: Int
     var stop_tx: List[Int]
+    var h3_reset_tx: List[Tuple[Int, Int]]
     var ecn_rx: List[UInt64]
     var ecn_tx: EcnValidator
     var ecn_mark: Bool
@@ -323,6 +327,7 @@ struct QuicConnection(Copyable):
         self.serial = 0
         self.pmtu = PmtuDiscovery()
         self.stop_tx = List[Int]()
+        self.h3_reset_tx = List[Tuple[Int, Int]]()
         self.ecn_rx = List[UInt64](length=3, fill=0)
         self.ecn_tx = EcnValidator()
         self.ecn_mark = False
@@ -330,6 +335,7 @@ struct QuicConnection(Copyable):
         self.closing = False
         self.closing_rx = 0
         self.close_frame = List[UInt8]()
+        self.close_level = 3  # QuicEncryptionLevel.APPLICATION
         self.rx_handshake_secret = List[UInt8]()
         self.tx_handshake_secret = List[UInt8]()
         self.rx_1rtt_secret = List[UInt8]()
@@ -444,6 +450,16 @@ struct QuicConnection(Copyable):
             largest_received_pn=self.rx_largest[0],
             aead_choice=aead_choice,
         )
+        if len(up.header) > 0 and (Int(up.header[0]) & 0x0C) != 0:
+            connection_close(
+                self.conn,
+                QUIC_PROTOCOL_VIOLATION,
+                "non-zero reserved bits in Initial header",
+            )
+            raise Error(
+                "QUIC PROTOCOL_VIOLATION: non-zero reserved bits in Initial"
+                " header"
+            )
         dispatch_frames(
             self.conn, Span[UInt8, _](up.payload), now_us, events, True
         )
@@ -465,6 +481,16 @@ struct QuicConnection(Copyable):
             self.rx_largest[1],
             aead_choice=aead_choice,
         )
+        if len(up.header) > 0 and (Int(up.header[0]) & 0x0C) != 0:
+            connection_close(
+                self.conn,
+                QUIC_PROTOCOL_VIOLATION,
+                "non-zero reserved bits in Handshake header",
+            )
+            raise Error(
+                "QUIC PROTOCOL_VIOLATION: non-zero reserved bits in Handshake"
+                " header"
+            )
         dispatch_frames(
             self.conn, Span[UInt8, _](up.payload), now_us, events, True
         )
@@ -487,6 +513,16 @@ struct QuicConnection(Copyable):
             self.local_cid.length(),
             aead_choice=aead_choice,
         )
+        if len(up.header) > 0 and (Int(up.header[0]) & 0x18) != 0:
+            connection_close(
+                self.conn,
+                QUIC_PROTOCOL_VIOLATION,
+                "non-zero reserved bits in Short header",
+            )
+            raise Error(
+                "QUIC PROTOCOL_VIOLATION: non-zero reserved bits in Short"
+                " header"
+            )
         dispatch_frames(
             self.conn, Span[UInt8, _](up.payload), now_us, events, False
         )

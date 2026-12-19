@@ -7,6 +7,7 @@ from ._state_helpers import (
     append_ack_ranges,
     expand_ack_ranges,
     frame_allowed_before_1rtt,
+    is_known_frame_type,
 )
 from .frame import (
     AckFrequencyFrame,
@@ -263,11 +264,18 @@ def apply_stream(
         s = new_stream(sid, conn.max_data_recv)
         s.max_send_data = conn.peer_initial_max_stream_data
         events.new_streams.append(sid)
-    var end = sf.offset + UInt64(len(sf.data))
-    if end > s.max_recv_data:
+    if sf.offset > s.max_recv_data or UInt64(len(sf.data)) > (
+        s.max_recv_data - sf.offset
+    ):
+        connection_close(
+            conn,
+            QUIC_FLOW_CONTROL_ERROR,
+            "stream flow-control limit exceeded",
+        )
         raise Error(
             "quic state: stream " + String(sid) + " flow-control violation"
         )
+    var end = sf.offset + UInt64(len(sf.data))
     if end > s.recv_offset:
         s.recv_offset = end
     if sf.fin and not s.fin_received:
@@ -506,6 +514,7 @@ struct _ConnFrameHandler(FrameHandler):
                 self._conn()[], rs.stream_id, STREAM_FRAME_RECV_HALF
             )
         _arrive(self._conn()[], self.now_us, ack_eliciting=True)
+        self._events()[].reset_streams.append(rs)
         apply_reset_stream(self._conn()[], rs)
 
     def on_stop_sending(mut self, ss: StopSendingFrame) raises:
@@ -663,9 +672,15 @@ def handle_frame_buf(
     var h = _ConnFrameHandler(
         conn_addr=conn_addr, events_addr=events_addr, now_us=now_us
     )
-    return parse_frame_into(buf, h)
+    try:
+        return parse_frame_into(buf, h)
+    except e:
+        if conn.state != CONN_STATE_CLOSING:
+            connection_close(conn, QUIC_FRAME_ENCODING_ERROR, String(e))
+        raise e^
 
 
+comptime QUIC_FRAME_ENCODING_ERROR: UInt64 = 0x07
 comptime QUIC_PROTOCOL_VIOLATION: UInt64 = 0x0A
 comptime QUIC_CONNECTION_ID_LIMIT_ERROR: UInt64 = 0x09
 comptime QUIC_FLOW_CONTROL_ERROR: UInt64 = 0x03
@@ -682,9 +697,20 @@ def dispatch_frames(
     before_1rtt: Bool,
 ) raises:
     """Apply every frame in a decrypted packet payload."""
+    if len(payload) == 0:
+        connection_close(
+            conn,
+            QUIC_PROTOCOL_VIOLATION,
+            "packet contains no frames",
+        )
+        raise Error("QUIC PROTOCOL_VIOLATION: packet contains no frames")
     var cursor = 0
     while cursor < len(payload):
-        if before_1rtt and not frame_allowed_before_1rtt(payload[cursor:]):
+        if (
+            before_1rtt
+            and is_known_frame_type(payload[cursor:])
+            and not frame_allowed_before_1rtt(payload[cursor:])
+        ):
             connection_close(
                 conn,
                 QUIC_PROTOCOL_VIOLATION,

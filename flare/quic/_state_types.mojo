@@ -5,6 +5,7 @@ from std.collections import List, Optional
 from ._frame_types import (
     EcnCounts,
     CryptoFrame,
+    ResetStreamFrame,
     StopSendingFrame,
     StreamFrame,
 )
@@ -74,6 +75,7 @@ struct ConnectionEvents(Copyable):
     var acked_ranges: List[UInt64]
     var datagrams: List[List[UInt8]]
     var stop_sending_resets: List[StopSendingFrame]
+    var reset_streams: List[ResetStreamFrame]
     var ack_ecn: List[EcnCounts]
 
 
@@ -94,5 +96,6 @@ def empty_events() -> ConnectionEvents:
         acked_ranges=List[UInt64](),
         datagrams=List[List[UInt8]](),
         stop_sending_resets=List[StopSendingFrame](),
+        reset_streams=List[ResetStreamFrame](),
         ack_ecn=List[EcnCounts](),
     )

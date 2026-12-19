@@ -157,6 +157,9 @@ pub struct Session {
     prev_remote: Option<Box<dyn PacketKey>>,
     phase: u8,
     phase_rx_start: u64,
+    alert_override: Option<u8>,
+    initial_hs_buf: Vec<u8>,
+    client_hello_checked: bool,
 }
 
 impl Session {
@@ -171,6 +174,9 @@ impl Session {
             prev_remote: None,
             phase: 0,
             phase_rx_start: u64::MAX,
+            alert_override: None,
+            initial_hs_buf: Vec::new(),
+            client_hello_checked: false,
         }
     }
 
@@ -667,11 +673,80 @@ pub extern "C" fn flare_rustls_quic_connect(
 /// dispatch shape (and so a future rustls revision that takes the
 /// level explicitly is a one-line change).
 ///
+/// Inspect a complete TLS 1.3 ClientHello handshake message for RFC 9001 §8.2
+/// extension `0x0039` (`quic_transport_parameters`).
+///
+/// Returns `Some(true)` if `0x0039` is present, `Some(false)` if ClientHello
+/// parsed cleanly and `0x0039` is absent (including draft-only `0xffa5`), or
+/// `None` if more bytes are needed or the framing is malformed (letting rustls
+/// emit its own `decode_error`).
+fn client_hello_has_quic_v1_tp(buf: &[u8]) -> Option<bool> {
+    if buf.len() < 4 || buf[0] != 0x01 {
+        return None;
+    }
+    let hs_len = ((buf[1] as usize) << 16) | ((buf[2] as usize) << 8) | (buf[3] as usize);
+    let end = 4usize.checked_add(hs_len)?;
+    if buf.len() < end {
+        return None;
+    }
+    let mut pos = 4usize;
+    if pos + 34 > end {
+        return None;
+    }
+    pos += 34; // legacy_version (2) + random (32)
+    if pos + 1 > end {
+        return None;
+    }
+    let sid_len = buf[pos] as usize;
+    pos += 1 + sid_len;
+    if pos + 2 > end {
+        return None;
+    }
+    let cs_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+    pos += 2 + cs_len;
+    if pos + 1 > end {
+        return None;
+    }
+    let cm_len = buf[pos] as usize;
+    pos += 1 + cm_len;
+    if pos > end {
+        return None;
+    }
+    if pos == end {
+        return Some(false);
+    }
+    if pos + 2 > end {
+        return None;
+    }
+    let ext_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+    pos += 2;
+    let ext_end = pos.checked_add(ext_len)?;
+    if ext_end > end {
+        return None;
+    }
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+        let el = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+        pos += 4;
+        if pos + el > ext_end {
+            return None;
+        }
+        if ext_type == 0x0039 {
+            return Some(true);
+        }
+        pos += el;
+    }
+    if pos != ext_end {
+        return None;
+    }
+    Some(false)
+}
+
 /// Returns 0 on success, -1 on bad pointer, -2 on rustls error.
 #[no_mangle]
 pub extern "C" fn flare_rustls_quic_feed_crypto(
     session: *mut c_void,
-    _level: c_int,
+    level: c_int,
     buf: *const u8,
     len: usize,
 ) -> c_int {
@@ -685,6 +760,25 @@ pub extern "C" fn flare_rustls_quic_feed_crypto(
     }
     let sess = unsafe { &mut *(session as *mut Session) };
     let data = unsafe { slice::from_raw_parts(buf, len) };
+    // RFC 9001 §8.2: QUIC v1 servers MUST reject ClientHello lacking extension
+    // 0x0039 with missing_extension (109). rustls 0.23 falls back to draft
+    // 0xffa5, so enforce 0x0039 explicitly on Initial server ClientHello.
+    if level == 0 && !sess.client_hello_checked && matches!(sess.conn, QuicConnection::Server(_)) {
+        if sess.initial_hs_buf.len() + data.len() <= 65536 {
+            sess.initial_hs_buf.extend_from_slice(data);
+            if let Some(has_v1) = client_hello_has_quic_v1_tp(&sess.initial_hs_buf) {
+                sess.client_hello_checked = true;
+                sess.initial_hs_buf.clear();
+                if !has_v1 {
+                    sess.alert_override = Some(109); // missing_extension
+                    set_last_error(
+                        "flare_rustls_quic_feed_crypto: missing QUIC v1 transport_parameters (0x0039)",
+                    );
+                    return -2;
+                }
+            }
+        }
+    }
     let mut cursor = std::io::Cursor::new(data);
     let mut conn_bytes: Vec<u8> = Vec::new();
     if let Err(e) = cursor.read_to_end(&mut conn_bytes) {
@@ -702,6 +796,23 @@ pub extern "C" fn flare_rustls_quic_feed_crypto(
     // level (the connection tracks it internally).
     drain_outbound(sess);
     0
+}
+
+/// Return the TLS AlertDescription byte for a failed handshake (RFC 9001 §4.8),
+/// or -1 if no alert is recorded.
+#[no_mangle]
+pub extern "C" fn flare_rustls_quic_alert(session: *mut c_void) -> c_int {
+    if session.is_null() {
+        return -1;
+    }
+    let sess = unsafe { &*(session as *const Session) };
+    if let Some(a) = sess.alert_override {
+        return a as c_int;
+    }
+    if let Some(a) = sess.conn.alert() {
+        return u8::from(a) as c_int;
+    }
+    -1
 }
 
 /// Drain pending outbound CRYPTO frame bytes at the given level.

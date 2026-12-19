@@ -147,7 +147,8 @@ def test_unknown_frame_body_is_not_reparsed() raises:
         assert_true("FRAME_ENCODING_ERROR" in String(e))
     assert_true(raised, "unknown frame type was accepted")
     assert_false(events.connection_closed)
-    assert_equal(conn.state, CONN_STATE_HANDSHAKE)
+    assert_equal(conn.state, CONN_STATE_CLOSING)
+    assert_equal(conn.close_error_code, UInt64(0x07))
 
 
 def test_handshake_done_does_not_reopen_closed_connection() raises:

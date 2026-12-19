@@ -209,6 +209,15 @@ def _do_feed_crypto(
     return Int(f(session, c_int(level), Int(data.unsafe_ptr()), len(data)))
 
 
+def _do_alert(imm lib: OwnedDLHandle, session: Int) raises -> Int:
+    """Return the TLS AlertDescription byte (0..255) for a failed handshake, or -1.
+    """
+    var f = dl_sym[def(Int) thin abi("C") -> c_int](
+        lib, "flare_rustls_quic_alert"
+    )
+    return Int(f(session))
+
+
 def _do_take_crypto(
     imm lib: OwnedDLHandle, session: Int, level: Int
 ) raises -> List[UInt8]:

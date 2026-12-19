@@ -99,6 +99,7 @@ from .state import (
     note_ack_sent,
 )
 from ..http3.server import (
+    H3_CLOSED_CRITICAL_STREAM,
     H3_DATAGRAM_ERROR,
     H3_SERVER_CONTROL_STREAM_ID,
     Http3Connection,
@@ -130,6 +131,7 @@ from ..tls.rustls_quic import (
 )
 from ..tls._rustls_quic_ffi import (
     _do_accept,
+    _do_alert,
     _do_feed_crypto,
     _do_have_keys,
     _do_header_decrypt,
@@ -570,7 +572,7 @@ struct QuicListener(Movable):
                         self.connections[slot].lh_ack_pending[0] = True
                 except:
                     ok = False
-                    self._close_after_state_error(slot)
+                    self._close_after_state_error(slot, inbound_lvl)
         elif inbound_lvl == QuicEncryptionLevel.HANDSHAKE:
             if len(self.connections[slot].rx_handshake_secret) == 0:
                 ok = False  # keys not installed yet; drop
@@ -594,7 +596,7 @@ struct QuicListener(Movable):
                     self.connections[slot].addr_validated = True
                 except:
                     ok = False
-                    self._close_after_state_error(slot)
+                    self._close_after_state_error(slot, inbound_lvl)
         elif inbound_lvl == QuicEncryptionLevel.APPLICATION:
             if len(self.connections[slot].rx_1rtt_secret) == 0:
                 ok = False
@@ -619,7 +621,7 @@ struct QuicListener(Movable):
                         note_ack_eliciting(self.connections[slot].conn, now_us)
                 except:
                     ok = False
-                    self._close_after_state_error(slot)
+                    self._close_after_state_error(slot, inbound_lvl)
         elif inbound_lvl == QuicEncryptionLevel.EARLY_DATA:
             if len(self.connections[slot].rx_early_secret) == 0:
                 ok = False  # 0-RTT keys not installed: drop
@@ -649,7 +651,7 @@ struct QuicListener(Movable):
                         ok = False
                 except:
                     ok = False
-                    self._close_after_state_error(slot)
+                    self._close_after_state_error(slot, inbound_lvl)
         else:
             ok = False  # Retry not handled here
         if not ok:
@@ -659,6 +661,8 @@ struct QuicListener(Movable):
         ):
             return True
         self._dispatch_crypto_frames(slot, events, inbound_lvl)
+        if not self.connections[slot].alive:
+            return False
         if inbound_lvl == QuicEncryptionLevel.APPLICATION:
             self._consume_acks(slot, events)
             self._retire_local_cids(slot, events)
@@ -968,6 +972,28 @@ struct QuicListener(Movable):
         var plaintext_len = len(payload) - QUIC_AEAD_TAG_LEN
         if plaintext_len < 0:
             raise Error("_decrypt_post_initial: payload shorter than AEAD tag")
+        # RFC 9000 §17.2 / §17.3.1: reserved bits MUST be 0 (checked only
+        # after AEAD verification succeeds).
+        if level == QuicEncryptionLevel.APPLICATION:
+            if (Int(first_local) & 0x18) != 0:
+                connection_close(
+                    self.connections[slot].conn,
+                    QUIC_PROTOCOL_VIOLATION,
+                    "non-zero reserved bits in Short header",
+                )
+                raise Error(
+                    "QUIC PROTOCOL_VIOLATION: non-zero reserved bits in Short"
+                    " header"
+                )
+        elif (Int(first_local) & 0x0C) != 0:
+            connection_close(
+                self.connections[slot].conn,
+                QUIC_PROTOCOL_VIOLATION,
+                "non-zero reserved bits in Long header",
+            )
+            raise Error(
+                "QUIC PROTOCOL_VIOLATION: non-zero reserved bits in Long header"
+            )
         payload.resize(plaintext_len, 0)
         return (payload^, packet_number)
 
@@ -1006,9 +1032,24 @@ struct QuicListener(Movable):
                 return
             var ordered = reasm.levels[inbound_lvl].drain_contiguous()
             if len(ordered) > 0:
-                _ = _do_feed_crypto(
+                var rc = _do_feed_crypto(
                     self.tls_acceptor._lib, handle, inbound_lvl, ordered
                 )
+                if rc < 0:
+                    var alert = 80  # TLS internal_error fallback
+                    try:
+                        var a = _do_alert(self.tls_acceptor._lib, handle)
+                        if a >= 0:
+                            alert = a
+                    except:
+                        pass
+                    self._close_for(
+                        slot,
+                        UInt64(0x100 + alert),
+                        "TLS handshake alert",
+                        level=inbound_lvl,
+                    )
+                    return
                 fed_crypto = True
 
         if not fed_crypto and len(self.connections[slot].rx_1rtt_secret) != 0:
@@ -1161,6 +1202,37 @@ struct QuicListener(Movable):
         """
         if slot < 0 or slot >= len(self.http3_connections):
             return
+        if (
+            len(events.stream_chunks) == 0
+            and len(events.reset_streams) == 0
+            and len(events.stop_sending_resets) == 0
+        ):
+            return
+        # RFC 9114 §6.2.1: peer RESET_STREAM on a critical uni stream or
+        # STOP_SENDING on the server's control/QPACK uni stream is
+        # H3_CLOSED_CRITICAL_STREAM (0x104).
+        for i in range(len(events.stop_sending_resets)):
+            var ss_sid = Int(events.stop_sending_resets[i].stream_id)
+            if (
+                ss_sid == H3_SERVER_CONTROL_STREAM_ID
+                or ss_sid == 7
+                or ss_sid == 11
+            ):
+                self._close_for(
+                    slot,
+                    H3_CLOSED_CRITICAL_STREAM,
+                    "peer sent STOP_SENDING on server critical uni stream",
+                    application=True,
+                )
+                return
+        for i in range(len(events.reset_streams)):
+            var rs_sid = Int(events.reset_streams[i].stream_id)
+            try:
+                self.http3_connections[slot].on_stream_reset(rs_sid)
+            except e:
+                var msg = String(e)
+                self._close_for(slot, h3_error_code(msg), msg, application=True)
+                return
         if len(events.stream_chunks) == 0:
             return
         self._mark(slot, 2)
@@ -1229,6 +1301,13 @@ struct QuicListener(Movable):
         if h3_code != 0:
             self._close_for(slot, h3_code, h3_reason, application=True)
             return
+        if len(h3.pending_stream_resets) > 0:
+            for ri in range(len(h3.pending_stream_resets)):
+                self.connections[slot].h3_reset_tx.append(
+                    h3.pending_stream_resets[ri]
+                )
+            h3.pending_stream_resets.clear()
+            self._mark(slot, 1)
         for i in range(len(events.stream_chunks)):
             if events.stream_chunks[i].fin:
                 continue
@@ -1412,6 +1491,18 @@ struct QuicListener(Movable):
         self.connections[slot].h3_tx[stream_id].done = True
         if early:
             self.connections[slot].stop_tx.append(stream_id)
+
+    def reset_http3_stream(
+        mut self, slot: Int, stream_id: Int, error_code: Int
+    ):
+        """Queue RESET_STREAM + STOP_SENDING with ``error_code`` on ``stream_id``.
+        """
+        if slot < 0 or slot >= len(self.connections):
+            return
+        self.connections[slot].h3_reset_tx.append(
+            Tuple[Int, Int](stream_id, error_code)
+        )
+        self._mark(slot, 1)
 
     def slot_serial(self, slot: Int) -> UInt64:
         """The serial of the connection now in ``slot`` (0 when out of range).
@@ -2213,7 +2304,7 @@ struct QuicListener(Movable):
             self.migration_probe[slot].note_tx(len(dg))
         return True
 
-    def _close_after_state_error(mut self, slot: Int):
+    def _close_after_state_error(mut self, slot: Int, level: Int = -1):
         """A frame the state machine rejected (PROTOCOL_VIOLATION, STREAM_STATE_ERROR, ...) has already put the connection into
         """
         if (
@@ -2226,7 +2317,48 @@ struct QuicListener(Movable):
                 slot,
                 self.connections[slot].conn.close_error_code,
                 "frame rejected",
+                level=level,
             )
+
+    def _pick_close_level(
+        self, slot: Int, application: Bool, requested_level: Int
+    ) -> Int:
+        """Choose the RFC 9000 §10.2.3 encryption level for CONNECTION_CLOSE."""
+        if application:
+            return QuicEncryptionLevel.APPLICATION
+        ref c = self.connections[slot]
+        if requested_level == QuicEncryptionLevel.INITIAL:
+            if not c.initial_keys_discarded:
+                return QuicEncryptionLevel.INITIAL
+        if requested_level == QuicEncryptionLevel.HANDSHAKE:
+            if len(c.tx_handshake_secret) > 0:
+                return QuicEncryptionLevel.HANDSHAKE
+            if not c.initial_keys_discarded:
+                return QuicEncryptionLevel.INITIAL
+        if requested_level == QuicEncryptionLevel.APPLICATION:
+            if c.conn.handshake_complete and len(c.tx_1rtt_secret) > 0:
+                return QuicEncryptionLevel.APPLICATION
+        if c.conn.handshake_complete and len(c.tx_1rtt_secret) > 0:
+            return QuicEncryptionLevel.APPLICATION
+        if c.tx_handshake_pn > UInt64(0) and len(c.tx_handshake_secret) > 0:
+            return QuicEncryptionLevel.HANDSHAKE
+        if not c.initial_keys_discarded:
+            return QuicEncryptionLevel.INITIAL
+        if len(c.tx_handshake_secret) > 0:
+            return QuicEncryptionLevel.HANDSHAKE
+        return QuicEncryptionLevel.APPLICATION
+
+    def _build_close_datagram(
+        mut self, slot: Int, level: Int, var frame: List[UInt8]
+    ) raises -> List[UInt8]:
+        if level == QuicEncryptionLevel.INITIAL:
+            return self._build_initial_response(slot, frames=frame)
+        if level == QuicEncryptionLevel.HANDSHAKE:
+            var dg = self._build_handshake_response(slot, frames=frame)
+            if len(dg) > 0:
+                return dg^
+            return self._build_initial_response(slot, frames=frame)
+        return self._build_1rtt_response(slot, frame^)
 
     def _close_for(
         mut self,
@@ -2234,37 +2366,46 @@ struct QuicListener(Movable):
         code: UInt64,
         reason: String,
         application: Bool = False,
+        level: Int = -1,
     ):
-        """Close ``slot`` with error ``code``: the connection error is signalled with a 1-RTT CONNECTION_CLOSE (RFC 9000 sec 11.1) and
+        """Close ``slot`` with error ``code`` at the appropriate QUIC encryption level (RFC 9000 §10.2.3).
         """
         connection_close(self.connections[slot].conn, code, reason)
         self.connections[slot].alive = False
-        self._enter_closing(slot, code, application)
+        self._enter_closing(slot, code, application, level)
 
     def _enter_closing(
-        mut self, slot: Int, code: UInt64, application: Bool = False
+        mut self,
+        slot: Int,
+        code: UInt64,
+        application: Bool = False,
+        level: Int = -1,
     ):
         """Send CONNECTION_CLOSE(``code``) and keep ``slot`` routable for three PTOs (capped at :data:`_MAX_CLOSING_MS`), answering each
         """
         if slot < 0 or slot >= len(self.peer_addrs):
             return
+        var close_lvl = self._pick_close_level(slot, application, level)
+        # RFC 9000 §10.2.3: application CONNECTION_CLOSE (0x1d) is only valid in 1-RTT.
+        var use_app = (
+            application and close_lvl == QuicEncryptionLevel.APPLICATION
+        )
         try:
             var plaintext = List[UInt8]()
             encode_connection_close(
-                ConnectionCloseFrame(
-                    application, code, UInt64(0), List[UInt8]()
-                ),
+                ConnectionCloseFrame(use_app, code, UInt64(0), List[UInt8]()),
                 plaintext,
             )
             # Enough ciphertext for the header-protection sample.
             while len(plaintext) < 16:
                 plaintext.append(UInt8(0))
             var frame = plaintext.copy()
-            var dg = self._build_1rtt_response(slot, plaintext^)
+            var dg = self._build_close_datagram(slot, close_lvl, plaintext^)
             if len(dg) == 0:
                 return
             _ = self.send_to(Span[UInt8, _](dg), self.peer_addrs[slot].copy())
             self.connections[slot].close_frame = frame^
+            self.connections[slot].close_level = close_lvl
         except:
             return
         var period = UInt64(3) * self.loss[
@@ -2298,8 +2439,10 @@ struct QuicListener(Movable):
         if (n & (n - 1)) != 0:
             return
         try:
-            var dg = self._build_1rtt_response(
-                slot, self.connections[slot].close_frame.copy()
+            var dg = self._build_close_datagram(
+                slot,
+                self.connections[slot].close_level,
+                self.connections[slot].close_frame.copy(),
             )
             if len(dg) > 0:
                 _ = self.send_to(
@@ -2468,6 +2611,36 @@ struct QuicListener(Movable):
                 plaintext,
             )
         self.connections[slot].stop_tx.clear()
+
+        # Malformed HTTP/3 request streams: RESET_STREAM + STOP_SENDING (RFC 9114 §4.1.2).
+        for i in range(len(self.connections[slot].h3_reset_tx)):
+            var item = self.connections[slot].h3_reset_tx[i]
+            var rsid = item[0]
+            var rcode = UInt64(item[1])
+            if budget - len(plaintext) < 48:
+                if self._flush_1rtt(slot, plaintext, peer, budget):
+                    emitted = True
+            encode_reset_stream(
+                ResetStreamFrame(UInt64(rsid), rcode, UInt64(0)),
+                plaintext,
+            )
+            var fin_done = False
+            try:
+                fin_done = self.http3_connections[slot].stream_fin_received(
+                    rsid
+                )
+            except:
+                pass
+            if not fin_done:
+                encode_stop_sending(
+                    StopSendingFrame(UInt64(rsid), rcode),
+                    plaintext,
+                )
+            try:
+                self.http3_connections[slot].close_request_stream(rsid)
+            except:
+                pass
+        self.connections[slot].h3_reset_tx.clear()
 
         # Replacements for CIDs the peer retired (RFC 9000 sec 5.1.2).
         while (
@@ -2920,11 +3093,11 @@ struct QuicListener(Movable):
     ) raises -> List[UInt8]:
         """Materialize a server-side Initial packet that carries the slot's pending egress CRYPTO bytes.
         """
-        if (
-            slot < len(self.connections)
-            and self.connections[slot].conn.state == CONN_STATE_DRAINING
+        if slot < len(self.connections) and (
+            self.connections[slot].conn.state == CONN_STATE_DRAINING
+            or self.connections[slot].initial_keys_discarded
         ):
-            return List[UInt8]()  # RFC 9000 sec 10.2.2
+            return List[UInt8]()  # RFC 9000 sec 10.2.2 / RFC 9001 sec 4.9.1
         # space leads when one is owed (RFC 9000 sec 13.1).
         var qbytes = List[UInt8]()
         var payload = self._take_lh_ack(slot, 0)
@@ -2992,7 +3165,11 @@ struct QuicListener(Movable):
         conn.tx_initial_pn = pn + UInt64(1)
         conn.tx_initial_offset = conn.tx_initial_offset + UInt64(len(qbytes))
         self.connections[slot] = conn^
-        if eliciting and slot < len(self.loss_init):
+        if (
+            eliciting
+            and slot < len(self.loss_init)
+            and self.connections[slot].conn.state != CONN_STATE_CLOSING
+        ):
             self.loss_init[slot].on_sent(
                 pn, tracked^, _monotonic_ms(), size=UInt64(len(datagram))
             )
@@ -3123,7 +3300,11 @@ struct QuicListener(Movable):
         # ``conn`` was copied before the owed ACK was taken above.
         conn.lh_ack_pending[1] = False
         self.connections[slot] = conn^
-        if len(tracked) > 0 and slot < len(self.loss_hs):
+        if (
+            len(tracked) > 0
+            and slot < len(self.loss_hs)
+            and self.connections[slot].conn.state != CONN_STATE_CLOSING
+        ):
             self.loss_hs[slot].on_sent(
                 pn, tracked^, _monotonic_ms(), size=UInt64(len(protected))
             )

@@ -66,6 +66,15 @@ def append_ack_ranges(ack: AckFrame, mut out: List[UInt64]):
         out.append(hi)
 
 
+def is_known_frame_type(buf: Span[UInt8, _]) -> Bool:
+    """Whether the leading frame type byte is a recognized QUIC v1 / RFC 9221 frame type.
+    """
+    if len(buf) == 0:
+        return True
+    var t = buf[0]
+    return t <= 0x1E or t == 0x30 or t == 0x31
+
+
 def frame_allowed_before_1rtt(buf: Span[UInt8, _]) -> Bool:
     """Whether the frame at the start of ``buf`` may appear in an Initial or Handshake packet (RFC 9000 sec 12.4, table 3).
     """
