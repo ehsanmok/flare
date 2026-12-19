@@ -94,9 +94,9 @@ requirements:
   host:
     # Matches the pin in pixi.toml. This read `>=3.0,<4`, which would
     # solve to an OpenSSL the library has never been built against.
-    - openssl >=3.6.1,<4
+    - openssl >=3.6.5,<4
     - ca-certificates
-    - zlib >=1.3.1,<2        # flare's gzip / deflate wrapper
+    - zlib >=1.3.2,<2        # flare's gzip / deflate wrapper
     - libdeflate >=1.22,<2   # flare's gzip encoder
     - libbrotlicommon >=1.2.1,<2 # flare's brotli wrapper
     - libbrotlidec >=1.2.1,<2
@@ -104,9 +104,9 @@ requirements:
   run:
     - mojo >=1.3.0,<2.0.0
     - json >=0.4.3,<0.5
-    - openssl >=3.6.1,<4
+    - openssl >=3.6.5,<4
     - ca-certificates
-    - zlib >=1.3.1,<2        # libflare_zlib.so is loaded at runtime
+    - zlib >=1.3.2,<2        # libflare_zlib.so is loaded at runtime
     - libdeflate >=1.22,<2   # libflare_zlib.so links it for gzip encoding
     - libbrotlicommon >=1.2.1,<2 # libflare_brotli.so is loaded at runtime
     - libbrotlidec >=1.2.1,<2

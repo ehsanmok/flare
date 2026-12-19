@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 # would add a 5MB C dependency); ring is enough for the TLS-handshake
 # side of QUIC (the QUIC AEAD itself runs through OpenSslQuicCrypto
 # on the flare side -- see flare/quic/crypto.mojo).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 # OS trust store loader for the public-internet h3 client path
 # (RustlsQuicConnector.with_system_roots): reads the platform CA
