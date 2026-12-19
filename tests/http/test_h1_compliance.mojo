@@ -21,6 +21,7 @@ from flare.http import (
     Router,
     ok,
 )
+from flare.http._reactor.conn_handle import _request_line_is_http10
 from flare.http._reactor.write_path import serialize_response_into
 from flare.http._server.parse import _parse_http_request_bytes
 from flare.http._server.parse_fast import (
@@ -205,6 +206,45 @@ def test_head_content_length_and_router_fallback() raises:
     var s3 = String(StringSpan(unsafe_from_utf8=Span(wire3)))
     assert_true("Content-Length: 10\r\n" in s3, s3)
     assert_false("flare-spec" in s3, s3)
+
+
+def test_http10_transfer_encoding_rejected() raises:
+    """RFC 9112 §6.1: Transfer-Encoding on HTTP/1.0 MUST be rejected (smuggling defense).
+    """
+    var h10_chunked = (
+        "POST / HTTP/1.0\r\nHost: example.com\r\nTransfer-Encoding:"
+        " chunked\r\n\r\n0\r\n\r\n"
+    )
+    var h10_te_cl = (
+        "POST / HTTP/1.0\r\nHost: example.com\r\nContent-Length:"
+        " 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    var h10_gzip = (
+        "POST / HTTP/1.0\r\nHost: example.com\r\nTransfer-Encoding:"
+        " gzip\r\n\r\n"
+    )
+    # Slow parser rejects all three with 400.
+    assert_true(_parse_err(h10_chunked) != "")
+    assert_true(_parse_err(h10_te_cl) != "")
+    assert_true(_parse_err(h10_gzip) != "")
+    # Fast parser refuses to fast-accept HTTP/1.0 TE (falls back to rejection).
+    assert_equal(_fast_status(h10_chunked), _FP_FALLBACK)
+    # Zero-copy RequestView rejects HTTP/1.0 TE too.
+    var view_rejected = False
+    try:
+        var b = _b(h10_chunked)
+        _ = parse_request_view(Span[UInt8, _](b))
+    except:
+        view_rejected = True
+    assert_true(view_rejected, "parse_request_view must reject HTTP/1.0 TE")
+    # Reactor framing guard detects HTTP/1.0 request line accurately.
+    var raw10 = _b(h10_chunked)
+    assert_true(_request_line_is_http10(Span[UInt8, _](raw10), len(raw10)))
+    var raw11 = _b(
+        "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding:"
+        " chunked\r\n\r\n0\r\n\r\n"
+    )
+    assert_false(_request_line_is_http10(Span[UInt8, _](raw11), len(raw11)))
 
 
 def main() raises:

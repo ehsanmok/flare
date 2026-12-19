@@ -1805,6 +1805,9 @@ from test_h1_compliance import (
 from test_h1_compliance import (
     test_head_content_length_and_router_fallback as test_h1_compliance__test_head_content_length_and_router_fallback,
 )
+from test_h1_compliance import (
+    test_http10_transfer_encoding_rejected as test_h1_compliance__test_http10_transfer_encoding_rejected,
+)
 from test_h1_framing_invariants_property import (
     test_chunk_line_cap_independent_of_segmentation as test_h1_framing_invariants_property__test_chunk_line_cap_independent_of_segmentation,
 )
@@ -7381,6 +7384,7 @@ def main() raises:
     suite.test[
         test_h1_compliance__test_head_content_length_and_router_fallback
     ]()
+    suite.test[test_h1_compliance__test_http10_transfer_encoding_rejected]()
     # tests/http/test_h1_framing_invariants_property.mojo
     suite.test[
         test_h1_framing_invariants_property__test_chunk_line_cap_independent_of_segmentation

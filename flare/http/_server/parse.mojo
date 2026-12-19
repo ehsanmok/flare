@@ -376,6 +376,8 @@ def _parse_http_request_bytes_into(
         raise Error("missing Host header in HTTP/1.1 request")
 
     if te_seen:
+        if version == "HTTP/1.0":
+            raise Error("Transfer-Encoding is not permitted in HTTP/1.0")
         var framing = classify_transfer_coding(te_joined)
         if framing != TE_CHUNKED:
             raise Error(

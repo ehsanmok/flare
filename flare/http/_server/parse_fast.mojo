@@ -320,7 +320,7 @@ def _parse_h1_fast_from_span(
             if name_len == 17 and _eq_icase_bytes(
                 p, line_start, 17, "transfer-encoding"
             ):
-                if saw_te_chunked or content_length >= 0:
+                if is_http10 or saw_te_chunked or content_length >= 0:
                     return _FastParseResult(_FP_FALLBACK, 0, False, False)
                 if val_len == 7 and _eq_icase_bytes(p, val_start, 7, "chunked"):
                     saw_te_chunked = True

@@ -246,6 +246,8 @@ def parse_request_view[
         raise Error("more than one Host header")
     if version == "HTTP/1.1" and host_count == 0:
         raise Error("missing Host header in HTTP/1.1 request")
+    if version == "HTTP/1.0" and hv.count("transfer-encoding") > 0:
+        raise Error("Transfer-Encoding is not permitted in HTTP/1.0")
     if host_count == 1 and not is_absolute_form:
         if not _is_valid_host_bytes(hv.get("host").as_bytes()):
             raise Error("malformed Host header")

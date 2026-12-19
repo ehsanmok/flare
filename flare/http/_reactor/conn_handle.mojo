@@ -173,6 +173,29 @@ def _close_after_parsed(req: Request) -> Bool:
     return _compute_close_after(req.headers, req.version)
 
 
+def _request_line_is_http10(buf: Span[UInt8, _], headers_end: Int) -> Bool:
+    """True when the request line's version token is ``HTTP/1.0``."""
+    var n = min(headers_end, len(buf))
+    var i = 0
+    while i < n and buf[i] != 10:
+        i += 1
+    if i > 0 and buf[i - 1] == 13:
+        i -= 1
+    if i < 9:
+        return False
+    return (
+        buf[i - 9] == 32  # SP
+        and buf[i - 8] == 72  # H
+        and buf[i - 7] == 84  # T
+        and buf[i - 6] == 84  # T
+        and buf[i - 5] == 80  # P
+        and buf[i - 4] == 47  # /
+        and buf[i - 3] == 49  # 1
+        and buf[i - 2] == 46  # .
+        and buf[i - 1] == 48  # 0
+    )
+
+
 def _starts_with_head(buf: Span[UInt8, _]) -> Bool:
     """True when ``buf`` starts with the request-line method ``HEAD ``."""
     return (
@@ -855,6 +878,13 @@ struct ConnHandle(Movable):
             )
             var te = te_cl[0]
             var has_cl = te_cl[1]
+            # RFC 9112 §6.1: Transfer-Encoding is undefined for HTTP/1.0;
+            # reject with 400 to prevent CL/TE smuggling across proxies.
+            if te != TE_ABSENT and _request_line_is_http10(
+                req_span, self.headers_end
+            ):
+                self._queue_error(400, "Bad Request")
+                return Optional[StepResult](self._transition_to_writing())
             if te == TE_UNSUPPORTED:
                 self._queue_error(501, "Not Implemented")
                 return Optional[StepResult](self._transition_to_writing())

@@ -1,0 +1,8 @@
+{
+  "name": "http10_transfer_encoding_reject",
+  "spec": "RFC 9112 §6.1 (Transfer-Encoding is undefined for HTTP/1.0; reject to prevent CL/TE smuggling)",
+  "input_hex": "50 4f 53 54 20 2f 20 48 54 54 50 2f 31 2e 30 0d 0a 48 6f 73 74 3a 20 78 0d 0a 54 72 61 6e 73 66 65 72 2d 45 6e 63 6f 64 69 6e 67 3a 20 63 68 75 6e 6b 65 64 0d 0a 0d 0a 30 0d 0a 0d 0a",
+  "leniency": {},
+  "expect": "reject",
+  "expect_reason": "Transfer-Encoding is not permitted in HTTP/1.0"
+}
