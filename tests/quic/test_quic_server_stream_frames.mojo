@@ -169,11 +169,11 @@ def _alive_after_stream(sid: UInt64) raises -> Bool:
 
 
 def test_uni_stream_limit_enforced_on_stream_frames() raises:
-    """QUIC-16: the unidirectional limit (3 by default) is enforced like
+    """QUIC-16: the unidirectional limit (16 by default) is enforced like
     the bidirectional one."""
     assert_true(_alive_after_stream(UInt64(2)))  # 1st
-    assert_true(_alive_after_stream(UInt64(10)))  # 3rd
-    assert_false(_alive_after_stream(UInt64(14)), "4th uni stream accepted")
+    assert_true(_alive_after_stream(UInt64(62)))  # 16th
+    assert_false(_alive_after_stream(UInt64(66)), "17th uni stream accepted")
     assert_false(_alive_after_stream(UInt64(400)), "101st bidi stream accepted")
     assert_false(_alive_after_stream(UInt64(1002)), "uni stream 251 accepted")
     assert_true(_alive_after_stream(UInt64(396)))  # 100th bidi
