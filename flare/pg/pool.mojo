@@ -133,7 +133,7 @@ struct PgConfig(Copyable):
         allow_trust: Bool = False,
         idle_timeout_ms: Int = 0,
         max_lifetime_ms: Int = 0,
-        pipeline_depth: Int = 1,
+        pipeline_depth: Int = 16,
     ):
         self.addr = addr
         self.host = String()
@@ -168,7 +168,7 @@ struct PgConfig(Copyable):
         allow_trust: Bool = False,
         idle_timeout_ms: Int = 0,
         max_lifetime_ms: Int = 0,
-        pipeline_depth: Int = 1,
+        pipeline_depth: Int = 16,
     ):
         self = Self(
             addr=SocketAddr.unspecified(port),
@@ -194,7 +194,7 @@ struct PgConfig(Copyable):
         url: String,
         *,
         max_connections: Int = 4,
-        pipeline_depth: Int = 1,
+        pipeline_depth: Int = 16,
         max_waiters: Int = 1024,
         max_result_bytes: Int = 1 << 20,
         max_wait_ms: Int = 10_000,
