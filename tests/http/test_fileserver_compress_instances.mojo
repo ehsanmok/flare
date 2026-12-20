@@ -428,26 +428,37 @@ def _check_compress[
 
 def test_compress_picks_br_exactly_when_brotli_is_linkable() raises:
     var brotli = _brotli_linkable()
-    var c = Compress(_Text(8_000))
+    var c = Compress(_Text(8_000), enable_brotli=True)
     _check_compress(c, 8_000, brotli, "fresh")
     # Again on the same instance: the answer does not drift per request.
     _check_compress(c, 8_000, brotli, "again")
+    # Default Compress prefers fast gzip unless enable_brotli=True is opted in.
+    var default_c = Compress(_Text(8_000))
+    _check_compress(default_c, 8_000, False, "default-gzip")
 
 
 def test_compress_copies_and_settings_agree() raises:
     var brotli = _brotli_linkable()
-    var c = Compress(_Text(4_096), min_size_bytes=1024)
+    var c = Compress(_Text(4_096), min_size_bytes=1024, enable_brotli=True)
     var before = c.copy()
     _ = c.serve(_req("GET", "/data", accept="br, gzip"))
     var after = c.copy()
     _check_compress(before, 4_096, brotli, "copy before")
     _check_compress(after, 4_096, brotli, "copy after")
     var tuned = Compress(
-        _Text(4_096), min_size_bytes=16, brotli_quality=11, gzip_level=9
+        _Text(4_096),
+        min_size_bytes=16,
+        brotli_quality=11,
+        gzip_level=9,
+        enable_brotli=True,
     )
     _check_compress(tuned, 4_096, brotli, "tuned")
     var fast = Compress(
-        _Text(4_096), min_size_bytes=4_096, brotli_quality=0, gzip_level=1
+        _Text(4_096),
+        min_size_bytes=4_096,
+        brotli_quality=0,
+        gzip_level=1,
+        enable_brotli=True,
     )
     _check_compress(fast, 4_096, brotli, "fast")
     var moved = after^
@@ -485,7 +496,6 @@ def test_compress_large_then_small_carry_only_their_own_bytes() raises:
 
 
 def test_compress_over_fileserver() raises:
-    var brotli = _brotli_linkable()
     var root = _tree("stack")
     var stacked = Compress(FileServer.new(root, precompressed=True))
     var copy = stacked.copy()
@@ -507,13 +517,10 @@ def test_compress_over_fileserver() raises:
         assert_false(part.headers.contains("content-encoding"))
         assert_equal(len(part.body), 2_000)
         assert_equal(part.headers.get("content-range"), "bytes 10-2009/20000")
-        # A large identity file is encoded live.
+        # A large identity file is encoded live (default Compress prefers gzip).
         var live = c.serve(_req("GET", "/big.txt", accept="br, gzip"))
         assert_equal(live.status, 200)
-        if brotli:
-            assert_equal(live.headers.get("content-encoding"), "br")
-        else:
-            assert_equal(live.headers.get("content-encoding"), "gzip")
+        assert_equal(live.headers.get("content-encoding"), "gzip")
         assert_equal(live.headers.get("content-length"), String(len(live.body)))
         var dec = _decode(live)
         assert_equal(len(dec), 20_000)
@@ -530,7 +537,6 @@ def test_compress_over_fileserver() raises:
 
 
 def test_in_process_h1_and_h2c_clients() raises:
-    var brotli = _brotli_linkable()
     var root = _tree("inproc")
     var h1 = TestClient(Compress(FileServer.new(root)))
     var h2 = H2cTestClient(Compress(FileServer.new(root)))
@@ -542,7 +548,7 @@ def test_in_process_h1_and_h2c_clients() raises:
         var b = h2.get("/big.txt", hdrs^)
         assert_equal(a.status, 200)
         assert_equal(b.status, 200)
-        var want = _expected(accept, brotli) if String(
+        var want = _expected(accept, False) if String(
             accept
         ).byte_length() > 0 else String("")
         assert_equal(a.headers.get("content-encoding"), want, accept)
@@ -642,7 +648,6 @@ def _drive_live(port: Int, brotli: Bool) raises:
 
 
 def test_live_server_one_and_several_workers() raises:
-    var brotli = _brotli_linkable()
     var root = _tree("live")
     for workers in [1, 3]:
         var srv = HttpServer.bind(SocketAddr.localhost(0))
@@ -651,7 +656,7 @@ def test_live_server_one_and_several_workers() raises:
         var handler = Compress(FileServer.new(root, precompressed=True))
         var pid = _fork_serve(srv^, handler^, workers)
         try:
-            _drive_live(port, brotli)
+            _drive_live(port, False)
         finally:
             kill_forked_server(pid)
     _rmtree(root)

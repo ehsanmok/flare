@@ -7,8 +7,10 @@ from .encoding import (
     Encoding,
     compress_brotli,
     compress_gzip,
+    compress_gzip_in_place,
 )
 from .handler import Handler
+from .headers import _eq_icase
 from .request import Request
 from .response import Response
 from ..utils.dylib import pinned_flare_lib
@@ -416,6 +418,45 @@ def _brotli_available() -> Bool:
         return False
 
 
+comptime _ENC_NONE: Int = 0
+comptime _ENC_GZIP: Int = 1
+comptime _ENC_BR: Int = 2
+
+
+@always_inline
+def _negotiate_encoding_fast(accept: String, brotli_ok: Bool) -> Int:
+    """Zero-allocation encoding pick: 0=identity/none, 1=gzip, 2=br."""
+    var n = accept.byte_length()
+    if n == 0:
+        return _ENC_NONE
+    var src = accept.as_bytes()
+    if n == 4 and _bytes_eq_lit(src, "gzip"):
+        return _ENC_GZIP
+    if n == 2 and _bytes_eq_lit(src, "br"):
+        return _ENC_BR if brotli_ok else _ENC_NONE
+    if (
+        (
+            n == 8
+            and (
+                _bytes_eq_lit(src, "gzip, br") or _bytes_eq_lit(src, "br, gzip")
+            )
+        )
+        or (n == 17 and _bytes_eq_lit(src, "gzip, deflate, br"))
+        or (n == 23 and _bytes_eq_lit(src, "gzip, deflate, br, zstd"))
+    ):
+        return _ENC_BR if brotli_ok else _ENC_GZIP
+    if n == 13 and _bytes_eq_lit(src, "gzip, deflate"):
+        return _ENC_GZIP
+    var pick = _pick_encoding(_accept_encoding_weights(accept), brotli_ok)
+    if pick.quality == 0:
+        return _ENC_NONE
+    if pick.encoding == "br" and brotli_ok:
+        return _ENC_BR
+    if pick.encoding == "gzip":
+        return _ENC_GZIP
+    return _ENC_NONE
+
+
 struct Compress[Inner: Handler & Copyable](Copyable, Handler):
     """Negotiate ``Content-Encoding`` per RFC 9110 paragraph 12.5.3."""
 
@@ -430,8 +471,8 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
         var inner: Self.Inner,
         min_size_bytes: Int = 1024,
         brotli_quality: Int = 5,
-        gzip_level: Int = 6,
-        enable_brotli: Bool = True,
+        gzip_level: Int = 1,
+        enable_brotli: Bool = False,
     ):
         self.inner = inner^
         self.min_size_bytes = min_size_bytes
@@ -440,37 +481,61 @@ struct Compress[Inner: Handler & Copyable](Copyable, Handler):
         self._brotli_ok = enable_brotli and _brotli_available()
 
     def serve(self, req: Request) raises -> Response:
-        var accept = req.headers.get("accept-encoding")
-        var brotli_ok = self._brotli_ok
-        var pick = negotiate_encoding(accept, brotli_ok)
         var resp = self.inner.serve(req).lower()
         if resp._body_len() < self.min_size_bytes:
             return resp^
-        if resp.headers.contains("content-encoding"):
-            # Already encoded upstream; don't double-compress.
+        if resp.status == 206:
             return resp^
-        if resp.status == 206 or resp.headers.contains("content-range"):
-            # selected representation (RFC 9110 §14.4, §8.4). Encoding the
+        # Single-pass scan over response headers (typically 1-2 entries).
+        var h_total = resp.headers.len()
+        var cl_idx = -1
+        for i in range(h_total):
+            ref k = resp.headers._key_ref(i)
+            var kl = k.byte_length()
+            if kl == 16 and _eq_icase(k, "content-encoding"):
+                return resp^
+            if kl == 13 and _eq_icase(k, "content-range"):
+                return resp^
+            if kl == 14 and _eq_icase(k, "content-length"):
+                cl_idx = i
+        # Lookup Accept-Encoding without allocating a copy of the value.
+        var enc = _ENC_NONE
+        var req_h_total = req.headers.len()
+        for i in range(req_h_total):
+            ref rk = req.headers._key_ref(i)
+            if rk.byte_length() == 15 and _eq_icase(rk, "accept-encoding"):
+                enc = _negotiate_encoding_fast(
+                    req.headers._val_ref(i), self._brotli_ok
+                )
+                break
+        # RFC 9110 §12.5.5: every negotiated outcome carries Vary: Accept-Encoding.
+        resp.headers._push("Vary", "Accept-Encoding")
+        if enc == _ENC_NONE:
             return resp^
-        # preferred, every coding refused): RFC 9110 §12.5.5 says to name
-        resp.headers.append("Vary", "Accept-Encoding")
-        if pick.quality == 0:
-            return resp^
-        if pick.encoding == "br" and brotli_ok:
+        if enc == _ENC_GZIP:
+            if resp._shared_body.length == 0 and resp._inline_len == 0:
+                compress_gzip_in_place(resp.body, self.gzip_level)
+            else:
+                var encoded = compress_gzip(resp._body_span(), self.gzip_level)
+                resp._clear_shared_body()
+                resp._inline_len = 0
+                resp.body = encoded^
+            resp.headers._push("Content-Encoding", "gzip")
+        elif enc == _ENC_BR:
             var encoded = compress_brotli(
                 resp._body_span(), self.brotli_quality
             )
             resp._clear_shared_body()
+            resp._inline_len = 0
             resp.body = encoded^
-            resp.headers.set("Content-Encoding", "br")
-        elif pick.encoding == "gzip":
-            var encoded = compress_gzip(resp._body_span(), self.gzip_level)
-            resp._clear_shared_body()
-            resp.body = encoded^
-            resp.headers.set("Content-Encoding", "gzip")
+            resp.headers._push("Content-Encoding", "br")
         else:
             return resp^
-        resp.headers.set("Content-Length", String(len(resp.body)))
+        var cl_str = String(len(resp.body))
+        if cl_idx >= 0:
+            resp.headers._set_at(cl_idx, "Content-Length", cl_str^)
+        else:
+            resp.headers._push("Content-Length", cl_str^)
         return resp^
 
 

@@ -43,6 +43,7 @@ _needs_rebuild() {
     [ ! -f "$INSTALLED" ] && return 0
     [ "$SOURCE" -nt "$TARGET" ] && return 0
     [ "$SCRIPT_DIR/scratch_cache.h" -nt "$TARGET" ] && return 0
+    [ "$SCRIPT_DIR/fast_gzip.h" -nt "$TARGET" ] && return 0
     [ "$CONDA_PREFIX/lib/libz.so" -nt "$TARGET" ] 2>/dev/null && return 0
     [ "$CONDA_PREFIX/lib/libz.dylib" -nt "$TARGET" ] 2>/dev/null && return 0
     [ "$TARGET" -nt "$INSTALLED" ] 2>/dev/null && return 0

@@ -27,6 +27,7 @@
 #include "scratch_cache.h"
 
 #include <libdeflate.h>
+#include "fast_gzip.h"
 
 /* zlib's allocator hooks over the shared scratch cache. */
 static voidpf zscratch_alloc(voidpf opaque, uInt items, uInt size) {
@@ -206,16 +207,22 @@ void flare_zlib_free(void *p) { free(p); }
 
 typedef struct {
     struct libdeflate_compressor* by_level[GZIP_LEVELS];
+    flare_fgz_state* fgz;
+    uint8_t* scratch;
+    size_t scratch_cap;
 } gzip_compressors;
 
 static pthread_key_t gzip_key;
 static pthread_once_t gzip_once = PTHREAD_ONCE_INIT;
 static int gzip_key_ok = 0;
+static __thread gzip_compressors* tls_gzip = NULL;
 
 static void gzip_release(void* p) {
     gzip_compressors* g = (gzip_compressors*)p;
     for (int i = 0; i < GZIP_LEVELS; i++)
         if (g->by_level[i]) libdeflate_free_compressor(g->by_level[i]);
+    free(g->fgz);
+    free(g->scratch);
     free(g);
 }
 
@@ -226,18 +233,24 @@ static void gzip_key_init(void) {
 static int compress_gzip_zlib(const void *in_buf, int in_len,
                               void *out_buf, int out_cap, int level);
 
-static struct libdeflate_compressor* gzip_compressor(int level) {
+static gzip_compressors* gzip_tls_state(void) {
+    gzip_compressors* g = tls_gzip;
+    if (g) return g;
     pthread_once(&gzip_once, gzip_key_init);
     if (!gzip_key_ok) return NULL;
-    gzip_compressors* g = (gzip_compressors*)pthread_getspecific(gzip_key);
-    if (!g) {
-        g = (gzip_compressors*)calloc(1, sizeof(gzip_compressors));
-        if (!g) return NULL;
-        if (pthread_setspecific(gzip_key, g) != 0) {
-            free(g);
-            return NULL;
-        }
+    g = (gzip_compressors*)calloc(1, sizeof(gzip_compressors));
+    if (!g) return NULL;
+    if (pthread_setspecific(gzip_key, g) != 0) {
+        free(g);
+        return NULL;
     }
+    tls_gzip = g;
+    return g;
+}
+
+static struct libdeflate_compressor* gzip_compressor(int level) {
+    gzip_compressors* g = gzip_tls_state();
+    if (!g) return NULL;
     if (!g->by_level[level])
         g->by_level[level] = libdeflate_alloc_compressor(level);
     return g->by_level[level];
@@ -271,6 +284,61 @@ int flare_compress_gzip(const void *in_buf, int in_len,
                                         out_buf, (size_t)out_cap);
     /* 0 means the output did not fit: an error, never a cut stream. */
     if (n == 0) return Z_BUF_ERROR;
+    return (int)n;
+}
+
+/**
+ * Compress ``in_len`` bytes from ``in_buf`` into a reusable per-thread scratch
+ * buffer and return the compressed byte count + pointer via ``*out_ptr``.
+ * Valid on the calling thread until the next call to ``flare_compress_gzip_tls``.
+ */
+int flare_compress_gzip_tls(const void *in_buf, int in_len,
+                            int level, const uint8_t **out_ptr) {
+    if (in_len < 0 || !out_ptr) return Z_STREAM_ERROR;
+    if (level < 0) level = 6;
+    if (level > 9) level = 9;
+    gzip_compressors* g = gzip_tls_state();
+    if (!g) return Z_MEM_ERROR;
+    /* Fast zero-memset path for level 1 on small/medium HTTP responses. */
+    if (level == 1 && in_len > 0 && in_len <= (int)FGZ_MAX_IN) {
+        size_t need = (size_t)in_len + 64u;
+        if (need > g->scratch_cap) {
+            size_t new_cap = need < 16384u ? 16384u : need;
+            uint8_t* p = (uint8_t*)realloc(g->scratch, new_cap);
+            if (!p) return Z_MEM_ERROR;
+            g->scratch = p;
+            g->scratch_cap = new_cap;
+        }
+        if (!g->fgz) {
+            g->fgz = (flare_fgz_state*)calloc(1, sizeof(flare_fgz_state));
+        }
+        if (g->fgz) {
+            int n = flare_fgz_compress(
+                g->fgz, (const uint8_t*)in_buf, (uint32_t)in_len,
+                g->scratch, (uint32_t)g->scratch_cap
+            );
+            if (n > 0) {
+                *out_ptr = g->scratch;
+                return n;
+            }
+        }
+    }
+    if (!g->by_level[level]) {
+        g->by_level[level] = libdeflate_alloc_compressor(level);
+        if (!g->by_level[level]) return Z_MEM_ERROR;
+    }
+    size_t need = libdeflate_gzip_compress_bound(g->by_level[level], (size_t)in_len);
+    if (need > g->scratch_cap) {
+        size_t new_cap = need < 16384 ? 16384 : need;
+        uint8_t* p = (uint8_t*)realloc(g->scratch, new_cap);
+        if (!p) return Z_MEM_ERROR;
+        g->scratch = p;
+        g->scratch_cap = new_cap;
+    }
+    size_t n = libdeflate_gzip_compress(g->by_level[level], in_buf, (size_t)in_len,
+                                        g->scratch, g->scratch_cap);
+    if (n == 0) return Z_BUF_ERROR;
+    *out_ptr = g->scratch;
     return (int)n;
 }
 

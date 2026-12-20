@@ -214,7 +214,7 @@ structure CCfg where
 
 /-- The encoding branch: append `Vary: Accept-Encoding`, replace the body,
 set Content-Encoding and Content-Length.
-mirrors flare/http/middleware.mojo#Compress.serve sha=a923427902b8 at=ed1f9c86 -/
+mirrors flare/http/middleware.mojo#Compress.serve sha=fc791b979eb4 at=288fcb10 -/
 def encodeAs (c : CCfg) (e : Enc) (x : Resp) : Resp :=
   let b := c.encode e x.body
   { x with body := b,
@@ -227,7 +227,7 @@ def isPartial (x : Resp) : Bool := x.status == 206 || hasH x.hdrs "content-range
 
 /-- `Compress.serve` after the APP-26 fix but before the APP-27 one: partial
 responses pass through, the identity branches still lack `Vary`.
-mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=917d4fabbd93 at=ed1f9c86 (APP-26 fixed, APP-27 not) -/
+mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=930ebb0da773 at=288fcb10 (APP-26 fixed, APP-27 not) -/
 def compressNoVary (c : CCfg) (x : Resp) : Resp :=
   if c.pick.q == 0 then x
   else if x.body.length < c.minSize then x
@@ -245,7 +245,7 @@ too small, already encoded or partial pass through untouched; every other
 response carries `Vary: Accept-Encoding`, whether it is encoded or left as
 identity (no usable `Accept-Encoding`, identity preferred, every coding
 refused, brotli unavailable).
-mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=917d4fabbd93 at=ed1f9c86 (fixed, APP-26, APP-27) -/
+mirrors flare/http/middleware.mojo#Compress+Compress.__init__+Compress.serve sha=930ebb0da773 at=288fcb10 (fixed, APP-26, APP-27) -/
 def compress (c : CCfg) (x : Resp) : Resp :=
   if x.body.length < c.minSize then x
   else if hasH x.hdrs "content-encoding" then x

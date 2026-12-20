@@ -111,51 +111,72 @@ def decompress_deflate(
 
 
 def compress_gzip(data: Span[UInt8, _], level: Int = 6) raises -> List[UInt8]:
-    """Compress bytes using gzip via zlib."""
-    if len(data) == 0:
+    """Compress bytes using gzip via thread-local libdeflate scratch buffer."""
+    var n = len(data)
+    if n == 0:
         return List[UInt8]()
     var fn_comp = pinned_dl_sym[
         "zlib",
-        "flare_compress_gzip",
-        def(Int, c_int, Int, c_int, c_int) thin abi("C") -> c_int,
+        "flare_compress_gzip_tls",
+        def(Int, c_int, c_int, Int) thin abi("C") -> c_int,
     ]()
-    var n = len(data)
-    var cap = n + (n >> 12) + 64
-    var out = List[UInt8](capacity=cap)
-    out.resize(unsafe_uninit_length=cap)
+    var out_addr: Int = 0
     var written = Int(
         fn_comp(
             Int(data.unsafe_ptr()),
             c_int(n),
-            Int(out.unsafe_ptr()),
-            c_int(cap),
             c_int(level),
+            Int(Pointer(to=out_addr)),
         )
     )
-    if written == -5:
-        var fn_bound = pinned_dl_sym[
-            "zlib",
-            "flare_gzip_compress_bound",
-            def(c_int) thin abi("C") -> c_int,
-        ]()
-        cap = Int(fn_bound(c_int(n)))
-        if cap < 32:
-            cap = n + (n >> 10) + 32
-        out = List[UInt8](capacity=cap)
-        out.resize(unsafe_uninit_length=cap)
-        written = Int(
-            fn_comp(
-                Int(data.unsafe_ptr()),
-                c_int(n),
-                Int(out.unsafe_ptr()),
-                c_int(cap),
-                c_int(level),
-            )
-        )
     if written < 0:
-        raise Error("flare_compress_gzip failed: " + String(written))
-    out.shrink(written)
+        raise Error("flare_compress_gzip_tls failed: " + String(written))
+    var out = List[UInt8](capacity=written)
+    out.resize(unsafe_uninit_length=written)
+    if written > 0:
+        unsafe_memcpy(
+            dest=out.unsafe_ptr(),
+            src=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=out_addr),
+            count=written,
+        )
     return out^
+
+
+def compress_gzip_in_place(mut buf: List[UInt8], level: Int = 1) raises:
+    """Compress ``buf`` in-place via the thread-local libdeflate scratch buffer.
+
+    Avoids allocating a new ``List[UInt8]`` when the compressed output fits in
+    ``buf``'s existing capacity (the common case for compressible payloads).
+    """
+    var n = len(buf)
+    if n == 0:
+        return
+    var fn_comp = pinned_dl_sym[
+        "zlib",
+        "flare_compress_gzip_tls",
+        def(Int, c_int, c_int, Int) thin abi("C") -> c_int,
+    ]()
+    var out_addr: Int = 0
+    var written = Int(
+        fn_comp(
+            Int(buf.unsafe_ptr()),
+            c_int(n),
+            c_int(level),
+            Int(Pointer(to=out_addr)),
+        )
+    )
+    if written < 0:
+        raise Error("flare_compress_gzip_tls failed: " + String(written))
+    if written <= n:
+        buf.shrink(written)
+    else:
+        buf.resize(unsafe_uninit_length=written)
+    if written > 0:
+        unsafe_memcpy(
+            dest=buf.unsafe_ptr(),
+            src=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=out_addr),
+            count=written,
+        )
 
 
 def decode_content(
