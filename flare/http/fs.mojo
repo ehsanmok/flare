@@ -140,6 +140,7 @@ def _fs_stat_fingerprint(path: String) -> String:
                 Int(Pointer(to=ino)),
             )
         )
+        _ = pbuf^
         if rc != 0:
             return String("")
         return String(mtime) + ":" + String(sz) + ":" + String(ino)
