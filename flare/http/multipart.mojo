@@ -240,9 +240,14 @@ struct MultipartForm(Copyable, Defaultable):
 
 
 def parse_multipart_form_data(
-    body: List[UInt8], content_type: String
+    body: List[UInt8], content_type: String, max_parts: Int = 1000
 ) raises -> MultipartForm:
-    """Parse a buffered multipart/form-data body."""
+    """Parse a buffered multipart/form-data body.
+
+    Rejects payloads with more than ``max_parts`` parts (default 1000) to
+    protect against multipart-flood DoS attacks. Pass ``max_parts=0`` to
+    disable the cap.
+    """
     var boundary = _extract_boundary(content_type)
     var bb = List[UInt8]()
     bb.append(UInt8(45))
@@ -265,6 +270,7 @@ def parse_multipart_form_data(
     var pos = first + len(bb_span)
 
     var form = MultipartForm()
+    var part_count = 0
 
     while pos < len(body):
         # Look at the two bytes after the boundary.
@@ -272,6 +278,9 @@ def parse_multipart_form_data(
             if body[pos] == 45 and body[pos + 1] == 45:
                 # Closing boundary: --<bnd>--
                 return form^
+        part_count += 1
+        if max_parts > 0 and part_count > max_parts:
+            raise Error("multipart: too many parts")
         # Skip CRLF after boundary.
         if pos + 2 <= len(body) and body[pos] == 13 and body[pos + 1] == 10:
             pos += 2

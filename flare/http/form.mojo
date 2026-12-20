@@ -141,14 +141,22 @@ struct FormData(Copyable, Defaultable):
         return out^
 
 
-def parse_form_urlencoded(body: String) raises -> FormData:
-    """Parse ``application/x-www-form-urlencoded`` bytes into a ``FormData``."""
+def parse_form_urlencoded(
+    body: String, max_fields: Int = 1000
+) raises -> FormData:
+    """Parse ``application/x-www-form-urlencoded`` bytes into a ``FormData``.
+
+    Rejects bodies with more than ``max_fields`` entries (default 1000) to
+    protect against hash-flood / field-count DoS attacks. Pass ``max_fields=0``
+    to disable the cap.
+    """
     var out = FormData()
     var n = body.byte_length()
     if n == 0:
         return out^
     var src = body.unsafe_ptr()
     var pos = 0
+    var count = 0
     while pos < n:
         var pair_end = n
         for i in range(pos, n):
@@ -157,6 +165,9 @@ def parse_form_urlencoded(body: String) raises -> FormData:
                 pair_end = i
                 break
         if pair_end > pos:
+            count += 1
+            if max_fields > 0 and count > max_fields:
+                raise Error("form: too many fields")
             var eq = pair_end
             for i in range(pos, pair_end):
                 if src[unsafe_offset=i] == 61:  # '='

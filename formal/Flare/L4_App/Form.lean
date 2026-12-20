@@ -120,25 +120,25 @@ def isSep (c : UInt8) : Bool := c = 38 || c = 59
 
 /-- Split off the first pair: bytes before the first `&`/`;`, and the bytes
 after it (`[]` when there is no separator: `pos = n + 1` ends the loop).
-mirrors flare/http/form.mojo#parse_form_urlencoded sha=ec7b9d9e3545 at=59bda50f -/
+mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 -/
 def breakSep : Bytes → Bytes × Bytes
   | [] => ([], [])
   | c :: r => if isSep c then ([], r) else ((c :: (breakSep r).1), (breakSep r).2)
 
 /-- Split a pair at the first `=`; `none` = no `=` (value `""`).
-mirrors flare/http/form.mojo#parse_form_urlencoded sha=ec7b9d9e3545 at=59bda50f -/
+mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 -/
 def breakEq : Bytes → Bytes × Option Bytes
   | [] => ([], none)
   | c :: r => if c = 61 then ([], some r) else ((c :: (breakEq r).1), (breakEq r).2)
 
 /-- One `name=value` pair, decoded with `dec`.
-mirrors flare/http/form.mojo#parse_form_urlencoded sha=ec7b9d9e3545 at=59bda50f -/
+mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 -/
 def parsePairWith (dec : Bytes → Option Bytes) (f : Bytes) : Option (Bytes × Bytes) := do
   let a ← dec (breakEq f).1
   let b ← dec ((breakEq f).2.getD [])
   pure (a, b)
 
-/-- mirrors flare/http/form.mojo#parse_form_urlencoded sha=ec7b9d9e3545 at=fe97b5fc (fixed, APP-24): decode with the
+/-- mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 (fixed, APP-24): decode with the
 validating `urldecode`. -/
 def parsePair : Bytes → Option (Bytes × Bytes) := parsePairWith urldecode
 
@@ -153,7 +153,7 @@ theorem breakSep_snd_length (c : UInt8) (r : Bytes) :
   · simp
   · exact breakSep_snd_le r
 
-/-- mirrors flare/http/form.mojo#parse_form_urlencoded sha=ec7b9d9e3545 at=59bda50f (the `while pos < n` loop;
+/-- mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 (the `while pos < n` loop;
 an empty pair is skipped), with the decoder as a parameter. -/
 def parseFormWith (dec : Bytes → Option Bytes) (b : Bytes) : Option (List (Bytes × Bytes)) :=
   match b with
@@ -169,9 +169,35 @@ def parseFormWith (dec : Bytes → Option Bytes) (b : Bytes) : Option (List (Byt
 termination_by b.length
 decreasing_by all_goals (have := breakSep_snd_length c r; simp_all; omega)
 
-/-- mirrors flare/http/form.mojo#FormData.to_urlencoded+parse_form_urlencoded sha=b4b44882bbe1 at=fe97b5fc (fixed, APP-24): `parse_form_urlencoded`
-as shipped (validating `urldecode`). -/
+/-- mirrors flare/http/form.mojo#FormData.to_urlencoded+parse_form_urlencoded sha=834ec8255036 at=288fcb10 (fixed, APP-24): `parse_form_urlencoded`
+with `max_fields = 0` (uncapped, validating `urldecode`). -/
 def parseForm : Bytes → Option (List (Bytes × Bytes)) := parseFormWith urldecode
+
+/-- Bounded loop of `parse_form_urlencoded` (`max_fields > 0` rejects bodies
+with more than `max_fields` non-empty pairs; `max_fields = 0` disables the cap).
+mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 -/
+def parseFormWithCapAux (dec : Bytes → Option Bytes) (maxFields count : Nat)
+    (b : Bytes) : Option (List (Bytes × Bytes)) :=
+  match b with
+  | [] => some []
+  | c :: r =>
+    let f := (breakSep (c :: r)).1
+    let rest := (breakSep (c :: r)).2
+    if f = [] then parseFormWithCapAux dec maxFields count rest
+    else
+      let count' := count + 1
+      if maxFields > 0 && count' > maxFields then none
+      else do
+        let p ← parsePairWith dec f
+        let ps ← parseFormWithCapAux dec maxFields count' rest
+        pure (p :: ps)
+termination_by b.length
+decreasing_by all_goals (have := breakSep_snd_length c r; simp_all; omega)
+
+/-- `parse_form_urlencoded` with explicit `max_fields` cap (default 1000 in Mojo).
+mirrors flare/http/form.mojo#parse_form_urlencoded sha=a4bdb0fb0767 at=288fcb10 -/
+def parseFormCapped (maxFields : Nat := 1000) (b : Bytes) : Option (List (Bytes × Bytes)) :=
+  parseFormWithCapAux urldecode maxFields 0 b
 
 def serPair (p : Bytes × Bytes) : Bytes := urlencode p.1 ++ 61 :: urlencode p.2
 
@@ -367,5 +393,68 @@ theorem parseForm_toUrlencoded (ps : List (Bytes × Bytes))
     parseForm (toUrlencoded ps) = some ps :=
   parseFormWith_toUrlencoded _ ps
     (fun p hp => ⟨urldecode_urlencode _ (h p hp).1, urldecode_urlencode _ (h p hp).2⟩)
+
+/-- With `maxFields = 0`, the bounded loop agrees with `parseFormWith`. -/
+theorem parseFormWithCapAux_zero (dec : Bytes → Option Bytes) (count : Nat) (b : Bytes) :
+    parseFormWithCapAux dec 0 count b = parseFormWith dec b := by
+  cases b with
+  | nil => simp [parseFormWithCapAux, parseFormWith]
+  | cons c r =>
+    rw [parseFormWithCapAux.eq_def, parseFormWith.eq_def]
+    dsimp only
+    have hlt : (breakSep (c :: r)).2.length < (c :: r).length := by
+      have := breakSep_snd_length c r; simp; omega
+    split
+    · exact parseFormWithCapAux_zero dec count (breakSep (c :: r)).2
+    · simp only [Nat.lt_irrefl, decide_false, Bool.false_and, Bool.false_eq_true, ite_false]
+      cases parsePairWith dec (breakSep (c :: r)).1 with
+      | none => rfl
+      | some p =>
+        simp only [bind, Option.bind, pure]
+        rw [parseFormWithCapAux_zero dec (count + 1) (breakSep (c :: r)).2]
+termination_by b.length
+
+/-- Any successful capped parse returns at most `maxFields` entries when `maxFields > 0`. -/
+theorem parseFormWithCapAux_bound (dec : Bytes → Option Bytes) (maxFields count : Nat)
+    (b : Bytes) (ps : List (Bytes × Bytes))
+    (hpos : maxFields > 0)
+    (h : parseFormWithCapAux dec maxFields count b = some ps) :
+    count + ps.length ≤ maxFields ∨ ps = [] := by
+  cases b with
+  | nil =>
+    rw [parseFormWithCapAux.eq_def] at h
+    simp at h; subst h; exact Or.inr rfl
+  | cons c r =>
+    rw [parseFormWithCapAux.eq_def] at h
+    have hlt : (breakSep (c :: r)).2.length < (c :: r).length := by
+      have := breakSep_snd_length c r; simp; omega
+    dsimp only at h
+    split at h
+    · exact parseFormWithCapAux_bound dec maxFields count (breakSep (c :: r)).2 ps hpos h
+    · split at h
+      · cases h
+      · rename_i hnot
+        have hle : count + 1 ≤ maxFields := by
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hnot
+          omega
+        cases hp : parsePairWith dec (breakSep (c :: r)).1 with
+        | none => simp [hp, bind, Option.bind] at h
+        | some p =>
+          cases hrest : parseFormWithCapAux dec maxFields (count + 1) (breakSep (c :: r)).2 with
+          | none => simp [hp, hrest, bind, Option.bind] at h
+          | some rest =>
+            simp only [hp, hrest, bind, Option.bind, pure, Option.some.injEq] at h
+            subst h
+            rcases parseFormWithCapAux_bound dec maxFields (count + 1) (breakSep (c :: r)).2 rest hpos hrest with h1 | h2
+            · left; simp; omega
+            · left; subst h2; simp; omega
+termination_by b.length
+
+theorem parseFormCapped_bound (maxFields : Nat) (b : Bytes) (ps : List (Bytes × Bytes))
+    (hpos : maxFields > 0) (h : parseFormCapped maxFields b = some ps) :
+    ps.length ≤ maxFields := by
+  rcases parseFormWithCapAux_bound urldecode maxFields 0 b ps hpos h with h1 | h2
+  · omega
+  · subst h2; simp
 
 end Flare.L4.Form
