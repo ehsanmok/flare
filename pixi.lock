@@ -159,7 +159,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[b6ccbf97] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
@@ -281,7 +281,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-aarch64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[c3eb5dd9] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -385,7 +385,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[fe9c3cdc] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
   default:
     channels:
@@ -463,7 +463,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/binutils_impl_linux-aarch64-2.46.1-bootstrap_h7a78c10_3.conda
@@ -534,7 +534,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-aarch64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
@@ -586,7 +586,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
   dev:
     channels:
     - url: https://prefix.dev/mojo-forge/
@@ -703,7 +703,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[b6ccbf97] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
@@ -796,7 +796,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-aarch64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[c3eb5dd9] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -870,7 +870,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[fe9c3cdc] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
   formal:
     channels:
@@ -954,7 +954,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/binutils_impl_linux-aarch64-2.46.1-bootstrap_h7a78c10_3.conda
@@ -1028,7 +1028,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-aarch64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
@@ -1108,7 +1108,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
   fuzz:
     channels:
     - url: https://prefix.dev/mojo-forge/
@@ -1226,7 +1226,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://prefix.dev/mojo-forge/noarch/mozz-0.2.3-h4616a5c_0.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[b6ccbf97] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
@@ -1320,7 +1320,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://prefix.dev/mojo-forge/noarch/mozz-0.2.3-h4616a5c_0.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[c3eb5dd9] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -1395,7 +1395,7 @@ environments:
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
       - conda: https://prefix.dev/mojo-forge/noarch/mozz-0.2.3-h4616a5c_0.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - conda_source: mojodoc[fe9c3cdc] @ git+https://github.com/ehsanmok/mojodoc?tag=v0.1.3#7abf46d183c5d2f1b4a7ab02c231559d107484e8
   metrics:
     channels:
@@ -1476,7 +1476,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - pypi: https://files.pythonhosted.org/packages/2c/d7/964eefbc48f7656596f7498d5ab83ece97a402a86967fb65b7c1da5b13b6/lizard-1.26.2-py2.py3-none-any.whl
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
@@ -1548,7 +1548,7 @@ environments:
       - conda: https://conda.modular.com/max/linux-aarch64/mojo-compiler-1.3.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mblack-26.8.0-release.conda
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
-      - conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - pypi: https://files.pythonhosted.org/packages/2c/d7/964eefbc48f7656596f7498d5ab83ece97a402a86967fb65b7c1da5b13b6/lizard-1.26.2-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl
       osx-arm64:
@@ -1602,7 +1602,7 @@ environments:
       - conda: https://conda.modular.com/max/noarch/mojo-python-1.3.0-libpython_release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-1.3.0-release.conda
       - conda: https://conda.modular.com/max/osx-arm64/mojo-compiler-1.3.0-release.conda
-      - conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
+      - conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
       - pypi: https://files.pythonhosted.org/packages/2c/d7/964eefbc48f7656596f7498d5ab83ece97a402a86967fb65b7c1da5b13b6/lizard-1.26.2-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl
 packages:
@@ -7130,49 +7130,8 @@ packages:
   run_exports: {}
   size: 20708
   timestamp: 1797623919023
-- conda_source: json[489f56df] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
-  version: 0.4.3
-  build: hb0f4dca_0
-  subdir: linux-64
-  variants:
-    target_platform: linux-64
-  depends:
-  - libgcc >=16
-  - libstdcxx >=16
-  - mojo >=1.3.0,<2.0.0
-  - simdjson >=4.2.4,<5
-  - simdjson >=4.6.11,<4.7.0a0
-  constrains:
-  - max-core ==26.8
-  license: MIT
-  build_packages:
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-default_hfdba357_103.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/binutils_linux-64-2.46.1-default_h4852527_103.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/gcc_impl_linux-64-16.2.0-hf10c6be_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/gcc_linux-64-16.2.0-h0ab548f_4.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/gxx_impl_linux-64-16.2.0-h0d273dc_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/gxx_linux-64-16.2.0-h223162a_4.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/ld_impl_linux-64-2.46.1-default_hbd61a6d_103.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libsanitizer-16.2.0-h3048135_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/zstd-1.5.7-hb78ec9c_7.conda
-  - conda: https://conda.anaconda.org/conda-forge/noarch/kernel-headers_linux-64-4.18.0-he073ed8_9.conda
-  - conda: https://conda.anaconda.org/conda-forge/noarch/libgcc-devel_linux-64-16.2.0-he3ce08f_108.conda
-  - conda: https://conda.anaconda.org/conda-forge/noarch/libstdcxx-devel_linux-64-16.2.0-h86e191b_108.conda
-  - conda: https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
-  - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-  host_packages:
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda
-  - conda: https://conda.anaconda.org/conda-forge/linux-64/simdjson-4.6.11-h4dbf13b_0.conda
-- conda_source: json[4d2087b3] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
-  version: 0.4.3
+- conda_source: json[25771ed2] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
+  version: 0.5.0
   build: h60d57d3_0
   subdir: osx-arm64
   variants:
@@ -7224,8 +7183,49 @@ packages:
   host_packages:
   - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda
   - conda: https://conda.anaconda.org/conda-forge/osx-arm64/simdjson-4.6.11-hfbe1efa_0.conda
-- conda_source: json[cfd0cb2f] @ git+https://github.com/ehsanmok/json?tag=v0.4.3#81c4338781d4f2ba3d79a74eb5a4a07a4883e9f3
-  version: 0.4.3
+- conda_source: json[58219243] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
+  version: 0.5.0
+  build: hb0f4dca_0
+  subdir: linux-64
+  variants:
+    target_platform: linux-64
+  depends:
+  - libgcc >=16
+  - libstdcxx >=16
+  - mojo >=1.3.0,<2.0.0
+  - simdjson >=4.2.4,<5
+  - simdjson >=4.6.11,<4.7.0a0
+  constrains:
+  - max-core ==26.8
+  license: MIT
+  build_packages:
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-default_hfdba357_103.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/binutils_linux-64-2.46.1-default_h4852527_103.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/gcc_impl_linux-64-16.2.0-hf10c6be_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/gcc_linux-64-16.2.0-h0ab548f_4.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/gxx_impl_linux-64-16.2.0-h0d273dc_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/gxx_linux-64-16.2.0-h223162a_4.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/ld_impl_linux-64-2.46.1-default_hbd61a6d_103.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libsanitizer-16.2.0-h3048135_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/zstd-1.5.7-hb78ec9c_7.conda
+  - conda: https://conda.anaconda.org/conda-forge/noarch/kernel-headers_linux-64-4.18.0-he073ed8_9.conda
+  - conda: https://conda.anaconda.org/conda-forge/noarch/libgcc-devel_linux-64-16.2.0-he3ce08f_108.conda
+  - conda: https://conda.anaconda.org/conda-forge/noarch/libstdcxx-devel_linux-64-16.2.0-h86e191b_108.conda
+  - conda: https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
+  - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  host_packages:
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda
+  - conda: https://conda.anaconda.org/conda-forge/linux-64/simdjson-4.6.11-h4dbf13b_0.conda
+- conda_source: json[be23253a] @ git+https://github.com/ehsanmok/json?tag=v0.5.0#62f6e47c3a40e56e21c19b10bf0b5bcc2c0aee50
+  version: 0.5.0
   build: he8cfe8b_0
   subdir: linux-aarch64
   variants:

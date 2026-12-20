@@ -427,7 +427,7 @@ struct ResponseImpl[B: Body = InlineBody](Movable):
 
     def json(self) raises -> Value:
         """Parse the body as JSON and return a ``json.Value``."""
-        return loads[target="cpu-simdjson"](self.text())
+        return loads(self.text())
 
     def raise_for_status(self) raises:
         """Raise ``HttpError`` if the status code is not 2xx."""

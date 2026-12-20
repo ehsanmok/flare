@@ -470,7 +470,7 @@ struct Request(Movable):
 
     def json(self) raises -> Value:
         """Parse the request body as JSON."""
-        return loads[target="cpu-simdjson"](self.text())
+        return loads(self.text())
 
     def content_length(self) -> Int:
         """Return the Content-Length header value, or 0 if absent or not a plain decimal of at most 18 digits.
