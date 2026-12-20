@@ -3,12 +3,12 @@ authors = ["ehsanmok <ehsanmok@users.noreply.github.com>"]
 channels = ["https://prefix.dev/mojo-forge", "https://conda.modular.com/max", "conda-forge"]
 name = "flare"
 platforms = ["osx-arm64", "linux-aarch64", "linux-64"]
-version = "0.14.0"
+version = "0.14.1"
 preview = ["pixi-build"]
 
 [package]
 name = "flare"
-version = "0.14.0"
+version = "0.14.1"
 publish = true
 
 [package.build]
@@ -67,7 +67,7 @@ gxx = ">=13"
 # feature.dev automatically).
 [feature.dev.dependencies]
 pre-commit = ">=4.2.0,<5"
-mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.1.3" }
+mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", branch = "main" }
 
 # Linux-only: native debug + race-detection tooling for io_uring
 # root-causing and allocation profiling. gdb -- post-mortem on core
@@ -326,8 +326,8 @@ fuzz-all           = { depends-on = ["fuzz-ws", "fuzz-pmd-context", "fuzz-url", 
 # docs:       build + serve at http://localhost:3000/flare/ (blocks terminal)
 # docs-build: build static HTML → target/doc/ (for CI / GitHub Pages)
 # Run with: pixi run -e dev <task>
-docs       = "mojodoc ./flare --open"
-docs-build = "mojodoc ./flare --out-dir target/doc --base-url /flare/"
+docs       = "mojodoc build ./flare --open"
+docs-build = "mojodoc build ./flare --out-dir target/doc --base-url /flare/"
 
 # ── Format hook (dev-only because it wires pre-commit into .git/hooks) ──────
 # `format` shells out to `mojo format`, which is available in the lean

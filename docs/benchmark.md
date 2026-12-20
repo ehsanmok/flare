@@ -1,3 +1,10 @@
+---
+title: Benchmarks
+section: Architecture & Reference
+order: 9
+summary: Reproducible single-worker and multi-worker HTTP benchmarks and profiling methodology.
+---
+
 # Benchmarks
 
 Reproducible measurements with pinned toolchains, integrity-gated

@@ -1,3 +1,10 @@
+---
+title: Development
+section: Architecture & Reference
+order: 11
+summary: Contributor setup, test suites, fuzz targets, formal verification, and docs builds.
+---
+
 # Development
 
 ```bash

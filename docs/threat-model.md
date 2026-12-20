@@ -1,3 +1,10 @@
+---
+title: Threat Model
+section: Architecture & Reference
+order: 7
+summary: Attack classes, parser defenses, resource budgets, and trust boundaries for Flare deployments.
+---
+
 # Threat model
 
 What flare protects against, what it does not, and where the

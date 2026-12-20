@@ -160,7 +160,7 @@ struct PoolStats(Copyable):
     var quic_dials: Int
 
 
-comptime FLARE_VERSION: String = "0.14.0"
+comptime FLARE_VERSION: String = "0.14.1"
 
 comptime DEFAULT_USER_AGENT: String = "flare/" + FLARE_VERSION
 

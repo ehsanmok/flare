@@ -1,3 +1,10 @@
+---
+title: Cookbook
+section: Architecture & Reference
+order: 2
+summary: End-to-end recipes for PostgreSQL gateways, Redis caches, streaming, and production middleware.
+---
+
 # Cookbook
 
 Examples are organised under [`examples/`](../examples/) into three

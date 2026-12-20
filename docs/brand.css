@@ -1,0 +1,114 @@
+/* Flare documentation brand styling for mojodoc */
+
+:root {
+  --content-max-width: 940px;
+  --sidebar-width: 292px;
+  --flare-ember: #f97316;
+  --flare-amber: #fbbf24;
+  --flare-cyan: #38bdf8;
+}
+
+:root, [data-theme="dark"] {
+  --bg-void: #090b10;
+  --bg-deep: #0e121a;
+  --bg-surface: #141925;
+  --bg-raised: #1a2130;
+  --bg-elevated: #222b3d;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-default: rgba(148, 163, 184, 0.24);
+}
+
+[data-theme="light"] {
+  --bg-void: #fafaf9;
+  --bg-deep: #f5f5f4;
+  --bg-surface: #ffffff;
+  --bg-raised: #f8fafc;
+  --bg-elevated: #e7e5e4;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-default: rgba(15, 23, 42, 0.16);
+}
+
+.logo-img {
+  height: 30px;
+  border-radius: 6px;
+}
+
+/* Keep top navbar links and search bar cleanly separated on every viewport */
+.header-left {
+  flex-shrink: 0;
+}
+
+.header-nav {
+  gap: 0.2rem;
+}
+
+.header-nav-link {
+  white-space: nowrap;
+  padding: 0.25rem 0.55rem;
+}
+
+.header-center {
+  position: static;
+  transform: none;
+  margin-left: auto;
+  margin-right: 1rem;
+  flex-shrink: 1;
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+  max-width: 80ch;
+}
+
+.prose table {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.prose thead {
+  background: var(--bg-raised);
+}
+
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose code:not(pre code) {
+  padding: 0.14em 0.4em;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  font-size: 0.88em;
+}
+
+.prose pre {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--border-subtle);
+}
+
+.prose blockquote {
+  border-left: 3px solid var(--flare-ember);
+  background: color-mix(in srgb, var(--flare-ember) 8%, transparent);
+}
+
+/* Excalidraw SVG diagrams: crisp card frame in both light and dark themes */
+.prose img[src$=".excalidraw.svg"],
+.prose img[src$=".svg"] {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.5rem auto;
+  padding: 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .prose img[src$=".excalidraw.svg"] {
+  background: #fafaf9;
+  border-color: var(--border-default);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
+}

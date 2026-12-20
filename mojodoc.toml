@@ -1,0 +1,69 @@
+[site]
+title = "Flare — High-Performance Networking and Web Stack for Mojo"
+description = "HTTP/1.1, HTTP/2, HTTP/3/QUIC, WebSocket, gRPC, TLS, and async Postgres/Redis on a thread-per-core io_uring/epoll/kqueue reactor in pure Mojo."
+repository = "https://github.com/ehsanmok/flare"
+
+[theme]
+accent = "#f97316"
+mode = "auto"
+logo = "logo.png"
+custom_css = "docs/brand.css"
+footer = "Flare · MIT"
+
+[nav]
+order = [
+  "prelude",
+  "http",
+  "http2",
+  "http3",
+  "ws",
+  "grpc",
+  "tls",
+  "quic",
+  "qpack",
+  "pg",
+  "redis",
+  "runtime",
+  "tcp",
+  "udp",
+  "uds",
+  "dns",
+  "net",
+  "io",
+  "crypto",
+  "openapi",
+  "testing",
+  "utils",
+]
+hide = [
+  "ffi",
+  "tls.ffi",
+  "http.ffi",
+  "flare.tls.ffi",
+  "flare.http.ffi",
+]
+links = [
+  "Quickstart|/docs/getting-started/index.html",
+  "Journeys|/docs/journeys/basic-web-apis/index.html",
+  "Examples|/docs/examples/index.html",
+]
+
+[pages]
+dir = "docs"
+title = "Docs"
+sections = ["Getting Started", "User Journeys", "Examples", "Architecture & Reference"]
+
+[llms]
+enabled = true
+summary = "High-performance networking and web framework for Mojo: HTTP/1.1, HTTP/2, HTTP/3 over QUIC, WebSocket (H1/H2/H3), unary gRPC, TLS 1.3/mTLS, typed extractors, zero-overhead middleware, HTML templates, OpenAPI 3.1, and non-blocking Postgres and Redis drivers on a thread-per-core io_uring/epoll/kqueue reactor."
+notes = """
+Inside a clone of flare, pass `-I .` (`pixi run mojo -I . file.mojo` or `pixi run example-<name>`).
+Key rules:
+(1) `from flare.prelude import *` re-exports common server, client, router, status, and response helpers; protocol internals live under `flare.http`, `flare.http2`, `flare.http3`, `flare.ws`, `flare.grpc`, `flare.tls`, `flare.quic`, `flare.pg`, `flare.redis`, and `flare.runtime`.
+(2) Middleware composes statically as nested structs (`Logger(RequestId(Compress(router^)))`), with zero vtable dispatch on the hot path.
+(3) Handlers implement `Handler` (`def serve(self, req: Request) raises -> Response`) or `HandlerInfallible`; wrap with `Extracted[H]` for typed path, query, header, cookie, form, and JSON extraction (`JsonAs[T]`, `ok_json_value`).
+(4) Never block a reactor worker on slow I/O: use `defer_pg`, `defer_redis`, `defer_after`, or `defer(p)` to park the connection in `ParkTable` and resume when the socket or timer fires.
+(5) `Compress` defaults to fast thread-local gzip (`enable_brotli=False`); pass `enable_brotli=True` to negotiate `Content-Encoding: br`.
+(6) `HttpServer.serve` is single-worker by default; pass `num_workers=N` for thread-per-core `SO_REUSEPORT` scaling and share cross-worker state with `SharedCache` or `PerClientRateLimit`.
+(7) Use `TestClient[H]` and `H2cTestClient[H]` from `flare.testing` to test handlers in-process without opening sockets.
+"""

@@ -1,4 +1,13 @@
+---
+title: Architecture
+section: Architecture & Reference
+order: 0
+summary: Layered dependency rules, sans-I/O protocol engines, thread-per-core reactor, memory-BIO TLS, and deferred I/O.
+---
+
 # Architecture
+
+![Flare architecture overview](diagrams/architecture-overview.excalidraw.svg)
 
 flare is a layered library. Higher layers depend on lower layers and peer
 modules at the same layer don't import each other. The runtime scheduler

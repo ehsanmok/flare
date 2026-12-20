@@ -1,4 +1,13 @@
+---
+title: TLS Strategy
+section: Architecture & Reference
+order: 5
+summary: Memory-BIO OpenSSL integration, ALPN dispatch, live certificate hot-reload, and session resumption.
+---
+
 # TLS strategy
+
+![Unified multi-protocol dispatch on one handler](diagrams/protocol-dispatch.excalidraw.svg)
 
 flare's TLS layer today is **OpenSSL via FFI** through
 [`flare/tls/ffi/openssl_wrapper.cpp`](../flare/tls/ffi/openssl_wrapper.cpp).

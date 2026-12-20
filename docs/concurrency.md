@@ -1,4 +1,13 @@
+---
+title: Concurrency
+section: Architecture & Reference
+order: 3
+summary: Thread-per-core execution model, worker isolation, and safe cross-worker state sharing.
+---
+
 # Concurrency in flare — what is sound, what is the user's job
+
+![Thread-per-core reactor and deferred I/O flow](diagrams/reactor-deferred-flow.excalidraw.svg)
 
 ## What this means for your handlers
 

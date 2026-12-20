@@ -1,3 +1,10 @@
+---
+title: Build Modes
+section: Architecture & Reference
+order: 10
+summary: Safety assertions, AddressSanitizer, ThreadSanitizer, and release build profiles.
+---
+
 # Build modes
 
 flare ships safety asserts on every FFI / unsafe-pointer

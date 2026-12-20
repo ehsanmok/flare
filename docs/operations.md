@@ -1,3 +1,10 @@
+---
+title: Operations
+section: Architecture & Reference
+order: 8
+summary: Production wiring, health checks, graceful drain, metrics, and troubleshooting.
+---
+
 # Operations
 
 Running flare in production. This page is the short, opinionated

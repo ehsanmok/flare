@@ -1,3 +1,10 @@
+---
+title: Features
+section: Architecture & Reference
+order: 1
+summary: Complete public API surface, protocol conformance, and configuration reference for every Flare module.
+---
+
 # Features
 
 Complete inventory of what ships in [`flare/`](../flare/), generated
@@ -565,6 +572,7 @@ on NULL or on anything else.
 | `allow_trust` | `False` | | Also accept a server that asks for no password (`trust`). See [Passwordless servers](#passwordless-servers-allow_trust). |
 | `idle_timeout_ms` | 0 | 0..86 400 000 | Close a connection left idle this long. 0 disables it (never). See [Idle timeout and max lifetime](#idle-timeout-and-max-lifetime). |
 | `max_lifetime_ms` | 0 | 0..86 400 000 | Never hand a connection this old to a new call, and close it. 0 disables it (never). |
+| `pipeline_depth` | 16 | 1..64 | Maximum in-flight pipelined queries per PostgreSQL connection. Set to `1` to disable pipelining. |
 
 Every field is also a constructor keyword argument; set them before
 building the pool. An invalid config
@@ -868,7 +876,7 @@ rather than `Logger[MyHandler]()`.
 | `Logger[Inner]` | Space-delimited per-request line (`[flare] GET /users 200 12ms`) | [`middleware.mojo`](../examples/intermediate/middleware.mojo) |
 | `RequestId[Inner]` | Generate / propagate `X-Request-Id` | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) |
 | `AltSvc[Inner]` | Advertise the HTTP/3 endpoint (`Alt-Svc: h3=":port"; ma=...`, RFC 7838) on HTTP/1.1 and HTTP/2 responses, so browsers move to HTTP/3; a handler's own `Alt-Svc` is kept | [`test_middleware.mojo`](../tests/http/test_middleware.mojo) |
-| `Compress[Inner]` | gzip / brotli / identity content-encoding via q-value negotiation; small-body / already-encoded / partial-content (206, `Content-Range`) skip. Every other response carries `Vary: Accept-Encoding`, including the identity variant (no `Accept-Encoding`, identity preferred, every coding refused), so shared caches keep the variants apart; skipped responses get no `Vary` | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo), [`brotli.mojo`](../examples/intermediate/brotli.mojo) |
+| `Compress[Inner]` | gzip (default via thread-local encoder) / brotli (opt-in via `enable_brotli=True`) / identity content-encoding via q-value negotiation; small-body / already-encoded / partial-content (206, `Content-Range`) skip. Every other response carries `Vary: Accept-Encoding`, including the identity variant (no `Accept-Encoding`, identity preferred, every coding refused), so shared caches keep the variants apart; skipped responses get no `Vary` | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo), [`brotli.mojo`](../examples/intermediate/brotli.mojo) |
 | `CatchPanic[Inner]` | Convert handler panic to sanitised 500 | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) |
 | `Cors[Inner]` + `CorsConfig` | WHATWG Fetch CORS protocol; permissive / allowlist / preflight short-circuit / credentials echo / exposed-headers / max-age. The allowlist is a set, independent of entry order: with `allow_credentials`, a `*` entry authorises nothing (a credentialed response may not use `*`) and the listed origins are matched wherever they appear. Every response carries `Vary: Origin`, including those without an `Origin`, from a rejected origin and the 403 to a rejected preflight, so shared caches keep CORS and non-CORS responses apart | [`cors.mojo`](../examples/intermediate/cors.mojo) |
 | `Conditional[Inner]` | RFC 9110 §13 preconditions: `If-Match` / `If-None-Match` (304 / 412), `If-Modified-Since` / `If-Unmodified-Since`; opt-in auto-ETag from FNV-1a body hash via `Conditional.with_auto_etag`. On unsafe methods, `Conditional.with_validators(inner, lookup)` checks preconditions *before* the handler runs, from a `ValidatorLookup` returning the resource's current `Validators`. **Changed in v0.11 (breaking)**: without a lookup, an unsafe method's preconditions are left to the handler and its response passes through unchanged (it used to run the handler and then rewrite to 412, after the write had happened); only 2xx responses to GET / HEAD are rewritten to 304 / 412 | `flare.http.conditional` |

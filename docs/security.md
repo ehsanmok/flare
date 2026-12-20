@@ -1,3 +1,10 @@
+---
+title: Security
+section: Architecture & Reference
+order: 6
+summary: Default parser bounds, flood mitigations, TLS verification, and protocol hardening across H1, H2, H3, and WebSocket.
+---
+
 # Security
 
 flare's security posture is layered. Each row below lists what

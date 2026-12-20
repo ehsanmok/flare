@@ -1,3 +1,10 @@
+---
+title: Threading
+section: Architecture & Reference
+order: 4
+summary: How Flare schedules worker threads on Mojo's AsyncRT thread engine.
+---
+
 # Threading: the AsyncRT thread engine
 
 flare runs its threads on AsyncRT, the work-queue runtime that the Mojo
