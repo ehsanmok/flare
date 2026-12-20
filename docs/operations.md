@@ -49,7 +49,7 @@ they help median.
   ``TlsAcceptor.reload(...)`` swaps the certificate atomically (a failed
   reload raises and keeps the old certificate). It also rotates the
   session-ticket key: tickets issued before the reload no longer resume.
-  Worked example: [`examples/advanced/cert_reload.mojo`](../examples/advanced/cert_reload.mojo).
+  Worked example: [`examples/advanced/cert_reload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/cert_reload.mojo).
 - Backend rationale + planned rustls-for-QUIC direction:
   [`tls-strategy.md`](tls-strategy.md).
 
@@ -143,9 +143,9 @@ flare ships three layers, all opt-in. Mix them as needed.
 
 | Layer | What it gives you | Source |
 |---|---|---|
-| `RequestId[Inner]` | A per-request ID injected into every log line and echoed in `X-Request-Id` on the response. | [`flare.http.middleware`](../flare/http/middleware.mojo) |
-| `StructuredLogger[Inner]` | One JSON object per response on stdout (method, path, status, duration_us, request_id). Wire to your log shipper directly. | [`flare.http.structured_logger`](../flare/http/structured_logger.mojo) |
-| `Metrics[Inner]` | Prometheus-format counters + histograms on `/metrics`. Cardinality is bounded by the router's route count, not by the URL path. | [`flare.http.metrics`](../flare/http/metrics.mojo) |
+| `RequestId[Inner]` | A per-request ID injected into every log line and echoed in `X-Request-Id` on the response. | [`flare.http.middleware`](https://github.com/ehsanmok/flare/blob/main/flare/http/middleware.mojo) |
+| `StructuredLogger[Inner]` | One JSON object per response on stdout (method, path, status, duration_us, request_id). Wire to your log shipper directly. | [`flare.http.structured_logger`](https://github.com/ehsanmok/flare/blob/main/flare/http/structured_logger.mojo) |
+| `Metrics[Inner]` | Prometheus-format counters + histograms on `/metrics`. Cardinality is bounded by the router's route count, not by the URL path. | [`flare.http.metrics`](https://github.com/ehsanmok/flare/blob/main/flare/http/metrics.mojo) |
 
 Recommended minimum: wire `RequestId[StructuredLogger[YourApp]]`
 on every server. A request-id-bearing log line is the difference

@@ -271,10 +271,10 @@ flare.utils    POSIX FFI thunks (`fork` / `waitpid` / `kill` /
 A single event loop per worker drives every connection. No
 thread-per-connection. No locks on the hot path. The reactor wraps
 `kqueue` on macOS and `epoll` on Linux through a thin abstraction
-in [`flare/runtime/reactor.mojo`](../flare/runtime/reactor.mojo).
+in [`flare/runtime/reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/reactor.mojo).
 
 Each accepted connection owns a small state machine in
-[`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo):
+[`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo):
 
 ```mermaid
 stateDiagram-v2
@@ -296,7 +296,7 @@ connection is finished. The reactor owns the lifecycle.
 Re-arming the idle timer of an HTTP/1.1 connection does not touch the
 wheel on every request. The connection keeps its idle deadline next to the
 fire time of the timer already in the wheel
-([`IdleDeadline`](../flare/http/_reactor/idle_deadline.mojo)). A step only
+([`IdleDeadline`](https://github.com/ehsanmok/flare/blob/main/flare/http/_reactor/idle_deadline.mojo)). A step only
 moves the deadline while the armed timer fires at or before it. When that
 timer fires early it is armed once more for the remainder, and when the
 deadline moves earlier (a write or body timeout shorter than the idle
@@ -360,7 +360,7 @@ quickly will see the cell only between requests.
 
 The Cancel cell is a heap-allocated machine word (`0` = live; `PEER_FIN /
 TIMEOUT / SHUTDOWN` otherwise — see `CancelReason` in
-[`flare/http/cancel.mojo`](../flare/http/cancel.mojo)). The reactor flips
+[`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo)). The reactor flips
 it before the next `cancel.cancelled()` poll. We do not preempt — Mojo
 can't, and synchronous preemption would defeat the per-thread invariant.
 Cooperation is the contract.
@@ -417,7 +417,7 @@ There is no separate `Http2Server` / `Http2Client` /
 `flare.http.HttpClient` are HTTP-version-aware internally:
 
 - `HttpServer.serve(handler, num_workers=N)` runs a unified
-  reactor loop ([`flare/http/_unified_reactor_impl.mojo`](../flare/http/_unified_reactor_impl.mojo))
+  reactor loop ([`flare/http/_unified_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_unified_reactor_impl.mojo))
   that auto-dispatches every accepted TCP connection to either
   the existing HTTP/1.1 `ConnHandle` or the new HTTP/2
   `Http2ConnHandle` based on the first 24 bytes (RFC 9113 §3.4
@@ -428,7 +428,7 @@ There is no separate `Http2Server` / `Http2Client` /
   `flare.http3.Http3Connection` after the rustls QUIC handshake
   selects ALPN `h3`. The same handler is invoked on HTTP/1.1, HTTP/2,
   and HTTP/3 simultaneously; see
-  [`http3_server.mojo`](../examples/advanced/http3_server.mojo).
+  [`http3_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server.mojo).
 - `HttpClient` advertises ALPN `["h2", "http/1.1"]` on every
   TLS ClientHello and dispatches internally based on what
   the server selected; if the server picks `http/1.1` (or
@@ -492,7 +492,7 @@ What *doesn't* port automatically (RFC 9113 §8.2.2):
   wired through the same `WsClient.connect(url)` /
   `WsServer.serve(handler)` surface (negotiated automatically
   via ALPN); HTTP/1.1 Upgrade stays the fallback path. See
-  [`flare/ws/`](../flare/ws/) for the bridge.
+  [`flare/ws/`](https://github.com/ehsanmok/flare/tree/main/flare/ws/) for the bridge.
 
 ### API surface parity
 
@@ -501,21 +501,21 @@ there is no parity table any more -- one type, one shape:
 
 | Surface | Type |
 |---|---|
-| HTTP server (HTTP/1.1 + HTTP/2 via auto-dispatch) | [`flare.http.HttpServer`](../flare/http/server.mojo) |
-| HTTP server (HTTP/1.1 + HTTP/2 + HTTP/3 via ALPN; UDP listener mounted alongside TCP) | [`flare.http.HttpServer.bind_with_http3`](../flare/http/server.mojo) |
-| HTTP client (HTTP/1.1 + HTTP/2 via TLS+ALPN or `prefer_h2c=True`) | [`flare.http.HttpClient`](../flare/http/client.mojo) |
-| WebSocket server (HTTP/1.1 Upgrade) | [`flare.ws.WsServer`](../flare/ws/server.mojo) |
-| WebSocket-over-HTTP/2 server (RFC 8441 Extended CONNECT; reactor sidecar) | [`flare.http.HttpServer.attach_ws_h2`](../flare/http/server.mojo) |
+| HTTP server (HTTP/1.1 + HTTP/2 via auto-dispatch) | [`flare.http.HttpServer`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) |
+| HTTP server (HTTP/1.1 + HTTP/2 + HTTP/3 via ALPN; UDP listener mounted alongside TCP) | [`flare.http.HttpServer.bind_with_http3`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) |
+| HTTP client (HTTP/1.1 + HTTP/2 via TLS+ALPN or `prefer_h2c=True`) | [`flare.http.HttpClient`](https://github.com/ehsanmok/flare/blob/main/flare/http/client.mojo) |
+| WebSocket server (HTTP/1.1 Upgrade) | [`flare.ws.WsServer`](https://github.com/ehsanmok/flare/blob/main/flare/ws/server.mojo) |
+| WebSocket-over-HTTP/2 server (RFC 8441 Extended CONNECT; reactor sidecar) | [`flare.http.HttpServer.attach_ws_h2`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) |
 | WebSocket server (multi-worker via SO_REUSEPORT) | `flare.ws.WsServer.serve(handler, num_workers=N)` |
-| WebSocket client (`ws://` / `wss://` — HTTP/1.1 Upgrade; ALPN advertises `http/1.1` on `wss://` to lock in the Upgrade path) | [`flare.ws.WsClient`](../flare/ws/client.mojo) |
-| Low-level HTTP/2 byte driver (server) | [`flare.http2.Http2Connection`](../flare/http2/server.mojo) |
-| Low-level HTTP/2 byte driver (client) | [`flare.http2.Http2ClientConnection`](../flare/http2/client.mojo) |
+| WebSocket client (`ws://` / `wss://` — HTTP/1.1 Upgrade; ALPN advertises `http/1.1` on `wss://` to lock in the Upgrade path) | [`flare.ws.WsClient`](https://github.com/ehsanmok/flare/blob/main/flare/ws/client.mojo) |
+| Low-level HTTP/2 byte driver (server) | [`flare.http2.Http2Connection`](https://github.com/ehsanmok/flare/blob/main/flare/http2/server.mojo) |
+| Low-level HTTP/2 byte driver (client) | [`flare.http2.Http2ClientConnection`](https://github.com/ehsanmok/flare/blob/main/flare/http2/client.mojo) |
 
 ---
 
 ## Timer wheel
 
-[`flare/runtime/timer_wheel.mojo`](../flare/runtime/timer_wheel.mojo)
+[`flare/runtime/timer_wheel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/timer_wheel.mojo)
 is a hashed timing wheel with millisecond resolution and a fixed
 slot count. Inserts and cancels are O(1) amortised; `advance(now_ms)`
 fires every expired entry in slot order. It's the single source of
@@ -600,25 +600,25 @@ the reactor thread:
 
 | Concern | Source |
 |---|---|
-| Reactor abstraction | [`flare/runtime/reactor.mojo`](../flare/runtime/reactor.mojo) |
-| `kqueue` impl | [`flare/runtime/_kqueue.mojo`](../flare/runtime/_kqueue.mojo) |
-| `epoll` impl | [`flare/runtime/_epoll.mojo`](../flare/runtime/_epoll.mojo) |
-| Timer wheel | [`flare/runtime/timer_wheel.mojo`](../flare/runtime/timer_wheel.mojo) |
-| Multicore scheduler | [`flare/runtime/scheduler.mojo`](../flare/runtime/scheduler.mojo) |
-| HTTP request parsing | [`flare/http/_server/parse.mojo`](../flare/http/_server/parse.mojo) (+ [`parse_util.mojo`](../flare/http/_server/parse_util.mojo); re-exported from [`flare/http/server.mojo`](../flare/http/server.mojo)) |
-| HTTP per-conn state machine | [`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo) |
-| `Cancel` cell + `CancelHandler` | [`flare/http/cancel.mojo`](../flare/http/cancel.mojo) |
-| Server-side TLS | [`flare/tls/acceptor.mojo`](../flare/tls/acceptor.mojo) |
-| Streaming response bodies | [`flare/http/streaming_response.mojo`](../flare/http/streaming_response.mojo) |
-| Streaming-proxy server (`serve_streaming`, `StreamHandler`, `StreamConn`) | [`flare/http/streaming_server.mojo`](../flare/http/streaming_server.mojo) (loop in [`_stream_reactor_impl.mojo`](../flare/http/_stream_reactor_impl.mojo)) |
-| Reactor-integrated upstream sources | [`flare/http/async_body.mojo`](../flare/http/async_body.mojo) |
-| Multiplexed framed transport (`FrameMux`) | [`flare/uds/frame_mux.mojo`](../flare/uds/frame_mux.mojo) |
-| `block_in_pool` escape hatch | [`flare/runtime/blocking.mojo`](../flare/runtime/blocking.mojo) |
-| PostgreSQL client: pool and driver ([features.md](features.md#postgresql-client)) | [`flare/pg/pool.mojo`](../flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](../flare/pg/_pool_ledger.mojo)) |
-| PostgreSQL client: session, wire codec, SCRAM | [`flare/pg/session.mojo`](../flare/pg/session.mojo), [`wire.mojo`](../flare/pg/wire.mojo), [`scram.mojo`](../flare/pg/scram.mojo) |
-| Redis client: pool and driver | [`flare/redis/pool.mojo`](../flare/redis/pool.mojo) |
-| Redis client: RESP codec, accepted-reply table | [`flare/redis/resp.mojo`](../flare/redis/resp.mojo), [`session.mojo`](../flare/redis/session.mojo) |
-| Timer as a pollable fd | [`flare/runtime/timer_fd.mojo`](../flare/runtime/timer_fd.mojo) |
+| Reactor abstraction | [`flare/runtime/reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/reactor.mojo) |
+| `kqueue` impl | [`flare/runtime/_kqueue.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/_kqueue.mojo) |
+| `epoll` impl | [`flare/runtime/_epoll.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/_epoll.mojo) |
+| Timer wheel | [`flare/runtime/timer_wheel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/timer_wheel.mojo) |
+| Multicore scheduler | [`flare/runtime/scheduler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo) |
+| HTTP request parsing | [`flare/http/_server/parse.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server/parse.mojo) (+ [`parse_util.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server/parse_util.mojo); re-exported from [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo)) |
+| HTTP per-conn state machine | [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| `Cancel` cell + `CancelHandler` | [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo) |
+| Server-side TLS | [`flare/tls/acceptor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/tls/acceptor.mojo) |
+| Streaming response bodies | [`flare/http/streaming_response.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/streaming_response.mojo) |
+| Streaming-proxy server (`serve_streaming`, `StreamHandler`, `StreamConn`) | [`flare/http/streaming_server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/streaming_server.mojo) (loop in [`_stream_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_stream_reactor_impl.mojo)) |
+| Reactor-integrated upstream sources | [`flare/http/async_body.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/async_body.mojo) |
+| Multiplexed framed transport (`FrameMux`) | [`flare/uds/frame_mux.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/uds/frame_mux.mojo) |
+| `block_in_pool` escape hatch | [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo) |
+| PostgreSQL client: pool and driver ([features.md](features.md#postgresql-client)) | [`flare/pg/pool.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/pg/pool.mojo) (accounting in [`_pool_ledger.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/pg/_pool_ledger.mojo)) |
+| PostgreSQL client: session, wire codec, SCRAM | [`flare/pg/session.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/pg/session.mojo), [`wire.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/pg/wire.mojo), [`scram.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/pg/scram.mojo) |
+| Redis client: pool and driver | [`flare/redis/pool.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/redis/pool.mojo) |
+| Redis client: RESP codec, accepted-reply table | [`flare/redis/resp.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/redis/resp.mojo), [`session.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/redis/session.mojo) |
+| Timer as a pollable fd | [`flare/runtime/timer_fd.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/timer_fd.mojo) |
 
 If you want a one-page tour of each, the layered docstrings on the
 public types (`HttpServer`, `Router`, `Handler`, `App`) are the place

@@ -2,130 +2,359 @@
 title: "Advanced: Multi-Protocol"
 section: User Journeys
 order: 2
-summary: Build production gateways and low-latency systems with async PostgreSQL and Redis, mTLS and live certificate reload, HTTP/2, HTTP/3 over QUIC, WebSocket over H2/H3, unary gRPC, streaming proxies, compile-time routing, UDS sidecars, and raw reactor primitives across all 35 advanced examples.
+summary: Build low-latency production gateways with inline runnable examples for PostgreSQL, Redis, TLS/mTLS and live cert reload, HTTP/2, HTTP/3 over QUIC, WS over H2/H3, unary gRPC, streaming proxies, ComptimeRouter, UDS sidecars, work stealing, and direct Reactor loops.
 ---
 
 # Advanced persona: multi-protocol systems
 
-This journey covers Flare's systems-level surface through all 35 runnable programs in `examples/advanced/`. One `Handler` stack can serve HTTP/1.1, HTTP/2, HTTP/3 over QUIC, WebSocket, and unary gRPC while talking to PostgreSQL, Redis, and upstream streaming APIs without blocking worker threads.
+This journey walks through Flare's high-throughput systems surface with complete Mojo snippets drawn from all 35 programs in `examples/advanced/`. One `Handler` stack serves HTTP/1.1, HTTP/2, HTTP/3 over QUIC, WebSocket, and unary gRPC on the same thread-per-core reactor.
 
 ![Unified multi-protocol dispatch on one handler](../diagrams/protocol-dispatch.excalidraw.svg)
 
-## 1. Production wiring, PostgreSQL, and Redis
-
-Combine non-blocking database pools, cross-worker caches, and structured telemetry on the thread-per-core reactor.
+## 1. Production server wiring, PostgreSQL, and Redis
 
 ![Thread-per-core reactor and non-blocking deferred I/O](../diagrams/reactor-deferred-flow.excalidraw.svg)
 
-- **Production-shaped server** (`examples/advanced/production_setup.mojo`, `pixi run example-production-setup`): wires `RequestId`, structured logging, `CatchPanic`, and `/healthz` readiness checks into a clean deployment template.
-- **Unified middleware across control plane and data plane** (`examples/advanced/unified_middleware.mojo`, `pixi run example-unified-middleware`): shares one `Handler` middleware stack across both ordinary REST endpoints and streaming endpoints.
-- **PostgreSQL cache-aside gateway** (`examples/advanced/db_gateway.mojo`, `pixi run example-db-gateway`): pairs `flare.pg` (`PgPool`, pipelined by default with `PgConfig.pipeline_depth = 16`, SCRAM-SHA-256 auth) with `SharedCache` and `defer(p)` for cache-aside `SELECT` and write-invalidate `UPDATE`.
-- **Distributed Redis cache** (`examples/advanced/redis_cache.mojo`, `pixi run example-redis-cache`): uses `flare.redis` (`RedisPool`) with `defer(p)` for non-blocking `GET`, `SET` with TTL, and `DEL` across service replicas.
+### Production middleware template
+
+Stack `CatchPanic` -> `StructuredLogger` -> `RequestId` -> `Router` with a `/healthz` readiness route. `CatchPanic` stays on the outside so any handler error becomes a sanitized `500` with its `X-Request-Id` preserved in the JSON log line.
+
+```mojo
+from flare.http import (
+    CatchPanic,
+    HttpServer,
+    Request,
+    RequestId,
+    Response,
+    Router,
+    StructuredLogger,
+    ok,
+)
+from flare.net import SocketAddr
+
+def healthz(req: Request) raises -> Response:
+    return ok("ok\n")
+
+def list_users(req: Request) raises -> Response:
+    var resp = ok('{"users":[{"id":1,"name":"ada"}]}')
+    resp.headers.set("Content-Type", "application/json")
+    return resp^
+
+def main() raises:
+    var router = Router()
+    router.get("/healthz", healthz)
+    router.get("/users", list_users)
+
+    var app = CatchPanic(StructuredLogger(RequestId(router^)))
+    var srv = HttpServer.bind(SocketAddr.localhost(8080))
+    srv.serve(app^, num_workers=4)
+```
+
+### Non-blocking PostgreSQL (`PgPool`) and Redis (`RedisPool`)
+
+`flare.pg` speaks PostgreSQL protocol v3 natively with SCRAM-SHA-256 authentication, prepared statements, and automatic query pipelining (`PgConfig.pipeline_depth = 16` by default). Pair `PgPool` with `SharedCache` for cache-aside reads and write-invalidate updates, or use `RedisPool` for a shared cache across service replicas.
+
+```mojo
+from flare.pg import PgConfig, PgPool, PgStatement, PgParams
+from flare.redis import RedisConfig, RedisPool
+from flare.runtime import SharedCache
+
+# Per-worker pipelined Postgres pool (default pipeline_depth = 16):
+var pg_cfg = PgConfig(
+    host="127.0.0.1",
+    port=5432,
+    user="postgres",
+    password="secret",
+    database="postgres",
+    max_connections=8,
+)
+var pg_pool = PgPool(pg_cfg^)
+var cache = SharedCache(max_entries=4096, max_bytes=4 << 20)
+
+# Or a non-blocking Redis pool shared across service instances:
+var redis_pool = RedisPool(RedisConfig(host="127.0.0.1", port=6379))
+```
+
+```bash
+pixi run example-production-setup
+pixi run example-unified-middleware
+DATABASE_URL=postgres://postgres:secret@127.0.0.1:5432/postgres pixi run example-db-gateway
+REDIS_ADDR=127.0.0.1:6379 pixi run example-redis-cache
+```
 
 ## 2. TLS 1.3, mTLS, session tickets, and zero-downtime cert reload
 
-Flare drives OpenSSL through non-blocking memory BIOs on the reactor and supports live certificate swaps without dropping active connections.
+TLS is a property of binding, not of your handler. `HttpServer.bind_tls` negotiates ALPN (`h2` or `http/1.1`) on the reactor using non-blocking memory BIOs, so every route (including chunked streaming responses) runs unchanged over TLS.
 
-- **HTTPS server with streaming** (`examples/advanced/https_server.mojo`, `pixi run example-https`): serves TLS on the unified reactor (`bind_tls`) including chunked streaming responses over `SSL_write`.
-- **Zero-downtime certificate reload** (`examples/advanced/cert_reload.mojo`, `pixi run example-cert-reload`): swaps X.509 certificate chains and private keys live without restarting workers or interrupting open sockets.
-- **Mutual TLS (mTLS)** (`examples/advanced/mtls.mojo`, `pixi run example-mtls`): configures client CA verification and enforces mutual authentication on incoming TLS handshakes.
-- **Opt-in TLS session tickets** (`examples/advanced/session_tickets.mojo`, `pixi run example-session-tickets`): shows how stateless session tickets stay off by default on plain cert/key binds and are enabled explicitly via `TlsServerConfig`.
+```mojo
+from flare.http import HttpServer, Router
+from flare.net import SocketAddr
+
+var alpn = List[String]()
+alpn.append("h2")
+alpn.append("http/1.1")
+
+var srv = HttpServer.bind_tls(
+    SocketAddr.localhost(8443),
+    cert_file="server.crt",
+    key_file="server.key",
+    alpn=alpn^,
+)
+srv.serve(router^, num_workers=4)
+```
+
+### Mutual TLS (mTLS) and live certificate rotation
+
+Enable mTLS with `require_client_cert=True` and `client_ca_bundle`. Flare rejects `require_client_cert=True` without a CA bundle at construction time rather than silently skipping verification. Call `acceptor.reload()` to swap renewed certificates live without restarting workers.
+
+```mojo
+from flare.tls import TlsAcceptor, TlsServerConfig
+
+var cfg = TlsServerConfig(
+    cert_file="server.pem",
+    key_file="server.key",
+    require_client_cert=True,
+    client_ca_bundle="client-ca.pem",
+)
+var acceptor = TlsAcceptor(cfg^)
+
+# Triggered by a file watcher, timer, or SIGHUP handler:
+acceptor.reload()
+```
+
+```bash
+pixi run example-https
+pixi run example-cert-reload
+pixi run example-mtls
+pixi run example-session-tickets
+```
 
 ## 3. HTTP/2, h2c, and ALPN dispatch
 
-Serve and consume full RFC 9113 HTTP/2 (passing 100% of `h2spec`) with stream multiplexing, HPACK header compression, flow control, and Rapid Reset / MadeYouReset protections.
+`HttpServer` automatically peeks the HTTP/2 connection preface on cleartext sockets (h2c) and dispatches ALPN `h2` on TLS sockets, passing standard `Request` values straight to your `Router`. On the client side, `HttpClient(prefer_h2c=True)` speaks HTTP/2 cleartext through the same `.get()` / `.post()` methods.
 
-- **HTTP/2 + h2c upgrade detection** (`examples/advanced/http2.mojo`, `pixi run example-http2`): exercises the HTTP/2 connection driver, cleartext preface detection, and ALPN dispatch.
-- **ALPN wire dispatch** (`examples/advanced/alpn_dispatch_demo.mojo`, `pixi run example-alpn-dispatch-demo`): routes negotiated `h2` and `http/1.1` connections to protocol drivers.
-- **HTTP/2 router server** (`examples/advanced/http2_server_router.mojo`, `pixi run example-http2-server-router`): serves a standard `flare.http.Router` over HTTP/2 on the unified `HttpServer`.
-- **HTTP/2 `SETTINGS` tuning** (`examples/advanced/http2_config.mojo`, `pixi run example-http2-config`): configures `Http2Config` frame sizes, initial stream windows, header list caps, and max concurrent streams.
-- **Unified `HttpClient` over h2c** (`examples/advanced/http2_client.mojo`, `pixi run example-http2-client`): issues `GET` and `POST` calls with `HttpClient(prefer_h2c=True)`.
-- **RFC 7540 HTTP/1.1 -> h2c Upgrade client** (`examples/advanced/h2c_client.mojo`, `pixi run example-h2c-client`): negotiates cleartext HTTP/2 via the `Upgrade: h2c` handshake.
+```mojo
+from flare.http import HttpClient, HttpServer, Request, Response, ok
+from flare.net import SocketAddr
+from flare.testing import fork_server, kill_forked_server
+
+def route(req: Request) raises -> Response:
+    if req.url == "/":
+        return ok('{"hello":"h2"}')
+    return Response(status=404, reason="Not Found")
+
+def main() raises:
+    var srv = HttpServer.bind(SocketAddr.localhost(0))
+    var port = srv.local_addr().port
+    var pid = fork_server(srv^, route)
+
+    var base = "http://127.0.0.1:" + String(port)
+    with HttpClient(prefer_h2c=True, base_url=base) as client:
+        var resp = client.get("/")
+        print("H2 GET / ->", resp.status, resp.text())
+
+    kill_forked_server(pid)
+```
+
+```bash
+pixi run example-http2-server-router
+pixi run example-http2-client
+pixi run example-h2c-client
+pixi run example-http2
+pixi run example-http2-config
+pixi run example-alpn-dispatch-demo
+```
 
 ## 4. HTTP/3 and QUIC v1
 
-Flare includes a pure-Mojo sans-I/O QUIC v1 (RFC 9000/9001/9002) and HTTP/3 + QPACK (RFC 9114/9204) stack passing 85/85 `h3spec` cases.
+`HttpServer.bind_with_http3` binds both TCP and QUIC/UDP so the exact same `Handler` answers HTTP/1.1, HTTP/2, and HTTP/3 (85/85 `h3spec` conformance). `HttpClient(prefer_http3=True)` dials QUIC/HTTP/3 from the same client call site.
 
-- **Unified HTTP/3 server** (`examples/advanced/http3_server.mojo`, `pixi run example-http3-server`): runs the exact same `Handler` across HTTP/1.1, h2c, HTTP/2, and HTTP/3.
-- **Unified HTTP/3 client** (`examples/advanced/http3_client.mojo`, `pixi run example-http3-client`): performs live HTTP/3 over QUIC round-trips via `HttpClient(prefer_http3=True)` with fallback support.
-- **HTTP/3 server lifecycle walkthrough** (`examples/advanced/http3_server_walkthrough.mojo`, `pixi run example-http3-server-walkthrough`): walks step by step through QUIC handshake, unidirectional control/QPACK streams, request dispatch, and graceful close.
-- **HTTP/3 codec demo** (`examples/advanced/h3_codec_demo.mojo`, `pixi run example-h3-codec-demo`): encodes and decodes HTTP/3 frames and QPACK headers directly at the byte level.
-- **QUIC v1 codec demo** (`examples/advanced/quic_codec_demo.mojo`, `pixi run example-quic-codec-demo`): round-trips QUIC varints, packet headers, transport frames, transport parameters, and CUBIC congestion control.
-- **QUIC transport-frame dispatch** (`examples/advanced/quic_handler_dispatch.mojo`, `pixi run example-quic-handler-dispatch`): demonstrates RFC 9000 section 19 frame handling in the sans-I/O sublayer.
+```mojo
+from flare.http import HttpClient, HttpServer
+from flare.net import IpAddr, SocketAddr
+from flare.quic import QuicServerConfig
 
-## 5. WebSockets over HTTP/2 and HTTP/3 + compression
+var tcp_addr = SocketAddr(IpAddr.localhost(), UInt16(8443))
+var udp_cfg = QuicServerConfig()
+udp_cfg.host = "127.0.0.1"
+udp_cfg.port = UInt16(8443)
+udp_cfg.rustls_config.cert_chain_pem = cert_pem^
+udp_cfg.rustls_config.private_key_pem = key_pem^
+var h3_alpn = List[String]()
+h3_alpn.append("h3")
+udp_cfg.rustls_config.alpn_protocols = h3_alpn^
 
-Extend WebSockets beyond HTTP/1.1 Upgrade into multiplexed HTTP/2 streams, QUIC HTTP/3 streams, and compressed frames.
+var srv = HttpServer.bind_with_http3(tcp_addr, udp_cfg^)
+```
 
-- **WebSocket over HTTP/2 (RFC 8441)** (`examples/advanced/ws_over_h2.mojo`, `pixi run example-ws-over-h2`): negotiates `SETTINGS_ENABLE_CONNECT_PROTOCOL` and adapts HTTP/2 DATA streams to WebSocket frames.
-- **WebSocket over HTTP/3 (RFC 9220)** (`examples/advanced/ws_over_h3.mojo`, `pixi run example-ws-over-h3`): runs a live WebSocket server and client over real QUIC/HTTP/3.
-- **RFC 7692 `permessage-deflate`** (`examples/advanced/ws_permessage_deflate.mojo`, `pixi run example-ws-permessage-deflate`): negotiates window bits and compresses/decompresses WebSocket messages.
+Run the live HTTP/3 client/server demos plus the sans-I/O QUIC/HTTP/3 codec walkthroughs:
 
-## 6. Unary gRPC over HTTP/2
+```bash
+pixi run example-http3-server
+pixi run example-http3-client
+pixi run example-http3-server-walkthrough
+pixi run example-h3-codec-demo
+pixi run example-quic-codec-demo
+pixi run example-quic-handler-dispatch
+```
 
-Mount gRPC services directly on Flare's HTTP/2 reactor with length-prefixed protobuf framing, percent-encoded `grpc-message` trailers, and decompression budgets.
+## 5. Unary gRPC over HTTP/2
 
-- **Reactor-mounted gRPC unary server** (`examples/advanced/grpc_unary_server.mojo`, `pixi run example-grpc-unary-server`): mounts a `GrpcService` onto `HttpServer`'s HTTP/2 path.
-- **gRPC unary adapter demo** (`examples/advanced/grpc_unary_demo.mojo`, `pixi run example-grpc-unary-demo`): exercises the bytes-in / bytes-out gRPC unary wire adapter directly.
-- **Unary gRPC client** (`examples/advanced/grpc_client_demo.mojo`, `pixi run example-grpc-client-demo`): calls a forked gRPC greeter server over h2c and inspects status codes and trailers.
+Implement `GrpcUnary`, wrap it in `GrpcService` (which implements `flare.http.Handler`), and mount it directly on `HttpServer`. `grpc-status` and `grpc-message` ride in genuine HTTP/2 trailing `HEADERS`, and `GrpcClient` invokes `/package.Service/Method` over the same HTTP/2 transport.
 
-## 7. Streaming proxies, LLM SSE fronts, and large uploads
+```mojo
+from std.collections.span import Span
+from flare.grpc import (
+    GrpcCallContext,
+    GrpcClient,
+    GrpcService,
+    GrpcUnary,
+    GrpcUnaryReply,
+)
+from flare.http import HttpServer
+from flare.net import SocketAddr
+from flare.testing import fork_server, kill_forked_server
 
-Pump unbounded streams with bounded memory and explicit backpressure across clients and servers.
+@fieldwise_init
+struct Greeter(Copyable, GrpcUnary):
+    def serve_unary(
+        mut self,
+        ctx: GrpcCallContext,
+        request_bytes: Span[UInt8, _],
+    ) raises -> GrpcUnaryReply:
+        var greeting = "hello, " + String(unsafe_from_utf8=request_bytes)
+        return GrpcUnaryReply.ok(List[UInt8](greeting.as_bytes()))
 
-- **Streaming download client** (`examples/advanced/http_stream_client.mojo`, `pixi run example-http-stream-client`): consumes a response body chunk by chunk without buffering the full payload.
-- **Streaming upload client** (`examples/advanced/streaming_upload.mojo`, `pixi run example-streaming-upload`): uploads a body larger than RAM from a `ChunkSource`.
-- **Keep-alive client pool** (`examples/advanced/client_pool.mojo`, `pixi run example-client-pool`): reuses idle connections across requests via `HttpClient.with_pool()`.
-- **Streaming reverse proxy** (`examples/advanced/streaming_proxy.mojo`, `pixi run example-streaming-proxy`): pumps an upstream producer to a downstream client with `StreamHandler`, `UpstreamChunkSource`, and backpressure.
-- **OpenAI-shaped SSE front-end** (`examples/advanced/openai_sse_front.mojo`, `pixi run example-openai-sse-front`): streams token chunks from a backend through an SSE front-end without unbounded buffering.
+def main() raises:
+    var srv = HttpServer.bind(SocketAddr.localhost(0))
+    var port = srv.local_addr().port
+    var pid = fork_server(srv^, GrpcService(Greeter()))
+
+    var ch = GrpcClient("http://127.0.0.1:" + String(port))
+    var reply = ch.call("/demo.Greeter/SayHello", "flare".as_bytes())
+    print("ok:", reply.is_ok(), "reply:", String(unsafe_from_utf8=Span[UInt8, _](reply.message)))
+
+    kill_forked_server(pid)
+```
+
+```bash
+pixi run example-grpc-unary-server
+pixi run example-grpc-unary-demo
+pixi run example-grpc-client-demo
+```
+
+## 6. WebSockets over HTTP/2 and HTTP/3 + `permessage-deflate`
+
+Flare implements Extended CONNECT WebSockets over HTTP/2 (RFC 8441), WebSockets over HTTP/3 (RFC 9220 via `HttpServer.attach_ws_h3` and `WsOverH3Stream.open`), and RFC 7692 `permessage-deflate` compression.
+
+```bash
+pixi run example-ws-over-h2
+pixi run example-ws-over-h3
+pixi run example-ws-permessage-deflate
+```
+
+## 7. Streaming proxies, LLM SSE fronts, uploads, and client pooling
+
+Stream multi-gigabyte bodies or live LLM token feeds with bounded memory and kernel-level backpressure (`StreamHandler` + `UpstreamChunkSource`), and reuse keep-alive connections across upstream calls via `HttpClient.with_pool()`.
+
+```bash
+pixi run example-streaming-proxy
+pixi run example-openai-sse-front
+pixi run example-http-stream-client
+pixi run example-streaming-upload
+pixi run example-client-pool
+```
 
 ## 8. Compile-time routing, Unix sockets, work stealing, and raw reactor
 
-Reach directly into Flare's lowest-level performance primitives when every microsecond counts.
+### Compile-time `ComptimeRouter`
 
-- **Compile-time route dispatch** (`examples/advanced/comptime_router.mojo`, `pixi run example-comptime-router`): dispatches fixed route tables at compile time via `ComptimeRouter`.
-- **Unix domain socket sidecar** (`examples/advanced/uds_sidecar.mojo`, `pixi run example-uds-sidecar`): communicates with local sidecars over `UnixListener` and `UnixStream`.
-- **Cross-worker connection handoff** (`examples/advanced/work_stealing.mojo`, `pixi run example-work-stealing`): uses `HandoffQueue` for load balancing across reactor workers.
-- **Direct `Reactor` loop** (`examples/advanced/reactor.mojo`, `pixi run example-reactor`): registers file descriptors and timers directly on `flare.runtime.Reactor`.
+When your route table is known at compile time, `ComptimeRouter[ROUTES]` parses every pattern at compile time and unrolls route dispatch with zero runtime table lookups.
 
-## Advanced examples checklist
+```mojo
+from flare.http import ComptimeRoute, ComptimeRouter, Method, Request, Response, ok
 
-| # | Example | Run command | Focus |
-|---|---|---|---|
-| 1 | `production_setup.mojo` | `pixi run example-production-setup` | Production server template |
-| 2 | `unified_middleware.mojo` | `pixi run example-unified-middleware` | Control plane + streaming stack |
-| 3 | `db_gateway.mojo` | `pixi run example-db-gateway` | `PgPool` + `SharedCache` + `defer` |
-| 4 | `redis_cache.mojo` | `pixi run example-redis-cache` | `RedisPool` + `defer` |
-| 5 | `https_server.mojo` | `pixi run example-https` | TLS server + chunked streaming |
-| 6 | `cert_reload.mojo` | `pixi run example-cert-reload` | Zero-downtime TLS cert reload |
-| 7 | `mtls.mojo` | `pixi run example-mtls` | Mutual TLS client verification |
-| 8 | `session_tickets.mojo` | `pixi run example-session-tickets` | Opt-in TLS session tickets |
-| 9 | `http2.mojo` | `pixi run example-http2` | HTTP/2 driver + h2c detection |
-| 10 | `alpn_dispatch_demo.mojo` | `pixi run example-alpn-dispatch-demo` | ALPN protocol dispatch |
-| 11 | `http2_server_router.mojo` | `pixi run example-http2-server-router` | `Router` over HTTP/2 |
-| 12 | `http2_config.mojo` | `pixi run example-http2-config` | `Http2Config` SETTINGS |
-| 13 | `http2_client.mojo` | `pixi run example-http2-client` | `HttpClient(prefer_h2c=True)` |
-| 14 | `h2c_client.mojo` | `pixi run example-h2c-client` | RFC 7540 h2c Upgrade client |
-| 15 | `http3_server.mojo` | `pixi run example-http3-server` | One `Handler` across H1/H2/H3 |
-| 16 | `http3_client.mojo` | `pixi run example-http3-client` | `HttpClient(prefer_http3=True)` |
-| 17 | `http3_server_walkthrough.mojo` | `pixi run example-http3-server-walkthrough` | HTTP/3 driver lifecycle |
-| 18 | `h3_codec_demo.mojo` | `pixi run example-h3-codec-demo` | HTTP/3 + QPACK byte codec |
-| 19 | `quic_codec_demo.mojo` | `pixi run example-quic-codec-demo` | QUIC v1 sans-I/O codec |
-| 20 | `quic_handler_dispatch.mojo` | `pixi run example-quic-handler-dispatch` | RFC 9000 frame dispatch |
-| 21 | `ws_over_h2.mojo` | `pixi run example-ws-over-h2` | RFC 8441 WS over HTTP/2 |
-| 22 | `ws_over_h3.mojo` | `pixi run example-ws-over-h3` | RFC 9220 WS over HTTP/3 |
-| 23 | `ws_permessage_deflate.mojo` | `pixi run example-ws-permessage-deflate` | RFC 7692 WS compression |
-| 24 | `grpc_unary_server.mojo` | `pixi run example-grpc-unary-server` | Reactor-mounted gRPC server |
-| 25 | `grpc_unary_demo.mojo` | `pixi run example-grpc-unary-demo` | gRPC wire adapter |
-| 26 | `grpc_client_demo.mojo` | `pixi run example-grpc-client-demo` | Unary gRPC client |
-| 27 | `http_stream_client.mojo` | `pixi run example-http-stream-client` | Streamed response download |
-| 28 | `streaming_upload.mojo` | `pixi run example-streaming-upload` | Streamed `ChunkSource` upload |
-| 29 | `client_pool.mojo` | `pixi run example-client-pool` | `HttpClient.with_pool()` |
-| 30 | `streaming_proxy.mojo` | `pixi run example-streaming-proxy` | Backpressured streaming proxy |
-| 31 | `openai_sse_front.mojo` | `pixi run example-openai-sse-front` | Token-streaming SSE front-end |
-| 32 | `comptime_router.mojo` | `pixi run example-comptime-router` | Compile-time `ComptimeRouter` |
-| 33 | `uds_sidecar.mojo` | `pixi run example-uds-sidecar` | `UnixListener` / `UnixStream` |
-| 34 | `work_stealing.mojo` | `pixi run example-work-stealing` | Cross-worker `HandoffQueue` |
-| 35 | `reactor.mojo` | `pixi run example-reactor` | Direct `flare.runtime.Reactor` |
+def home(req: Request) raises -> Response:
+    return ok("home")
 
-Want deeper design details, RFC conformance matrices, or operational tuning? Browse [Architecture](../architecture.md), [Cookbook](../cookbook.md), [Operations](../operations.md), and [Security](../security.md).
+def get_user(req: Request) raises -> Response:
+    return ok("user=" + req.param("id"))
+
+def files(req: Request) raises -> Response:
+    return ok("files=" + req.param("*"))
+
+comptime ROUTES: List[ComptimeRoute] = [
+    ComptimeRoute(Method.GET, "/", home),
+    ComptimeRoute(Method.GET, "/users/:id", get_user),
+    ComptimeRoute(Method.GET, "/files/*", files),
+]
+
+var router = ComptimeRouter[ROUTES]()
+var resp = router.serve(Request.test_get("/users/42"))
+```
+
+### Unix domain socket sidecar IPC
+
+Skip TCP overhead and use filesystem permissions (`chmod 0600`) for local sidecar services via `UnixListener` and `UnixStream`.
+
+```mojo
+from flare.uds import UnixListener, UnixStream
+
+var listener = UnixListener.bind("/tmp/flare_sidecar.sock")
+var client = UnixStream.connect("/tmp/flare_sidecar.sock")
+var server = listener.accept()
+
+client.write_all("ping".as_bytes())
+var buf = List[UInt8](length=16, fill=0)
+var n = server.read(buf.unsafe_ptr(), 16)
+print("received:", String(unsafe_from_utf8=buf[:n]))
+```
+
+```bash
+pixi run example-comptime-router
+pixi run example-uds-sidecar
+pixi run example-work-stealing
+pixi run example-reactor
+```
+
+## All 35 advanced examples
+
+| Example | Command | Concept |
+|---|---|---|
+| [`production_setup.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/production_setup.mojo) | `pixi run example-production-setup` | Production server template |
+| [`unified_middleware.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/unified_middleware.mojo) | `pixi run example-unified-middleware` | Control plane + streaming stack |
+| [`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) | `pixi run example-db-gateway` | `PgPool` + `SharedCache` + `defer` |
+| [`redis_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/redis_cache.mojo) | `pixi run example-redis-cache` | `RedisPool` + `defer` |
+| [`https_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/https_server.mojo) | `pixi run example-https` | TLS server + chunked streaming |
+| [`cert_reload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/cert_reload.mojo) | `pixi run example-cert-reload` | Zero-downtime TLS cert reload |
+| [`mtls.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/mtls.mojo) | `pixi run example-mtls` | Mutual TLS client verification |
+| [`session_tickets.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/session_tickets.mojo) | `pixi run example-session-tickets` | Opt-in TLS session tickets |
+| [`http2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2.mojo) | `pixi run example-http2` | HTTP/2 driver + h2c detection |
+| [`alpn_dispatch_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/alpn_dispatch_demo.mojo) | `pixi run example-alpn-dispatch-demo` | ALPN protocol dispatch |
+| [`http2_server_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_server_router.mojo) | `pixi run example-http2-server-router` | `Router` over HTTP/2 |
+| [`http2_config.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_config.mojo) | `pixi run example-http2-config` | `Http2Config` SETTINGS |
+| [`http2_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_client.mojo) | `pixi run example-http2-client` | `HttpClient(prefer_h2c=True)` |
+| [`h2c_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/h2c_client.mojo) | `pixi run example-h2c-client` | RFC 7540 h2c Upgrade client |
+| [`http3_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server.mojo) | `pixi run example-http3-server` | One `Handler` across H1/H2/H3 |
+| [`http3_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_client.mojo) | `pixi run example-http3-client` | `HttpClient(prefer_http3=True)` |
+| [`http3_server_walkthrough.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server_walkthrough.mojo) | `pixi run example-http3-server-walkthrough` | HTTP/3 driver lifecycle |
+| [`h3_codec_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/h3_codec_demo.mojo) | `pixi run example-h3-codec-demo` | HTTP/3 + QPACK byte codec |
+| [`quic_codec_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/quic_codec_demo.mojo) | `pixi run example-quic-codec-demo` | QUIC v1 sans-I/O codec |
+| [`quic_handler_dispatch.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/quic_handler_dispatch.mojo) | `pixi run example-quic-handler-dispatch` | RFC 9000 frame dispatch |
+| [`ws_over_h2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h2.mojo) | `pixi run example-ws-over-h2` | RFC 8441 WS over HTTP/2 |
+| [`ws_over_h3.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h3.mojo) | `pixi run example-ws-over-h3` | RFC 9220 WS over HTTP/3 |
+| [`ws_permessage_deflate.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_permessage_deflate.mojo) | `pixi run example-ws-permessage-deflate` | RFC 7692 WS compression |
+| [`grpc_unary_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_unary_server.mojo) | `pixi run example-grpc-unary-server` | Reactor-mounted gRPC server |
+| [`grpc_unary_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_unary_demo.mojo) | `pixi run example-grpc-unary-demo` | gRPC wire adapter |
+| [`grpc_client_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_client_demo.mojo) | `pixi run example-grpc-client-demo` | Unary gRPC client |
+| [`http_stream_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http_stream_client.mojo) | `pixi run example-http-stream-client` | Streamed response download |
+| [`streaming_upload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/streaming_upload.mojo) | `pixi run example-streaming-upload` | Streamed `ChunkSource` upload |
+| [`client_pool.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/client_pool.mojo) | `pixi run example-client-pool` | `HttpClient.with_pool()` |
+| [`streaming_proxy.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/streaming_proxy.mojo) | `pixi run example-streaming-proxy` | Backpressured streaming proxy |
+| [`openai_sse_front.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/openai_sse_front.mojo) | `pixi run example-openai-sse-front` | Token-streaming SSE front-end |
+| [`comptime_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/comptime_router.mojo) | `pixi run example-comptime-router` | Compile-time `ComptimeRouter` |
+| [`uds_sidecar.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/uds_sidecar.mojo) | `pixi run example-uds-sidecar` | `UnixListener` / `UnixStream` |
+| [`work_stealing.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/work_stealing.mojo) | `pixi run example-work-stealing` | Cross-worker `HandoffQueue` |
+| [`reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/reactor.mojo) | `pixi run example-reactor` | Direct `flare.runtime.Reactor` |
+
+Want deeper internals, RFC matrices, or operational tuning? Continue to [Architecture](../architecture.md), [Cookbook](../cookbook.md), [Operations](../operations.md), and [Security](../security.md).

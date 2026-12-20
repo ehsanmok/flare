@@ -155,28 +155,61 @@ Run the full middleware demo:
 pixi run example-middleware-stack
 ```
 
-## 5. Test handlers in-process
+## 5. Test your API in-process (just like FastAPI's `TestClient`)
 
-`TestClient[H]` from `flare.testing` drives any `Handler` or middleware stack directly in memory without opening a socket or spawning a child process.
+If you have used FastAPI's `TestClient(app)`, Flare ships the same workflow in `flare.testing`. `TestClient[H]` wraps any `Router`, `Handler`, or full middleware stack and executes requests directly in memory with zero sockets, zero ephemeral port races, and sub-millisecond test runs.
 
 ```mojo
-from flare.http import Router, Request, Response, ok
+from flare.http import (
+    CatchPanic,
+    HeaderMap,
+    Request,
+    RequestId,
+    Response,
+    Router,
+    ok,
+    ok_json,
+)
 from flare.testing import TestClient
 
 def ping(req: Request) -> Response:
     return ok("pong")
 
-def test_ping() raises:
+def create_item(req: Request) raises -> Response:
+    return ok_json('{"received":' + req.text() + "}")
+
+def test_api() raises:
     var r = Router()
     r.get("/ping", ping)
+    r.post("/items", create_item)
 
-    var client = TestClient(r^)
-    var resp = client.get("/ping")
-    if resp.status != 200 or resp.text() != "pong":
-        raise Error("unexpected response")
+    # Wrap the exact middleware stack you ship in production:
+    var app = CatchPanic(RequestId(r^))
+    var client = TestClient(app^)
+
+    # GET request
+    var r1 = client.get("/ping")
+    if r1.status != 200 or r1.text() != "pong":
+        raise Error("unexpected GET /ping response")
+    if r1.headers.get("x-request-id") == "":
+        raise Error("RequestId middleware did not attach header")
+
+    # POST JSON request with custom headers
+    var headers = HeaderMap()
+    headers.set("Content-Type", "application/json")
+    var body = List[UInt8]('{"name":"widget"}'.as_bytes())
+    var r2 = client.post("/items", body=body^, headers=headers^)
+    if r2.status != 200:
+        raise Error("unexpected POST /items status")
+
+    # Unknown path -> 404, wrong method -> 405
+    if client.get("/missing").status != 404:
+        raise Error("expected 404")
+    if client.delete("/ping").status != 405:
+        raise Error("expected 405")
 ```
 
-For HTTP/2 cleartext tests in-process, `H2cTestClient[H]` exercises real HPACK and HTTP/2 framing against the same `Handler`.
+To test the exact same `Handler` over real HTTP/2 framing and HPACK compression in-process, swap `TestClient(app^)` for `H2cTestClient(app^)`.
 
 ## 6. Call upstream HTTP services
 

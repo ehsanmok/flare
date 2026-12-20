@@ -10,7 +10,7 @@ summary: Memory-BIO OpenSSL integration, ALPN dispatch, live certificate hot-rel
 ![Unified multi-protocol dispatch on one handler](diagrams/protocol-dispatch.excalidraw.svg)
 
 flare's TLS layer today is **OpenSSL via FFI** through
-[`flare/tls/ffi/openssl_wrapper.cpp`](../flare/tls/ffi/openssl_wrapper.cpp).
+[`flare/tls/ffi/openssl_wrapper.cpp`](https://github.com/ehsanmok/flare/blob/main/flare/tls/ffi/openssl_wrapper.cpp).
 That choice has carried through server-side termination, hot
 reload, session resumption, and ALPN dispatch, with new
 features layered on top -- ``WsAutoClient`` advertises ALPN on
@@ -38,7 +38,7 @@ alongside the QUIC server.
 
 flare terminates TLS itself -- no reverse proxy required to speak
 ``https://``. The primitive is
-[`TlsConnHandle`](../flare/http/_reactor/tls_conn_handle.mojo): it owns
+[`TlsConnHandle`](https://github.com/ehsanmok/flare/blob/main/flare/http/_reactor/tls_conn_handle.mojo): it owns
 the accepted ``TcpStream``, forces the fd non-blocking, and drives
 OpenSSL's non-blocking ``SSL_accept`` / ``SSL_read`` / ``SSL_write``,
 mapping ``WANT_READ`` / ``WANT_WRITE`` onto the reactor's own
@@ -69,7 +69,7 @@ free: a handler returning ``stream_response(source)`` is emitted with
 same handler streams byte-identically on h1, h2, h3, and https (the
 head is framed by the shared ``frame_h1_stream_head_into`` adapter; the
 wire is an implementation detail). See
-[`examples/advanced/https_server.mojo`](../examples/advanced/https_server.mojo)
+[`examples/advanced/https_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/https_server.mojo)
 (`pixi run example-https`).
 
 Scope today: TLS is terminated on the unified reactor. Many TLS

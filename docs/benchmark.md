@@ -68,28 +68,28 @@ under load.
 
 2. **Multiple workloads**, not one:
 
-   - **`micro-static`** ([`throughput.yaml`](../benchmark/configs/throughput.yaml))
+   - **`micro-static`** ([`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml))
      — the per-core plaintext parity gate. The headline tables
      below.
    - **`mixed-keepalive`**
-     ([`mixed_keepalive.yaml`](../benchmark/configs/mixed_keepalive.yaml)
-     + [`wrk_mixed_keepalive.lua`](../benchmark/scripts/wrk_mixed_keepalive.lua))
+     ([`mixed_keepalive.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/mixed_keepalive.yaml)
+     + [`wrk_mixed_keepalive.lua`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/wrk_mixed_keepalive.lua))
      — 80 % keep-alive, 20 % `Connection: close`. Catches
      regressions in flare's keep-alive book-keeping and
      close-after disposition that pure keep-alive loads can't
      exercise. `pixi run --environment bench bench-mixed-keepalive`.
-   - **`uploads`** ([`uploads.yaml`](../benchmark/configs/uploads.yaml))
+   - **`uploads`** ([`uploads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/uploads.yaml))
      — POSTs of 4 KB / 64 KB / 1 MB / 16 MB. The 1 MB and 16 MB
      cases drive the zero-copy reactor adoption.
-   - **`downloads`** ([`downloads.yaml`](../benchmark/configs/downloads.yaml))
+   - **`downloads`** ([`downloads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/downloads.yaml))
      — GETs returning 4 KB / 64 KB / 1 MB / 16 MB **buffered**
      bodies (these routes set `Content-Length`; for the streaming
      write path see `sse_stream` below). All baselines, flare
      included, serve matching `/4kb` / `/64kb` / `/1mb` / `/16mb`
      routes so the comparison is apples-to-apples.
-   - **`sse_stream`** ([`sse_stream.yaml`](../benchmark/configs/sse_stream.yaml))
+   - **`sse_stream`** ([`sse_stream.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/sse_stream.yaml))
      paired with **`buffered_4kb`**
-     ([`buffered_4kb.yaml`](../benchmark/configs/buffered_4kb.yaml))
+     ([`buffered_4kb.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/buffered_4kb.yaml))
      — `/stream` returns 4096 bytes as 16 chunked writes;
      `/4kb` returns the same 4096 bytes with `Content-Length`.
      Run under identical knobs, the pair isolates the cost of the
@@ -98,11 +98,11 @@ under load.
      `pixi run --environment bench bench-streaming`. The Rust
      baselines have no `/stream` route, so this one is
      flare-vs-flare.
-   - **`slow-clients`** ([`slow_clients.yaml`](../benchmark/configs/slow_clients.yaml))
+   - **`slow-clients`** ([`slow_clients.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/slow_clients.yaml))
      — 256 connections, each trickling 1 byte / 100 ms.
      Validates that the `read_body_timeout_ms` deadline reclaims
      worker slots from slow-body DoS attempts.
-   - **`churn`** ([`churn.yaml`](../benchmark/configs/churn.yaml))
+   - **`churn`** ([`churn.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/churn.yaml))
      — 10 K open / send / close cycles per second. Stresses
      `accept()` throughput, the `Pool[ConnHandle]` allocator,
      and the kernel's ephemeral-port + TIME_WAIT bookkeeping.
@@ -174,8 +174,8 @@ The workload spec is `GET /plaintext` returning the 13-byte
 body `Hello, World!` with `Content-Type: text/plain`,
 HTTP/1.1 keep-alive on, no gzip, no logging. Mojo is
 pinned per the `[dependencies]` block in
-[`pixi.toml`](../pixi.toml). Workload definitions live in
-[`benchmark/configs/throughput.yaml`](../benchmark/configs/throughput.yaml).
+[`pixi.toml`](https://github.com/ehsanmok/flare/blob/main/pixi.toml). Workload definitions live in
+[`benchmark/configs/throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml).
 
 The published headline numbers below are taken on the boxes
 flare's release process targets (Apple M-series for the macOS
@@ -443,10 +443,10 @@ that can stack on one reuseport listener. See the
 the head-to-head numbers in both modes.
 
 The load generator is
-[`throughput_mc.yaml`](../benchmark/configs/throughput_mc.yaml)
+[`throughput_mc.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput_mc.yaml)
 (`wrk2 -t8 -c256 -d30s --latency`) with the calibrated
 sustainable-peak harness from
-[`bench_vs_baseline.sh`](../benchmark/scripts/bench_vs_baseline.sh).
+[`bench_vs_baseline.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/bench_vs_baseline.sh).
 The single-threaded `throughput.yaml` pins `wrk` to one thread and
 64 connections, which cannot drive enough concurrent load to show
 worker scaling no matter what the server does.
@@ -678,7 +678,7 @@ The flare_mc rows above include a targeted hot-path
 optimisation surfaced by the repeatable allocation +
 CPU-profile harness shipped under `pixi run -e dev
 perf-server-alloc` (Linux only;
-[`benchmark/scripts/perf_profile_server.sh`](../benchmark/scripts/perf_profile_server.sh)).
+[`benchmark/scripts/perf_profile_server.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/perf_profile_server.sh)).
 
 The harness composes three measurements on the same
 `bench_server` build (always built with `-D ASSERT=none`):
@@ -1122,16 +1122,16 @@ The improvements above are five concrete code changes:
 
 | What | How | Where |
 |---|---|---|
-| Per-request parser cost | New `_parse_http_request_bytes_minimal` skips `HeaderMap` build entirely when the handler doesn't read headers; opt-in via `ServerConfig.skip_header_decode_for_short_requests` | [`flare/http/_server/parse.mojo`](../flare/http/_server/parse.mojo), [`flare/http/server.mojo`](../flare/http/server.mojo) (`ServerConfig`), [`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo) |
-| Per-request keep-alive policy | `_connection_is_keepalive` / `_connection_is_close` byte fast-paths replace the per-request `_ascii_lower` allocation for canonical `Connection: keep-alive` / `close` | [`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo) |
-| Read-buffer compaction | `_compact_read_buf_drop_prefix` replaces 5 inlined per-byte append loops with a single `memcpy` shift | [`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo) |
-| Fixed-response specialisation | `HttpServer.serve_static(resp, num_workers=N)` runs the static fast path under `StaticScheduler` — `recv -> _scan_content_length -> memcpy(resp.bytes) -> send`, no parser / handler / Response alloc | [`flare/http/server.mojo`](../flare/http/server.mojo), [`flare/runtime/scheduler.mojo`](../flare/runtime/scheduler.mojo), [`flare/http/_server_reactor_impl.mojo`](../flare/http/_server_reactor_impl.mojo) |
-| io_uring substrate completeness | `IORING_REGISTER_PBUF_RING` (2.7x kernel-bench faster than PROVIDE_BUFFERS), `IORING_RECV_MULTISHOT` routing fix (was silently degrading to oneshot), `IORING_SETUP_*` flag plumbing (COOP_TASKRUN / DEFER_TASKRUN / SINGLE_ISSUER / SUBMIT_ALL), peek-then-block `UringReactor.poll`, `enable_wakeup=False` mode for single-issuer rings | [`flare/runtime/io_uring_sqe.mojo`](../flare/runtime/io_uring_sqe.mojo), [`flare/runtime/io_uring_driver.mojo`](../flare/runtime/io_uring_driver.mojo), [`flare/runtime/uring_reactor.mojo`](../flare/runtime/uring_reactor.mojo) |
+| Per-request parser cost | New `_parse_http_request_bytes_minimal` skips `HeaderMap` build entirely when the handler doesn't read headers; opt-in via `ServerConfig.skip_header_decode_for_short_requests` | [`flare/http/_server/parse.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server/parse.mojo), [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) (`ServerConfig`), [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| Per-request keep-alive policy | `_connection_is_keepalive` / `_connection_is_close` byte fast-paths replace the per-request `_ascii_lower` allocation for canonical `Connection: keep-alive` / `close` | [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| Read-buffer compaction | `_compact_read_buf_drop_prefix` replaces 5 inlined per-byte append loops with a single `memcpy` shift | [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| Fixed-response specialisation | `HttpServer.serve_static(resp, num_workers=N)` runs the static fast path under `StaticScheduler` — `recv -> _scan_content_length -> memcpy(resp.bytes) -> send`, no parser / handler / Response alloc | [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo), [`flare/runtime/scheduler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo), [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| io_uring substrate completeness | `IORING_REGISTER_PBUF_RING` (2.7x kernel-bench faster than PROVIDE_BUFFERS), `IORING_RECV_MULTISHOT` routing fix (was silently degrading to oneshot), `IORING_SETUP_*` flag plumbing (COOP_TASKRUN / DEFER_TASKRUN / SINGLE_ISSUER / SUBMIT_ALL), peek-then-block `UringReactor.poll`, `enable_wakeup=False` mode for single-issuer rings | [`flare/runtime/io_uring_sqe.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/io_uring_sqe.mojo), [`flare/runtime/io_uring_driver.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/io_uring_driver.mojo), [`flare/runtime/uring_reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/uring_reactor.mojo) |
 
 ### Reproducibility
 
 `hyper`, `axum`, `actix_web`, `nginx`, `go_nethttp` baselines all
-live under [`benchmark/baselines/`](../benchmark/baselines), pinned
+live under [`benchmark/baselines/`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines), pinned
 via `Cargo.lock` (Rust frameworks), conda-forge `nginx 1.25` and
 `go 1.24`. Raw run data (env, integrity gate, per-target JSON, raw
 wrk2 stdout) lands under `benchmark/results/<timestamp>-<host>-<commit>/`
@@ -1156,10 +1156,10 @@ peak-finder at the new worker count automatically.
 Beyond the plaintext throughput matrix, the harness ships the wire +
 workload variants the assessment called for:
 
-- **HTTP/2 (h2c):** [`benchmark/scripts/bench_h2.sh`](../benchmark/scripts/bench_h2.sh)
+- **HTTP/2 (h2c):** [`benchmark/scripts/bench_h2.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/bench_h2.sh)
   drives `h2load` over cleartext HTTP/2 against the flare unified server
   under
-  [`benchmark/configs/h2_throughput.yaml`](../benchmark/configs/h2_throughput.yaml),
+  [`benchmark/configs/h2_throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/h2_throughput.yaml),
   mirroring `bench_h3.sh`. Run with `pixi run --environment bench bench-h2`
   (or `bench-h2-flare` for the flare row only). It also launches the nginx /
   Go / Rust baselines, but those serve HTTP/1.1 only and read `0 req/s` until
@@ -1190,7 +1190,7 @@ pixi run --environment bench bench-alloc-census   # six workloads, ~1 min
 pixi run --environment bench bench-conn-memory    # 10k idle connections, cleartext + TLS
 ```
 
-**Allocation census** ([`benchmark/scripts/alloc_census.sh`](../benchmark/scripts/alloc_census.sh)).
+**Allocation census** ([`benchmark/scripts/alloc_census.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/alloc_census.sh)).
 A C interposition shim (`benchmark/alloc_shim.c`, loaded with
 `LD_PRELOAD`) wraps `malloc`/`calloc`/`realloc` and the aligned
 allocator family in the **server process only** and bumps counters in a
@@ -1245,8 +1245,8 @@ Each workload appends one flat record to
  "build_flags":"-D ASSERT=none"}
 ```
 
-**Held-connection memory** ([`benchmark/scripts/conn_memory.sh`](../benchmark/scripts/conn_memory.sh)).
-The task builds the benchmark server ([`benchmark/baselines/flare/main.mojo`](../benchmark/baselines/flare/main.mojo))
+**Held-connection memory** ([`benchmark/scripts/conn_memory.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/conn_memory.sh)).
+The task builds the benchmark server ([`benchmark/baselines/flare/main.mojo`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines/flare/main.mojo))
 and holds 10 000 idle connections against it, once cleartext and once
 with TLS terminated in-process. No request bytes are sent, so this
 measures accept-path state plus, for TLS, the session state: the
@@ -1368,7 +1368,7 @@ Three operational signals microbenchmarks miss:
 ### Three tiers, one harness
 
 The driver lives in
-[`benchmark/scripts/_run_soak.sh`](../benchmark/scripts/_run_soak.sh).
+[`benchmark/scripts/_run_soak.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/_run_soak.sh).
 A single set of scripts runs at three tiers via the
 `SOAK_DURATION_SECS` env knob (defaults to 60 s):
 
@@ -1397,12 +1397,12 @@ filters.
 
 `slow_clients`, `churn` and `mixed` target `/plaintext` on the
 flare bench server boot from
-[`benchmark/baselines/flare/main.mojo`](../benchmark/baselines/flare/main.mojo)
+[`benchmark/baselines/flare/main.mojo`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines/flare/main.mojo)
 — the **same** entry point the bench-vs-baseline throughput
 harness uses, so soak numbers are directly comparable to the
 single-worker throughput tables above. The wrk lua scripts live
 in
-[`benchmark/scripts/wrk_soak_*.lua`](../benchmark/scripts/).
+[`benchmark/scripts/wrk_soak_*.lua`](https://github.com/ehsanmok/flare/tree/main/benchmark/scripts/).
 
 `streaming_tls` is the exception and the v0.10 operational gate.
 It runs the **multicore** baseline with `FLARE_BENCH_TLS=1` and
@@ -1427,7 +1427,7 @@ to "1 byte / 100 ms" inside wrk's protocol shape). Gate:
 The lua approximation does not byte-trickle inside a single
 request body the way a true byte-trickle harness would; the
 `read_body_timeout_ms` deadline path is exercised end-to-end in
-[`tests/http/test_server_deadlines.mojo`](../tests/http/test_server_deadlines.mojo)
+[`tests/http/test_server_deadlines.mojo`](https://github.com/ehsanmok/flare/blob/main/tests/http/test_server_deadlines.mojo)
 instead. Soak covers the resource-exhaustion shape (many
 connections held under pressure).
 
@@ -1553,7 +1553,7 @@ Two cross-tier observations:
 - **fd_count returns to baseline** in both tiers across all
   workloads (`fd_end == fd_start == 55`). The 3 s post-wrk drain
   pause documented at the top of
-  [`_run_soak.sh`](../benchmark/scripts/_run_soak.sh) is what
+  [`_run_soak.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/_run_soak.sh) is what
   makes this measurement honest — without it the observer
   would race wrk-exit and report ~30–250 in-flight fds as a
   false-positive "leak".
@@ -1605,9 +1605,9 @@ Measurement rules:
   conda-forge `wrk` package is still on PATH for ad-hoc use.
   Never `ab` or `h2load`, for consistency with published
   TFB-style numbers. Two configs ship today —
-  [`throughput.yaml`](../benchmark/configs/throughput.yaml) (`-t1
+  [`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml) (`-t1
   -c64 -d30s`) for per-core request-processing cost, and
-  [`throughput_mc.yaml`](../benchmark/configs/throughput_mc.yaml)
+  [`throughput_mc.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput_mc.yaml)
   (`-t8 -c256 -d30s`) for saturating a thread-per-core server. Server
   and `wrk` run on the same host over loopback.
 - **Per-run provenance:** every run writes its own directory under
@@ -1762,7 +1762,7 @@ sudo cp nghttp2/src/.libs/h2load /usr/local/bin/h2load
 Once the binary is on ``PATH``, ``pixi run -e bench bench-h3 all``
 populates the cross-framework table below directly. Current
 reading at HEAD ``b9aeeef`` (source data:
-[`benchmark/results/v0.8/h3/`](../benchmark/results/v0.8/h3/),
+[`benchmark/results/v0.8/h3/`](https://github.com/ehsanmok/flare/tree/main/benchmark/results/v0.8/h3/),
 5x30s runs, 1 client x 100 concurrent streams per run):
 
 | Target | req/s (median, 5 runs) | p99 (ms) | p99.9 (ms) | p99.99 (ms) | notes |

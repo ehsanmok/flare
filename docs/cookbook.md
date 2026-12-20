@@ -7,19 +7,19 @@ summary: End-to-end recipes for PostgreSQL gateways, Redis caches, streaming, an
 
 # Cookbook
 
-Examples are organised under [`examples/`](../examples/) into three
+Examples are organised under [`examples/`](https://github.com/ehsanmok/flare/tree/main/examples/) into three
 tiers — **basic**, **intermediate**, and **advanced**. Each example
 is a single self-contained file: clone, run, see what changes when
 you tweak it. Every example is part of `pixi run tests` and runs on
 CI, so they stay green with the code. Run any single example with
-`pixi run example-<name>` (see [`pixi.toml`](../pixi.toml) for the
+`pixi run example-<name>` (see [`pixi.toml`](https://github.com/ehsanmok/flare/blob/main/pixi.toml) for the
 full task list).
 
 ## Imports and handler shapes
 
 `flare.prelude` and the root `flare` package export the same list: `Request`, `Response`, `Router`, `HttpServer`, the `ok` / `ok_json` / `not_found` / ... builders, `Method` / `Status`, the `Handler` family, `SocketAddr`, the extractors, the stock middleware, sessions, and the TCP / TLS / Unix / WebSocket types. A symbol is on it if another exported symbol's signature names it, or if the examples need it. Wire-format codecs, runtime primitives and anything in a `_`-prefixed module keep their own import, for example `from flare.http2 import Http2Connection`. Code meant to last is better off naming the module it takes things from.
 
-`srv.serve(r^)` accepts any `Handler`. Multi-worker (`num_workers=N`) needs a `Copyable` handler, since each worker gets its own `H.copy()`; `Router` qualifies because its routes sit behind an Arc-style refcount. `raises` on a handler is optional and tracks the body: drop it when the handler cannot fail, keep it when it parses input or does I/O (the server converts a raise to a sanitized 500). For stateful infallible handlers see [`HandlerInfallible`](../examples/intermediate/infallible_handler.mojo).
+`srv.serve(r^)` accepts any `Handler`. Multi-worker (`num_workers=N`) needs a `Copyable` handler, since each worker gets its own `H.copy()`; `Router` qualifies because its routes sit behind an Arc-style refcount. `raises` on a handler is optional and tracks the body: drop it when the handler cannot fail, keep it when it parses input or does I/O (the server converts a raise to a sanitized 500). For stateful infallible handlers see [`HandlerInfallible`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/infallible_handler.mojo).
 
 Free with every server: 404 on unknown paths, 405 with `Allow`, sanitized 4xx/5xx, peer-FIN cancellation, RFC 7230 size limits, per-worker `kqueue` / `epoll` (opt-in `io_uring`).
 
@@ -31,20 +31,20 @@ see whether the framework feels right, start here.
 
 | File | What it shows |
 |---|---|
-| [`addresses.mojo`](../examples/basic/addresses.mojo) | `IpAddr`, `SocketAddr`, v4 / v6 classification |
-| [`dns_resolution.mojo`](../examples/basic/dns_resolution.mojo) | `resolve()`, `resolve_v4()`, `resolve_v6()`, numeric-IP passthrough |
-| [`error_handling.mojo`](../examples/basic/error_handling.mojo) | typed error hierarchy and the context each error carries |
-| [`tcp_echo.mojo`](../examples/basic/tcp_echo.mojo) | `TcpListener` + `TcpStream` round-trip, TCP options |
-| [`udp.mojo`](../examples/basic/udp.mojo) | `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge`, `try_set_dont_fragment` |
-| [`encoding.mojo`](../examples/basic/encoding.mojo) | gzip / deflate compress and decompress |
-| [`tls.mojo`](../examples/basic/tls.mojo) | `TlsConfig`, `TlsStream.connect`, raw TLS handshake + GET |
-| [`http_get.mojo`](../examples/basic/http_get.mojo) | `HttpClient` GET / POST / PUT / PATCH / DELETE / HEAD |
-| [`websocket_echo.mojo`](../examples/basic/websocket_echo.mojo) | `WsClient` connect, send, receive |
-| [`ergonomics.mojo`](../examples/basic/ergonomics.mojo) | high-level requests-style API (`BufReader`, `WsMessage`, `Auth`) |
-| [`http_server.mojo`](../examples/basic/http_server.mojo) | `HttpServer` with routing, JSON responses, response helpers |
-| [`router.mojo`](../examples/basic/router.mojo) | `Router` with path parameters, method dispatch, 404 / 405 |
-| [`ws_server.mojo`](../examples/basic/ws_server.mojo) | `WsServer` handshake + frame loop |
-| [`cookies.mojo`](../examples/basic/cookies.mojo) | `Cookie`, `CookieJar`, `parse_cookie_header`, `parse_set_cookie_header` |
+| [`addresses.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/addresses.mojo) | `IpAddr`, `SocketAddr`, v4 / v6 classification |
+| [`dns_resolution.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/dns_resolution.mojo) | `resolve()`, `resolve_v4()`, `resolve_v6()`, numeric-IP passthrough |
+| [`error_handling.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/error_handling.mojo) | typed error hierarchy and the context each error carries |
+| [`tcp_echo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/tcp_echo.mojo) | `TcpListener` + `TcpStream` round-trip, TCP options |
+| [`udp.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/udp.mojo) | `UdpSocket.bind`, `send_to`, `recv_from`, `DatagramTooLarge`, `try_set_dont_fragment` |
+| [`encoding.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/encoding.mojo) | gzip / deflate compress and decompress |
+| [`tls.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/tls.mojo) | `TlsConfig`, `TlsStream.connect`, raw TLS handshake + GET |
+| [`http_get.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/http_get.mojo) | `HttpClient` GET / POST / PUT / PATCH / DELETE / HEAD |
+| [`websocket_echo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/websocket_echo.mojo) | `WsClient` connect, send, receive |
+| [`ergonomics.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/ergonomics.mojo) | high-level requests-style API (`BufReader`, `WsMessage`, `Auth`) |
+| [`http_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/http_server.mojo) | `HttpServer` with routing, JSON responses, response helpers |
+| [`router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/router.mojo) | `Router` with path parameters, method dispatch, 404 / 405 |
+| [`ws_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/ws_server.mojo) | `WsServer` handshake + frame loop |
+| [`cookies.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/cookies.mojo) | `Cookie`, `CookieJar`, `parse_cookie_header`, `parse_set_cookie_header` |
 
 ## Intermediate — building a real app
 
@@ -55,37 +55,37 @@ basics.
 
 | File | What it shows |
 |---|---|
-| [`extractors.mojo`](../examples/intermediate/extractors.mojo) | Typed extractors (`PathInt`, `QueryStr`, `HeaderStr`, ...), reflective `Extracted[H]` auto-injection, and `State[T]` registration-time injection alongside request extractors |
-| [`typed_extractors.mojo`](../examples/intermediate/typed_extractors.mojo) | `OptionalPath{Int,Str,Float,Bool}` optional path params + `JsonAs[T: FromJson]` typed-body deserialization |
-| [`state.mojo`](../examples/intermediate/state.mojo) | Shared application state via a captured wrapping `Handler` (a `Counters` snapshot tagged onto responses) -- the no-injection pattern; for injected state beside extractors see `State[T]` in `extractors.mojo` |
-| [`middleware.mojo`](../examples/intermediate/middleware.mojo) | Middleware composition (outside-in): `RequestID` → `Logger` → `Timing` → `Recover` → `RequireAuth` → `Router` |
-| [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) | `Logger` + `RequestId` + `Compress` + `CatchPanic` chain |
-| [`multicore.mojo`](../examples/intermediate/multicore.mojo) | `HttpServer.serve(..., num_workers=default_worker_count())` |
-| [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) | `SharedCache`: a TTL cache every worker shares (`put` / `get` / `invalidate`) |
-| [`per_client_rate_limit.mojo`](../examples/intermediate/per_client_rate_limit.mojo) | `PerClientRateLimit`: a token bucket per client IP (or custom key), shared by every worker; `429` + `Retry-After` over the limit |
-| [`static_response.mojo`](../examples/intermediate/static_response.mojo) | Pre-encoded `StaticResponse` + `HttpServer.serve_static` fast path |
-| [`cancel.mojo`](../examples/intermediate/cancel.mojo) | `CancelHandler` polling `cancel.cancelled()` between expensive steps |
-| [`drain.mojo`](../examples/intermediate/drain.mojo) | `HttpServer.drain(timeout_ms)` per-worker (caller wires SIGTERM today) |
-| [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) | Deferred response via `defer(p)` + `Pending`: park a request on a slow backend socket, keep serving, answer when it is readable; `defer(p, deadline_ms=N)` gives one route a shorter deadline (504); `release` runs exactly once |
-| [`sse.mojo`](../examples/intermediate/sse.mojo) | Streaming response body via `ChunkSource` (Server-Sent Events shape) |
-| [`response_from_body.mojo`](../examples/intermediate/response_from_body.mojo) | Opt-in `Response[B: Body]` ergonomics via `response_from_body` (buffered `InlineBody` + chunk-streamed `ChunkedBody` over a forked server) |
-| [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) | Reading inbound `Cookie:` headers + the `Cookies` extractor |
-| [`forms.mojo`](../examples/intermediate/forms.mojo) | `application/x-www-form-urlencoded` parsing + the `Form` extractor |
-| [`multipart_upload.mojo`](../examples/intermediate/multipart_upload.mojo) | `multipart/form-data` (file uploads) + the `Multipart` extractor |
-| [`sessions.mojo`](../examples/intermediate/sessions.mojo) | Typed `Session[T]` over `CookieSessionStore` (HMAC-SHA256 signed) |
-| [`http_ws_one_port.mojo`](../examples/intermediate/http_ws_one_port.mojo) | HTTP and WebSocket served by one `HttpServer` on one port, via `ServerConfig.ws` |
-| [`cors.mojo`](../examples/intermediate/cors.mojo) | `Cors` permissive vs allowlist + preflight + credentials |
-| [`static_files.mojo`](../examples/intermediate/static_files.mojo) | `FileServer` with HEAD + Range, symlink-confined path safety, opt-in precompressed `.br` / `.gz` siblings |
-| [`openapi.mojo`](../examples/intermediate/openapi.mojo) | Derive an OpenAPI 3.1 document from a live `Router` with `spec_from_router` |
-| [`brotli.mojo`](../examples/intermediate/brotli.mojo) | `compress_brotli` / `decompress_brotli` + `Compress` middleware emitting `br` |
-| [`ok_json_typed.mojo`](../examples/intermediate/ok_json_typed.mojo) | Typed JSON request → typed JSON response via `ok_json_value` |
-| [`infallible_handler.mojo`](../examples/intermediate/infallible_handler.mojo) | `HandlerInfallible` + `WithRaises` adapter for provably no-`raises` paths |
-| [`trailers.mojo`](../examples/intermediate/trailers.mojo) | HTTP/1.1 trailer fields (gRPC-style status trailer): `Response.trailers`, `Trailer:` header, smuggling guard |
-| [`multi_listener.mojo`](../examples/intermediate/multi_listener.mojo) | `HttpServer.bind(List[SocketAddr])` over multiple distinct addresses, single accept loop |
-| [`reliability.mojo`](../examples/intermediate/reliability.mojo) | `Retry[Inner]` + `PostHocDeadline[Inner]` + `RetryPolicy` -- RFC 9110 §9.2.2 idempotent-method gate (GET / HEAD / PUT / DELETE / OPTIONS), opt-in exponential backoff with jitter (`backoff_base_ms` / `backoff_max_ms` / `backoff_jitter_ms`), post-hoc 504 wall-clock guard |
-| [`http_cache.mojo`](../examples/intermediate/http_cache.mojo) | `Cache[Inner, S]` middleware over an `InMemoryCacheStore` -- RFC 9111 freshness check on `CacheEntry.is_fresh`, `Vary`-aware secondary key, conditional revalidation (`If-None-Match` / `If-Modified-Since` + 304 folding back into the cached entry) |
-| [`template_inheritance.mojo`](../examples/intermediate/template_inheritance.mojo) | Single-level template inheritance: parent layout + child overrides via `{% block %}` / `{% extends %}` / `Template.render_extending` |
-| [`template_records.mojo`](../examples/intermediate/template_records.mojo) | Record loops: `{% for f in rows %}` over `TemplateRecord`, named-field access (`{{ f.id }}`), escaped by default, `Template.render_into` into a caller-owned buffer |
+| [`extractors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/extractors.mojo) | Typed extractors (`PathInt`, `QueryStr`, `HeaderStr`, ...), reflective `Extracted[H]` auto-injection, and `State[T]` registration-time injection alongside request extractors |
+| [`typed_extractors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/typed_extractors.mojo) | `OptionalPath{Int,Str,Float,Bool}` optional path params + `JsonAs[T: FromJson]` typed-body deserialization |
+| [`state.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/state.mojo) | Shared application state via a captured wrapping `Handler` (a `Counters` snapshot tagged onto responses) -- the no-injection pattern; for injected state beside extractors see `State[T]` in `extractors.mojo` |
+| [`middleware.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/middleware.mojo) | Middleware composition (outside-in): `RequestID` → `Logger` → `Timing` → `Recover` → `RequireAuth` → `Router` |
+| [`middleware_stack.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/middleware_stack.mojo) | `Logger` + `RequestId` + `Compress` + `CatchPanic` chain |
+| [`multicore.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multicore.mojo) | `HttpServer.serve(..., num_workers=default_worker_count())` |
+| [`shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/shared_cache.mojo) | `SharedCache`: a TTL cache every worker shares (`put` / `get` / `invalidate`) |
+| [`per_client_rate_limit.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/per_client_rate_limit.mojo) | `PerClientRateLimit`: a token bucket per client IP (or custom key), shared by every worker; `429` + `Retry-After` over the limit |
+| [`static_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/static_response.mojo) | Pre-encoded `StaticResponse` + `HttpServer.serve_static` fast path |
+| [`cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/cancel.mojo) | `CancelHandler` polling `cancel.cancelled()` between expensive steps |
+| [`drain.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/drain.mojo) | `HttpServer.drain(timeout_ms)` per-worker (caller wires SIGTERM today) |
+| [`deferred_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/deferred_response.mojo) | Deferred response via `defer(p)` + `Pending`: park a request on a slow backend socket, keep serving, answer when it is readable; `defer(p, deadline_ms=N)` gives one route a shorter deadline (504); `release` runs exactly once |
+| [`sse.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/sse.mojo) | Streaming response body via `ChunkSource` (Server-Sent Events shape) |
+| [`response_from_body.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/response_from_body.mojo) | Opt-in `Response[B: Body]` ergonomics via `response_from_body` (buffered `InlineBody` + chunk-streamed `ChunkedBody` over a forked server) |
+| [`request_cookies.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/request_cookies.mojo) | Reading inbound `Cookie:` headers + the `Cookies` extractor |
+| [`forms.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/forms.mojo) | `application/x-www-form-urlencoded` parsing + the `Form` extractor |
+| [`multipart_upload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multipart_upload.mojo) | `multipart/form-data` (file uploads) + the `Multipart` extractor |
+| [`sessions.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/sessions.mojo) | Typed `Session[T]` over `CookieSessionStore` (HMAC-SHA256 signed) |
+| [`http_ws_one_port.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/http_ws_one_port.mojo) | HTTP and WebSocket served by one `HttpServer` on one port, via `ServerConfig.ws` |
+| [`cors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/cors.mojo) | `Cors` permissive vs allowlist + preflight + credentials |
+| [`static_files.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/static_files.mojo) | `FileServer` with HEAD + Range, symlink-confined path safety, opt-in precompressed `.br` / `.gz` siblings |
+| [`openapi.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/openapi.mojo) | Derive an OpenAPI 3.1 document from a live `Router` with `spec_from_router` |
+| [`brotli.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/brotli.mojo) | `compress_brotli` / `decompress_brotli` + `Compress` middleware emitting `br` |
+| [`ok_json_typed.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/ok_json_typed.mojo) | Typed JSON request → typed JSON response via `ok_json_value` |
+| [`infallible_handler.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/infallible_handler.mojo) | `HandlerInfallible` + `WithRaises` adapter for provably no-`raises` paths |
+| [`trailers.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/trailers.mojo) | HTTP/1.1 trailer fields (gRPC-style status trailer): `Response.trailers`, `Trailer:` header, smuggling guard |
+| [`multi_listener.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multi_listener.mojo) | `HttpServer.bind(List[SocketAddr])` over multiple distinct addresses, single accept loop |
+| [`reliability.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/reliability.mojo) | `Retry[Inner]` + `PostHocDeadline[Inner]` + `RetryPolicy` -- RFC 9110 §9.2.2 idempotent-method gate (GET / HEAD / PUT / DELETE / OPTIONS), opt-in exponential backoff with jitter (`backoff_base_ms` / `backoff_max_ms` / `backoff_jitter_ms`), post-hoc 504 wall-clock guard |
+| [`http_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/http_cache.mojo) | `Cache[Inner, S]` middleware over an `InMemoryCacheStore` -- RFC 9111 freshness check on `CacheEntry.is_fresh`, `Vary`-aware secondary key, conditional revalidation (`If-None-Match` / `If-Modified-Since` + 304 folding back into the cached entry) |
+| [`template_inheritance.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/template_inheritance.mojo) | Single-level template inheritance: parent layout + child overrides via `{% block %}` / `{% extends %}` / `Template.render_extending` |
+| [`template_records.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/template_records.mojo) | Record loops: `{% for f in rows %}` over `TemplateRecord`, named-field access (`{{ f.id }}`), escaped by default, `Template.render_into` into a caller-owned buffer |
 
 ## Advanced — comptime, low-level reactor, HTTP/2, mTLS, work-stealing
 
@@ -97,39 +97,39 @@ natural.
 
 | File | What it shows |
 |---|---|
-| [`comptime_router.mojo`](../examples/advanced/comptime_router.mojo) | `ComptimeRouter[routes]` with comptime segment parsing and per-route dispatch unroll |
-| [`reactor.mojo`](../examples/advanced/reactor.mojo) | direct `flare.runtime.Reactor` usage for custom protocols |
-| [`work_stealing.mojo`](../examples/advanced/work_stealing.mojo) | `HandoffQueue` + `WorkerHandoffPool` + `FLARE_SOAK_WORKERS` knob |
-| [`uds_sidecar.mojo`](../examples/advanced/uds_sidecar.mojo) | `UnixListener` / `UnixStream` AF_UNIX sidecar IPC |
-| [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) | A Postgres-backed API: `defer(p)` handlers running `flare.pg` statements, a `SharedCache` read-through (`X-Cache: HIT` / `MISS`) and invalidate-after-UPDATE, on `WORKERS` workers. Needs a database; see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
-| [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) | A cache shared across instances: `defer(p)` handlers running `flare.redis` GET, SET with a TTL and DEL against one Redis. Needs a Redis; see [Redis](#redis-a-cache-shared-across-instances) |
-| [`streaming_proxy.mojo`](../examples/advanced/streaming_proxy.mojo) | streaming-proxy surface: `StreamHandler` + `attach_upstream(UpstreamChunkSource)` + `relay_upstream()` over `serve_streaming`, relaying a `FrameMux` backend with watermark backpressure, no fd, no `Span`, no per-connection table in front code |
-| [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) | `TlsAcceptor.reload()` for ACME / Let's Encrypt cert rotation without restart |
-| [`mtls.mojo`](../examples/advanced/mtls.mojo) | mTLS configuration + construction-time validation |
-| [`session_tickets.mojo`](../examples/advanced/session_tickets.mojo) | Session tickets: off on a certificate/key bind, opt-in through `TlsServerConfig(enable_session_tickets=True)`; the client captures the ticket and resumes on a second connection |
-| [`https_server.mojo`](../examples/advanced/https_server.mojo) | In-process HTTPS server: `HttpServer.bind_tls` + `serve` (reactor-multiplexed, ALPN-dispatched h1 or h2) with a buffered handler and a `stream_response` chunked body over `SSL_write` |
-| [`http2.mojo`](../examples/advanced/http2.mojo) | `Http2Connection` driver, ALPN dispatch, h2c upgrade detection |
-| [`http2_config.mojo`](../examples/advanced/http2_config.mojo) | `Http2Config` SETTINGS knobs + validation |
-| [`http2_client.mojo`](../examples/advanced/http2_client.mojo) | `HttpClient(prefer_h2c=True)` GET + POST over h2c (cleartext HTTP/2 via prior knowledge) |
-| [`http2_server_router.mojo`](../examples/advanced/http2_server_router.mojo) | Path-dispatching handler served over HTTP/2 via the unified `HttpServer.serve(handler)` (auto-dispatches HTTP/1.1 + HTTP/2 on the same port) |
-| [`h2c_client.mojo`](../examples/advanced/h2c_client.mojo) | HTTP/2 cleartext client via the `Upgrade: h2c` + `HTTP2-Settings` dance (RFC 7540 §3.2): first request flows over h1 then carries forward to h2 |
-| [`client_pool.mojo`](../examples/advanced/client_pool.mojo) | `HttpClient.with_pool` — keyed idle reuse, per-origin caps, stale-conn retry |
-| [`ws_over_h2.mojo`](../examples/advanced/ws_over_h2.mojo) | RFC 8441 WebSockets-over-HTTP/2 (Extended CONNECT + `:protocol=websocket`) |
-| [`ws_over_h3.mojo`](../examples/advanced/ws_over_h3.mojo) | RFC 9220 WebSockets-over-HTTP/3: `attach_ws_h3` server and `WsOverH3Stream` client over live QUIC |
-| [`ws_permessage_deflate.mojo`](../examples/advanced/ws_permessage_deflate.mojo) | RFC 7692 `permessage-deflate` extension: offer / negotiate / compress / decompress |
-| [`alpn_dispatch_demo.mojo`](../examples/advanced/alpn_dispatch_demo.mojo) | ALPN -> wire-protocol dispatcher decisions: h1 / h2c / h2 / h3, including RFC 7301 §3.2 server-preference negotiation |
-| [`http3_server.mojo`](../examples/advanced/http3_server.mojo) | Serve the same `Handler` over HTTP/1.1 + HTTP/2 + HTTP/3 simultaneously: TCP listener for h1 / h2c / h2 alongside a UDP listener for h3 |
-| [`http3_client.mojo`](../examples/advanced/http3_client.mojo) | `HttpClient(prefer_http3=True)` live HTTP/3 GET over QUIC: Alt-Svc discovery, happy-eyeballs race vs h2 / h1, transparent fallback |
-| [`http3_server_walkthrough.mojo`](../examples/advanced/http3_server_walkthrough.mojo) | `Http3Connection` driver lifecycle walkthrough (pure state-machine surface; pairs with `http3_server.mojo`) |
-| [`quic_codec_demo.mojo`](../examples/advanced/quic_codec_demo.mojo) | QUIC varint / frame codec / transport params / state machine / congestion controller round-trips |
-| [`h3_codec_demo.mojo`](../examples/advanced/h3_codec_demo.mojo) | HTTP/3 codec round-trip without a QUIC stream: QPACK field sections + RFC 9114 §7 frame codec + request reader |
-| [`quic_handler_dispatch.mojo`](../examples/advanced/quic_handler_dispatch.mojo) | RFC 9000 §19 transport-frame dispatch via `FrameHandler` + `parse_frame_into` (per-type callbacks, no union carrier) |
-| [`grpc_unary_server.mojo`](../examples/advanced/grpc_unary_server.mojo) | Reactor-mounted gRPC unary server: a `GrpcService` served over the unified `HttpServer` H2 reactor, `grpc-status` in H2 trailers |
-| [`grpc_unary_demo.mojo`](../examples/advanced/grpc_unary_demo.mojo) | Sans-I/O gRPC unary adapter (no socket): LPM framing + metadata + status + `run_unary_call` orchestration |
-| [`grpc_client_demo.mojo`](../examples/advanced/grpc_client_demo.mojo) | `GrpcClient` unary RPC over the `HttpClient` HTTP/2 path (h2c), against a forked gRPC-speaking server |
-| [`openai_sse_front.mojo`](../examples/advanced/openai_sse_front.mojo) | OpenAI-shaped `chat.completion.chunk` SSE front relaying an upstream token stream over `UpstreamChunkSource` / `FrameMux` with watermark backpressure |
-| [`unified_middleware.mojo`](../examples/advanced/unified_middleware.mojo) | One `Logger(RequestId(Router))` middleware stack shared across both a `Handler` control plane and a `StreamHandler` streaming endpoint |
-| [`production_setup.mojo`](../examples/advanced/production_setup.mojo) | Production-shaped server: `RequestId` + `StructuredLogger` + `CatchPanic` + graceful shutdown + healthz |
+| [`comptime_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/comptime_router.mojo) | `ComptimeRouter[routes]` with comptime segment parsing and per-route dispatch unroll |
+| [`reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/reactor.mojo) | direct `flare.runtime.Reactor` usage for custom protocols |
+| [`work_stealing.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/work_stealing.mojo) | `HandoffQueue` + `WorkerHandoffPool` + `FLARE_SOAK_WORKERS` knob |
+| [`uds_sidecar.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/uds_sidecar.mojo) | `UnixListener` / `UnixStream` AF_UNIX sidecar IPC |
+| [`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) | A Postgres-backed API: `defer(p)` handlers running `flare.pg` statements, a `SharedCache` read-through (`X-Cache: HIT` / `MISS`) and invalidate-after-UPDATE, on `WORKERS` workers. Needs a database; see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
+| [`redis_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/redis_cache.mojo) | A cache shared across instances: `defer(p)` handlers running `flare.redis` GET, SET with a TTL and DEL against one Redis. Needs a Redis; see [Redis](#redis-a-cache-shared-across-instances) |
+| [`streaming_proxy.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/streaming_proxy.mojo) | streaming-proxy surface: `StreamHandler` + `attach_upstream(UpstreamChunkSource)` + `relay_upstream()` over `serve_streaming`, relaying a `FrameMux` backend with watermark backpressure, no fd, no `Span`, no per-connection table in front code |
+| [`cert_reload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/cert_reload.mojo) | `TlsAcceptor.reload()` for ACME / Let's Encrypt cert rotation without restart |
+| [`mtls.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/mtls.mojo) | mTLS configuration + construction-time validation |
+| [`session_tickets.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/session_tickets.mojo) | Session tickets: off on a certificate/key bind, opt-in through `TlsServerConfig(enable_session_tickets=True)`; the client captures the ticket and resumes on a second connection |
+| [`https_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/https_server.mojo) | In-process HTTPS server: `HttpServer.bind_tls` + `serve` (reactor-multiplexed, ALPN-dispatched h1 or h2) with a buffered handler and a `stream_response` chunked body over `SSL_write` |
+| [`http2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2.mojo) | `Http2Connection` driver, ALPN dispatch, h2c upgrade detection |
+| [`http2_config.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_config.mojo) | `Http2Config` SETTINGS knobs + validation |
+| [`http2_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_client.mojo) | `HttpClient(prefer_h2c=True)` GET + POST over h2c (cleartext HTTP/2 via prior knowledge) |
+| [`http2_server_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_server_router.mojo) | Path-dispatching handler served over HTTP/2 via the unified `HttpServer.serve(handler)` (auto-dispatches HTTP/1.1 + HTTP/2 on the same port) |
+| [`h2c_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/h2c_client.mojo) | HTTP/2 cleartext client via the `Upgrade: h2c` + `HTTP2-Settings` dance (RFC 7540 §3.2): first request flows over h1 then carries forward to h2 |
+| [`client_pool.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/client_pool.mojo) | `HttpClient.with_pool` — keyed idle reuse, per-origin caps, stale-conn retry |
+| [`ws_over_h2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h2.mojo) | RFC 8441 WebSockets-over-HTTP/2 (Extended CONNECT + `:protocol=websocket`) |
+| [`ws_over_h3.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h3.mojo) | RFC 9220 WebSockets-over-HTTP/3: `attach_ws_h3` server and `WsOverH3Stream` client over live QUIC |
+| [`ws_permessage_deflate.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_permessage_deflate.mojo) | RFC 7692 `permessage-deflate` extension: offer / negotiate / compress / decompress |
+| [`alpn_dispatch_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/alpn_dispatch_demo.mojo) | ALPN -> wire-protocol dispatcher decisions: h1 / h2c / h2 / h3, including RFC 7301 §3.2 server-preference negotiation |
+| [`http3_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server.mojo) | Serve the same `Handler` over HTTP/1.1 + HTTP/2 + HTTP/3 simultaneously: TCP listener for h1 / h2c / h2 alongside a UDP listener for h3 |
+| [`http3_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_client.mojo) | `HttpClient(prefer_http3=True)` live HTTP/3 GET over QUIC: Alt-Svc discovery, happy-eyeballs race vs h2 / h1, transparent fallback |
+| [`http3_server_walkthrough.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server_walkthrough.mojo) | `Http3Connection` driver lifecycle walkthrough (pure state-machine surface; pairs with `http3_server.mojo`) |
+| [`quic_codec_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/quic_codec_demo.mojo) | QUIC varint / frame codec / transport params / state machine / congestion controller round-trips |
+| [`h3_codec_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/h3_codec_demo.mojo) | HTTP/3 codec round-trip without a QUIC stream: QPACK field sections + RFC 9114 §7 frame codec + request reader |
+| [`quic_handler_dispatch.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/quic_handler_dispatch.mojo) | RFC 9000 §19 transport-frame dispatch via `FrameHandler` + `parse_frame_into` (per-type callbacks, no union carrier) |
+| [`grpc_unary_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_unary_server.mojo) | Reactor-mounted gRPC unary server: a `GrpcService` served over the unified `HttpServer` H2 reactor, `grpc-status` in H2 trailers |
+| [`grpc_unary_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_unary_demo.mojo) | Sans-I/O gRPC unary adapter (no socket): LPM framing + metadata + status + `run_unary_call` orchestration |
+| [`grpc_client_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/grpc_client_demo.mojo) | `GrpcClient` unary RPC over the `HttpClient` HTTP/2 path (h2c), against a forked gRPC-speaking server |
+| [`openai_sse_front.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/openai_sse_front.mojo) | OpenAI-shaped `chat.completion.chunk` SSE front relaying an upstream token stream over `UpstreamChunkSource` / `FrameMux` with watermark backpressure |
+| [`unified_middleware.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/unified_middleware.mojo) | One `Logger(RequestId(Router))` middleware stack shared across both a `Handler` control plane and a `StreamHandler` streaming endpoint |
+| [`production_setup.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/production_setup.mojo) | Production-shaped server: `RequestId` + `StructuredLogger` + `CatchPanic` + graceful shutdown + healthz |
 
 ---
 
@@ -137,77 +137,77 @@ natural.
 
 | Goal | Start here |
 |---|---|
-| Serve hello-world | [`http_server.mojo`](../examples/basic/http_server.mojo) |
-| Add a route with a parameter | [`router.mojo`](../examples/basic/router.mojo) |
-| Make HTTP requests | [`http_get.mojo`](../examples/basic/http_get.mojo) |
+| Serve hello-world | [`http_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/http_server.mojo) |
+| Add a route with a parameter | [`router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/router.mojo) |
+| Make HTTP requests | [`http_get.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/http_get.mojo) |
 | Download a large body without buffering it | `HttpClient.get_streaming(url)` for `http://`, `get_streaming_tls(url)` for `https://`, then loop `read_chunk(n)` |
 | Accept a chunked upload | Nothing to do -- `Transfer-Encoding: chunked` request bodies are decoded before `Handler.serve` sees them |
-| Talk WebSocket | [`websocket_echo.mojo`](../examples/basic/websocket_echo.mojo) |
-| Keep a UDP datagram on the wire as one packet | [`udp.mojo`](../examples/basic/udp.mojo) -- `try_set_dont_fragment()`; a dual-stack socket sets the IPv4 control too, so v4-mapped peers are covered |
-| Use TLS as a client | [`tls.mojo`](../examples/basic/tls.mojo) |
-| Terminate HTTPS in-process (h1 or h2 by ALPN, multi-worker) | [`https_server.mojo`](../examples/advanced/https_server.mojo) |
-| Manage cookies | [`cookies.mojo`](../examples/basic/cookies.mojo) |
-| Pass typed inputs to a handler | [`extractors.mojo`](../examples/intermediate/extractors.mojo) |
-| Share state across handlers | [`state.mojo`](../examples/intermediate/state.mojo) |
-| Stack middleware | [`middleware.mojo`](../examples/intermediate/middleware.mojo) |
-| Stack `Logger` / `RequestId` / `Compress` / `CatchPanic` | [`middleware_stack.mojo`](../examples/intermediate/middleware_stack.mojo) |
-| Scale to all cores | [`multicore.mojo`](../examples/intermediate/multicore.mojo) |
-| Cache data once for every worker | [`shared_cache.mojo`](../examples/intermediate/shared_cache.mojo) |
-| Skip the parser entirely | [`static_response.mojo`](../examples/intermediate/static_response.mojo) |
-| Detect mid-handler client disconnect | [`cancel.mojo`](../examples/intermediate/cancel.mojo) |
-| Drain on SIGTERM | [`drain.mojo`](../examples/intermediate/drain.mojo) |
-| Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](../examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable. Give one route a tighter deadline than `handler_timeout_ms` with `defer(p, deadline_ms=N)` |
-| Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) and [PostgreSQL client](features.md#postgresql-client) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
-| Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
-| Share a cache across processes or machines (Redis) | [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo) -- `flare.redis` `RedisPool` + `RedisCall` inside a `defer(p)` handler; see [Redis](#redis-a-cache-shared-across-instances) |
-| Stream a response body / SSE | [`sse.mojo`](../examples/intermediate/sse.mojo) |
-| Read inbound cookies | [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo) |
-| Parse a form POST | [`forms.mojo`](../examples/intermediate/forms.mojo) |
-| Accept file uploads | [`multipart_upload.mojo`](../examples/intermediate/multipart_upload.mojo) |
-| Use signed-cookie sessions | [`sessions.mojo`](../examples/intermediate/sessions.mojo) |
-| Configure CORS | [`cors.mojo`](../examples/intermediate/cors.mojo) |
-| Serve static files (with `Range`, precompressed `.br` / `.gz` siblings, or symlink-confined roots) | [`static_files.mojo`](../examples/intermediate/static_files.mojo) |
-| Publish an OpenAPI spec for my routes | [`openapi.mojo`](../examples/intermediate/openapi.mojo) -- `spec_from_router(router, title, version)` then `emit_openapi_json`; body schemas are hand-written, the router cannot supply them |
-| Send `Content-Encoding: br` | [`brotli.mojo`](../examples/intermediate/brotli.mojo) |
-| Return a typed JSON response | [`ok_json_typed.mojo`](../examples/intermediate/ok_json_typed.mojo) |
-| Use a no-`raises` handler | [`infallible_handler.mojo`](../examples/intermediate/infallible_handler.mojo) |
-| Compile-time route table | [`comptime_router.mojo`](../examples/advanced/comptime_router.mojo) |
-| Drive the reactor directly | [`reactor.mojo`](../examples/advanced/reactor.mojo) |
-| Reload a TLS cert without restart | [`cert_reload.mojo`](../examples/advanced/cert_reload.mojo) |
-| Configure mTLS | [`mtls.mojo`](../examples/advanced/mtls.mojo) |
-| Resume TLS sessions (opt-in) | [`session_tickets.mojo`](../examples/advanced/session_tickets.mojo) -- server tickets are off by default; opt in with `TlsServerConfig(enable_session_tickets=True)` and resume with `TlsStream.connect_resumed` |
-| Drive HTTP/2 directly | [`http2.mojo`](../examples/advanced/http2.mojo) |
-| Tune HTTP/2 SETTINGS | [`http2_config.mojo`](../examples/advanced/http2_config.mojo) |
-| Make HTTP/2 client requests (h2c via prior knowledge; `https://` auto-negotiates h2 vs h1.1 via ALPN) | [`http2_client.mojo`](../examples/advanced/http2_client.mojo) |
-| Serve HTTP/1.1 + HTTP/2 from one port | [`http2_server_router.mojo`](../examples/advanced/http2_server_router.mojo) |
-| Serve HTTP and WebSocket from one port | [`http_ws_one_port.mojo`](../examples/intermediate/http_ws_one_port.mojo) -- set `ServerConfig.ws = WsUpgrade(ws_fn)`, or `WsUpgrade(ws_fn, offload=True)` to give each socket its own thread |
+| Talk WebSocket | [`websocket_echo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/websocket_echo.mojo) |
+| Keep a UDP datagram on the wire as one packet | [`udp.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/udp.mojo) -- `try_set_dont_fragment()`; a dual-stack socket sets the IPv4 control too, so v4-mapped peers are covered |
+| Use TLS as a client | [`tls.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/tls.mojo) |
+| Terminate HTTPS in-process (h1 or h2 by ALPN, multi-worker) | [`https_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/https_server.mojo) |
+| Manage cookies | [`cookies.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/cookies.mojo) |
+| Pass typed inputs to a handler | [`extractors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/extractors.mojo) |
+| Share state across handlers | [`state.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/state.mojo) |
+| Stack middleware | [`middleware.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/middleware.mojo) |
+| Stack `Logger` / `RequestId` / `Compress` / `CatchPanic` | [`middleware_stack.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/middleware_stack.mojo) |
+| Scale to all cores | [`multicore.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multicore.mojo) |
+| Cache data once for every worker | [`shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/shared_cache.mojo) |
+| Skip the parser entirely | [`static_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/static_response.mojo) |
+| Detect mid-handler client disconnect | [`cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/cancel.mojo) |
+| Drain on SIGTERM | [`drain.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/drain.mojo) |
+| Wait on a database / upstream / cache without blocking the worker | [`deferred_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/deferred_response.mojo) -- return `defer(p)`; the worker re-polls `p` when its fd is readable. Give one route a tighter deadline than `handler_timeout_ms` with `defer(p, deadline_ms=N)` |
+| Query PostgreSQL without blocking the worker | [`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) and [PostgreSQL client](features.md#postgresql-client) -- `flare.pg` `PgPool` + `PgCall` inside a `defer(p)` handler |
+| Cache Postgres rows for every worker and drop them on write | [`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) -- see [Postgres gateway](#postgres-gateway-deferred-handlers-and-a-shared-cache) |
+| Share a cache across processes or machines (Redis) | [`redis_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/redis_cache.mojo) -- `flare.redis` `RedisPool` + `RedisCall` inside a `defer(p)` handler; see [Redis](#redis-a-cache-shared-across-instances) |
+| Stream a response body / SSE | [`sse.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/sse.mojo) |
+| Read inbound cookies | [`request_cookies.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/request_cookies.mojo) |
+| Parse a form POST | [`forms.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/forms.mojo) |
+| Accept file uploads | [`multipart_upload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multipart_upload.mojo) |
+| Use signed-cookie sessions | [`sessions.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/sessions.mojo) |
+| Configure CORS | [`cors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/cors.mojo) |
+| Serve static files (with `Range`, precompressed `.br` / `.gz` siblings, or symlink-confined roots) | [`static_files.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/static_files.mojo) |
+| Publish an OpenAPI spec for my routes | [`openapi.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/openapi.mojo) -- `spec_from_router(router, title, version)` then `emit_openapi_json`; body schemas are hand-written, the router cannot supply them |
+| Send `Content-Encoding: br` | [`brotli.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/brotli.mojo) |
+| Return a typed JSON response | [`ok_json_typed.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/ok_json_typed.mojo) |
+| Use a no-`raises` handler | [`infallible_handler.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/infallible_handler.mojo) |
+| Compile-time route table | [`comptime_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/comptime_router.mojo) |
+| Drive the reactor directly | [`reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/reactor.mojo) |
+| Reload a TLS cert without restart | [`cert_reload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/cert_reload.mojo) |
+| Configure mTLS | [`mtls.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/mtls.mojo) |
+| Resume TLS sessions (opt-in) | [`session_tickets.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/session_tickets.mojo) -- server tickets are off by default; opt in with `TlsServerConfig(enable_session_tickets=True)` and resume with `TlsStream.connect_resumed` |
+| Drive HTTP/2 directly | [`http2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2.mojo) |
+| Tune HTTP/2 SETTINGS | [`http2_config.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_config.mojo) |
+| Make HTTP/2 client requests (h2c via prior knowledge; `https://` auto-negotiates h2 vs h1.1 via ALPN) | [`http2_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_client.mojo) |
+| Serve HTTP/1.1 + HTTP/2 from one port | [`http2_server_router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http2_server_router.mojo) |
+| Serve HTTP and WebSocket from one port | [`http_ws_one_port.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/http_ws_one_port.mojo) -- set `ServerConfig.ws = WsUpgrade(ws_fn)`, or `WsUpgrade(ws_fn, offload=True)` to give each socket its own thread |
 | Bound a slow or silent peer on the client | `HttpClient.with_read_timeout(ms)` arms `SO_RCVTIMEO` for each read; the `timeout_ms` constructor argument bounds the connect and, on `https://`, the TLS handshake. There is no whole-request deadline yet |
-| Stream a response too large to buffer | [`http_stream_client.mojo`](../examples/advanced/http_stream_client.mojo) -- `get_streaming(url)` on either scheme, then loop `read_chunk(n)` until it returns empty |
-| Upload a body too large to buffer | [`streaming_upload.mojo`](../examples/advanced/streaming_upload.mojo) -- `send_chunked` from a `ChunkSource`; pass `body_size` when the length is known |
-| AF_UNIX sidecar IPC | [`uds_sidecar.mojo`](../examples/advanced/uds_sidecar.mojo) |
-| Proxy an external producer's stream with end-to-end backpressure | [`streaming_proxy.mojo`](../examples/advanced/streaming_proxy.mojo) |
-| Even out skewed-keepalive load | [`work_stealing.mojo`](../examples/advanced/work_stealing.mojo) |
+| Stream a response too large to buffer | [`http_stream_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http_stream_client.mojo) -- `get_streaming(url)` on either scheme, then loop `read_chunk(n)` until it returns empty |
+| Upload a body too large to buffer | [`streaming_upload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/streaming_upload.mojo) -- `send_chunked` from a `ChunkSource`; pass `body_size` when the length is known |
+| AF_UNIX sidecar IPC | [`uds_sidecar.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/uds_sidecar.mojo) |
+| Proxy an external producer's stream with end-to-end backpressure | [`streaming_proxy.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/streaming_proxy.mojo) |
+| Even out skewed-keepalive load | [`work_stealing.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/work_stealing.mojo) |
 | Tune keep-alive / idle timeouts | `ServerConfig.idle_timeout_ms` and `max_keepalive_requests`; a busy keep-alive connection keeps one timer-wheel entry across requests (see [Configuration knobs](features.md#configuration-knobs)) |
 | Measure allocator calls per request or memory per idle connection | `pixi run --environment bench bench-alloc-census` / `bench-conn-memory` -- see [Allocation census and held-connection memory](benchmark.md#allocation-census-and-held-connection-memory) |
-| Emit gRPC-style HTTP/1.1 trailers | [`trailers.mojo`](../examples/intermediate/trailers.mojo) |
-| Bind a single worker on multiple addresses | [`multi_listener.mojo`](../examples/intermediate/multi_listener.mojo) |
-| Speak h2c via the `Upgrade` dance from a client | [`h2c_client.mojo`](../examples/advanced/h2c_client.mojo) |
-| Reuse h1.1 connections via `HttpClient.with_pool` | [`client_pool.mojo`](../examples/advanced/client_pool.mojo) |
-| Tunnel WebSockets over HTTP/2 (RFC 8441) | [`ws_over_h2.mojo`](../examples/advanced/ws_over_h2.mojo) |
-| Tunnel WebSockets over HTTP/3 (RFC 9220) | [`ws_over_h3.mojo`](../examples/advanced/ws_over_h3.mojo) |
-| Compress WebSocket payloads with `permessage-deflate` | [`ws_permessage_deflate.mojo`](../examples/advanced/ws_permessage_deflate.mojo) |
-| Stand up a production-shaped server (RequestId + structured logs + graceful shutdown + healthz) | [`production_setup.mojo`](../examples/advanced/production_setup.mojo) |
-| Reuse markup via template inheritance (`{% block %}` / `{% extends %}`) | [`template_inheritance.mojo`](../examples/intermediate/template_inheritance.mojo) |
-| Loop over record rows and read named fields in a template | [`template_records.mojo`](../examples/intermediate/template_records.mojo) |
-| Retry idempotent requests + bound handler latency | [`reliability.mojo`](../examples/intermediate/reliability.mojo) |
-| Cache GET responses with RFC 9111 freshness + revalidation | [`http_cache.mojo`](../examples/intermediate/http_cache.mojo) |
-| Route inbound TLS connections to h1 / h2 / h3 by ALPN | [`alpn_dispatch_demo.mojo`](../examples/advanced/alpn_dispatch_demo.mojo) |
-| Serve HTTP/3 alongside HTTP/1.1 + HTTP/2 on the same Handler | [`http3_server.mojo`](../examples/advanced/http3_server.mojo) |
+| Emit gRPC-style HTTP/1.1 trailers | [`trailers.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/trailers.mojo) |
+| Bind a single worker on multiple addresses | [`multi_listener.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multi_listener.mojo) |
+| Speak h2c via the `Upgrade` dance from a client | [`h2c_client.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/h2c_client.mojo) |
+| Reuse h1.1 connections via `HttpClient.with_pool` | [`client_pool.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/client_pool.mojo) |
+| Tunnel WebSockets over HTTP/2 (RFC 8441) | [`ws_over_h2.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h2.mojo) |
+| Tunnel WebSockets over HTTP/3 (RFC 9220) | [`ws_over_h3.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_over_h3.mojo) |
+| Compress WebSocket payloads with `permessage-deflate` | [`ws_permessage_deflate.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/ws_permessage_deflate.mojo) |
+| Stand up a production-shaped server (RequestId + structured logs + graceful shutdown + healthz) | [`production_setup.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/production_setup.mojo) |
+| Reuse markup via template inheritance (`{% block %}` / `{% extends %}`) | [`template_inheritance.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/template_inheritance.mojo) |
+| Loop over record rows and read named fields in a template | [`template_records.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/template_records.mojo) |
+| Retry idempotent requests + bound handler latency | [`reliability.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/reliability.mojo) |
+| Cache GET responses with RFC 9111 freshness + revalidation | [`http_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/http_cache.mojo) |
+| Route inbound TLS connections to h1 / h2 / h3 by ALPN | [`alpn_dispatch_demo.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/alpn_dispatch_demo.mojo) |
+| Serve HTTP/3 alongside HTTP/1.1 + HTTP/2 on the same Handler | [`http3_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server.mojo) |
 | Pick the WebSocket carrier wire by negotiated ALPN | `flare.ws.WsAutoClient` + `flare.ws.decide_wire` (`tests/ws/test_ws_autoclient.mojo`) |
 
 ## Postgres gateway: deferred handlers and a shared cache
 
-[`db_gateway.mojo`](../examples/advanced/db_gateway.mojo) puts the three
+[`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) puts the three
 pieces together: a [deferred response](features.md#deferred-responses) (`defer(p)` with a
 `Pending`) lets a handler wait for Postgres without blocking its worker,
 [`flare.pg`](features.md#postgresql-client) runs the statements, and a `SharedCache` keeps rows
@@ -379,7 +379,7 @@ per-key version check.
 `SharedCache` is shared by the workers of one process. When several
 flare processes (or machines) must see the same entries, and a delete
 issued by one must be a miss for all, keep them in Redis with
-`flare.redis`. [`redis_cache.mojo`](../examples/advanced/redis_cache.mojo)
+`flare.redis`. [`redis_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/redis_cache.mojo)
 is the whole app: `PUT /cache/{key}?ttl_ms=N`, `GET` and `DELETE`.
 
 ```bash
@@ -504,11 +504,11 @@ that gets you the value you need.
 | **Comptime-keyed extractors** | Single typed primitive keyed at compile time | `PathInt["id"]`, `QueryStr["q"]`, `OptionalQueryInt["page"]`, `HeaderStr["Authorization"]`, `Json[T]` | Building blocks for the auto-injection shape (next row); each one is a `Defaultable` struct with a `value` field. |
 | **`Extracted[H]` auto-injection** | A handler struct whose fields are the extractor set; the adapter walks the field list per request and populates each | `r.get("/users/:id", Extracted[GetUser]())` where `GetUser(HandlerExtractor)` declares `id: PathInt["id"]` etc. | Production handler shape: declarative, typed, monomorphised. The adapter raises 400 with the parser error on extractor failure; `serve` raises propagate to 500. |
 
-Examples that exercise each shape, in order: the [`router.mojo`](../examples/basic/router.mojo)
-example covers plain field + path param shapes; [`request_cookies.mojo`](../examples/intermediate/request_cookies.mojo)
-walks the cookie surface; [`forms.mojo`](../examples/intermediate/forms.mojo)
-and [`multipart_upload.mojo`](../examples/intermediate/multipart_upload.mojo)
-use the `*.extract(req)` extractors; [`extractors.mojo`](../examples/intermediate/extractors.mojo)
-and [`ok_json_typed.mojo`](../examples/intermediate/ok_json_typed.mojo)
+Examples that exercise each shape, in order: the [`router.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/basic/router.mojo)
+example covers plain field + path param shapes; [`request_cookies.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/request_cookies.mojo)
+walks the cookie surface; [`forms.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/forms.mojo)
+and [`multipart_upload.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/multipart_upload.mojo)
+use the `*.extract(req)` extractors; [`extractors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/extractors.mojo)
+and [`ok_json_typed.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/ok_json_typed.mojo)
 show comptime-keyed extractors and the `Extracted[H]` auto-injection
 adapter.

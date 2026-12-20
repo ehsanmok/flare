@@ -80,7 +80,7 @@ pixi run ./build/test_router   # under pixi: the FFI libraries come from its env
 Nothing in the runner JIT-runs a source file: the aggregates,
 the standalone tests and the examples are all built with
 `mojo build` and then run as binaries. The `fuzz-*` / `prop-*`
-tasks do the same through [`fuzz/run.sh`](../fuzz/run.sh).
+tasks do the same through [`fuzz/run.sh`](https://github.com/ehsanmok/flare/blob/main/fuzz/run.sh).
 
 There used to be a `tests-per-file` task holding a
 hand-maintained chain of ~300 invocations. It was removed in
@@ -89,7 +89,7 @@ drift gate, so it had rotted to the point of naming a test file
 that did not exist. Build and run a single file, as above.
 
 `tests/_agg/agg_<area>.mojo` is **generated** by
-[`tests/tools/gen_test_aggregates.py`](../tests/tools/gen_test_aggregates.py)
+[`tests/tools/gen_test_aggregates.py`](https://github.com/ehsanmok/flare/blob/main/tests/tools/gen_test_aggregates.py)
 and committed. It imports every module-level `def test_*` in
 the area under an alias and registers each one explicitly on
 a `TestSuite`.
@@ -119,7 +119,7 @@ variables, named semaphores, `io_uring` registrations) or are
 runtime-bound rather than compile-bound, so sharing a process
 with their neighbours is either unsound or buys nothing. They
 are listed in `STANDALONE` in
-[`tests/tools/run_test_aggregates.sh`](../tests/tools/run_test_aggregates.sh),
+[`tests/tools/run_test_aggregates.sh`](https://github.com/ehsanmok/flare/blob/main/tests/tools/run_test_aggregates.sh),
 which builds each into its own binary and runs it. `EXCLUDE`
 in the generator is a superset of `STANDALONE`: every
 standalone test must be in it. Five extra entries are excluded
@@ -175,9 +175,9 @@ tasks:
 
 | Task | Build flag | Tests covered |
 |---|---|---|
-| [`tests-asserts-all`](../pixi.toml) | `-D ASSERT=all` | The same scope as `pixi run tests`, with every `debug_assert` running. |
-| [`tests-asan`](../pixi.toml) | `--sanitize address -D ASSERT=all` | FFI-heavy substrate (io_uring, iovec, buffer pool, response pool, date cache, HPACK, header PHF, intern, pool, libc time, safety asserts, the H2 conn handle, the unified server, the unified client, the H2 server handler, RFC 8441 Extended CONNECT). |
-| [`tests-tsan`](../pixi.toml) | `--sanitize thread -D ASSERT=all` | Multicore + reactor (test_scheduler, test_thread_ffi, test_handoff, test_ws_multicore). |
+| [`tests-asserts-all`](https://github.com/ehsanmok/flare/blob/main/pixi.toml) | `-D ASSERT=all` | The same scope as `pixi run tests`, with every `debug_assert` running. |
+| [`tests-asan`](https://github.com/ehsanmok/flare/blob/main/pixi.toml) | `--sanitize address -D ASSERT=all` | FFI-heavy substrate (io_uring, iovec, buffer pool, response pool, date cache, HPACK, header PHF, intern, pool, libc time, safety asserts, the H2 conn handle, the unified server, the unified client, the H2 server handler, RFC 8441 Extended CONNECT). |
+| [`tests-tsan`](https://github.com/ehsanmok/flare/blob/main/pixi.toml) | `--sanitize thread -D ASSERT=all` | Multicore + reactor (test_scheduler, test_thread_ffi, test_handoff, test_ws_multicore). |
 
 ```bash
 pixi run tests-asserts-all      # ~2x slower than tests; default ASSERT=all
@@ -260,7 +260,7 @@ Rules of thumb:
    Catches the move-out-then-drop double-free.
 
 Adding a new FFI-touching test? Append it to the test
-inventory in [`tests/tools/run_sanitizer_tests.sh`](../tests/tools/run_sanitizer_tests.sh)
+inventory in [`tests/tools/run_sanitizer_tests.sh`](https://github.com/ehsanmok/flare/blob/main/tests/tools/run_sanitizer_tests.sh)
 (the `ASAN_TESTS` array at the top) so `pixi run tests-asan`
 picks it up.
 
