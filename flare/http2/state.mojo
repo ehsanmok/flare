@@ -1999,8 +1999,9 @@ def validate_request_fields(
     allow_extended_connect: Bool,
     mut method_at: Int,
     mut path_at: Int,
+    require_authority_or_host: Bool = False,
 ) -> Bool:
-    """Return ``True`` when ``hdrs`` is a well-formed request header list: HTTP/2 (RFC 9113 sec 8.1.2 and sec 8.3), and HTTP/3, whose
+    """Return ``True`` when ``hdrs`` is a well-formed request header list: HTTP/2 (RFC 9113 sec 8.1.2 and sec 8.3), and HTTP/3 (RFC 9114 sec 4.3.1).
     """
     var seen_regular = False
     var n_method = 0
@@ -2010,6 +2011,7 @@ def validate_request_fields(
     var n_protocol = 0
     method_at = -1
     path_at = -1
+    var scheme_at = -1
     var authority_at = -1
     var host_at = -1
     var is_connect = False
@@ -2036,6 +2038,7 @@ def validate_request_fields(
                 is_connect = hdrs[i].value == "CONNECT"
             elif name == ":scheme":
                 n_scheme += 1
+                scheme_at = i
             elif name == ":path":
                 n_path += 1
                 path_at = i
@@ -2056,7 +2059,7 @@ def validate_request_fields(
                 return False
     if is_trailers:
         return True
-    if n_method != 1:
+    if n_method != 1 or hdrs[method_at].value.byte_length() == 0:
         return False
     if n_protocol > 1:
         return False
@@ -2075,10 +2078,31 @@ def validate_request_fields(
         return False
     if is_connect and not has_protocol:
         # omitting :scheme / :path is required rather than a fault.
-        return n_scheme == 0 and n_path == 0 and n_authority == 1
+        return (
+            n_scheme == 0
+            and n_path == 0
+            and n_authority == 1
+            and hdrs[authority_at].value.byte_length() > 0
+        )
     # Extended CONNECT (RFC 8441) and every other method need the
     if n_scheme != 1 or n_path != 1:
         return False
+    ref scheme = hdrs[scheme_at].value
+    if scheme.byte_length() == 0:
+        return False
+    if require_authority_or_host and (scheme == "http" or scheme == "https"):
+        # RFC 9114 sec 4.3.1: http/https requests MUST include a non-empty
+        # :authority pseudo-header or Host header field.
+        var has_auth = (
+            authority_at >= 0 and hdrs[authority_at].value.byte_length() > 0
+        )
+        var has_host = host_at >= 0 and hdrs[host_at].value.byte_length() > 0
+        if not has_auth and not has_host:
+            return False
+        if authority_at >= 0 and not has_auth:
+            return False
+        if host_at >= 0 and not has_host:
+            return False
     ref path = hdrs[path_at].value
     if path.byte_length() == 0:
         return False

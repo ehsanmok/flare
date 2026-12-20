@@ -53,7 +53,7 @@ uppercase letters, bytes `≤ 0x20`, bytes `≥ 0x7f`, and a colon after the
 first byte. The code skips a leading colon and tests every other byte
 against the `_F_NAME` bit of `_FIELD_CLASS` (0x21-0x7E, not `A`-`Z`, not
 `:`), the same set.
-mirrors flare/http2/state.mojo#validate_request_fields+_make_field_class_table sha=5fdfd40cdd49 at=16dc89d0 -/
+mirrors flare/http2/state.mojo#validate_request_fields+_make_field_class_table sha=c6718a7ff924 at=288fcb10 -/
 def nameOK (n : Bytes) : Bool :=
   n != [] && n.all (fun c => decide (0x20 < c ∧ ¬ (0x41 ≤ c ∧ c ≤ 0x5a) ∧ c < 0x7f)) &&
     n.tail.all (fun c => decide (c ≠ 0x3a))
@@ -69,6 +69,11 @@ def isRequestPseudo (n : Bytes) : Bool :=
 
 def isPseudo (h : Header) : Bool := h.name.head? == some 58
 
+/-- "http" -/
+def kHttp : Bytes := [104, 116, 116, 112]
+/-- "https" -/
+def kHttps : Bytes := [104, 116, 116, 112, 115]
+
 /-- Loop state (`state.mojo:1706-1717`). -/
 structure Acc where
   seenRegular : Bool := false
@@ -78,8 +83,11 @@ structure Acc where
   nAuthority : Nat := 0
   pathValue : Bytes := []
   methodValue : Bytes := []
+  schemeValue : Bytes := []
   authority : Bytes := []
+  hasAuthority : Bool := false
   host : Bytes := []
+  hasHost : Bool := false
   hasProtocol : Bool := false
 
 /-- The early-return checks of one loop iteration (`state.mojo:1796-1850`). -/
@@ -92,39 +100,60 @@ def fieldOK (isTr : Bool) (a : Acc) (h : Header) : Bool :=
 def upd (a : Acc) (h : Header) : Acc :=
   if isPseudo h then
     if h.name = kMethod then { a with nMethod := a.nMethod + 1, methodValue := h.value }
-    else if h.name = kScheme then { a with nScheme := a.nScheme + 1 }
+    else if h.name = kScheme then { a with nScheme := a.nScheme + 1, schemeValue := h.value }
     else if h.name = kPath then { a with nPath := a.nPath + 1, pathValue := h.value }
-    else if h.name = kAuthority then { a with nAuthority := a.nAuthority + 1, authority := h.value }
+    else if h.name = kAuthority then
+      { a with nAuthority := a.nAuthority + 1, authority := h.value, hasAuthority := true }
     else if h.name = kProtocol then { a with hasProtocol := true }
     else a
-  else { a with seenRegular := true, host := if h.name = kHost then h.value else a.host }
+  else
+    { a with
+      seenRegular := true,
+      host := if h.name = kHost then h.value else a.host,
+      hasHost := a.hasHost || decide (h.name = kHost) }
 
-/-- mirrors flare/http2/state.mojo#validate_request_fields sha=87847e07b75c at=16dc89d0 -/
+/-- mirrors flare/http2/state.mojo#validate_request_fields sha=0c723dbe721b at=288fcb10 -/
 def loop (isTr : Bool) : List Header → Acc → Option Acc
   | [], a => some a
   | h :: t, a => if fieldOK isTr a h then loop isTr t (upd a h) else none
 
-/-- mirrors flare/http2/state.mojo#validate_request_fields sha=87847e07b75c at=16dc89d0 -/
-def final (isTr allowExt : Bool) (a : Acc) : Bool :=
+/-- Full post-loop check of `validate_request_fields`, parameterised by
+`requireAuthOrHost` (RFC 9114 §4.3.1 for HTTP/3).
+mirrors flare/http2/state.mojo#validate_request_fields sha=0c723dbe721b at=288fcb10 -/
+def finalWith (isTr allowExt requireAuthOrHost : Bool) (a : Acc) : Bool :=
   if isTr then true
-  else if a.nMethod ≠ 1 then false
+  else if a.nMethod ≠ 1 || a.methodValue == [] then false
   else if a.hasProtocol && (!(a.methodValue == kConnect) || !allowExt) then false
   else if a.authority ≠ [] && a.host ≠ [] && a.host ≠ a.authority then false
   else if a.nScheme > 1 || a.nPath > 1 || a.nAuthority > 1 then false
   else if (a.methodValue == kConnect) && !a.hasProtocol then
-    a.nScheme == 0 && a.nPath == 0 && a.nAuthority == 1
+    a.nScheme == 0 && a.nPath == 0 && a.nAuthority == 1 && a.authority != []
   else if a.nScheme ≠ 1 || a.nPath ≠ 1 then false
+  else if a.schemeValue == [] then false
+  else if requireAuthOrHost && (a.schemeValue == kHttp || a.schemeValue == kHttps) &&
+      ((a.authority == [] && a.host == []) ||
+       (a.hasAuthority && a.authority == []) ||
+       (a.hasHost && a.host == [])) then false
   else if a.pathValue = [] then false
   else if !(a.pathValue.head? == some 47) && !(a.pathValue == [42] && a.methodValue == kOptions)
     then false
   else true
 
-/-- `validate_request_fields`.
-mirrors flare/http2/state.mojo#validate_request_fields sha=87847e07b75c at=16dc89d0 -/
-def validate (hs : List Header) (isTr allowExt : Bool) : Bool :=
+/-- mirrors flare/http2/state.mojo#validate_request_fields sha=0c723dbe721b at=288fcb10 -/
+def final (isTr allowExt : Bool) (a : Acc) : Bool :=
+  finalWith isTr allowExt false a
+
+/-- `validate_request_fields` with explicit `requireAuthOrHost`.
+mirrors flare/http2/state.mojo#validate_request_fields sha=0c723dbe721b at=288fcb10 -/
+def validateWith (hs : List Header) (isTr allowExt requireAuthOrHost : Bool) : Bool :=
   match loop isTr hs {} with
   | none => false
-  | some a => final isTr allowExt a
+  | some a => finalWith isTr allowExt requireAuthOrHost a
+
+/-- `validate_request_fields` (HTTP/2 default: `requireAuthOrHost = false`).
+mirrors flare/http2/state.mojo#validate_request_fields sha=0c723dbe721b at=288fcb10 -/
+def validate (hs : List Header) (isTr allowExt : Bool) : Bool :=
+  validateWith hs isTr allowExt false
 
 /-! ## Spec (RFC 9113 §8.2.1, §8.2.2, §8.3, §8.3.1, §8.5; RFC 8441 §4) -/
 
@@ -292,11 +321,24 @@ theorem loop_names (isTr : Bool) (hs : List Header) (a a' : Acc) (h : loop isTr 
       · exact ih _ h x hx
     · cases h
 
-theorem validate_names (hs : List Header) (isTr allowExt : Bool) (h : validate hs isTr allowExt = true) :
+theorem validateWith_names (hs : List Header) (isTr allowExt requireAuthOrHost : Bool)
+    (h : validateWith hs isTr allowExt requireAuthOrHost = true) :
     ∀ x ∈ hs, SpecName x.name := by
-  unfold validate at h
+  unfold validateWith at h
   split at h
   · cases h
   · rename_i a ha; exact loop_names isTr hs {} a ha
+
+theorem validate_names (hs : List Header) (isTr allowExt : Bool) (h : validate hs isTr allowExt = true) :
+    ∀ x ∈ hs, SpecName x.name :=
+  validateWith_names hs isTr allowExt false h
+
+/-- RFC 9114 §4.3.1: when `requireAuthOrHost = true`, an `http`/`https` request
+with neither `:authority` nor `host` is rejected. -/
+theorem validateWith_h3_rejects_missing_authority_and_host :
+    validateWith
+      [⟨kMethod, [71, 69, 84]⟩, ⟨kScheme, kHttps⟩, ⟨kPath, [47]⟩]
+      false false true = false := by
+  decide
 
 end Flare.L3.H2.Validate

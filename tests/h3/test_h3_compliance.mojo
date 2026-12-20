@@ -195,6 +195,28 @@ def test_malformed_requests_queue_h3_message_error_reset() raises:
     c6.feed_stream_frame(0, UInt64(0), Span[UInt8, _](trunc), True)
     assert_equal(c6.connection_error_code, H3_FRAME_ERROR)
 
+    # 7. RFC 9114 sec 4.3.1: http/https request missing both :authority and host
+    var h7 = List[QpackHeader]()
+    h7.append(QpackHeader(":method", "GET"))
+    h7.append(QpackHeader(":scheme", "https"))
+    h7.append(QpackHeader(":path", "/"))
+    var c7 = Http3Connection()
+    var f7 = _encode_headers_frame(h7)
+    c7.feed_stream_frame(0, UInt64(0), Span[UInt8, _](f7), True)
+    assert_equal(len(c7.pending_stream_resets), 1)
+    assert_equal(c7.pending_stream_resets[0][1], Int(H3_MESSAGE_ERROR))
+
+    # 8. RFC 9114 sec 4.3.1: Host header satisfies mandatory authority
+    var h8 = List[QpackHeader]()
+    h8.append(QpackHeader(":method", "GET"))
+    h8.append(QpackHeader(":scheme", "https"))
+    h8.append(QpackHeader(":path", "/"))
+    h8.append(QpackHeader("host", "localhost"))
+    var c8 = Http3Connection()
+    var f8 = _encode_headers_frame(h8)
+    c8.feed_stream_frame(0, UInt64(0), Span[UInt8, _](f8), True)
+    assert_equal(len(c8.pending_stream_resets), 0)
+
 
 def test_control_stream_settings_push_and_goaway_errors() raises:
     """Duplicate SETTINGS, bad ENABLE_CONNECT_PROTOCOL, invalid CANCEL_PUSH /

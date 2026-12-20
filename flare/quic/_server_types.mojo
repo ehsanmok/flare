@@ -192,7 +192,7 @@ struct QuicServerConfig(Copyable, Defaultable):
         self.max_udp_payload_size = UInt64(1452)
         self.initial_max_data = UInt64(1 << 20)  # 1 MiB
         self.initial_max_streams_bidi = UInt64(100)
-        self.initial_max_streams_uni = UInt64(3)
+        self.initial_max_streams_uni = UInt64(16)
         self.local_cid_length = 8
         self.max_connections = 10_000
         self.max_pending_handshakes = 1_024

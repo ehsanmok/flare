@@ -746,6 +746,7 @@ struct Http3Connection(Copyable, Defaultable):
                         self.config.enable_connect_protocol,
                         m_at,
                         p_at,
+                        require_authority_or_host=True,
                     ):
                         state.protocol_error = String(
                             "h3 server: H3_MESSAGE_ERROR: malformed request"

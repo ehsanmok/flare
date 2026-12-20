@@ -55,7 +55,7 @@ def test_config_defaults() raises:
     assert_equal(cfg.max_udp_payload_size, UInt64(1452))
     assert_equal(cfg.initial_max_data, UInt64(1 << 20))
     assert_equal(cfg.initial_max_streams_bidi, UInt64(100))
-    assert_equal(cfg.initial_max_streams_uni, UInt64(3))
+    assert_equal(cfg.initial_max_streams_uni, UInt64(16))
 
 
 def test_config_carries_overrides() raises:
