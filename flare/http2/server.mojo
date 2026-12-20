@@ -463,7 +463,7 @@ struct Http2Connection(Defaultable, Movable):
     def emit_response_fast(mut self, sid: Int, var resp: Response) raises:
         """Single-slab-lookup fast path for common 200 OK buffered responses.
 
-        Handles up to 6 static-indexed response headers plus optional gRPC OK
+        Handles up to 8 static-indexed response headers plus optional gRPC OK
         ``grpc-status: 0`` trailing HEADERS in one contiguous ``outbox`` write.
         """
         var body_len = resp._body_len()
@@ -471,7 +471,7 @@ struct Http2Connection(Defaultable, Movable):
         var trl_n = resp.trailers.len()
         if (
             resp.status != 200
-            or hdr_n > 6
+            or hdr_n > 8
             or trl_n > 1
             or self._enc_dyn.has_pending_update()
         ):
@@ -487,7 +487,7 @@ struct Http2Connection(Defaultable, Movable):
             else:
                 self.emit_response(sid, resp^)
                 return
-        var h_idx = Array[Int, 6](uninitialized=True)
+        var h_idx = Array[Int, 8](uninitialized=True)
         var max_hdr_plen = 1  # 0x88 (:status 200)
         if hdr_n == 1:
             var idx0 = _fast_static_response_header_idx(
@@ -524,7 +524,7 @@ struct Http2Connection(Defaultable, Movable):
             return
         s.response_started = True
         var peer_ready = self.peer_settings_seen
-        var h_mode = Array[Int, 6](uninitialized=True)
+        var h_mode = Array[Int, 8](uninitialized=True)
         var hdr_plen = 1
         if hdr_n == 1:
             ref val0 = resp.headers._val_ref(0)
