@@ -13,7 +13,7 @@ flare's TLS layer today is **OpenSSL via FFI** through
 [`flare/tls/ffi/openssl_wrapper.cpp`](https://github.com/ehsanmok/flare/blob/main/flare/tls/ffi/openssl_wrapper.cpp).
 That choice has carried through server-side termination, hot
 reload, session resumption, and ALPN dispatch, with new
-features layered on top -- ``WsAutoClient`` advertises ALPN on
+features layered on top; ``WsAutoClient`` advertises ALPN on
 ``wss://``, the ``HttpClient`` over ``https://`` advertises
 ``["h2", "http/1.1"]``. This page documents the rationale, the
 boundaries, and the rustls-for-QUIC direction that landed
@@ -36,7 +36,7 @@ alongside the QUIC server.
 
 ## In-process HTTPS server termination
 
-flare terminates TLS itself -- no reverse proxy required to speak
+flare terminates TLS itself, no reverse proxy required to speak
 ``https://``. The primitive is
 [`TlsConnHandle`](https://github.com/ehsanmok/flare/blob/main/flare/http/_reactor/tls_conn_handle.mojo): it owns
 the accepted ``TcpStream``, forces the fd non-blocking, and drives
@@ -63,7 +63,7 @@ srv.serve(router^)
 advertises ALPN; ``serve`` runs the accept loop, driving each
 connection through the handshake and an HTTP/1.1 keep-alive loop that
 reuses the **exact** plaintext request-parse + response-serialise
-helpers -- only the byte transport differs. Streaming composes for
+helpers; only the byte transport differs. Streaming composes for
 free: a handler returning ``stream_response(source)`` is emitted with
 ``Transfer-Encoding: chunked`` framing written as ciphertext, so the
 same handler streams byte-identically on h1, h2, h3, and https (the
@@ -75,7 +75,7 @@ wire is an implementation detail). See
 Scope today: TLS is terminated on the unified reactor. Many TLS
 connections are in flight on one event loop, ``num_workers > 1``
 scales them across cores, and the negotiated ALPN selects HTTP/1.1 or
-HTTP/2 -- an ``h2`` connection is served, not closed. ``serve_tls`` was a
+HTTP/2; an ``h2`` connection is served, not closed. ``serve_tls`` was a
 deprecated alias for ``serve`` on a TLS-bound server and was removed in
 v0.12; there is one TLS code path.
 
@@ -90,7 +90,7 @@ Three reasons, in priority order:
    wildcard + IP-literal SANs. Re-implementing any one of these
    in Mojo would be a six-month project for marginal value.
 2. **Trust.** OpenSSL is the most-audited TLS stack on the
-   planet. Every CVE that lands gets a same-day pixi bump --
+   planet. Every CVE that lands gets a same-day pixi bump,
    far better than carrying our own bug in the bytes we put on
    the wire.
 3. **Footprint.** The FFI shim is ~1,200 lines of C++
@@ -140,7 +140,7 @@ QUIC API bindings** through a Rust FFI shim. The rationale:
 - **TLS 1.3 0-RTT over TCP** (OpenSSL h1 / h2 / WS): not
   implemented. Replay protection is trickier than it looks and the
   win is small for our target workloads (API servers + sidecars).
-  Note this is the TCP path only -- **QUIC 0-RTT is implemented**
+  Note this is the TCP path only; **QUIC 0-RTT is implemented**
   (rustls EarlyData): the server admits + dispatches early data
   with per-connection (``EarlyDataReplayGuard``) and cross-
   connection (``EarlyDataStrikeSet``) replay defense, and the H3

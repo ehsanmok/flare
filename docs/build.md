@@ -109,8 +109,8 @@ Two consequences for anyone adding a test:
 
 Registration is explicit rather than via `discover_tests`
 for the same reason: inside an aggregate, `discover_tests`
-finds the *aggregate's* own functions -- of which there are
-none -- and prints `Running 0 tests ... 0 failed`, a green
+finds the *aggregate's* own functions, of which there are
+none, and prints `Running 0 tests ... 0 failed`, a green
 run that executed nothing.
 
 Sixteen tests are excluded from the aggregates and keep their
@@ -136,13 +136,13 @@ named in its header; `test_redis_driver.mojo` runs the scripted
 cases against a forked in-repo server and is one of the sixteen.
 Examples under `examples/` are
 programs rather than test functions, so they also stay one
-binary each -- `pixi run tests` still runs all of them.
+binary each; `pixi run tests` still runs all of them.
 
 The aggregate builds are independent compiler invocations and
 run concurrently, capped at four (`AGG_JOBS` overrides). The
 cap is deliberate: each job is a full elaboration of the
 source graph and the macOS runner has 7GB across 3 cores.
-The examples get the same treatment -- they are built
+The examples get the same treatment; they are built
 concurrently and then run one binary at a time, so each keeps
 its own process while the compile cost is shared. On
 ubuntu-latest the 68 example compilations were 12.5min of a
@@ -154,12 +154,12 @@ ubuntu-latest the 68 example compilations were 12.5min of a
 
 Two sanitizers ship with the Mojo toolchain:
 
-- **AddressSanitizer (`--sanitize address`)** -- detects
+- **AddressSanitizer (`--sanitize address`)**: detects
   use-after-free, heap-buffer overflow, double-free, stack-
   buffer overflow, leak. The right tool for any change
   that touches `UnsafePointer`, `external_call`, or a
   `Pool[T]` arena.
-- **ThreadSanitizer (`--sanitize thread`)** -- detects
+- **ThreadSanitizer (`--sanitize thread`)**: detects
   data races between flare workers / pthread-launched
   threads. The right tool for any change to
   `flare.runtime.scheduler` or to multi-worker server /
@@ -289,7 +289,7 @@ Three of these bite often enough to state plainly.
 
 **No ASan on Apple silicon.** The Mojo toolchain ships no
 arm64 AddressSanitizer runtime, so `pixi run tests-asan` cannot
-run on an M-series Mac at all -- not slowly, not at reduced
+run on an M-series Mac at all: not slowly, not at reduced
 coverage. `pixi run tests-asserts-all` is the local stand-in: it
 runs the same tests with every `debug_assert` armed, which
 catches contract violations but not use-after-free. The real
@@ -313,8 +313,8 @@ forces the epoll path on Linux when you want to compare.
 
 ## Cross-references
 
-- [`docs/benchmark.md`](benchmark.md) -- the bench numbers
+- [`docs/benchmark.md`](benchmark.md): the bench numbers
   this build posture produces, and the `bench-vs-baseline`
   task that drives them.
-- [`docs/security.md`](security.md) -- the per-layer
+- [`docs/security.md`](security.md): the per-layer
   security posture the safety asserts back up.

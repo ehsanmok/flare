@@ -79,7 +79,7 @@ Two reasons for the explicit choice:
 
 ## Graceful shutdown
 
-flare does **not** install a signal handler -- Mojo does not yet allow
+flare does **not** install a signal handler; Mojo does not yet allow
 the process-global mutable state an async-signal-safe handler needs, so
 the caller wires `signal(2)` and calls `drain`. See
 `examples/intermediate/drain.mojo`.
@@ -116,7 +116,7 @@ are the real per-worker live-connection counts (each worker publishes
 its count to a shared atomic cell every reactor iteration, read back
 after the worker joins), not a fabricated 0/1. `Scheduler.crashed_worker_count()`
 reports how many workers exited on a reactor poll failure rather than
-a clean stop -- `is_running()` only tracks join state and cannot make
+a clean stop; `is_running()` only tracks join state and cannot make
 that distinction.
 
 Every worker re-reads the stop flag at least every 100 ms, whichever
@@ -163,7 +163,7 @@ auditing the buffering chain.
 | `max_header_list_size` | 8 KiB | You really do have a downstream that sends 32 KiB cookies. |
 | `max_body_bytes` | 10 MiB | You're accepting file uploads. Use multipart streaming, not in-memory. |
 | `max_uri_bytes` | 8 KiB | Almost never. URLs longer than 8 KiB are usually a bug. |
-| `keep_alive_idle_ms` | 60 s | Keep-alive-heavy clients (browsers) -- consider 120 s; CDN -- 300 s; never above 600 s. |
+| `keep_alive_idle_ms` | 60 s | Keep-alive-heavy clients (browsers): consider 120 s; CDN: 300 s; never above 600 s. |
 | `max_connections` | 0 (unlimited) | Per-worker accept-path cap. Set it to bound the file-descriptor / connection-flood surface; at the cap the worker takes its listener out of the reactor, so it sleeps instead of spinning, and the surplus waits in the listen backlog until a slot frees and the listener is put back. With per-worker `SO_REUSEPORT` listeners the kernel assigns each connection to a worker, so one worker can be at its cap while another has room. |
 
 A busy keep-alive connection does not add one timer-wheel entry per request:
@@ -255,19 +255,19 @@ ENTRYPOINT ["/usr/local/bin/server", "--addr", "0.0.0.0:8443"]
 
 Three knobs to remember:
 
-1. `USER 1000:1000` -- never root in the image.
-2. `LimitNOFILE=65536` -- set this in your orchestrator (k8s
+1. `USER 1000:1000`: never root in the image.
+2. `LimitNOFILE=65536`: set this in your orchestrator (k8s
    `containers.resources` or systemd unit).
 3. Mount certs read-only; flare reloads atomically via
    `TlsAcceptor.reload`.
 
 ## Further reading
 
-- [`security.md`](security.md) -- per-layer security posture +
+- [`security.md`](security.md): per-layer security posture +
   sanitised-error policy.
-- [`threat-model.md`](threat-model.md) -- attack surface +
+- [`threat-model.md`](threat-model.md): attack surface +
   mitigations.
-- [`benchmark.md`](benchmark.md) -- methodology + reference
+- [`benchmark.md`](benchmark.md): methodology + reference
   numbers.
-- [`concurrency.md`](concurrency.md) -- the closure-binding +
+- [`concurrency.md`](concurrency.md): the closure-binding +
   cross-thread primitive rules.

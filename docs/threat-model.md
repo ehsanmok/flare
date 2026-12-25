@@ -17,7 +17,7 @@ Scope: flare is a library + runtime. The threat model below
 assumes flare is deployed as a process under an unprivileged
 user, behind a network boundary you control (cloud LB, nginx,
 ALB, or a public IP with iptables). What sits on the other side
-of flare -- your handlers, your database, your storage -- is
+of flare (your handlers, your database, your storage) is
 yours; flare protects the wire, the parser, and the request-
 lifecycle invariants.
 
@@ -57,7 +57,7 @@ existing credentials.
 
 | Attack | Mitigation in flare |
 |---|---|
-| Malformed HTTP/1.1 request (header injection, smuggling, CRLF). | `flare.http.proto` is a sans-I/O parser with RFC 7230 / 9112 token validation. CR / LF / NUL rejected at parse time; multiple `Content-Length` rejected. TE-chunked-with-CL rejected. Conformance suite under `tests/conformance/h1/` covers the negative cases. The strict default is the only wire policy currently enforced and is the production-safe pick. `_ExperimentalH1LeniencyConfig` is a **future-policy** carrier — its leading underscore + `_Experimental` prefix mark it as an unstable surface; only `allow_lf_only_line_endings` and `allow_obs_fold` have parser-side plumbing today, and even those default off. The rest of the named relaxations are not yet wired alongside the per-flag plumbing; do not rely on them changing parser behavior today. |
+| Malformed HTTP/1.1 request (header injection, smuggling, CRLF). | `flare.http.proto` is a sans-I/O parser with RFC 7230 / 9112 token validation. CR / LF / NUL rejected at parse time; multiple `Content-Length` rejected. TE-chunked-with-CL rejected. Conformance suite under `tests/conformance/h1/` covers the negative cases. The strict default is the only wire policy currently enforced and is the production-safe pick. `_ExperimentalH1LeniencyConfig` is a **future-policy** carrier; its leading underscore + `_Experimental` prefix mark it as an unstable surface; only `allow_lf_only_line_endings` and `allow_obs_fold` have parser-side plumbing today, and even those default off. The rest of the named relaxations are not yet wired alongside the per-flag plumbing; do not rely on them changing parser behavior today. |
 | Slowloris-style header flood. | `ServerConfig.max_header_list_size` caps the header bytes the server will accept before closing; default 8 KiB. The reactor's per-connection read timeout (configurable) shuts the socket on stalls. A stalled connection holds one 8 KiB read buffer from its first byte until that timeout, and none once it is idle between requests. A busy keep-alive connection moves its idle deadline without re-arming its wheel timer; a timer that fires before the deadline is re-armed for the remainder, so no connection outlives its deadline by more than one wheel tick and none is closed before it (`formal/Flare/Kernels/IdleDeadline.lean`: `fire_agrees`, `timer_not_late`; `formal/Flare/Machine.lean`: `no_close_before_deadline`). |
 | WebSocket upgrade-head flood (standalone `WsServer`). | The standalone server reads the HTTP/1.1 upgrade head under the same 8 KiB bound as `flare.http`: the request line, every header line and the blank line share one budget. A head past the cap is refused with `431 Request Header Fields Too Large` and the connection is closed, so an endless request line or an endless run of short header lines can no longer grow the reader's buffers, and the refusal goes out while the flood is still in flight. A peer that closes mid-head is a closed connection, never the blank line that ends the headers. The cap bounds memory, not time: the standalone accept loop has no handshake deadline, so a peer that stalls mid-head still parks its worker until it sends or disconnects. |
 | Large body upload to exhaust memory. | `ServerConfig.max_body_bytes` (default 10 MiB) is checked at the parser layer before allocating. Multipart streaming is opt-in; the default body-buffering path enforces the cap. |
@@ -105,7 +105,7 @@ a malicious origin, a hostile WS client).
 
 | Attack | Mitigation |
 |---|---|
-| Request smuggling between flare and an upstream. | flare's H1 parser rejects ambiguous framing (TE+CL, multiple CL). When fronting another HTTP server, prefer HTTP/2 to the upstream where possible -- the H1 ambiguity surface is the issue, not flare. |
+| Request smuggling between flare and an upstream. | flare's H1 parser rejects ambiguous framing (TE+CL, multiple CL). When fronting another HTTP server, prefer HTTP/2 to the upstream where possible; the H1 ambiguity surface is the issue, not flare. |
 | H2 frame fuzzing from peer. | `fuzz/fuzz_h2_frame.mojo` exercises the codec for >= 200K runs per cycle. The current corpus has zero open crashes. |
 | HPACK fuzzing from peer. | Mirror harness: `fuzz/fuzz_hpack_decoder.mojo`; same coverage discipline. |
 | WS frame fuzzing from client. | `fuzz/fuzz_ws_frame.mojo` plus `fuzz/fuzz_permessage_deflate_context.mojo` cover the wire codec + the LZ77 lifecycle. |

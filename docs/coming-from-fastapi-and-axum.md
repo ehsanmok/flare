@@ -15,7 +15,7 @@ If you already build web services in Python FastAPI or Rust Axum, most of Flare'
 |---|---|---|---|
 | Route table | `@app.get("/users/{id}")` | `Router::new().route("/users/:id", get(h))` | `r.get("/users/:id", h)` or `ComptimeRouter` |
 | Typed JSON input | `item: Item` (Pydantic `BaseModel`) | `Json(item): Json<Item>` | `var body: JsonAs[Item]` + `Extracted[H]` |
-| Path and query params | Function arguments | `Path(id)`, `Query(q)` | `PathInt["id"]`, `OptionalPathInt["id"]`, `QueryParam["q"]` |
+| Path and query params | Function arguments | `Path(id)`, `Query(q)` | `PathInt["id"]`, `OptionalPathInt["id"]`, `QueryStr["q"]` |
 | Shared state | `Depends(get_db)` | `State(pool): State<PgPool>` | Struct fields on a `Handler`, `SharedCache`, `PgPool` |
 | Middleware | `@app.middleware("http")` / Starlette | `router.layer(ServiceBuilder::new()...)` | Nested structs: `Logger(RequestId(Compress(router^)))` |
 | Non-blocking DB / I/O | `async def` + `await pool.fetch(...)` | `async fn` + `sqlx::query(...).await` | `defer(p)` / `PgPool` / `RedisPool` via `ParkTable` |

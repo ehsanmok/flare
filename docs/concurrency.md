@@ -5,7 +5,7 @@ order: 3
 summary: Thread-per-core execution model, worker isolation, and safe cross-worker state sharing.
 ---
 
-# Concurrency in flare — what is sound, what is the user's job
+# Concurrency in flare: what is sound, what is the user's job
 
 ![Thread-per-core reactor and deferred I/O flow](diagrams/reactor-deferred-flow.excalidraw.svg)
 
@@ -23,13 +23,13 @@ Three practical implications you need to design around:
    other connections during the call. With `num_workers=N` you
    have *N concurrently in-flight requests*, full stop. There is
    no per-connection task that can yield back to a runtime while
-   waiting on I/O — that's an async-runtime thing flare doesn't
+   waiting on I/O; that's an async-runtime thing flare doesn't
    have.
 2. **Size `num_workers` to your handler latency profile.** For
    compute-bound or fast-I/O workloads (cache hits, in-process
    computation, small DB queries), `num_workers=num_cpus()` is
    the right starting point. For workloads with long blocking
-   calls, you want larger — pick `num_workers` such that
+   calls, you want larger: pick `num_workers` such that
    `num_workers ÷ p99_handler_latency_seconds` exceeds your
    target req/s. Bench your real handler before you ship.
 3. **Use `block_in_pool` for genuinely-blocking C calls.** When
@@ -38,7 +38,7 @@ Three practical implications you need to design around:
    `flare.runtime.block_in_pool(...)` so it runs as a task on the
    AsyncRT pool (see [`threading.md`](threading.md)). The handler
    frame that called `block_in_pool` still blocks until the work
-   returns — the synchronous signature requires it — but the
+   returns; the synchronous signature requires it, but the
    *other* reactor workers stay free. The submitter checks
    `cancel` and joins the task. See
    [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo)
@@ -65,8 +65,8 @@ one reactor thread), per-worker pools (`Pool[T]`, `Pool[BufferHandle]`,
 cross-thread primitives (`Cancel`, `HandoffQueue`, `block_in_pool`'s
 heap-handoff, `SharedCache`) that are explicitly designed for cross-thread use.
 
-The rest of this doc is about the third bucket — the cross-thread
-primitives — and about the closure / `def`-binding rules in the
+The rest of this doc is about the third bucket: the cross-thread
+primitives, and about the closure / `def`-binding rules in the
 pinned Mojo release (see [`pixi.toml`](https://github.com/ehsanmok/flare/blob/main/pixi.toml) for the exact
 version) you need to know to use them safely.
 
@@ -76,9 +76,9 @@ The pinned Mojo release distinguishes three function-type annotations:
 
 | Annotation | Meaning | What flare uses it for |
 |---|---|---|
-| `thin` | No captures. Function-pointer-shaped. Materialises as a runtime value. | Every public `def(Request) raises thin -> Response` in [`flare/http/handler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/handler.mojo) — `FnHandler`, `FnHandlerCT[F]`. The work argument to [`block_in_pool`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo) (`work: def() raises thin -> T`). The thread `start` routine shape in [`flare/runtime/_thread.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/_thread.mojo). |
+| `thin` | No captures. Function-pointer-shaped. Materialises as a runtime value. | Every public `def(Request) raises thin -> Response` in [`flare/http/handler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/handler.mojo): `FnHandler`, `FnHandlerCT[F]`. The work argument to [`block_in_pool`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo) (`work: def() raises thin -> T`). The thread `start` routine shape in [`flare/runtime/_thread.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/_thread.mojo). |
 | `capturing` | Captures local state. **Cannot be materialised as a runtime value on the pinned release** (the compiler emits `"TODO: capturing closures cannot be materialized as runtime values"` if you try). Usable only as a comptime parameter (`[F: def(...) capturing -> ...]`), and even then a method body that calls `F(...)` is silently promoted to `capturing`, which can't satisfy a `Handler` trait method declared without that annotation. | Not used by the public surface. |
-| `unified` | Universal closure type (per [Mojo Closures 2026 forum thread](https://forum.modular.com/t/mojo-closures-2026/3013)). The keyword is accepted in function-type position (`def(Int) raises unified -> Int`), but the conversion machinery is incomplete — `def f(...) raises unified -> Int:` on a declaration site fails with `"use of unknown declaration 'unified'"`. | Not used by the public surface. |
+| `unified` | Universal closure type (per [Mojo Closures 2026 forum thread](https://forum.modular.com/t/mojo-closures-2026/3013)). The keyword is accepted in function-type position (`def(Int) raises unified -> Int`), but the conversion machinery is incomplete: `def f(...) raises unified -> Int:` on a declaration site fails with `"use of unknown declaration 'unified'"`. | Not used by the public surface. |
 
 The practical consequence: **every callable flare's public API
 accepts is a `thin` closure or a `Handler`-trait struct.** Inline
@@ -90,7 +90,7 @@ The forum's [Formal proposal for closures](https://forum.modular.com/t/formal-pr
 thread is explicit that closures are work-in-progress. The
 [Discussing closure capture syntax](https://forum.modular.com/t/discussing-closure-capture-syntax/2475)
 thread proposes signature-level capture annotations
-(`fn do(*args, +var, mut a, read z, mov x)`) — neither shipped.
+(`fn do(*args, +var, mut a, read z, mov x)`), neither shipped.
 
 ## Owned-by-one-thread is the default
 
@@ -106,7 +106,7 @@ applies to `Pool[T]` instances and the per-worker scheduler state in
 
 The cross-thread surfaces are an explicit, narrow list:
 
-1. **`Cancel`** — see [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo).
+1. **`Cancel`**: see [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo).
    The cell flips from any thread via an `Atomic[DType.int64]`
    release-store; readers see the flip via the paired acquire load,
    so a reader that observes the flip also observes every write the
@@ -118,7 +118,7 @@ The cross-thread surfaces are an explicit, narrow list:
    ([`store_stop_flag`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo) /
    `load_stop_flag`).
 
-2. **`HandoffQueue` / `WorkerHandoffPool`** — see
+2. **`HandoffQueue` / `WorkerHandoffPool`**: see
    [`flare/runtime/handoff.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/handoff.mojo).
    Bounded MPSC of opaque `Int` tokens (file descriptors or scheduler
    tokens). The producer side (any worker) and consumer side (one
@@ -126,13 +126,13 @@ The cross-thread surfaces are an explicit, narrow list:
    carries no Mojo-managed memory across the boundary; ownership of
    any heap allocations referenced by the token is the caller's job.
 
-3. **`block_in_pool[T]`** — see
+3. **`block_in_pool[T]`**: see
    [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo).
    Runs `work: def() raises thin -> T` as an AsyncRT task; the
    submitter joins, then checks `Cancel`. This is the only public
    API that crosses thread boundaries with a user-supplied callable.
 
-4. **`SharedCache`** — see
+4. **`SharedCache`**: see
    [`flare/runtime/shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/shared_cache.mojo).
    A bounded TTL cache of bytes shared by every worker. The handle is
    an `Int` address with an atomic reference count, so the per-worker
@@ -147,7 +147,7 @@ The cross-thread surfaces are an explicit, narrow list:
    `MAX_KEY_BYTES`. Example:
    [`examples/intermediate/shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/shared_cache.mojo).
 
-5. **`PerClientRateLimit[Inner]`** — see
+5. **`PerClientRateLimit[Inner]`**: see
    [`flare/http/per_client_rate_limit.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/per_client_rate_limit.mojo).
    The bucket table is a refcounted handle like `SharedCache`, so every
    worker's copy of the handler shares it. It holds only integers and
@@ -157,7 +157,7 @@ The cross-thread surfaces are an explicit, narrow list:
    the response are built outside it. Example:
    [`examples/intermediate/per_client_rate_limit.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/per_client_rate_limit.mojo).
 
-6. **`BackgroundResolver`** — see
+6. **`BackgroundResolver`**: see
    [`flare/dns/async_resolve.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/dns/async_resolve.mojo).
    One `getaddrinfo` on a detached OS thread, with no user callable.
    The worker and the helper share one heap block: an atomic reference
@@ -185,7 +185,7 @@ forum thread:
 
 For flare specifically, the only cross-thread callable surface is
 `block_in_pool[T]`'s `work` argument (a `thin` closure). Because the
-closure is `thin`, it has no Mojo-managed captures by construction —
+closure is `thin`, it has no Mojo-managed captures by construction;
 state shared with the worker thread must travel through:
 
 - **Heap-allocated `_Task[T]` struct** with `Int`-typed addresses
@@ -195,7 +195,7 @@ state shared with the worker thread must travel through:
   worker on spawn and back on join.
 - **Module-level `comptime` constants** (read-only, no mutation
   hazard).
-- **Atomic byte cells** (the `Cancel` cell shape — single-byte loads
+- **Atomic byte cells** (the `Cancel` cell shape; single-byte loads
   and stores are atomic on x86_64 and arm64, so the cell can be read
   from any thread without a lock).
 
@@ -203,11 +203,11 @@ What is NOT safe to share, even though Mojo doesn't refuse to compile
 it:
 
 - A `String` / `List[T]` / `Dict[K, V]` value captured by a thin
-  closure — the stdlib's reference-count for these types is not
+  closure; the stdlib's reference-count for these types is not
   multi-thread safe. Pass an `UnsafePointer` and own the
   lifetime explicitly, or convert to `Span[UInt8]` over a
   comptime-stable buffer.
-- A `Pool[T]` instance — pools are explicitly per-worker.
+- A `Pool[T]` instance: pools are explicitly per-worker.
 - An `UnsafePointer[T, MutUntrackedOrigin]` reconstructed in the
   worker thread from an `Int` address that points into another
   thread's stack. The pointer arithmetic is fine; the pointed-at
@@ -219,7 +219,7 @@ it:
 `_Task[T]` allocation is heap-owned, the result / err / success
 buffers are heap-owned, and the `done_flag` is a heap-allocated
 single-byte atomic. The user-supplied `work()` only needs to be
-careful about what *it* captures — and since it is `thin`, the
+careful about what *it* captures, and since it is `thin`, the
 language gives you nothing to capture by reference in the first
 place.
 
@@ -232,13 +232,13 @@ trips the test instead of silently changing behaviour.
 
 | You want to ... | Use ... |
 |---|---|
-| A handler that closes over per-app state | `Handler` struct with the state as fields — see [`tests/http/test_handler.mojo`](https://github.com/ehsanmok/flare/blob/main/tests/http/test_handler.mojo) `_Greeter` for the canonical shape. |
+| A handler that closes over per-app state | `Handler` struct with the state as fields; see [`tests/http/test_handler.mojo`](https://github.com/ehsanmok/flare/blob/main/tests/http/test_handler.mojo) `_Greeter` for the canonical shape. |
 | A handler that closes over per-request derived state | A function chain with the state passed explicitly through `Request.params` / `Request.headers`, or a struct that re-builds the derived state on every call. |
 | Background work outside the reactor | `block_in_pool[T](work, cancel)` with `work: def() raises thin -> T`. Capture-by-reference is impossible because the type is `thin`; data shared with the worker travels via heap-allocated structs whose addresses are read on the worker side. |
-| Cross-worker connection migration | `WorkerHandoffPool[N]` — push the fd as an `Int` token, the receiving worker pops and adopts. |
+| Cross-worker connection migration | `WorkerHandoffPool[N]`; push the fd as an `Int` token, the receiving worker pops and adopts. |
 | Data cached once and read by every worker (rows, rendered fragments, tokens) | A `SharedCache` field on the handler: `get(key, out)`, `put(key, value, ttl_ms)`, `invalidate(key)`. |
 | A per-client request rate enforced across every worker | Wrap the handler in `PerClientRateLimit(inner, rate_per_sec=, burst=, max_keys=, key=)`; copies share one bounded bucket table. |
-| Cooperative cancellation across threads | `Cancel.cancelled()` — the cell is multi-thread safe. |
+| Cooperative cancellation across threads | `Cancel.cancelled()`; the cell is multi-thread safe. |
 
 ## When the closure story changes
 
@@ -246,5 +246,5 @@ When Mojo lifts the runtime-materialisation block on capturing
 closures (and / or completes the `unified` path), flare will add
 closure-flavored overloads to `Router.{get, post, ...}`, `App.use`,
 and the extractor surface **alongside** the existing struct-based
-shapes. Nothing existing breaks — the current API stays valid
+shapes. Nothing existing breaks; the current API stays valid
 indefinitely.

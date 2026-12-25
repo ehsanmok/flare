@@ -89,7 +89,7 @@ pixi run example-static-response
 
 ## 2. Forms, multipart uploads, cookies, and HMAC-signed sessions
 
-Both form and multipart parsers enforce default field/part count caps (`1024` fields / `256` parts) to block algorithmic DoS attacks out of the box.
+Both form and multipart parsers enforce default field/part count caps (`1024` fields / `256` parts) to block algorithmic DoS attacks by default.
 
 ### URL-encoded forms and multipart file uploads
 

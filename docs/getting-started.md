@@ -157,7 +157,7 @@ pixi run example-middleware-stack
 
 ## 5. Test your API in-process (just like FastAPI's `TestClient`)
 
-If you have used FastAPI's `TestClient(app)`, Flare ships the same workflow in `flare.testing`. `TestClient[H]` wraps any `Router`, `Handler`, or full middleware stack and executes requests directly in memory with zero sockets, zero ephemeral port races, and sub-millisecond test runs.
+If you have used FastAPI's `TestClient(app)`, Flare ships the same workflow in `flare.testing`. `TestClient[H]` wraps any `Router`, `Handler`, or full middleware stack and executes requests directly in memory. No socket is opened, so tests cannot collide over ports.
 
 ```mojo
 from flare.http import (

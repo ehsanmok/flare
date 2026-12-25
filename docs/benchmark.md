@@ -31,7 +31,7 @@ caches, and TCP slow-start are out of the way; (2) a brief
 overdrive probe (`-R 10000000`) that establishes a ceiling;
 (3) a five-step binary search for the highest fixed rate where
 **p99 ≤ a configurable budget (default 50 ms) AND wrk2's
-achieved rate is at least 90 % of the requested rate** — that
+achieved rate is at least 90 % of the requested rate**; that
 "achieved ≥ 90 %" rule rejects the case where the load gen has
 piled up requests at its own queue while the server falls behind
 (which is what overdrive-only peak-finders silently report as
@@ -43,7 +43,7 @@ two-phase harness measured peak with one wrk2 overdrive run and
 sustained at 90 % of *that* number; on a single-worker server the
 overdrive-vs-sustainable gap was small (~10 %), but on a
 multi-worker server the overdrive number over-reports the
-sustainable peak by 30–60 % (the kernel's accept queue absorbs
+sustainable peak by 30-60 % (the kernel's accept queue absorbs
 the extra load briefly, then the server falls behind and tail
 explodes). The calibrated-peak path closes that gap and is what
 every multi-worker number in this document publishes.
@@ -68,29 +68,29 @@ under load.
 
 2. **Multiple workloads**, not one:
 
-   - **`micro-static`** ([`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml))
-     — the per-core plaintext parity gate. The headline tables
+   - **`micro-static`** ([`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml)):
+     the per-core plaintext parity gate. The headline tables
      below.
    - **`mixed-keepalive`**
      ([`mixed_keepalive.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/mixed_keepalive.yaml)
-     + [`wrk_mixed_keepalive.lua`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/wrk_mixed_keepalive.lua))
-     — 80 % keep-alive, 20 % `Connection: close`. Catches
+     + [`wrk_mixed_keepalive.lua`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/wrk_mixed_keepalive.lua)):
+     80 % keep-alive, 20 % `Connection: close`. Catches
      regressions in flare's keep-alive book-keeping and
      close-after disposition that pure keep-alive loads can't
      exercise. `pixi run --environment bench bench-mixed-keepalive`.
-   - **`uploads`** ([`uploads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/uploads.yaml))
-     — POSTs of 4 KB / 64 KB / 1 MB / 16 MB. The 1 MB and 16 MB
+   - **`uploads`** ([`uploads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/uploads.yaml)):
+     POSTs of 4 KB / 64 KB / 1 MB / 16 MB. The 1 MB and 16 MB
      cases drive the zero-copy reactor adoption.
-   - **`downloads`** ([`downloads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/downloads.yaml))
-     — GETs returning 4 KB / 64 KB / 1 MB / 16 MB **buffered**
+   - **`downloads`** ([`downloads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/downloads.yaml)):
+     GETs returning 4 KB / 64 KB / 1 MB / 16 MB **buffered**
      bodies (these routes set `Content-Length`; for the streaming
      write path see `sse_stream` below). All baselines, flare
      included, serve matching `/4kb` / `/64kb` / `/1mb` / `/16mb`
      routes so the comparison is apples-to-apples.
    - **`sse_stream`** ([`sse_stream.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/sse_stream.yaml))
      paired with **`buffered_4kb`**
-     ([`buffered_4kb.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/buffered_4kb.yaml))
-     — `/stream` returns 4096 bytes as 16 chunked writes;
+     ([`buffered_4kb.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/buffered_4kb.yaml)):
+     `/stream` returns 4096 bytes as 16 chunked writes;
      `/4kb` returns the same 4096 bytes with `Content-Length`.
      Run under identical knobs, the pair isolates the cost of the
      streaming write path from the cost of the payload, so
@@ -98,12 +98,12 @@ under load.
      `pixi run --environment bench bench-streaming`. The Rust
      baselines have no `/stream` route, so this one is
      flare-vs-flare.
-   - **`slow-clients`** ([`slow_clients.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/slow_clients.yaml))
-     — 256 connections, each trickling 1 byte / 100 ms.
+   - **`slow-clients`** ([`slow_clients.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/slow_clients.yaml)):
+     256 connections, each trickling 1 byte / 100 ms.
      Validates that the `read_body_timeout_ms` deadline reclaims
      worker slots from slow-body DoS attempts.
-   - **`churn`** ([`churn.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/churn.yaml))
-     — 10 K open / send / close cycles per second. Stresses
+   - **`churn`** ([`churn.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/churn.yaml)):
+     10 K open / send / close cycles per second. Stresses
      `accept()` throughput, the `Pool[ConnHandle]` allocator,
      and the kernel's ephemeral-port + TIME_WAIT bookkeeping.
 
@@ -124,7 +124,7 @@ Every other table here is a buffered response; none of them touch the
 streaming write path.
 
 Both routes return the same 4096 bytes from the same running server, so
-there is no binary, startup or payload difference between them --
+there is no binary, startup or payload difference between them;
 `/4kb` sends it with `Content-Length`, `/stream` sends it as 16 chunked
 writes of 256 B. `flare_mc`, 4 workers, `pixi run -e bench
 bench-streaming` (calibrated peak, 5 x 30 s), idle 64-core box.
@@ -137,7 +137,7 @@ bench-streaming` (calibrated peak, 5 x 30 s), idle 64-core box.
 
 Streaming was a **6.2x** penalty and is now **1.5x**. The first
 measurement of this pair, taken with a manual three-rep protocol rather
-than the calibrated harness, read 21,795 vs 164,925 -- a 7.6x penalty.
+than the calibrated harness, read 21,795 vs 164,925, a 7.6x penalty.
 The absolute numbers differ because the protocol does; the shape of the
 finding did not.
 
@@ -147,7 +147,7 @@ and returned to `epoll_wait` to send what it had just queued. A 16-chunk
 response therefore cost 17 loop turns and 17 writes where the buffered
 path costs one.
 
-It now drains a bounded batch per edge -- up to `STREAM_BATCH_CHUNKS`
+It now drains a bounded batch per edge, up to `STREAM_BATCH_CHUNKS`
 chunks or `STREAM_BATCH_BYTES` bytes, at most `STREAM_EDGE_PASSES` times
 before yielding to the connection's peers, so one endless source cannot
 hold a worker. `tests/http/test_stream_coalescing.mojo` pins the
@@ -199,7 +199,7 @@ flare is ~1.10x Go's stdlib `net/http` at the same worker count.
 ### Single-worker, Linux AWS EPYC 7R32
 
 `Linux 6.8.0-1027-aws`, Mojo nightly, Go `1.24.13`, nginx `1.25.3`.
-Different machine — absolute req/s is not comparable across the
+Different machine; absolute req/s is not comparable across the
 macOS and Linux tables (different OS, scheduler, CPU); only the
 intra-platform ratios are.
 
@@ -224,10 +224,10 @@ for reasons independent of flare; see
 
 The wrk2 calibrated-peak harness produces full p50 / p99 / p99.9 /
 p99.99 columns at 90 %-of-peak sustained load. Numbers below
-are smoke-quality — taken on the maintainer's AWS Ubuntu 22.04
+are smoke-quality, taken on the maintainer's AWS Ubuntu 22.04
 dev box (6 vCPU, glibc 2.35) at commit
 [`9025444`](https://github.com/ehsanmok/flare/commit/9025444),
-not the EPYC headline machine — but they prove the harness
+not the EPYC headline machine, but they prove the harness
 works and demonstrate the tail-discipline shape flare's
 release-tag numbers will carry.
 
@@ -242,7 +242,7 @@ Same single-worker discipline as the prior tables. flare
 holds 1.87x Go's peak req/s; the tail stays disciplined out
 to p99.99 (3.76 ms vs Go's 4.53 ms on `throughput`,
 3.46 ms vs 4.57 ms on `mixed_keepalive`). The `mixed_keepalive`
-configuration adds 20 % `Connection: close` to the load —
+configuration adds 20 % `Connection: close` to the load;
 flare's close-after-disposition handling doesn't introduce
 tail bumps. Both servers are stable under the 3 % stdev gate
 across the 5-run measurement phase.
@@ -262,7 +262,7 @@ showed the baseline held:
 | `throughput_mc`  | **flare_mc**      | 4 | **234,179** | 1.22 | 2.72 | 3.07 | 5.56 | 0.18 |
 
 The single-worker `throughput` row sits at −0.7 % of the
-`9025444` smoke baseline above (76,148 vs 76,710 req/s) —
+`9025444` smoke baseline above (76,148 vs 76,710 req/s),
 well within the 1.27 % run σ, p99 and p99.99 within 0.04 ms /
 −0.24 ms respectively, and the flare-vs-Go ratio holds at
 1.88×. The `throughput_mc` row at 234,179 req/s is at +0.8 %
@@ -298,15 +298,15 @@ single-worker flare moved from 76,148 to 71,444 (−6.2 %) and
 on flare_mc from 234,179 to 218,939 (−6.5 %); both deltas sit
 within the normal cross-day spread the shared dev box
 produces (the run-σ is 0.00 % / 0.21 %, so the rounds were
-internally consistent — the drift is the box, not the code).
+internally consistent; the drift is the box, not the code).
 The flare-vs-Go ratio on the single-worker plaintext path holds
 at 1.79× (71,444 / 39,967), and Go itself moved −1.2 % across
 the same window. The flare_mc p99.99 median of 11.45 ms is
 dominated by two warmup-phase rounds with one-off
-74.4 / 20.7 ms spikes; rounds 3–5 settled to p99.99 ≤ 4.81 ms,
+74.4 / 20.7 ms spikes; rounds 3-5 settled to p99.99 ≤ 4.81 ms,
 matching the prior check. The encoder buffer-reuse path
 and the trait-driven dispatchers are HTTP/3 / QUIC / gRPC
-surfaces — they do not touch the HTTP/1.1 `ConnHandle` read
+surfaces; they do not touch the HTTP/1.1 `ConnHandle` read
 path that drives these rows, so the held p99 / p50 numbers are
 the load-bearing signal.
 
@@ -334,14 +334,14 @@ flare-vs-Go ratio is unchanged at 1.81x (70,939 / 39,219), and
 flare lands at 90.5 % of nginx's single-worker peak.
 
 On the multi-worker shape the absolute numbers moved down across
-the board this session -- axum -9.4 %, hyper -9.0 %, flare_mc
--6.8 %, flare_mc (static) -10.0 % -- while actix-web rose +4.5 %.
+the board this session: axum -9.4 %, hyper -9.0 %, flare_mc
+-6.8 %, flare_mc (static) -10.0 %, while actix-web rose +4.5 %.
 Three of the four independent implementations dropping ~9 % in
 lockstep is the shared dev box drifting, not a flare change: the
 load-bearing signal is flare's standing relative to the Rust
 libraries, which held or improved. flare_mc moved from 1.10x to
 1.12x hyper and from 1.18x to 1.22x axum, and its tail
-discipline is markedly better under b2 -- flare_mc p99.99
+discipline is markedly better under b2: flare_mc p99.99
 settled at 3.24 ms (run stdev 0.06 ms) against the prior run's
 64.86 ms p99.99 with a 351 ms stdev. No b2 regression on either
 shape.
@@ -375,7 +375,7 @@ touch this plaintext path).
 
 The `flare_mc` row reports a CPU-contention control run. The default
 pinned baseline (`FLARE_BENCH_PIN=1`) on this *shared* dev box showed
-bimodal multi-worker tails -- whole 30 s rounds either clean
+bimodal multi-worker tails: whole 30 s rounds either clean
 (p99.99 ~3.2 ms) or stalled (p90 in the hundreds of ms) at steady
 throughput, the signature of pinned workers being preempted by
 co-tenants and the same-box load generator rather than an algorithmic
@@ -395,7 +395,7 @@ run `stable` only when BOTH the throughput sigma is tight (`stdev_pct
 `p99_bimodality_ratio = max(round p99) / min(round p99)` and requires
 it at or below `FLARE_BENCH_BIMODAL_MAX` (default 10x). This closes the
 prior gap where a 393 ms-median-p99 round could ship `stable: true`
-because req/s held steady -- the standing-queue cliff above is exactly
+because req/s held steady; the standing-queue cliff above is exactly
 that shape and is now caught. When the ratio trips, the summary carries
 a `note` telling the operator to pin server and load generator to
 disjoint cores (or set `FLARE_BENCH_PIN=0` on a shared box) and rerun.
@@ -434,7 +434,7 @@ a single shared listener registered in every worker's reactor
 with `EPOLLEXCLUSIVE` (Linux >= 4.5). Under the shared-listener
 mode the kernel wakes exactly one waiter per accept event in
 FIFO order across workers blocked in `epoll_wait`, so a worker
-actively running a handler is not woken -- fair-by-construction
+actively running a handler is not woken, fair-by-construction
 across *idle* workers. That mode trades 7-22% req/s (handler vs
 static fast path) for a uniformly tighter p99.99 σ under
 sustained load; useful when the workload has bursty arrival
@@ -458,7 +458,7 @@ worker scaling no matter what the server does.
 | flare (single-threaded) | 1 | 56,086 | 0.32 | 1.21 ms | 2.70 ms | 1.00x |
 | **flare_mc (per-worker SO_REUSEPORT, default)** | **4** | **170,305** | **0.17** | **1.13 ms** | **2.38 ms** | **3.04x** |
 
-`flare_mc` scales to **3.04x of flare 1w** on 4 workers — slightly
+`flare_mc` scales to **3.04x of flare 1w** on 4 workers, slightly
 super-linear once the single-worker reactor's serialization /
 ack-batching overhead is amortised across cores.
 
@@ -489,7 +489,7 @@ Worker discipline:
   `SO_REUSEPORT` listeners; hyper / axum share a listener via
   tokio's multi-thread runtime. `flare_mc` can be flipped to the
   shared-listener / `EPOLLEXCLUSIVE` shape via
-  `FLARE_REUSEPORT_WORKERS=0` -- see the
+  `FLARE_REUSEPORT_WORKERS=0`; see the
   [Listener-mode A/B](#listener-mode-ab-flare-only) section.
 - `flare`, `nginx`, `go_nethttp` all run **1 OS worker thread**.
   nginx via `worker_processes 1`, Go via `runtime.GOMAXPROCS(1)`,
@@ -506,7 +506,7 @@ Reading order:
    actix_web 21.61. This `flare_mc` row was measured in the
    shared-listener / `EPOLLEXCLUSIVE` mode
    (`FLARE_REUSEPORT_WORKERS=0`), which trades 7-22 % req/s for
-   the tightest p99.99 σ -- see the
+   the tightest p99.99 σ; see the
    [Listener-mode A/B](#listener-mode-ab-flare-only) section
    for both shapes against the same workload. actix_web's
    p99.99 spike is the per-worker `SO_REUSEPORT` listener-
@@ -515,7 +515,7 @@ Reading order:
 2. **Throughput: flare_mc lands at 64 % of the throughput
    leader** (170 K vs actix_web 265 K), 77 % of hyper 221 K, 85 %
    of axum 201 K. The remaining gap is per-request handler /
-   serializer constant overhead — Mojo's allocator and
+   serializer constant overhead: Mojo's allocator and
    Mojo's `String` ref-count discipline are still measurably
    heavier than Rust's `Bytes::from_static` + `&'static [u8]`
    path. The 0.17 % stdev shows the gap is a steady cost, not
@@ -531,19 +531,19 @@ Reading order:
    Go scheduler / `netpoll` overhead is a meaningful fraction of
    each request on EPYC.
 5. **stdev across 5 measurement runs is at or below 0.39 % for
-   every published row** — well under the harness's 5 % stability
+   every published row**, well under the harness's 5 % stability
    gate. Numbers are coordinated-omission corrected.
 
 On macOS loopback `flare_mc` saturates at ~140 K req/s regardless
 of worker count because `wrk` and the server compete for the same
 single-client CPU. That ceiling is the testbed, not flare. The
 4-worker `flare_mc` row is within noise of the 1-worker flare row
-on macOS — exactly why the Linux table above is the headline.
+on macOS, exactly why the Linux table above is the headline.
 
 #### Why actix_web's p99.99 spikes (and flare_mc's doesn't)
 
 actix_web ships with **per-worker `SO_REUSEPORT` listeners** by
-default — every worker binds its own listener at the same port,
+default; every worker binds its own listener at the same port,
 and the kernel hashes each new 4-tuple to one of N listeners.
 Under bursty arrival (a wrk2 ramp opening 256 connections in
 the first measurement window), the hash can cluster 80+
@@ -560,7 +560,7 @@ shape:
 
 - **flare_mc** (`FLARE_REUSEPORT_WORKERS=0`) uses
   `EPOLLEXCLUSIVE` (Linux ≥ 4.5) so the kernel wakes exactly
-  one worker per accept event — whichever worker is currently
+  one worker per accept event, whichever worker is currently
   parked in `epoll_wait`. Idle workers absorb spikes; busy
   workers aren't burdened with extra accepts.
 - **hyper** + **axum** use tokio's multi-thread runtime which
@@ -571,7 +571,7 @@ their tight (3.11 / 3.67 / 3.65 ms) p99.99. actix_web's 21.61 ms
 is the reuseport-distribution cost; switching actix_web to a
 shared listener (it's a config knob) would close the gap. flare's
 own default (per-worker `SO_REUSEPORT`) sits between the two
-shapes -- see the next section for the head-to-head numbers.
+shapes; see the next section for the head-to-head numbers.
 
 ### Same-host head-to-head (dev-box, current code)
 
@@ -581,7 +581,7 @@ locally via the harness below). The numbers in the README
 headline come from a fresh **same-host head-to-head** on the
 dev-box (also EPYC 7R32, separate AWS instance, no CPU
 pinning) against the current code. Each row is measured
-at its **peak-sustainable rate** -- the harness's calibrated-
+at its **peak-sustainable rate**: the harness's calibrated-
 peak finder picks the highest `R=` that holds `p99 ≤ 50 ms`,
 runs five 30s rounds at 90% of that, reports the median.
 The flare baselines build via `mojo build -D ASSERT=none`
@@ -625,7 +625,7 @@ Source data: run `2026-06-18T0322` at `6439147` (all 4-worker
 rows, single multi-worker run with the calibration harness,
 hot-path UTF-8 validation bypass included; see [Hot-path
 measurement notes](#hot-path-measurement-notes) below). The raw
-run directory is not tracked in the repo -- reproduce locally
+run directory is not tracked in the repo; reproduce locally
 with the harness described above.
 
 What jumps out:
@@ -639,7 +639,7 @@ What jumps out:
   1.4 % of flare_mc_static) and its medians track the pack
   (`2.73 ms` p99). Its tails are where the two separate: σ of
   `11.28 ms` at p99.9 and `12.05 ms` at p99.99, against a
-  `5.21 ms` p99.99 median. That is the honesty meter firing --
+  `5.21 ms` p99.99 median. That is the honesty meter firing:
   at least one of the five runs brushed the saturation cliff.
 - **flare_mc** (handler path) posts `237,761` req/s with
   medians in line with the pack at p50 and p99 (`1.20 ms` /
@@ -656,7 +656,7 @@ What jumps out:
   tail after flare_mc_static (σ `0.08 ms` at p99.9, `2.72 ms`
   at p99.99).
 - **axum** is the lowest headline of the five (`201,216`) and
-  does not buy tail flatness with it -- σ `2.50 ms` at p99.9
+  does not buy tail flatness with it: σ `2.50 ms` at p99.9
   and `29.52 ms` at p99.99 put it third on tail stability
   behind flare_mc_static and hyper.
 - The σ% column is the load generator's own steadiness, and
@@ -683,22 +683,22 @@ perf-server-alloc` (Linux only;
 The harness composes three measurements on the same
 `bench_server` build (always built with `-D ASSERT=none`):
 
-1. **heaptrack** — LD_PRELOAD malloc tracer. The healthy
+1. **heaptrack**: LD_PRELOAD malloc tracer. The healthy
    posture is every top entry coming from Mojo runtime
    startup (`M::MLRT::getOrCreateRuntime`) and the
    per-request hot path adding zero new allocation sites.
-2. **`strace -c` on `brk` / `mmap` / `munmap` / `mremap`** —
+2. **`strace -c` on `brk` / `mmap` / `munmap` / `mremap`**:
    syscall-level allocator counts. The healthy posture is
-   `total_syscalls / total_requests << 1.0` — measured
+   `total_syscalls / total_requests << 1.0`; measured
    posture is `171 syscalls / 600K requests = 0.00029
    syscalls/req`, all during startup, none on the
    per-request hot path.
-3. **`perf record -F 999 --call-graph dwarf`** — sampling
+3. **`perf record -F 999 --call-graph dwarf`**: sampling
    CPU profile of the live server. The healthy posture
    has the top user-space symbol as the parser body
    (`_parse_http_request_bytes`) at ~2-3 % of CPU. The
    prior profile flagged `_is_valid_utf8_runtime` at
-   ~5 % — a Mojo-stdlib UTF-8 validator called by the
+   ~5 %, a Mojo-stdlib UTF-8 validator called by the
    `String(unsafe_from_utf8=Span)` constructor despite
    its name. Replacing the seven hot-path call sites with
    a non-validating helper that uses
@@ -729,8 +729,8 @@ point: both at `~77-79k req/s`, identical median p99 of
 `3.23 ms`, and identical median p50 of `1.12-1.13 ms`.
 The `2,145 req/s` gap between them (`79,028 - 76,883`)
 sits inside the combined `1σ` envelope of the two runs
-(`√(1241² + 976²) ≈ 1,579 req/s`, so the gap is `~1.36σ`
--- inside `2σ`, outside `1σ`). nginx 1w itself drifted by
+(`√(1241² + 976²) ≈ 1,579 req/s`, so the gap is `~1.36σ`,
+inside `2σ`, outside `1σ`). nginx 1w itself drifted by
 `3,356 req/s` between the prior and current measurement
 runs of the same binary (`80,239` → `76,883`, a `-4.2 %`
 move that's `2.66σ` apart from itself), which is *larger*
@@ -748,7 +748,7 @@ every request on one core where the ~5 % CPU reclaim from
 the UTF-8 validation bypass translates directly into
 throughput. The p99.9 / p99.99 medians moved from
 `3.30` / `3.43 ms` to `3.84` / `4.30 ms`, but the σ at
-p99.99 tightened from `5.67 ms` to `0.51 ms` -- the
+p99.99 tightened from `5.67 ms` to `0.51 ms`; the
 previous run had one of 5 measurement rounds brush the
 cliff (matching what the prior `5.67 ms` σ already
 flagged); this run's σ says all 5 rounds landed clean
@@ -780,11 +780,11 @@ The full bench-vs-baseline gate must run on the EPYC dev-box
 before the next h1 floors are quoted; the in-session gates that
 *did* run all hold:
 
-- `pixi run format-check` -- 423 files clean.
-- `pixi run check-sans-io` -- 28 files clean.
-- `pixi run check-no-http-http2-cycle` -- clean.
+- `pixi run format-check`: 423 files clean.
+- `pixi run check-sans-io`: 28 files clean.
+- `pixi run check-no-http-http2-cycle`: clean.
 - New tests this cycle (9 files / 88 cases): all pass.
-- `pixi run bench-h3 flare` -- prints the "infra ready, wiring
+- `pixi run bench-h3 flare`: prints the "infra ready, wiring
   pending" banner + exits 0 as the gate now expects.
 
 The full `pixi run tests` aggregate + `fuzz-all` + the sanitizer
@@ -815,18 +815,18 @@ floors are preserved by construction.
 In-session gates that ran on the EPYC 7R32 dev-box at cycle
 handoff:
 
-- `pixi run tests` aggregate -- green; 700+ unit + integration +
+- `pixi run tests` aggregate: green; 700+ unit + integration +
   conformance + example cases pass (the 100+ new tests this
   cycle for QUIC AEAD + header protection + UDP reactor + H3
   dispatch + h3 conformance + WsAutoClient runtime are wired
   into the aggregate).
-- `pixi run fuzz-quic-packet-decrypt` -- 200K runs, 0 crashes.
-- `pixi run fuzz-quic-initial-handshake` -- 200K runs, 0 crashes.
-- `pixi run fuzz-quic-connection-id` -- 200K runs, 0 crashes.
-- `pixi run fuzz-h3-server` -- 200K runs, 0 crashes.
-- `pixi run test-safety-asserts` -- 15 tests, all pass.
+- `pixi run fuzz-quic-packet-decrypt`: 200K runs, 0 crashes.
+- `pixi run fuzz-quic-initial-handshake`: 200K runs, 0 crashes.
+- `pixi run fuzz-quic-connection-id`: 200K runs, 0 crashes.
+- `pixi run fuzz-h3-server`: 200K runs, 0 crashes.
+- `pixi run test-safety-asserts`: 15 tests, all pass.
 - `pixi run check-sans-io` + `pixi run check-no-http-http2-cycle` +
-  `pixi run check-reactor-size` -- all clean.
+  `pixi run check-reactor-size`: all clean.
 
 The H3 throughput row in
 [HTTP/3 throughput vs Rust libs (EPYC 7R32 dev-box)](#http-3-throughput-vs-rust-libs-epyc-7r32-dev-box)
@@ -876,7 +876,7 @@ the Rust pack):
 Floor-hold check vs the wire-paths check just above:
 
 - flare 1w: 76,287 req/s (vs 79,028 ceiling, 71,444 refresh
-  floor) -- inside the cross-day spread; p99 3.18 ms <= 3.33 ms
+  floor), inside the cross-day spread; p99 3.18 ms <= 3.33 ms
   floor. HOLD.
 - flare_mc 4w handler: 221,299 req/s >= 214,567 floor; p99
   2.65 ms <= 2.71 ms floor. HOLD; p99.99 3.26 ms is the
@@ -896,16 +896,16 @@ us / URL parse 0.7-0.8 us); zero drift from the prior
 checks.
 
 The cross-framework HTTP/3 row now has the h2load+H3 client
-landed on the dev-box -- see the
+landed on the dev-box; see the
 [HTTP/3 throughput](#http3-throughput) table below for the
 quiche / flare_h3 reading at this HEAD (the quinn baseline is
-miscalibrated at this workload shape and is excluded -- see the
+miscalibrated at this workload shape and is excluded; see the
 table caveats). An earlier
 reading had flare_h3 at 0 req/s because the inbound post-Initial
 decrypt path had not landed; a later pass (Jun 4, 2026) closed
 the decrypt path, and a follow-on reactor rewrite (copy
 elimination, cached-table QPACK decode, coalesced 1-RTT egress)
-closed the gate -- the table now reads a stable 74,653 req/s,
+closed the gate; the table now reads a stable 74,653 req/s,
 `+2.9 %` over the quiche floor (see the table notes below).
 
 ##### Refresh check (Jun 3, 2026)
@@ -959,7 +959,7 @@ sustains a stable `351 req/s` (sigma 3.19 %, p50 255 ms) at
 1 client x 100 streams. The `>= 72,571 req/s` gate is still
 unmet, but the bottleneck has moved off the handshake: the
 single-stream path runs at 2,145 req/s with 105 us RTT, while
-the 100-stream gate workload was egress-bound -- one un-coalesced
+the 100-stream gate workload was egress-bound: one un-coalesced
 UDP datagram per H3 response, each built byte-by-byte through an
 AEAD + header-protection FFI crossing. A follow-on reactor
 rewrite (copy elimination + cached-table QPACK decode + coalesced
@@ -973,24 +973,24 @@ Sanitizer + fuzz + lint floors (each gate ran at its
 introducing commit; the wire-paths floors carry forward
 intact, no new breakage):
 
-- `pixi run tests` aggregate -- green per-commit across the
+- `pixi run tests` aggregate: green per-commit across the
   pass; the new test files (`test_quic_handshake_bridge.mojo`,
   RFC 9001 Appendix A.4 + A.5 vectors,
   `test_quic_loopback_integration.mojo` egress cases,
   `test_h3_end_to_end.mojo`) are all in the `tests` aggregate.
-- `pixi run fuzz-quic-initial-handshake` -- 200K runs green at
+- `pixi run fuzz-quic-initial-handshake`: 200K runs green at
   introduction.
-- `pixi run fuzz-quic-packet-decrypt` -- 200K runs green over
+- `pixi run fuzz-quic-packet-decrypt`: 200K runs green over
   Initial + Handshake + 1-RTT branches.
-- `pixi run fuzz-h3-server` -- 200K runs green including the
+- `pixi run fuzz-h3-server`: 200K runs green including the
   QuicListener dispatch branch.
-- `pixi run test-safety-asserts` -- green at each commit.
+- `pixi run test-safety-asserts`: green at each commit.
 - `pixi run check-sans-io` + `pixi run check-no-http-http2-cycle`
-  + `pixi run check-reactor-size` -- clean at each commit.
+  + `pixi run check-reactor-size`: clean at each commit.
 
 The full sanitizer trio (`pixi run tests-asan` /
 `pixi run tests-tsan`) re-runs once the rustls KeyChange FFI
-bridge lands -- the reverify confirmed the existing 2
+bridge lands; the reverify confirmed the existing 2
 pre-existing ASan failures + the pre-existing TSan linker
 errors carry forward without new regressions on the touched
 surfaces.
@@ -1018,7 +1018,7 @@ delta on your own dev-box.)
 
 Picking a mode:
 
-- **per-worker SO_REUSEPORT (default)** — each worker
+- **per-worker SO_REUSEPORT (default)**: each worker
   accept(2)s on its own fd, kernel hashes new 4-tuples to
   one of N listeners. Higher throughput on unpinned
   dev-boxes / high-core-count instances because each
@@ -1026,7 +1026,7 @@ Picking a mode:
   cross-worker EPOLLEXCLUSIVE wakeup overhead). Matches
   actix_web's listener strategy. This is what the headline
   "vs Rust libs" numbers above use.
-- **EPOLLEXCLUSIVE shared listener (`FLARE_REUSEPORT_WORKERS=0`)** —
+- **EPOLLEXCLUSIVE shared listener (`FLARE_REUSEPORT_WORKERS=0`)**:
   the kernel offers each accept event to whichever worker
   is currently parked in `epoll_wait`. Idle workers absorb
   spikes; busy workers aren't burdened with extra accepts.
@@ -1074,7 +1074,7 @@ Reading order:
    slightly (197K vs 209K, -6 %).
 4. **The historical CPU-pinned numbers are still the
    reference for tail latency.** flare_mc on the CPU-pinned
-   EPYC reference holds p99.99 = 3.11 ms — even tighter than
+   EPYC reference holds p99.99 = 3.11 ms, even tighter than
    the 3.23 ms above. The 9-of-flare improvements documented
    in the next section don't touch the dispatch-loop or
    accept fairness, so the CPU-pinned tail shape carries
@@ -1086,7 +1086,7 @@ Reading order:
 keeps up, you get `<rate>` req/s with bounded tail latency.
 If the server can't keep up, requests queue inside `wrk2`'s
 HdrHistogram and the coordinated-omission correction
-amplifies the tail by the queueing time — so a server
+amplifies the tail by the queueing time, so a server
 pushed past saturation reports req/s near its true peak but
 p99.99 in the **hundreds of ms or seconds**, not because of
 a real tail bug, but because the cliff was crossed.
@@ -1095,7 +1095,7 @@ The table above is **peak-sustainable**: the cliff was found
 by sweeping `R=` upward, and the reported row is the highest
 `R=` that holds `p99.99 ≤ 5 ms` (≈2× the dev-box noise
 floor). One step above each row's `R=` and the same server's
-p99.99 jumps to 100 ms+ — the cliff is sharp, not gradual.
+p99.99 jumps to 100 ms+; the cliff is sharp, not gradual.
 
 | Server | Last tight-tail row | First post-cliff row |
 |---|---|---|
@@ -1125,7 +1125,7 @@ The improvements above are five concrete code changes:
 | Per-request parser cost | New `_parse_http_request_bytes_minimal` skips `HeaderMap` build entirely when the handler doesn't read headers; opt-in via `ServerConfig.skip_header_decode_for_short_requests` | [`flare/http/_server/parse.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server/parse.mojo), [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) (`ServerConfig`), [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
 | Per-request keep-alive policy | `_connection_is_keepalive` / `_connection_is_close` byte fast-paths replace the per-request `_ascii_lower` allocation for canonical `Connection: keep-alive` / `close` | [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
 | Read-buffer compaction | `_compact_read_buf_drop_prefix` replaces 5 inlined per-byte append loops with a single `memcpy` shift | [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
-| Fixed-response specialisation | `HttpServer.serve_static(resp, num_workers=N)` runs the static fast path under `StaticScheduler` — `recv -> _scan_content_length -> memcpy(resp.bytes) -> send`, no parser / handler / Response alloc | [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo), [`flare/runtime/scheduler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo), [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
+| Fixed-response specialisation | `HttpServer.serve_static(resp, num_workers=N)` runs the static fast path under `StaticScheduler`: `recv -> _scan_content_length -> memcpy(resp.bytes) -> send`, no parser / handler / Response alloc | [`flare/http/server.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo), [`flare/runtime/scheduler.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo), [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo) |
 | io_uring substrate completeness | `IORING_REGISTER_PBUF_RING` (2.7x kernel-bench faster than PROVIDE_BUFFERS), `IORING_RECV_MULTISHOT` routing fix (was silently degrading to oneshot), `IORING_SETUP_*` flag plumbing (COOP_TASKRUN / DEFER_TASKRUN / SINGLE_ISSUER / SUBMIT_ALL), peek-then-block `UringReactor.poll`, `enable_wakeup=False` mode for single-issuer rings | [`flare/runtime/io_uring_sqe.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/io_uring_sqe.mojo), [`flare/runtime/io_uring_driver.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/io_uring_driver.mojo), [`flare/runtime/uring_reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/uring_reactor.mojo) |
 
 ### Reproducibility
@@ -1171,8 +1171,8 @@ workload variants the assessment called for:
   `bench_vs_baseline.sh --workloads=<name>` selects them.
 
 **Host blocker (documented):** publishing a byte-stable cross-framework
-h2 / TLS / upload / download table -- and re-calibrating the `quinn` /
-`quiche` HTTP/3 baselines against the current quiche 0.24.5 -- requires a
+h2 / TLS / upload / download table, and re-calibrating the `quinn` /
+`quiche` HTTP/3 baselines against the current quiche 0.24.5, requires a
 quiet, isolated multi-core Linux box (no co-tenant load) so the 3%
 variance gate holds. The CI runners and the shared dev sandbox do not
 meet that bar; the harnesses above produce the tables unchanged once run
@@ -1301,7 +1301,7 @@ mojo build -D ASSERT=none -I . benchmark/baselines/flare_mc/main.mojo \
 ```
 
 (`mojo build` defaults to `-O3`; `-D ASSERT=none` compiles out
-every `debug_assert[assert_mode="safe"]` call -- the FFI-boundary
+every `debug_assert[assert_mode="safe"]` call, the FFI-boundary
 safety asserts that the Mojo stdlib default `ASSERT=safe` keeps
 in the binary. See [`docs/build.md`](build.md) for the full
 assert-mode hierarchy + the sanitizer harness.)
@@ -1316,7 +1316,7 @@ reactor hot path. Bench numbers and production traffic see
 the same posture only when both build with `-D ASSERT=none`.
 
 The dev-time flow stays simple: `pixi run tests`, the
-sanitizer harnesses, every example -- they all run under
+sanitizer harnesses, every example; they all run under
 the default `ASSERT=safe`. Only the `bench-vs-baseline*`
 tasks and production deployments need the no-asserts build.
 
@@ -1358,11 +1358,11 @@ The throughput tables above answer "is it fast right now". The
 soak harness answers "is it still alive at 4 a.m. on day 2".
 Three operational signals microbenchmarks miss:
 
-- **RSS over time** — does memory grow linearly, plateau, or
+- **RSS over time**: does memory grow linearly, plateau, or
   spike under churn?
-- **File descriptors** — are accept-loop / TLS / connection
+- **File descriptors**: are accept-loop / TLS / connection
   bookkeeping leaking fds under churn?
-- **Tail-latency drift** — does p99 stay flat at hour 24 or does
+- **Tail-latency drift**: does p99 stay flat at hour 24 or does
   a slow pathology creep in?
 
 ### Three tiers, one harness
@@ -1389,7 +1389,7 @@ SOAK_DURATION_SECS=86400 pixi run --environment bench bench-soak-streaming-tls
 ```
 
 Same `_run_soak.sh` driver, same `summary.json` schema, same gate
-logic — only the duration changes. The 24 h gate is the
+logic; only the duration changes. The 24 h gate is the
 release-blocking one; smoke and extended are catch-loud-failures
 filters.
 
@@ -1397,8 +1397,8 @@ filters.
 
 `slow_clients`, `churn` and `mixed` target `/plaintext` on the
 flare bench server boot from
-[`benchmark/baselines/flare/main.mojo`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines/flare/main.mojo)
-— the **same** entry point the bench-vs-baseline throughput
+[`benchmark/baselines/flare/main.mojo`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines/flare/main.mojo),
+the **same** entry point the bench-vs-baseline throughput
 harness uses, so soak numbers are directly comparable to the
 single-worker throughput tables above. The wrk lua scripts live
 in
@@ -1407,7 +1407,7 @@ in
 `streaming_tls` is the exception and the v0.10 operational gate.
 It runs the **multicore** baseline with `FLARE_BENCH_TLS=1` and
 drives `https://.../stream`, so TLS termination, several workers
-and a chunked streaming response are all under load at once —
+and a chunked streaming response are all under load at once,
 the three properties the release claims, none of which the other
 three workloads touch. RSS is the load-bearing gate: a
 `ChunkSource` box or a per-connection `SSL` that is not freed
@@ -1503,13 +1503,13 @@ script edits:
 
 Companion files in the same directory:
 
-- `wrk.txt` — raw wrk stdout including the latency distribution.
-- `observe.jsonl` — per-second (or per-5-s for the 24 h tier)
+- `wrk.txt`: raw wrk stdout including the latency distribution.
+- `observe.jsonl`: per-second (or per-5-s for the 24 h tier)
   RSS / fd-count samples. One JSON object per line:
   `{"ts_ms": 12345, "rss_kb": ..., "hwm_kb": ..., "peak_kb":
   ..., "fd_count": ...}`.
-- `server.{stdout,stderr}` — flare bench server output.
-- `observer.stderr` — observer-side stderr.
+- `server.{stdout,stderr}`: flare bench server output.
+- `observer.stderr`: observer-side stderr.
 
 ### Dev-box smoke + extended results (Ubuntu 22.04, 6 vCPU AWS)
 
@@ -1545,17 +1545,17 @@ cold-start across both tiers).
 Two cross-tier observations:
 
 - **RSS deltas are essentially identical** between smoke (60 s)
-  and extended (300 s): ~0.5–1.5 MB across all three workloads
+  and extended (300 s): ~0.5-1.5 MB across all three workloads
   in both tiers. A 5x duration increase did not produce a 5x
-  RSS increase — per-request allocator churn is bounded rather
+  RSS increase; per-request allocator churn is bounded rather
   than leaking. The 24 h gate is what pins this assertion
   long-term.
 - **fd_count returns to baseline** in both tiers across all
   workloads (`fd_end == fd_start == 55`). The 3 s post-wrk drain
   pause documented at the top of
   [`_run_soak.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/_run_soak.sh) is what
-  makes this measurement honest — without it the observer
-  would race wrk-exit and report ~30–250 in-flight fds as a
+  makes this measurement honest; without it the observer
+  would race wrk-exit and report ~30-250 in-flight fds as a
   false-positive "leak".
 
 ### Limitations
@@ -1563,11 +1563,11 @@ Two cross-tier observations:
 - **Linux only.** `/proc/<pid>/status` is the RSS source; macOS
   would need `ps -o rss=` fallback. The release gate runs on
   Linux EPYC anyway.
-- **wrk-driven slow-client is an approximation** — see the
+- **wrk-driven slow-client is an approximation**; see the
   slow-client section above. The byte-trickle path is exercised
   by unit tests instead.
 - **The smoke and extended tiers cannot prove "RSS flat after 1
-  hour"** — that signal lives only in the 24 h release-gate
+  hour"**; that signal lives only in the 24 h release-gate
   run. Smoke / extended catch only loud failures (server died,
   RSS doubled, fds leaked beyond a small constant).
 
@@ -1604,7 +1604,7 @@ Measurement rules:
   bench (CO-corrected tail percentiles up to p99.999). The
   conda-forge `wrk` package is still on PATH for ad-hoc use.
   Never `ab` or `h2load`, for consistency with published
-  TFB-style numbers. Two configs ship today —
+  TFB-style numbers. Two configs ship today:
   [`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml) (`-t1
   -c64 -d30s`) for per-core request-processing cost, and
   [`throughput_mc.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput_mc.yaml)
@@ -1656,45 +1656,45 @@ flare-side wiring follow-ups (AEAD backend, rustls QUIC binding,
 QUIC reactor, H3 driver dispatch) all landed in this cycle, so
 the dependency chain in front of the bench harness is now:
 
-- ``flare/tls/ffi/openssl_wrapper.cpp`` -- AEAD seal / open +
+- ``flare/tls/ffi/openssl_wrapper.cpp``: AEAD seal / open +
   header-protection mask thunks (tested against
   RFC 9001 Appendix A vectors + cross-validated with aioquic).
-- ``flare/tls/ffi/rustls_wrapper/`` -- rustls 0.23 ServerConnection
+- ``flare/tls/ffi/rustls_wrapper/``: rustls 0.23 ServerConnection
   over a C ABI; idempotent build via
   ``flare/tls/ffi/build_rustls.sh``.
-- ``flare/quic/server.mojo`` -- UDP listener + per-datagram
+- ``flare/quic/server.mojo``: UDP listener + per-datagram
   dispatch + TimerWheel-driven PTO / idle / ack-delay + CC
   reactor (loopback handshake -> 1-RTT -> close
   tested vs. a vendored quinn smoke client).
-- ``flare/http3/server.mojo`` -- ``Http3Connection.feed_stream_chunk``
+- ``flare/http3/server.mojo``: ``Http3Connection.feed_stream_chunk``
   through ``Http3RequestReader`` -> ``Handler`` -> response writer,
   uni-stream type dispatch, SETTINGS + GOAWAY consumption,
   conformance round-trip vs. aioquic + quiche fixtures.
 
 Infrastructure for the cross-framework bench:
 
-- ``benchmark/configs/h3_throughput.yaml`` -- workload definition
+- ``benchmark/configs/h3_throughput.yaml``: workload definition
   (1 client x 100 streams x 100k requests, 30 s duration, 5 runs,
-  8 % sigma honesty meter -- looser than the h2-over-TCP 3 % gate
+  8 % sigma honesty meter, looser than the h2-over-TCP 3 % gate
   because QUIC pacing + RTT estimation has wider run-to-run
   variance).
-- ``benchmark/baselines/flare_h3/`` -- flare HTTP/3 baseline
+- ``benchmark/baselines/flare_h3/``: flare HTTP/3 baseline
   binary (``mojo build -D ASSERT=none``; mirrors the shape of
   ``benchmark/baselines/flare/`` so the same harness drives
   both).
-- ``benchmark/baselines/quinn/`` -- quinn 0.11 + h3 0.0.8 baseline
+- ``benchmark/baselines/quinn/``: quinn 0.11 + h3 0.0.8 baseline
   (``cargo build --release --locked``; serves the same route
   surface as the hyper baseline).
-- ``benchmark/baselines/quiche/`` -- quiche 0.22 baseline
+- ``benchmark/baselines/quiche/``: quiche 0.22 baseline
   (``cargo build --release --locked``; boringssl-vendored).
-- ``benchmark/scripts/bench_h3.sh`` -- the bench loop runner
+- ``benchmark/scripts/bench_h3.sh``: the bench loop runner
   (build + start + readiness + warmup + 5x measurement +
   aggregate + stop).
-- ``benchmark/scripts/_stat_h3.py`` -- per-percentile aggregator
+- ``benchmark/scripts/_stat_h3.py``: per-percentile aggregator
   reading h2load ``--log-file`` per-request timings + writing
   ``benchmark/results/v0.8/h3/${TARGET}.json``.
-- ``pixi run --environment bench bench-h3 {flare,quinn,quiche,all}``
-  -- task entry points.
+- ``pixi run --environment bench bench-h3 {flare,quinn,quiche,all}``,
+  task entry points.
 
 **Status: an earlier pass (Jun 3, 2026) joined
 the wire-paths primitives into a live QUIC reactor + H3
@@ -1718,7 +1718,7 @@ leads at 74,653 req/s (median, `+2.9 %` over quiche, sigma
 `0.50 %`). The win came from eliminating per-packet
 whole-connection deep copies (in-place `ref` mutation), a
 cached-table QPACK decode path, and coalesced 1-RTT egress with
-capacity-reserved packet builders -- not from egress syscall
+capacity-reserved packet builders, not from egress syscall
 batching (ingress `recvmmsg` is built and default-on; egress
 `sendmmsg`/GSO are built in `flare.udp.batch` but not yet wired
 into QUIC egress; the gate closed without them). See the table and
@@ -1768,22 +1768,22 @@ reading at HEAD ``b9aeeef`` (source data:
 | Target | req/s (median, 5 runs) | p99 (ms) | p99.9 (ms) | p99.99 (ms) | notes |
 |---|---:|---:|---:|---:|---|
 | quiche 0.22 (boringssl-vendored) | 72,571 | (per-stream) | (per-stream) | (per-stream) | clean: 0 errors / 0 timeouts across 5 runs, sigma ~1% |
-| quinn 0.11 + h3 0.0.8        | N/A*   | 4.17     | 4.75       | 5.48        | **NOT A VALID COMPARISON -- excluded from the gate.** Open-loop 100-stream shape errors 98% (1.2M errored of 1.2M total); the 654 req/s figure is a harness artifact, not a quinn ceiling (the 10s warmup with the same client sustained 104k req/s at 0 errors). Recalibrate `benchmark/configs/h3_throughput.yaml` before citing quinn. |
-| **flare h3**                 | **74,653** | **1.45** | **2.45**   | 433.45      | Gate MET: beats quiche's 72,571 by +2.9% at sigma 0.50% (stable across 5x30s runs). The reactor rewrite removed the per-packet/per-op whole-state deep copies (in-place `ref` mutation of the `connections` / `http3_connections` slabs), routed QPACK decode through the cached-table SIMD Huffman path + a build-once static table + slice-based literal decode, and reserved capacity on the hot `List[UInt8]` egress builders so the per-datagram assembly fills one allocation instead of growing byte-by-byte. The last lever mattered most: the allocator's thread-local cache lives in a dlopen'd lib, so every spared malloc/free also spares a slow dynamic-TLS lookup, which collapsed both the `List._realloc` and `__tls_get_addr` profile peaks. p99.9 fell from 410 ms (first pass) to 2.45 ms; the lone p99.99 outlier (433 ms) is a per-run connection-setup artifact, not a steady-state stall. Egress was already coalesced (ACK + flow-control + multiple H3 STREAM frames per 1-RTT datagram); ingress `recvmmsg` is built and default-on, while egress `sendmmsg`/GSO are built in `flare.udp.batch` but not yet wired into QUIC egress -- the gate closed without egress batching. |
+| quinn 0.11 + h3 0.0.8        | N/A*   | 4.17     | 4.75       | 5.48        | **NOT A VALID COMPARISON; excluded from the gate.** Open-loop 100-stream shape errors 98% (1.2M errored of 1.2M total); the 654 req/s figure is a harness artifact, not a quinn ceiling (the 10s warmup with the same client sustained 104k req/s at 0 errors). Recalibrate `benchmark/configs/h3_throughput.yaml` before citing quinn. |
+| **flare h3**                 | **74,653** | **1.45** | **2.45**   | 433.45      | Gate MET: beats quiche's 72,571 by +2.9% at sigma 0.50% (stable across 5x30s runs). The reactor rewrite removed the per-packet/per-op whole-state deep copies (in-place `ref` mutation of the `connections` / `http3_connections` slabs), routed QPACK decode through the cached-table SIMD Huffman path + a build-once static table + slice-based literal decode, and reserved capacity on the hot `List[UInt8]` egress builders so the per-datagram assembly fills one allocation instead of growing byte-by-byte. The last lever mattered most: the allocator's thread-local cache lives in a dlopen'd lib, so every spared malloc/free also spares a slow dynamic-TLS lookup, which collapsed both the `List._realloc` and `__tls_get_addr` profile peaks. p99.9 fell from 410 ms (first pass) to 2.45 ms; the lone p99.99 outlier (433 ms) is a per-run connection-setup artifact, not a steady-state stall. Egress was already coalesced (ACK + flow-control + multiple H3 STREAM frames per 1-RTT datagram); ingress `recvmmsg` is built and default-on, while egress `sendmmsg`/GSO are built in `flare.udp.batch` but not yet wired into QUIC egress; the gate closed without egress batching. |
 
 Note (Jun 16, 2026 re-measurement): the published comparison
 above is against the quiche 0.22 baseline. After the baseline
 crate was bumped to quiche 0.24.5, a re-run on the EPYC dev-box
 re-confirmed flare HTTP/3 at 74,003 req/s (median, 5x30s, sigma
-0.51%, p99 1.46 ms) -- within run-to-run noise of the 74,653
+0.51%, p99 1.46 ms), within run-to-run noise of the 74,653
 above, so the table stands. The quiche 0.24.5 reference server,
 however, could not be benched on this host: it serves exactly
 one request per connection, then `quiche::Connection::send`
 returns `CryptoFail` on every subsequent datagram. The failure
-is isolated to the AES-GCM cipher path -- quiche selects
+is isolated to the AES-GCM cipher path: quiche selects
 BoringSSL's stateful `EVP_aead_aes_128_gcm_tls13` AEAD for
 AES-128-GCM (vs the stateless `EVP_aead_chacha20_poly1305` for
-ChaCha20) -- reproduces identically on both the `boringssl-
+ChaCha20), reproduces identically on both the `boringssl-
 vendored` and `boringssl-boring-crate` backends, and is not a
 harness artifact (the baseline mirrors quiche's own
 `examples/http3-server.rs` and fails even at one stream per
@@ -1798,7 +1798,7 @@ reading on this hardware.
 
 Reading order:
 
-- **flare HTTP/3** now leads the table at 74,653 req/s -- a +2.9%
+- **flare HTTP/3** now leads the table at 74,653 req/s, a +2.9%
   margin over quiche at a tighter 0.50% run-sigma. The gate
   (`flare_h3 median >= 72,571 req/s, sigma <= 8%`) is MET. The
   win came from the reactor rewrite, not from new syscall
@@ -1838,7 +1838,7 @@ Reading order:
   allocation reduction was the decisive lever: the Mojo allocator's
   per-thread cache is reached through a dlopen'd library's dynamic
   TLS, so every malloc/free spared also spared a slow
-  `__tls_get_addr` -> `_dl_update_slotinfo` walk -- the two profile
+  `__tls_get_addr` -> `_dl_update_slotinfo` walk; the two profile
   peaks fell together. Egress coalescing (ACK + flow-control +
   multiple H3 STREAM frames packed per 1-RTT datagram, MTU-bounded)
   was already in place; the gate closed without needing egress
@@ -1875,9 +1875,9 @@ Apple M-series (NEON, SIMD-32):
 | 64 KB | 3.4 GB/s | 47.8 GB/s |
 | 1 MB | 3.4 GB/s | 54.8 GB/s |
 
-EPYC 7R32 (Linux, AVX2, SIMD-32) is in the same regime — peak
+EPYC 7R32 (Linux, AVX2, SIMD-32) is in the same regime: peak
 90.6 GB/s at 1 KB (58x scalar), 52.8 GB/s at 64 KB, 34.7 GB/s at
-1 MB — about 20 % under Apple M-series at the L1-resident sizes
+1 MB, about 20 % under Apple M-series at the L1-resident sizes
 and within noise at the L2/L3-resident sizes.
 
 ---
@@ -1918,7 +1918,7 @@ Results land under `benchmark/results/<timestamp>-<host>-<commit>/`.
 The continued v0.9.0 work (client ergonomics, DNS cache, server
 0-RTT data path, migration path-validation) is additive and does
 not touch the measured hot paths in the default configuration
-(`GrpcClient` already ships -- unary plus streaming client):
+(`GrpcClient` already ships unary plus streaming client):
 
 - The new client-side modules (`RedirectPolicy`/cookie/retry
   wiring, `GrpcClient`, `DnsCache`) are additive. The HTTP/1.1, h2, and h2c server
@@ -1953,7 +1953,7 @@ not touch the measured hot paths in the default configuration
   cross-connection strike set is consulted only on a connection's
   *first* 0-RTT packet (gated by `not early_guard.any_seen`), and 0-RTT
   is off by default (`max_early_data_size == 0`), so the 1-RTT request
-  path -- the only path the benchmarks exercise -- runs zero extra work
+  path, the only path the benchmarks exercise, runs zero extra work
   (no Dict touch, no clock read). The strike `Dict[String, UInt64]`
   stays empty unless 0-RTT is enabled; its prune is amortized and only
   fires at capacity. The client `fetch_0rtt` gate is a pure
@@ -1963,8 +1963,8 @@ not touch the measured hot paths in the default configuration
 - Migration strict egress hold adds no steady-state cost. The
   per-slot egress drain (`_drain_and_send`) gains one
   `_drain_migration_probe` call whose body returns immediately when the
-  slot has no stashed path-validation frames -- the universal case when
-  no migration is in flight -- so the coalesced 1-RTT response/ACK drain
+  slot has no stashed path-validation frames, the universal case when
+  no migration is in flight, so the coalesced 1-RTT response/ACK drain
   is byte-identical to before. Path frames are no longer mixed into the
   coalesced datagram; they only ever exist mid-migration. The new
   per-datagram 3x byte accounting and candidate routing run solely on
@@ -1975,8 +1975,8 @@ not touch the measured hot paths in the default configuration
 - Client 0-RTT EarlyData emission adds no steady-state cost. The new
   `_build_0rtt` / `send_stream_early` / `finish_early_data` run only on a
   resumed connection opened with `enable_0rtt=True` whose ticket
-  installed early keys (`early_data_ready()`); a fresh connection -- the
-  only kind the benchmarks open -- never enters the early path, so the
+  installed early keys (`early_data_ready()`); a fresh connection, the
+  only kind the benchmarks open, never enters the early path, so the
   1-RTT `send_stream` / `_build_1rtt` / `fetch` hot path is byte-identical
   (those functions are untouched). 0-RTT and 1-RTT share the application
   packet-number space (`tx_1rtt_pn`), so 1-RTT egress after the handshake

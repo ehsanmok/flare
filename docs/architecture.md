@@ -301,7 +301,7 @@ A 3-cycle inline fast path in the HTTP reactor loop lets a single
 readable event drive the next writable + the next readable in
 sequence (without going back through `kqueue.kevent` / `epoll_wait`)
 when the buffers permit. This is the single biggest win on the
-plaintext keep-alive workload — the syscall overhead is the
+plaintext keep-alive workload: the syscall overhead is the
 dominant per-request cost on flare's hot path.
 
 ---
@@ -319,7 +319,7 @@ quickly will see the cell only between requests.
 The Cancel cell is a heap-allocated machine word (`0` = live; `PEER_CLOSED /
 TIMEOUT / SHUTDOWN` otherwise — see `CancelReason` in
 [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo)). The reactor flips
-it before the next `cancel.cancelled()` poll. We do not preempt — Mojo
+it before the next `cancel.cancelled()` poll. We do not preempt; Mojo
 can't, and synchronous preemption would defeat the per-thread invariant.
 Cooperation is the contract.
 
@@ -333,26 +333,26 @@ workers via `Scheduler`, on the AsyncRT pool (see
 its own timer wheel, its own per-connection state.
 **Shared-nothing.** Two listener strategies are supported:
 
-- **Default — per-worker `SO_REUSEPORT` listeners.** The
+- **Default: per-worker `SO_REUSEPORT` listeners.** The
   Scheduler pre-binds one `SO_REUSEPORT` listener per worker on
   its own thread (serialised binds avoid concurrent-bind races)
   and hands each worker its own fd. The kernel hashes new
   4-tuples to one of N listeners, matching `actix_web`'s
   default shape. Highest steady-state throughput on dev-box
-  workloads -- this is what the published p99 / p99.99 numbers
+  workloads; this is what the published p99 / p99.99 numbers
   in [`docs/benchmark.md`](benchmark.md) measure. The io_uring
   buffer-ring path (`FLARE_BUFRING_HANDLER=1`) uses per-worker
   `SO_REUSEPORT` unconditionally because io_uring's multishot
   accept attaches to a single fd per ring.
-- **Opt-out — shared listener with `EPOLLEXCLUSIVE`
+- **Opt-out: shared listener with `EPOLLEXCLUSIVE`
   (`FLARE_REUSEPORT_WORKERS=0`).** One listener fd is bound
   via `bind_shared` and borrowed by every worker, registered
   with `Reactor.register_exclusive` so the kernel wakes one
   worker per accept event (Linux >= 4.5; macOS degrades to
   plain `register`). Idle workers absorb spikes; busy workers
-  aren't burdened with extra accepts. Trades 7–22 % req/s
+  aren't burdened with extra accepts. Trades 7-22 % req/s
   (handler vs static fast path) for a uniformly tighter p99.99
-  σ across both paths under sustained load — see
+  σ across both paths under sustained load; see
   [`docs/benchmark.md`](benchmark.md#listener-mode-ab-flare-only)
   for the head-to-head numbers.
 
@@ -401,7 +401,7 @@ Per-connection state machines:
 
 The connection table is a single `Dict[Int, Int]` of tagged pointers
 (`(kind << 56) | addr`) with four kinds: `KIND_PENDING`, `KIND_TLS`,
-`KIND_H1`, `KIND_H2`. The first two are transitional -- a connection
+`KIND_H1`, `KIND_H2`. The first two are transitional; a connection
 leaves them once the protocol is known, either by the cleartext preface
 peek or by the ALPN the TLS handshake negotiated.
 
@@ -417,7 +417,7 @@ Both terminal handles run in the same reactor (`epoll` /
 `kqueue`), share the same accept-fairness story
 (`EPOLLEXCLUSIVE` shared listener vs per-worker `SO_REUSEPORT`
 based on `FLARE_REUSEPORT_WORKERS`), and produce the same
-`flare.http.Response` -- so the entire application surface
+`flare.http.Response`, so the entire application surface
 (`Router`, every middleware, every typed extractor,
 `Cancel`, `Session[T]`, `FileServer`, content negotiation,
 structured logging, Prometheus metrics, auth extractors,
@@ -432,7 +432,7 @@ codec, and the helpers `is_h2_alpn` / `detect_h2c_upgrade`.
 What *doesn't* port automatically (RFC 9113 §8.2.2):
 
 - **Connection-level headers** (`Connection`, `Keep-Alive`,
-  `Transfer-Encoding`, `Proxy-Connection`, `Upgrade`) -- the
+  `Transfer-Encoding`, `Proxy-Connection`, `Upgrade`): the
   HttpClient h2 path strips these before encoding HEADERS;
   the Http2Connection server-side does the same.
 - **WebSocket-over-HTTP/2** (RFC 8441 Extended CONNECT) is
@@ -444,7 +444,7 @@ What *doesn't* port automatically (RFC 9113 §8.2.2):
 ### API surface parity
 
 End-state: the public client + server APIs are unified, so
-there is no parity table any more -- one type, one shape:
+there is no parity table any more: one type, one shape:
 
 | Surface | Type |
 |---|---|
@@ -454,7 +454,7 @@ there is no parity table any more -- one type, one shape:
 | WebSocket server (HTTP/1.1 Upgrade) | [`flare.ws.WsServer`](https://github.com/ehsanmok/flare/blob/main/flare/ws/server.mojo) |
 | WebSocket-over-HTTP/2 server (RFC 8441 Extended CONNECT; reactor sidecar) | [`flare.http.HttpServer.attach_ws_h2`](https://github.com/ehsanmok/flare/blob/main/flare/http/server.mojo) |
 | WebSocket server (multi-worker via SO_REUSEPORT) | `flare.ws.WsServer.serve(handler, num_workers=N)` |
-| WebSocket client (`ws://` / `wss://` — HTTP/1.1 Upgrade; ALPN advertises `http/1.1` on `wss://` to lock in the Upgrade path) | [`flare.ws.WsClient`](https://github.com/ehsanmok/flare/blob/main/flare/ws/client.mojo) |
+| WebSocket client (`ws://` / `wss://`, HTTP/1.1 Upgrade; ALPN advertises `http/1.1` on `wss://` to lock in the Upgrade path) | [`flare.ws.WsClient`](https://github.com/ehsanmok/flare/blob/main/flare/ws/client.mojo) |
 | Low-level HTTP/2 byte driver (server) | [`flare.http2.Http2Connection`](https://github.com/ehsanmok/flare/blob/main/flare/http2/server.mojo) |
 | Low-level HTTP/2 byte driver (client) | [`flare.http2.Http2ClientConnection`](https://github.com/ehsanmok/flare/blob/main/flare/http2/client.mojo) |
 
@@ -482,19 +482,19 @@ about.
 flare has two ways to write a server, and the difference is not
 historical accident or an unfinished migration:
 
-- **`Handler`** — `serve(req) -> Response`. Synchronous, one-shot, and
+- **`Handler`**: `serve(req) -> Response`. Synchronous, one-shot, and
   monomorphised into the reactor loop. The request is fully parsed and
   buffered before `serve` is called; the response is a value the
   reactor then writes. This is the right shape for essentially every
   endpoint.
-- **`StreamHandler`** — `on_open` / `on_upstream` / `on_writable` /
+- **`StreamHandler`**: `on_open` / `on_upstream` / `on_writable` /
   `on_close` against a framework-owned `StreamConn`. Edge-driven: the
   front is re-entered each time the connection is readable or writable
   and pulls with `StreamConn.read_body()`.
 
 Outbound streaming needs no such split. A `Handler` returns a
 `Response` carrying a `body_stream`, and the reactor pulls a bounded
-batch of chunks per writable edge — the handler has already returned,
+batch of chunks per writable edge; the handler has already returned,
 so nothing blocks.
 
 **Inbound** streaming is the asymmetric case. To hand a handler a body
@@ -506,7 +506,7 @@ unbounded upload belongs on `StreamHandler`, where the framework does
 the waiting and calls the front back.
 
 `RequestChunkSource` bounds what a `Handler` materialises at once, but
-the reactor has already buffered the body by then — it is a handler-side
+the reactor has already buffered the body by then; it is a handler-side
 convenience, not a memory bound on the server. `ServerConfig.max_body_size`
 is what protects the server.
 
@@ -529,8 +529,8 @@ the reactor thread:
   reactor: `HttpServer.serve()` on a `bind_tls` server drives
   `TlsConnHandle` across `on_readable` / `on_writable` edges like any
   other connection kind, then dispatches on ALPN. The blocking
-  `TlsAcceptor.handshake_fd(fd)` path -- bounded by
-  `TlsServerConfig.handshake_timeout_ms`, default 10 s -- remains for
+  `TlsAcceptor.handshake_fd(fd)` path, bounded by
+  `TlsServerConfig.handshake_timeout_ms`, default 10 s, remains for
   callers driving TLS themselves.
 - **DNS resolution.** `getaddrinfo` is a blocking call; the
   client uses it pre-connect. The reactor never blocks on it.
