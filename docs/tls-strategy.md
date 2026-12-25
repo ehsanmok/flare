@@ -13,7 +13,7 @@ flare's TLS layer today is **OpenSSL via FFI** through
 [`flare/tls/ffi/openssl_wrapper.cpp`](https://github.com/ehsanmok/flare/blob/main/flare/tls/ffi/openssl_wrapper.cpp).
 That choice has carried through server-side termination, hot
 reload, session resumption, and ALPN dispatch, with new
-features layered on top; ``WsAutoClient`` advertises ALPN on
+features layered on top. ``WsAutoClient`` advertises ALPN on
 ``wss://``, the ``HttpClient`` over ``https://`` advertises
 ``["h2", "http/1.1"]``. This page documents the rationale, the
 boundaries, and the rustls-for-QUIC direction that landed
@@ -36,7 +36,7 @@ alongside the QUIC server.
 
 ## In-process HTTPS server termination
 
-flare terminates TLS itself, no reverse proxy required to speak
+flare terminates TLS itself, so you need no reverse proxy to speak
 ``https://``. The primitive is
 [`TlsConnHandle`](https://github.com/ehsanmok/flare/blob/main/flare/http/_reactor/tls_conn_handle.mojo): it owns
 the accepted ``TcpStream``, forces the fd non-blocking, and drives
@@ -63,7 +63,7 @@ srv.serve(router^)
 advertises ALPN; ``serve`` runs the accept loop, driving each
 connection through the handshake and an HTTP/1.1 keep-alive loop that
 reuses the **exact** plaintext request-parse + response-serialise
-helpers; only the byte transport differs. Streaming composes for
+helpers. Only the byte transport differs. Streaming composes for
 free: a handler returning ``stream_response(source)`` is emitted with
 ``Transfer-Encoding: chunked`` framing written as ciphertext, so the
 same handler streams byte-identically on h1, h2, h3, and https (the
@@ -83,17 +83,17 @@ v0.12; there is one TLS code path.
 
 Three reasons, in priority order:
 
-1. **Coverage.** OpenSSL handles the entire matrix: TLS 1.2 +
+1. Coverage. OpenSSL handles the entire matrix: TLS 1.2 +
    1.3, every cipher policy real customers ask for, OCSP, ALPN,
    session tickets, NewSessionTicket replay, the cert-chain
    builder, the X.509 verifier, certificate-name matching with
    wildcard + IP-literal SANs. Re-implementing any one of these
    in Mojo would be a six-month project for marginal value.
-2. **Trust.** OpenSSL is the most-audited TLS stack on the
+2. Trust. OpenSSL is the most-audited TLS stack on the
    planet. Every CVE that lands gets a same-day pixi bump,
    far better than carrying our own bug in the bytes we put on
    the wire.
-3. **Footprint.** The FFI shim is ~1,200 lines of C++
+3. Footprint. The FFI shim is ~1,200 lines of C++
    (`flare/tls/ffi/openssl_wrapper.cpp`); the rest
    is Mojo. We do not pay for the abstraction layer at runtime
    (the FFI calls inline into the reactor's read / write
@@ -112,7 +112,7 @@ runs inside QUIC frames, the keys are derived per-encryption-
 level (Initial / Handshake / 1-RTT / 0-RTT), and the API the
 TLS library exposes is record-shaped rather than byte-stream-
 shaped. OpenSSL's QUIC API has shipped in 3.2+ but is
-**not** the BoringSSL QUIC API that the broader ecosystem
+not the BoringSSL QUIC API that the broader ecosystem
 (quiche, ngtcp2, lsquic, msquic) standardised on. Building
 against OpenSSL 3.2+ QUIC means re-implementing the
 key-derivation + record-shape dance that the rest of the
@@ -134,21 +134,21 @@ QUIC API bindings** through a Rust FFI shim. The rationale:
 
 ## What stays out-of-tree
 
-- **Certificate issuance + renewal**: use certbot / cert-
+- Certificate issuance + renewal: use certbot / cert-
   manager / ACME directly. flare's ``TlsAcceptor.reload`` is
   the integration point.
-- **TLS 1.3 0-RTT over TCP** (OpenSSL h1 / h2 / WS): not
+- TLS 1.3 0-RTT over TCP (OpenSSL h1 / h2 / WS): not
   implemented. Replay protection is trickier than it looks and the
   win is small for our target workloads (API servers + sidecars).
-  Note this is the TCP path only; **QUIC 0-RTT is implemented**
+  Note this is the TCP path only. **QUIC 0-RTT is implemented**
   (rustls EarlyData): the server admits + dispatches early data
   with per-connection (``EarlyDataReplayGuard``) and cross-
   connection (``EarlyDataStrikeSet``) replay defense, and the H3
   client (``Http3ClientConnection.fetch_0rtt``) emits idempotent
   requests in the first EarlyData flight, replaying transparently
   at 1-RTT on server reject.
-- **DTLS / SCTP**: not in scope.
-- **CRL / OCSP responder**: out-of-tree; if you need
+- DTLS / SCTP: not in scope.
+- CRL / OCSP responder: out-of-tree; if you need
   revocation enforcement, terminate at a proxy.
 
 ## Version + verification cadence

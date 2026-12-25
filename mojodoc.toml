@@ -1,5 +1,5 @@
 [site]
-title = "Flare: High-Performance Networking and Web Stack for Mojo"
+title = "Flare — High-Performance Networking and Web Stack for Mojo"
 description = "HTTP/1.1, HTTP/2, HTTP/3/QUIC, WebSocket, gRPC, TLS, and async Postgres/Redis on a thread-per-core io_uring/epoll/kqueue reactor in pure Mojo."
 repository = "https://github.com/ehsanmok/flare"
 
@@ -64,7 +64,7 @@ Key rules:
 (1) `from flare.prelude import *` re-exports common server, client, router, status, and response helpers; protocol internals live under `flare.http`, `flare.http2`, `flare.http3`, `flare.ws`, `flare.grpc`, `flare.tls`, `flare.quic`, `flare.pg`, `flare.redis`, and `flare.runtime`.
 (2) Middleware composes statically as nested structs (`Logger(RequestId(Compress(router^)))`), with zero vtable dispatch on the hot path.
 (3) Handlers implement `Handler` (`def serve(self, req: Request) raises -> Response`) or `HandlerInfallible`; wrap with `Extracted[H]` for typed path, query, header, cookie, form, and JSON extraction (`JsonAs[T]`, `ok_json_value`).
-(4) Never block a reactor worker on slow I/O: use `defer_pg`, `defer_redis`, `defer_after`, or `defer(p)` to park the connection in `ParkTable` and resume when the socket or timer fires.
+(4) Never block a reactor worker on slow I/O: use `defer_pg`, `defer_after`, or `defer(p)` to park the connection in `ParkTable` and resume when the socket or timer fires.
 (5) `Compress` defaults to fast thread-local gzip (`enable_brotli=False`); pass `enable_brotli=True` to negotiate `Content-Encoding: br`.
 (6) `HttpServer.serve` is single-worker by default; pass `num_workers=N` for thread-per-core `SO_REUSEPORT` scaling and share cross-worker state with `SharedCache` or `PerClientRateLimit`.
 (7) Use `TestClient[H]` and `H2cTestClient[H]` from `flare.testing` to test handlers in-process without opening sockets.

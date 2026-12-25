@@ -19,7 +19,7 @@ is now broken: shared wire types (`Request`, `Response`, `HeaderMap`,
 `Method`, `Status`) live in the neutral `flare.http.wire` re-export
 layer, and both `flare.http` and `flare.http2` import from there
 instead of each other. The lint `pixi run check-no-http-http2-cycle`
-enforces the rule. No global state, no hidden runtime.
+enforces the rule. There is no global state or hidden runtime.
 
 ```
 flare.io       BufReader (Readable trait, generic buffered reader)
@@ -268,8 +268,7 @@ flare.utils    POSIX FFI thunks (`fork` / `waitpid` / `kill` /
 
 ## Reactor + per-connection state machine
 
-A single event loop per worker drives every connection. No
-thread-per-connection. No locks on the hot path. The reactor wraps
+A single event loop per worker drives every connection. There is no thread per connection and no lock on the hot path. The reactor wraps
 `kqueue` on macOS and `epoll` on Linux through a thin abstraction
 in [`flare/runtime/reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/reactor.mojo).
 
@@ -319,9 +318,9 @@ quickly will see the cell only between requests.
 The Cancel cell is a heap-allocated machine word (`0` = live; `PEER_CLOSED /
 TIMEOUT / SHUTDOWN` otherwise — see `CancelReason` in
 [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo)). The reactor flips
-it before the next `cancel.cancelled()` poll. We do not preempt; Mojo
-can't, and synchronous preemption would defeat the per-thread invariant.
-Cooperation is the contract.
+it before the next `cancel.cancelled()` poll. Cancellation is cooperative. flare does not
+preempt, because Mojo can't and synchronous preemption would defeat the
+per-thread invariant.
 
 ---
 
@@ -331,21 +330,21 @@ Cooperation is the contract.
 workers via `Scheduler`, on the AsyncRT pool (see
 [`threading.md`](threading.md)). Each worker owns its own reactor,
 its own timer wheel, its own per-connection state.
-**Shared-nothing.** Two listener strategies are supported:
+Workers share nothing. Two listener strategies are supported:
 
-- **Default: per-worker `SO_REUSEPORT` listeners.** The
+- Default: per-worker `SO_REUSEPORT` listeners. The
   Scheduler pre-binds one `SO_REUSEPORT` listener per worker on
   its own thread (serialised binds avoid concurrent-bind races)
   and hands each worker its own fd. The kernel hashes new
   4-tuples to one of N listeners, matching `actix_web`'s
   default shape. Highest steady-state throughput on dev-box
-  workloads; this is what the published p99 / p99.99 numbers
+  workloads. This is what the published p99 / p99.99 numbers
   in [`docs/benchmark.md`](benchmark.md) measure. The io_uring
   buffer-ring path (`FLARE_BUFRING_HANDLER=1`) uses per-worker
   `SO_REUSEPORT` unconditionally because io_uring's multishot
   accept attaches to a single fd per ring.
-- **Opt-out: shared listener with `EPOLLEXCLUSIVE`
-  (`FLARE_REUSEPORT_WORKERS=0`).** One listener fd is bound
+- Opt-out: shared listener with `EPOLLEXCLUSIVE`
+  (`FLARE_REUSEPORT_WORKERS=0`). One listener fd is bound
   via `bind_shared` and borrowed by every worker, registered
   with `Reactor.register_exclusive` so the kernel wakes one
   worker per accept event (Linux >= 4.5; macOS degrades to
@@ -401,7 +400,7 @@ Per-connection state machines:
 
 The connection table is a single `Dict[Int, Int]` of tagged pointers
 (`(kind << 56) | addr`) with four kinds: `KIND_PENDING`, `KIND_TLS`,
-`KIND_H1`, `KIND_H2`. The first two are transitional; a connection
+`KIND_H1`, `KIND_H2`. The first two are transitional. A connection
 leaves them once the protocol is known, either by the cleartext preface
 peek or by the ALPN the TLS handshake negotiated.
 
@@ -431,11 +430,11 @@ codec, and the helpers `is_h2_alpn` / `detect_h2c_upgrade`.
 
 What *doesn't* port automatically (RFC 9113 §8.2.2):
 
-- **Connection-level headers** (`Connection`, `Keep-Alive`,
+- Connection-level headers (`Connection`, `Keep-Alive`,
   `Transfer-Encoding`, `Proxy-Connection`, `Upgrade`): the
   HttpClient h2 path strips these before encoding HEADERS;
   the Http2Connection server-side does the same.
-- **WebSocket-over-HTTP/2** (RFC 8441 Extended CONNECT) is
+- WebSocket-over-HTTP/2 (RFC 8441 Extended CONNECT) is
   wired through the same `WsClient.connect(url)` /
   `WsServer.serve(handler)` surface (negotiated automatically
   via ALPN); HTTP/1.1 Upgrade stays the fallback path. See
@@ -482,22 +481,22 @@ about.
 flare has two ways to write a server, and the difference is not
 historical accident or an unfinished migration:
 
-- **`Handler`**: `serve(req) -> Response`. Synchronous, one-shot, and
+- `Handler`: `serve(req) -> Response`. Synchronous, one-shot, and
   monomorphised into the reactor loop. The request is fully parsed and
   buffered before `serve` is called; the response is a value the
   reactor then writes. This is the right shape for essentially every
   endpoint.
-- **`StreamHandler`**: `on_open` / `on_upstream` / `on_writable` /
+- `StreamHandler`: `on_open` / `on_upstream` / `on_writable` /
   `on_close` against a framework-owned `StreamConn`. Edge-driven: the
   front is re-entered each time the connection is readable or writable
   and pulls with `StreamConn.read_body()`.
 
 Outbound streaming needs no such split. A `Handler` returns a
 `Response` carrying a `body_stream`, and the reactor pulls a bounded
-batch of chunks per writable edge; the handler has already returned,
+batch of chunks per writable edge. The handler has already returned,
 so nothing blocks.
 
-**Inbound** streaming is the asymmetric case. To hand a handler a body
+Inbound streaming is the asymmetric case. To hand a handler a body
 that is still arriving, the handler must be able to wait for more
 bytes *inside* `serve`. With a synchronous contract that means blocking
 the worker, which head-of-line blocks every other keep-alive connection
@@ -506,7 +505,7 @@ unbounded upload belongs on `StreamHandler`, where the framework does
 the waiting and calls the front back.
 
 `RequestChunkSource` bounds what a `Handler` materialises at once, but
-the reactor has already buffered the body by then; it is a handler-side
+the reactor has already buffered the body by then, so it is a handler-side
 convenience, not a memory bound on the server. `ServerConfig.max_body_size`
 is what protects the server.
 
@@ -524,7 +523,7 @@ tracked work, not a design position.
 flare deliberately keeps a few things on the application thread, not
 the reactor thread:
 
-- **TLS handshake (client only).** The client handshake is inline on
+- TLS handshake (client only). The client handshake is inline on
   `TlsStream.connect`. The *server* handshake is no longer outside the
   reactor: `HttpServer.serve()` on a `bind_tls` server drives
   `TlsConnHandle` across `on_readable` / `on_writable` edges like any
@@ -532,9 +531,9 @@ the reactor thread:
   `TlsAcceptor.handshake_fd(fd)` path, bounded by
   `TlsServerConfig.handshake_timeout_ms`, default 10 s, remains for
   callers driving TLS themselves.
-- **DNS resolution.** `getaddrinfo` is a blocking call; the
+- DNS resolution. `getaddrinfo` is a blocking call; the
   client uses it pre-connect. The reactor never blocks on it.
-- **Long-running handler work.** The contract is synchronous: a
+- Long-running handler work. The contract is synchronous: a
   slow handler blocks its worker's reactor. The `Cancel` token
   ensures the *caller* doesn't pay for it (peer FIN, timeout,
   drain all flip the cell); the `block_in_pool` escape hatch is

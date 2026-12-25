@@ -356,12 +356,12 @@ def main() raises:
 The write path is in the example (`WriteItem`). Two things it gets right
 that are easy to get wrong:
 
-- **Invalidate, do not write through.** A write handler that puts its
+- Invalidate, do not write through. A write handler that puts its
   own row in the cache needs the whole row (the UPDATE only knows the
   price), and two concurrent writes can put their rows in the opposite
   order to their commits. Dropping the key after the UPDATE lets the
   next read fetch whatever is committed.
-- **Invalidate only after success.** A failed write (rejected by the
+- Invalidate only after success. A failed write (rejected by the
   server, database down, pool full) changed nothing, so the cached row
   stays correct and keeps taking load off the database.
 
@@ -460,28 +460,28 @@ and, for DEL, `deleted()`.
 
 What to know before relying on it:
 
-- **Errors are kinds, not text.** `poll` raises `RedisError`; branch on
+- Errors are kinds, not text. `poll` raises `RedisError`; branch on
   `kind`. `UNAVAILABLE` (Redis down, pool wait refused or expired) and
   `LIMIT` are a 503, `PROTOCOL` a 502. `SERVER` (Redis answered the
   command with an error; `code` holds its first word, such as `OOM`)
   keeps the connection. An error you let escape `Pending.poll` becomes
   flare's bodiless 500. `message` is a fixed flare string for logs and
   never holds a key, a value or the password.
-- **Every reply is bounded.** A value larger than `max_reply_bytes` is
+- Every reply is bounded. A value larger than `max_reply_bytes` is
   refused from its header; a reply that is malformed, cut short or not
   what the command returns closes the connection instead of returning
   it to the pool.
-- **A released request releases its call once.** When the peer goes
+- A released request releases its call once. When the peer goes
   away, the deadline passes or the server drains, dropping the
   `RedisCall` closes a connection that had a command in flight (a late
   reply can never answer another request) and gives up a place in the
   queue. A SET or DEL already sent may still have been applied.
-- **TLS is all or nothing.** `RedisConfig(tls=TlsConfig(ca_bundle=...,
+- TLS is all or nothing. `RedisConfig(tls=TlsConfig(ca_bundle=...,
   server_name="cache.internal"))` verifies the server before AUTH is
   sent and never falls back to plaintext. Without `tls`, the password,
   keys and values cross the network in clear: fine on loopback, not
   across hosts.
-- **Keep `handler_timeout_ms` on.** It is the bound on connect, TLS,
+- Keep `handler_timeout_ms` on. It is the bound on connect, TLS,
   AUTH and a slow reply; `max_wait_ms` bounds only the wait for a free
   connection.
 

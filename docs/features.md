@@ -71,7 +71,7 @@ and `shutdown()` / `drain` return without traffic.
 
 ## HTTP server
 
-**Changed in v0.11 (breaking, with shims); shims removed in v0.12.** The
+Changed in v0.11 (breaking, with shims); shims removed in v0.12. The
 server surface went from nineteen entry points to four names. v0.11 kept
 some of the old spellings as delegating shims; v0.12 removed them. The
 table is the migration guide.
@@ -95,7 +95,7 @@ reactor over the first address; to serve several addresses
 (`HttpServer.bind(List[SocketAddr])`) use `serve()`, which accepts on
 every listener.
 
-**Changed in v0.11 (breaking): stricter HTTP/1.1 request parsing.**
+Changed in v0.11 (breaking): stricter HTTP/1.1 request parsing.
 Each of these used to be accepted and is now answered 400 (or 501),
 because a front end could read the same bytes as a different request:
 
@@ -134,7 +134,7 @@ because a front end could read the same bytes as a different request:
 
 ## HTTP client
 
-**Added in v0.11.** `with_h2c(prior_knowledge, upgrade)` is the builder
+Added in v0.11. `with_h2c(prior_knowledge, upgrade)` is the builder
 spelling for the `prefer_h2c` / `h2c_upgrade` constructor arguments,
 which still work. `pool_stats()` returns one snapshot across all three
 connection pools rather than four separate accessors. The default
@@ -542,18 +542,18 @@ a real server in
 | `PgError`, `PgErrorKind` | The one error type; `kind` is one of the values below. |
 | `PgPoolStats` | Counters of the calling worker's sub-pool, from `pool.stats()`. |
 
-**Statements are registered up front.** `prepare` works only while the
+Statements are registered up front. `prepare` works only while the
 pool handle has never been copied; once a handler holds a copy it
 raises. SQL therefore cannot be built from request data, and workers
 read the statement registry without locks. Each connection sends
 `Parse` for a statement the first time it runs it, and only `Bind` /
 `Execute` after that.
 
-**A call belongs to one worker.** `pool.call` binds the call to the
+A call belongs to one worker. `pool.call` binds the call to the
 calling thread and its sub-pool, and `poll` must run on that thread,
 which is what a `Pending` does.
 
-**Values are text.** Parameters are sent, and columns are returned, in
+Values are text. Parameters are sent, and columns are returned, in
 PostgreSQL's text format. `int(r, c)` parses a decimal column and raises
 on NULL or on anything else.
 
@@ -620,7 +620,7 @@ What stays refused with the setting on:
 If the server asks for SCRAM, SCRAM runs as without the setting, and a
 wrong password still fails with `AUTH`.
 
-**The risk.** With `allow_trust` the server is no longer authenticated,
+The risk. With `allow_trust` the server is no longer authenticated,
 for every connection of the pool, including when the real server uses
 SCRAM: anyone who can answer on the server's address (a spoofed DNS
 answer, a hijacked address, a
@@ -658,7 +658,7 @@ timer on macOS). A worker that never queues a call never creates it.
 the pool's 503 before the server's 504. Keep `max_wait_ms` below
 `handler_timeout_ms` if you change either.
 
-**Reuse.** A connection goes back to the pool only when the server
+Reuse. A connection goes back to the pool only when the server
 reports it idle and outside a transaction, with nothing left unread.
 Before a pooled connection is used again it is checked once; a dead one,
 or one with unexpected bytes waiting, is closed and replaced without
@@ -666,7 +666,7 @@ failing the call. A connection that ends a statement inside a
 transaction block (a statement such as `BEGIN`) is closed, so no call
 ever inherits another call's transaction.
 
-**Reconnecting.** When a new connection fails for a transport reason
+Reconnecting. When a new connection fails for a transport reason
 (refused, reset, TLS failure, the server starting up or shutting down),
 the sub-pool stops opening connections for a short time: 50 ms, doubling
 on each further failure up to 1 s, and reset by the first success.
@@ -684,33 +684,33 @@ connection, with no restart. A connection already in the pool is used
 without a lookup. An IP literal (`"10.0.0.5"`, `"::1"`) is never looked
 up and behaves exactly like `addr=`.
 
-- **The worker never blocks.** The lookup (`getaddrinfo`, so
+- The worker never blocks. The lookup (`getaddrinfo`, so
   `/etc/hosts`, `resolv.conf` and `nsswitch.conf` apply) runs on a
   short-lived OS thread, through `flare.dns.BackgroundResolver`; the call
   waits on a pipe like any other parked call while the worker serves
   other requests. Each worker has at most one lookup in flight per pool,
   and the new connections that start meanwhile share it.
-- **A lookup is part of the connection attempt.** It runs with a pool
+- A lookup is part of the connection attempt. It runs with a pool
   slot already reserved, so `max_connections`, `max_wait_ms` and
   `max_waiters` apply unchanged: calls queued behind it wait at most
   `max_wait_ms`.
-- **Address order.** The returned addresses are tried in the resolver's
+- Address order. The returned addresses are tried in the resolver's
   order. A refused or unreachable address moves on to the next within
   the same attempt; when all fail, the call fails with `UNAVAILABLE`.
   TLS, authentication and startup failures are never retried on another
   address.
-- **Failures.** A lookup that fails, times out or returns no address
+- Failures. A lookup that fails, times out or returns no address
   fails the calls waiting for it with `UNAVAILABLE` (the message names
   neither the host nor the resolver's reason) and starts the reconnect
   backoff above, once per lookup. Calls inside the window fail at once,
   with no lookup, so a dead resolver is not hammered. A call that waited
   for a lookup checks the window again when it arrives, so if another
   attempt failed meanwhile it fails at once too, with no dial.
-- **TLS.** With `server_name` empty, the certificate is verified against
+- TLS. With `server_name` empty, the certificate is verified against
   the configured `host`, never against an address or name from the DNS
   answer. A host name is no reason to drop verified TLS: without it, a
   spoofed DNS answer is an address attacker (see the risk above).
-- **Limits.** There is no address cache and no lookup timeout of
+- Limits. There is no address cache and no lookup timeout of
   flare's own: a lookup ends when the system resolver gives up
   (`resolv.conf` `timeout` × `attempts`). If that is longer than
   `handler_timeout_ms`, the request ends with the server's 504 first.
@@ -722,9 +722,9 @@ up and behaves exactly like `addr=`.
 
 Both are off (0) by default.
 
-- **`idle_timeout_ms`**: a connection that has sat idle in the pool this
+- `idle_timeout_ms`: a connection that has sat idle in the pool this
   long is closed. It is never handed to another call.
-- **`max_lifetime_ms`**: a connection is never handed to a new call once
+- `max_lifetime_ms`: a connection is never handed to a new call once
   it is this old, counted from when its slot was reserved, before the
   connect. A connection that reaches the limit while it runs a statement
   finishes the statement and is closed when it returns to the pool, never
@@ -864,7 +864,7 @@ by nesting structs:
 
     CatchPanic(Logger(RequestId(router^)))
 
-**Changed in v0.11 (breaking).** A layer binds its inner handler as
+Changed in v0.11 (breaking). A layer binds its inner handler as
 `Handler & Copyable`. It used to also require `Defaultable`, which
 meant a handler carrying required state could not be wrapped at all
 without adding a dummy field to satisfy the bound. The no-argument
@@ -918,7 +918,7 @@ middleware that handles RFC 9111 freshness and conditional revalidation.
 | `Auth`, `BasicAuth`, `BearerAuth`, `AuthError` | `flare.http.{auth,auth_extract}` |
 | HAProxy PROXY v1 + v2 parser, `ProxyParseError` | `flare.http.proxy_protocol` |
 
-**Changed in v0.11 (breaking).** `Cookie.to_set_cookie_header()` raises
+Changed in v0.11 (breaking). `Cookie.to_set_cookie_header()` raises
 (and so `Response.set_cookie` does) on a name that is not a token, a value
 outside RFC 6265 cookie-octets (above all a `;`, which injected attributes)
 a `Domain` / `Path` with a control byte or `;`, or an unknown `SameSite`.
@@ -926,7 +926,7 @@ a `Domain` / `Path` with a control byte or `;`, or an unknown `SameSite`.
 negative `Max-Age` as "expire now" instead of dropping the sign, and ignores
 a malformed one.
 
-**Changed in v0.11 (breaking).** Every session store now needs a key of
+Changed in v0.11 (breaking). Every session store now needs a key of
 at least 16 bytes (`MIN_SESSION_KEY_BYTES`) and raises at construction
 without one; the zero-argument constructors, and `Defaultable`, are
 gone from `CookieSessionStore` and `InMemorySessionStore`.
@@ -935,7 +935,7 @@ refuses to verify under one. A short key used to be kept as an empty
 "invalid" marker that could not sign but did verify, so a store built
 from an unset environment variable accepted cookies anyone could forge.
 
-**Changed in v0.12 (breaking): sessions expire server-side by default.**
+Changed in v0.12 (breaking): sessions expire server-side by default.
 Before, a validly signed session cookie was accepted for as long as the
 signing key stayed in use, and `BackedSessionStore` defaulted to a TTL of
 0 (never). Now `CookieSessionStore`, `InMemorySessionStore` and
@@ -1074,7 +1074,7 @@ serve_http3[H]`), and the ALPN router on top of
 `HttpServer.bind` are all wired. The same `Handler` instance
 reaches HTTP/1.1 + h2c + HTTP/2 + HTTP/3 simultaneously.
 
-**Live wire status (gate met).** The QUIC reactor I/O cycle is
+Live wire status (gate met). The QUIC reactor I/O cycle is
 live, the rustls FFI wrapper surfaces the per-level
 `KeyChange` Handshake / 1-RTT keys back to
 `QuicConnection.install_handshake_keys` /
@@ -1104,7 +1104,7 @@ machine, and congestion controller round-trips end-to-end. The
 runnable server example at [`http3_server.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/http3_server.mojo)
 serves a single `Handler` over HTTP/1.1 + HTTP/2 + HTTP/3 simultaneously.
 
-**Limits and checks the server now enforces.** These came in with the
+Limits and checks the server now enforces. These came in with the
 v0.11 audit fixes; before them the server accepted what follows.
 
 - A handler that raises, or a request the h3 layer cannot build, now
@@ -1222,7 +1222,7 @@ The bench figure above predates these checks and has not been re-run.
 
 ## gRPC
 
-**Changed in v0.11.** The seventeen status codes are namespaced on the
+Changed in v0.11. The seventeen status codes are namespaced on the
 struct: `GrpcStatus.NOT_FOUND` rather than `GRPC_STATUS_NOT_FOUND`. The
 module-level names remain as aliases.
 
@@ -1244,7 +1244,7 @@ nested messages, enums, scalars, repeated, singular message fields).
 The standard `grpc.health.v1.Health` ships both `Check` (unary) and
 `Watch` (`HealthWatchHandler`, server-streaming status transitions), and
 server reflection (`grpc.reflection.v1alpha`) answers `list_services`
-**plus** `file_by_filename` / `file_containing_symbol` from a registered
+plus `file_by_filename` / `file_containing_symbol` from a registered
 `FileDescriptorProto` registry (mountable over the bidi
 `ReflectionBidiHandler`). The **client** ships unary (`GrpcClient`,
 including base64 binary `-bin` metadata) plus server-streaming /
@@ -1495,7 +1495,7 @@ handlers that raise are logged to stderr with the request id
 | `SOAK_DURATION_SECS=<n>` | Override default soak harness duration (`pixi run --environment bench bench-soak-*`) |
 | `FLARE_LIB_DIR=<abs path>` | Directory holding the `libflare_*.so` FFI shims when running outside pixi. Checked before `$CONDA_PREFIX/lib`; ignored unless absolute |
 
-**Changed (breaking).** With neither `FLARE_LIB_DIR` nor `CONDA_PREFIX`
+Changed (breaking). With neither `FLARE_LIB_DIR` nor `CONDA_PREFIX`
 set, the FFI shims are looked up by bare name on the system library
 path. They used to be loaded from `build/` under the working directory,
 so a program started in a directory someone else could write to ran
@@ -1543,7 +1543,7 @@ An error response the reactor generates itself (400, 408, 413, 431, 500, ...) fo
 `HEAD` request carries the headers only, like any other response to HEAD (RFC 9110
 §9.3.2).
 
-**Changed in v0.11 (breaking).** `idle_timeout_ms` now also applies to
+Changed in v0.11 (breaking). `idle_timeout_ms` now also applies to
 a connection that has not sent its first byte: it is armed at accept,
 where before a silent connection was never timed out. `request_timeout_ms`
 is enforced: reading one request, head and body, may take at most that
@@ -1596,7 +1596,7 @@ client that stops reading is closed with 1008 once `max_outbox` bytes
 wait for it, and a connection idle for `idle_timeout_ms` is dropped.
 WebSocket-over-HTTP/2 and -HTTP/3 tunnels apply the same rules.
 
-**Changed in v0.11 (breaking).** `offload` defaults to `True`; it was
+Changed in v0.11 (breaking). `offload` defaults to `True`; it was
 `False`, so one WebSocket client stalled its whole worker by default. A
 handshake whose `Sec-WebSocket-Version` is not 13 is answered 426 with
 `Sec-WebSocket-Version: 13` (RFC 6455 sec 4.4) and `Connection: close`; the
@@ -1604,7 +1604,7 @@ connection is closed after that response and a pipelined request behind it is
 not served. The version used to go
 unchecked, so any draft was upgraded. There is still no cap on offload threads.
 
-**Changed in v0.11.** These were two loose fields, `ws_handler` and
+Changed in v0.11. These were two loose fields, `ws_handler` and
 `ws_offload`, which made it easy to set the handler and never learn
 the offload flag existed. `serve_ws_upgrade(fn, ws_fn)` wired both; it
 was a shim in v0.11 and was removed in v0.12.
@@ -1632,7 +1632,7 @@ Caveats that would otherwise be buried inside a table cell. Nothing
 here is a bug; each is a place where the shipped surface stops short
 of what you might reasonably assume from the surrounding feature.
 
-**HTTP client**
+HTTP client
 
 - Streaming over HTTP/3 is not reachable. `Http3Download` exists and is
   tested, but no entry point wires to it, so `get_streaming` settles on
@@ -1654,7 +1654,7 @@ of what you might reasonably assume from the surrounding feature.
   block larger than the peer's maximum frame size fails rather than
   spanning frames.
 
-**HTTP server**
+HTTP server
 
 - `bind_tls(addr, TlsServerConfig)` applies mTLS, the minimum protocol
   version, the session-ticket policy and per-SNI certificates to the
@@ -1695,7 +1695,7 @@ of what you might reasonably assume from the surrounding feature.
   spilled entries do not move back. The default
   `SETTINGS_MAX_CONCURRENT_STREAMS = 100` stays inside the ring.
 
-**PostgreSQL client**
+PostgreSQL client
 
 - [`db_gateway.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/advanced/db_gateway.mojo) needs a
   database (`DATABASE_URL`); without one it prints a hint and exits, so
@@ -1718,7 +1718,7 @@ of what you might reasonably assume from the surrounding feature.
   format, pipelining, channel binding, client certificates and cancel
   requests are not supported (full list in [Not supported](#not-supported)).
 
-**Redis client**
+Redis client
 
 - Commands are GET, SET with `PX` or `EX`, DEL of one key and AUTH.
   Pipelining, other commands, `SELECT`, `HELLO` / RESP3 negotiation,
@@ -1743,7 +1743,7 @@ of what you might reasonably assume from the surrounding feature.
   [`tests/redis/test_redis_live.mojo`](https://github.com/ehsanmok/flare/blob/main/tests/redis/test_redis_live.mojo)
   against `redis:7-alpine`.
 
-**QUIC and HTTP/3**
+QUIC and HTTP/3
 
 - Pacing works from whole-millisecond RTTs, so a path under 4 ms RTT is
   not paced; its window may leave in one burst.
@@ -1753,14 +1753,14 @@ of what you might reasonably assume from the surrounding feature.
   both families only on Linux. Elsewhere `try_set_dont_fragment` reports
   it unavailable, so path-MTU probing stays at the 1200-byte base.
 
-**gRPC**
+gRPC
 
 - The code generator covers messages, nested messages, enums, scalars,
   repeated and singular message fields. Maps and `oneof` are not
   generated.
 - `deflate` egress compression is not wired; gzip is.
 
-**Elsewhere**
+Elsewhere
 
 - `SharedCache` holds bytes only. The largest value one `put` accepts is
   `max_value_bytes()` (`max_bytes` split over up to 16 shards); a larger
@@ -1847,7 +1847,7 @@ of what you might reasonably assume from the surrounding feature.
 - `is_private()` does not recognise IPv6 unique local addresses.
 - A crashed worker still reports `is_running() == True`.
 
-**Platform**
+Platform
 
 - io_uring is Linux-only; macOS runs the same reactor over kqueue.
 - Sanitizer builds are Linux-only. The Mojo toolchain ships no arm64

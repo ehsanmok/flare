@@ -18,27 +18,27 @@ returns*. This is the nginx model, not the async-tokio model.
 
 Three practical implications you need to design around:
 
-1. **Long blocking I/O blocks one worker.** A 30 ms DB call holds
+1. Long blocking I/O blocks one worker. A 30 ms DB call holds
    one worker for 30 ms, preventing that worker from accepting
    other connections during the call. With `num_workers=N` you
    have *N concurrently in-flight requests*, full stop. There is
    no per-connection task that can yield back to a runtime while
-   waiting on I/O; that's an async-runtime thing flare doesn't
+   waiting on I/O. That's an async-runtime thing flare doesn't
    have.
-2. **Size `num_workers` to your handler latency profile.** For
+2. Size `num_workers` to your handler latency profile. For
    compute-bound or fast-I/O workloads (cache hits, in-process
    computation, small DB queries), `num_workers=num_cpus()` is
    the right starting point. For workloads with long blocking
    calls, you want larger: pick `num_workers` such that
    `num_workers ÷ p99_handler_latency_seconds` exceeds your
    target req/s. Bench your real handler before you ship.
-3. **Use `block_in_pool` for genuinely-blocking C calls.** When
+3. Use `block_in_pool` for genuinely-blocking C calls. When
    you have to call a synchronous C library (an old database
    driver, a compute-heavy native function), wrap the call in
    `flare.runtime.block_in_pool(...)` so it runs as a task on the
    AsyncRT pool (see [`threading.md`](threading.md)). The handler
    frame that called `block_in_pool` still blocks until the work
-   returns; the synchronous signature requires it, but the
+   returns (the synchronous signature requires it), but the
    *other* reactor workers stay free. The submitter checks
    `cancel` and joins the task. See
    [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo)
@@ -106,7 +106,7 @@ applies to `Pool[T]` instances and the per-worker scheduler state in
 
 The cross-thread surfaces are an explicit, narrow list:
 
-1. **`Cancel`**: see [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo).
+1. `Cancel`: see [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo).
    The cell flips from any thread via an `Atomic[DType.int64]`
    release-store; readers see the flip via the paired acquire load,
    so a reader that observes the flip also observes every write the
@@ -118,7 +118,7 @@ The cross-thread surfaces are an explicit, narrow list:
    ([`store_stop_flag`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/scheduler.mojo) /
    `load_stop_flag`).
 
-2. **`HandoffQueue` / `WorkerHandoffPool`**: see
+2. `HandoffQueue` / `WorkerHandoffPool`: see
    [`flare/runtime/handoff.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/handoff.mojo).
    Bounded MPSC of opaque `Int` tokens (file descriptors or scheduler
    tokens). The producer side (any worker) and consumer side (one
@@ -126,13 +126,13 @@ The cross-thread surfaces are an explicit, narrow list:
    carries no Mojo-managed memory across the boundary; ownership of
    any heap allocations referenced by the token is the caller's job.
 
-3. **`block_in_pool[T]`**: see
+3. `block_in_pool[T]`: see
    [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo).
    Runs `work: def() raises thin -> T` as an AsyncRT task; the
    submitter joins, then checks `Cancel`. This is the only public
    API that crosses thread boundaries with a user-supplied callable.
 
-4. **`SharedCache`**: see
+4. `SharedCache`: see
    [`flare/runtime/shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/shared_cache.mojo).
    A bounded TTL cache of bytes shared by every worker. The handle is
    an `Int` address with an atomic reference count, so the per-worker
@@ -147,7 +147,7 @@ The cross-thread surfaces are an explicit, narrow list:
    `MAX_KEY_BYTES`. Example:
    [`examples/intermediate/shared_cache.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/shared_cache.mojo).
 
-5. **`PerClientRateLimit[Inner]`**: see
+5. `PerClientRateLimit[Inner]`: see
    [`flare/http/per_client_rate_limit.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/per_client_rate_limit.mojo).
    The bucket table is a refcounted handle like `SharedCache`, so every
    worker's copy of the handler shares it. It holds only integers and
@@ -157,7 +157,7 @@ The cross-thread surfaces are an explicit, narrow list:
    the response are built outside it. Example:
    [`examples/intermediate/per_client_rate_limit.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/per_client_rate_limit.mojo).
 
-6. **`BackgroundResolver`**: see
+6. `BackgroundResolver`: see
    [`flare/dns/async_resolve.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/dns/async_resolve.mojo).
    One `getaddrinfo` on a detached OS thread, with no user callable.
    The worker and the helper share one heap block: an atomic reference
@@ -185,17 +185,17 @@ forum thread:
 
 For flare specifically, the only cross-thread callable surface is
 `block_in_pool[T]`'s `work` argument (a `thin` closure). Because the
-closure is `thin`, it has no Mojo-managed captures by construction;
+closure is `thin`, it has no Mojo-managed captures by construction, and
 state shared with the worker thread must travel through:
 
-- **Heap-allocated `_Task[T]` struct** with `Int`-typed addresses
+- Heap-allocated `_Task[T]` struct with `Int`-typed addresses
   (the [`flare/runtime/blocking.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/runtime/blocking.mojo)
   pattern). Addresses cross the thread boundary as integer values;
   ownership of the underlying allocation passes from submitter to
   worker on spawn and back on join.
-- **Module-level `comptime` constants** (read-only, no mutation
+- Module-level `comptime` constants (read-only, no mutation
   hazard).
-- **Atomic byte cells** (the `Cancel` cell shape; single-byte loads
+- Atomic byte cells (the `Cancel` cell shape; single-byte loads
   and stores are atomic on x86_64 and arm64, so the cell can be read
   from any thread without a lock).
 
@@ -246,5 +246,5 @@ When Mojo lifts the runtime-materialisation block on capturing
 closures (and / or completes the `unified` path), flare will add
 closure-flavored overloads to `Router.{get, post, ...}`, `App.use`,
 and the extractor surface **alongside** the existing struct-based
-shapes. Nothing existing breaks; the current API stays valid
+shapes. Nothing existing breaks, and the current API stays valid
 indefinitely.

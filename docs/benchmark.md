@@ -30,8 +30,8 @@ run: (1) a 5 s settle phase at a low fixed rate so JIT, branch
 caches, and TCP slow-start are out of the way; (2) a brief
 overdrive probe (`-R 10000000`) that establishes a ceiling;
 (3) a five-step binary search for the highest fixed rate where
-**p99 ≤ a configurable budget (default 50 ms) AND wrk2's
-achieved rate is at least 90 % of the requested rate**; that
+p99 ≤ a configurable budget (default 50 ms) AND wrk2's
+achieved rate is at least 90 % of the requested rate. That
 "achieved ≥ 90 %" rule rejects the case where the load gen has
 piled up requests at its own queue while the server falls behind
 (which is what overdrive-only peak-finders silently report as
@@ -56,7 +56,7 @@ wrk2 sends at constant throughput so queue time at the gen is
 counted, which is what production clients actually observe
 under load.
 
-1. **wrk2 + tail percentiles.** Every measurement run captures
+1. wrk2 + tail percentiles. Every measurement run captures
    p50 / p75 / p90 / p99 / **p99.9 / p99.99 / p99.999** via
    `wrk2 --latency`. The summary headline req/s is **peak
    capacity** from the find-peak phase; the latency columns
@@ -66,31 +66,31 @@ under load.
    numbers are reproducible across machines because the
    toolchain is pinned in `[feature.bench.dependencies]`.
 
-2. **Multiple workloads**, not one:
+2. Multiple workloads, not one:
 
-   - **`micro-static`** ([`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml)):
+   - `micro-static` ([`throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput.yaml)):
      the per-core plaintext parity gate. The headline tables
      below.
-   - **`mixed-keepalive`**
+   - `mixed-keepalive`
      ([`mixed_keepalive.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/mixed_keepalive.yaml)
      + [`wrk_mixed_keepalive.lua`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/wrk_mixed_keepalive.lua)):
      80 % keep-alive, 20 % `Connection: close`. Catches
      regressions in flare's keep-alive book-keeping and
      close-after disposition that pure keep-alive loads can't
      exercise. `pixi run --environment bench bench-mixed-keepalive`.
-   - **`uploads`** ([`uploads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/uploads.yaml)):
+   - `uploads` ([`uploads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/uploads.yaml)):
      POSTs of 4 KB / 64 KB / 1 MB / 16 MB. The 1 MB and 16 MB
      cases drive the zero-copy reactor adoption.
-   - **`downloads`** ([`downloads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/downloads.yaml)):
+   - `downloads` ([`downloads.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/downloads.yaml)):
      GETs returning 4 KB / 64 KB / 1 MB / 16 MB **buffered**
      bodies (these routes set `Content-Length`; for the streaming
      write path see `sse_stream` below). All baselines, flare
      included, serve matching `/4kb` / `/64kb` / `/1mb` / `/16mb`
      routes so the comparison is apples-to-apples.
-   - **`sse_stream`** ([`sse_stream.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/sse_stream.yaml))
+   - `sse_stream` ([`sse_stream.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/sse_stream.yaml))
      paired with **`buffered_4kb`**
      ([`buffered_4kb.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/buffered_4kb.yaml)):
-     `/stream` returns 4096 bytes as 16 chunked writes;
+     `/stream` returns 4096 bytes as 16 chunked writes.
      `/4kb` returns the same 4096 bytes with `Content-Length`.
      Run under identical knobs, the pair isolates the cost of the
      streaming write path from the cost of the payload, so
@@ -98,11 +98,11 @@ under load.
      `pixi run --environment bench bench-streaming`. The Rust
      baselines have no `/stream` route, so this one is
      flare-vs-flare.
-   - **`slow-clients`** ([`slow_clients.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/slow_clients.yaml)):
+   - `slow-clients` ([`slow_clients.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/slow_clients.yaml)):
      256 connections, each trickling 1 byte / 100 ms.
      Validates that the `read_body_timeout_ms` deadline reclaims
      worker slots from slow-body DoS attempts.
-   - **`churn`** ([`churn.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/churn.yaml)):
+   - `churn` ([`churn.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/churn.yaml)):
      10 K open / send / close cycles per second. Stresses
      `accept()` throughput, the `Pool[ConnHandle]` allocator,
      and the kernel's ephemeral-port + TIME_WAIT bookkeeping.
@@ -124,7 +124,7 @@ Every other table here is a buffered response; none of them touch the
 streaming write path.
 
 Both routes return the same 4096 bytes from the same running server, so
-there is no binary, startup or payload difference between them;
+there is no binary, startup or payload difference between them.
 `/4kb` sends it with `Content-Length`, `/stream` sends it as 16 chunked
 writes of 256 B. `flare_mc`, 4 workers, `pixi run -e bench
 bench-streaming` (calibrated peak, 5 x 30 s), idle 64-core box.
@@ -141,7 +141,7 @@ than the calibrated harness, read 21,795 vs 164,925, a 7.6x penalty.
 The absolute numbers differ because the protocol does; the shape of the
 finding did not.
 
-**What was wrong.** The reactor pulled exactly one chunk per writable
+What was wrong. The reactor pulled exactly one chunk per writable
 edge: `on_writable` flushed `write_buf`, called `_stream_refill` once,
 and returned to `epoll_wait` to send what it had just queued. A 16-chunk
 response therefore cost 17 loop turns and 17 writes where the buffered
@@ -199,7 +199,7 @@ flare is ~1.10x Go's stdlib `net/http` at the same worker count.
 ### Single-worker, Linux AWS EPYC 7R32
 
 `Linux 6.8.0-1027-aws`, Mojo nightly, Go `1.24.13`, nginx `1.25.3`.
-Different machine; absolute req/s is not comparable across the
+Different machine, so absolute req/s is not comparable across the
 macOS and Linux tables (different OS, scheduler, CPU); only the
 intra-platform ratios are.
 
@@ -298,7 +298,7 @@ single-worker flare moved from 76,148 to 71,444 (−6.2 %) and
 on flare_mc from 234,179 to 218,939 (−6.5 %); both deltas sit
 within the normal cross-day spread the shared dev box
 produces (the run-σ is 0.00 % / 0.21 %, so the rounds were
-internally consistent; the drift is the box, not the code).
+internally consistent. The drift is the box, not the code).
 The flare-vs-Go ratio on the single-worker plaintext path holds
 at 1.79× (71,444 / 39,967), and Go itself moved −1.2 % across
 the same window. The flare_mc p99.99 median of 11.45 ms is
@@ -306,7 +306,7 @@ dominated by two warmup-phase rounds with one-off
 74.4 / 20.7 ms spikes; rounds 3-5 settled to p99.99 ≤ 4.81 ms,
 matching the prior check. The encoder buffer-reuse path
 and the trait-driven dispatchers are HTTP/3 / QUIC / gRPC
-surfaces; they do not touch the HTTP/1.1 `ConnHandle` read
+surfaces. They do not touch the HTTP/1.1 `ConnHandle` read
 path that drives these rows, so the held p99 / p50 numbers are
 the load-bearing signal.
 
@@ -389,18 +389,18 @@ pinned, both ahead of hyper and axum). On a dedicated machine the
 pinned shape is the faster one; the numbers above use the unpinned
 control purely to isolate flare from shared-box scheduler noise.
 
-**Bimodality gate (harness).** `benchmark/scripts/_stat.py` now marks a
+Bimodality gate (harness). `benchmark/scripts/_stat.py` now marks a
 run `stable` only when BOTH the throughput sigma is tight (`stdev_pct
 < 3.0`) AND the per-round p99 did not cliff: it computes
 `p99_bimodality_ratio = max(round p99) / min(round p99)` and requires
 it at or below `FLARE_BENCH_BIMODAL_MAX` (default 10x). This closes the
 prior gap where a 393 ms-median-p99 round could ship `stable: true`
-because req/s held steady; the standing-queue cliff above is exactly
+because req/s held steady. The standing-queue cliff above is exactly
 that shape and is now caught. When the ratio trips, the summary carries
 a `note` telling the operator to pin server and load generator to
 disjoint cores (or set `FLARE_BENCH_PIN=0` on a shared box) and rerun.
 
-**Pinning guidance.** On a shared box, either run the unpinned control
+Pinning guidance. On a shared box, either run the unpinned control
 (`FLARE_BENCH_PIN=0`) or pin the server workers and the load generator
 to disjoint core sets so wrk2 never preempts a pinned reactor worker:
 give the server cores `0..N-1` (its default `worker % num_cpus`
@@ -411,7 +411,7 @@ bimodal tail above.
 
 ### Multi-worker scaling, Linux EPYC
 
-**Worker-count discipline:** the tables below show two things,
+Worker-count discipline: the tables below show two things,
 kept in the same matrix so the reader can see the per-core
 baseline (1-worker `flare`, 1-worker `nginx`, 1-worker Go) next
 to the matched multicore comparison (4-worker `flare_mc` vs
@@ -425,7 +425,7 @@ the Rust baselines all run on a 4-worker tokio runtime / 4-worker
 actix system, matching `flare_mc`.
 
 `HttpServer.serve(handler, num_workers=N)` with `N >= 2` binds
-**per-worker `SO_REUSEPORT` listeners** by default (each worker
+per-worker `SO_REUSEPORT` listeners by default (each worker
 owns its own listener fd; the kernel hashes new 4-tuples to one
 of N listeners, matching actix_web's listener strategy and
 giving the highest steady-state throughput on dev-box workloads).
@@ -500,8 +500,8 @@ Worker discipline:
 
 Reading order:
 
-1. **flare_mc tail latency is the best of the four 4-worker
-   frameworks.** p99 = 2.38 ms vs hyper 2.82 / axum 2.82 /
+1. flare_mc tail latency is the best of the four 4-worker
+   frameworks. p99 = 2.38 ms vs hyper 2.82 / axum 2.82 /
    actix_web 2.80; p99.99 = 3.11 ms vs hyper 3.67 / axum 3.65 /
    actix_web 21.61. This `flare_mc` row was measured in the
    shared-listener / `EPOLLEXCLUSIVE` mode
@@ -512,26 +512,26 @@ Reading order:
    p99.99 spike is the per-worker `SO_REUSEPORT` listener-
    distribution variance wrk2's coordinated-omission correction
    picks up.
-2. **Throughput: flare_mc lands at 64 % of the throughput
-   leader** (170 K vs actix_web 265 K), 77 % of hyper 221 K, 85 %
+2. Throughput: flare_mc lands at 64 % of the throughput
+   leader (170 K vs actix_web 265 K), 77 % of hyper 221 K, 85 %
    of axum 201 K. The remaining gap is per-request handler /
    serializer constant overhead: Mojo's allocator and
    Mojo's `String` ref-count discipline are still measurably
    heavier than Rust's `Bytes::from_static` + `&'static [u8]`
    path. The 0.17 % stdev shows the gap is a steady cost, not
    tail variance.
-3. **flare 1w vs nginx 1w: 88 % parity.** 56 K vs 64 K req/s on
+3. flare 1w vs nginx 1w: 88 % parity. 56 K vs 64 K req/s on
    matched single-worker setups. nginx wins absolute throughput
    (it's a static-text fast path); flare's tail at p99 (2.70 ms
    vs 2.29 ms) and p99.99 (3.54 ms vs 3.03 ms) is in the same
    shape. flare runs a real Mojo handler (`req.url == "/plaintext"`
    branch + `ok("Hello, World!")` + Response serialization), not
    a hard-coded `return 200 "Hello, World!"`.
-4. **flare 1w vs Go 1w: 1.56x throughput, comparable tail.** The
+4. flare 1w vs Go 1w: 1.56x throughput, comparable tail. The
    Go scheduler / `netpoll` overhead is a meaningful fraction of
    each request on EPYC.
-5. **stdev across 5 measurement runs is at or below 0.39 % for
-   every published row**, well under the harness's 5 % stability
+5. stdev across 5 measurement runs is at or below 0.39 % for
+   every published row, well under the harness's 5 % stability
    gate. Numbers are coordinated-omission corrected.
 
 On macOS loopback `flare_mc` saturates at ~140 K req/s regardless
@@ -542,8 +542,7 @@ on macOS, exactly why the Linux table above is the headline.
 
 #### Why actix_web's p99.99 spikes (and flare_mc's doesn't)
 
-actix_web ships with **per-worker `SO_REUSEPORT` listeners** by
-default; every worker binds its own listener at the same port,
+actix_web ships with **per-worker `SO_REUSEPORT` listeners** by default. Every worker binds its own listener at the same port,
 and the kernel hashes each new 4-tuple to one of N listeners.
 Under bursty arrival (a wrk2 ramp opening 256 connections in
 the first measurement window), the hash can cluster 80+
@@ -558,12 +557,12 @@ workers via tokio's multi-thread runtime; the `flare_mc` row
 in the table above was measured in flare's shared-listener
 shape:
 
-- **flare_mc** (`FLARE_REUSEPORT_WORKERS=0`) uses
+- flare_mc (`FLARE_REUSEPORT_WORKERS=0`) uses
   `EPOLLEXCLUSIVE` (Linux ≥ 4.5) so the kernel wakes exactly
   one worker per accept event, whichever worker is currently
   parked in `epoll_wait`. Idle workers absorb spikes; busy
   workers aren't burdened with extra accepts.
-- **hyper** + **axum** use tokio's multi-thread runtime which
+- hyper + axum use tokio's multi-thread runtime which
   shares one accept future across worker tasks.
 
 The shared-listener shape is what gives flare_mc / hyper / axum
@@ -571,13 +570,13 @@ their tight (3.11 / 3.67 / 3.65 ms) p99.99. actix_web's 21.61 ms
 is the reuseport-distribution cost; switching actix_web to a
 shared listener (it's a config knob) would close the gap. flare's
 own default (per-worker `SO_REUSEPORT`) sits between the two
-shapes; see the next section for the head-to-head numbers.
+shapes. See the next section for the head-to-head numbers.
 
 ### Same-host head-to-head (dev-box, current code)
 
 The cross-framework table above is the historical CPU-pinned
-reference run (raw run data not tracked in the repo; reproduce
-locally via the harness below). The numbers in the README
+reference run (raw run data not tracked in the repo; reproduce locally
+via the harness below). The numbers in the README
 headline come from a fresh **same-host head-to-head** on the
 dev-box (also EPYC 7R32, separate AWS instance, no CPU
 pinning) against the current code. Each row is measured
@@ -588,7 +587,7 @@ The flare baselines build via `mojo build -D ASSERT=none`
 (see [Production / bench build flags](#production--bench-build-flags));
 the Rust baselines build via `cargo build --release --locked`.
 
-**4-worker frameworks** (each row uses each framework's
+4-worker frameworks (each row uses each framework's
 default-recommended listener strategy: actix_web ships
 per-worker `SO_REUSEPORT`; hyper and axum use tokio's
 multi-thread runtime sharing one accept future; flare also
@@ -630,18 +629,18 @@ with the harness described above.
 
 What jumps out:
 
-- **flare_mc_static** leads the pack twice over: the highest
+- flare_mc_static leads the pack twice over: the highest
   req/s (`242,384`) and the tightest tail of the five, with σ
   at or under `0.16 ms` at every percentile. All five runs
   landed inside the working envelope, so the `3.34 ms` p99.99
   is a rate this row sustains rather than a rate it reaches.
-- **actix_web** is second on throughput (`239,108`, within
+- actix_web is second on throughput (`239,108`, within
   1.4 % of flare_mc_static) and its medians track the pack
   (`2.73 ms` p99). Its tails are where the two separate: σ of
   `11.28 ms` at p99.9 and `12.05 ms` at p99.99, against a
   `5.21 ms` p99.99 median. That is the honesty meter firing:
   at least one of the five runs brushed the saturation cliff.
-- **flare_mc** (handler path) posts `237,761` req/s with
+- flare_mc (handler path) posts `237,761` req/s with
   medians in line with the pack at p50 and p99 (`1.20 ms` /
   `2.74 ms`), and then comes apart at the tail: a `64.86 ms`
   p99.99 median and σ between `320 ms` and `359 ms` at every
@@ -651,11 +650,11 @@ What jumps out:
   row as "the handler path has not been calibrated to a
   sustainable rate here", not as a latency figure. It is the
   open item in this table.
-- **hyper** is the reference baseline and behaves like one:
+- hyper is the reference baseline and behaves like one:
   `217,036` req/s, `2.83 ms` p99 median, and the flattest
   tail after flare_mc_static (σ `0.08 ms` at p99.9, `2.72 ms`
   at p99.99).
-- **axum** is the lowest headline of the five (`201,216`) and
+- axum is the lowest headline of the five (`201,216`) and
   does not buy tail flatness with it: σ `2.50 ms` at p99.9
   and `29.52 ms` at p99.99 put it third on tail stability
   behind flare_mc_static and hyper.
@@ -683,17 +682,17 @@ perf-server-alloc` (Linux only;
 The harness composes three measurements on the same
 `bench_server` build (always built with `-D ASSERT=none`):
 
-1. **heaptrack**: LD_PRELOAD malloc tracer. The healthy
+1. heaptrack: LD_PRELOAD malloc tracer. The healthy
    posture is every top entry coming from Mojo runtime
    startup (`M::MLRT::getOrCreateRuntime`) and the
    per-request hot path adding zero new allocation sites.
-2. **`strace -c` on `brk` / `mmap` / `munmap` / `mremap`**:
+2. `strace -c` on `brk` / `mmap` / `munmap` / `mremap`:
    syscall-level allocator counts. The healthy posture is
-   `total_syscalls / total_requests << 1.0`; measured
+   `total_syscalls / total_requests << 1.0`. The measured
    posture is `171 syscalls / 600K requests = 0.00029
    syscalls/req`, all during startup, none on the
    per-request hot path.
-3. **`perf record -F 999 --call-graph dwarf`**: sampling
+3. `perf record -F 999 --call-graph dwarf`: sampling
    CPU profile of the live server. The healthy posture
    has the top user-space symbol as the parser body
    (`_parse_http_request_bytes`) at ~2-3 % of CPU. The
@@ -715,7 +714,7 @@ through `[feature.dev.target.linux-64.dependencies]`, so
 the profile reproduces from a clean clone with `pixi
 install -e dev`.
 
-**Single-worker** (per-core request-processing cost, same
+Single-worker (per-core request-processing cost, same
 harness as the 4-worker rows above):
 
 | Server | Workers | Req/s | σ%  | p50 (ms) | p99 (ms) | p99.9 (ms) | p99.99 (ms) |
@@ -748,7 +747,7 @@ every request on one core where the ~5 % CPU reclaim from
 the UTF-8 validation bypass translates directly into
 throughput. The p99.9 / p99.99 medians moved from
 `3.30` / `3.43 ms` to `3.84` / `4.30 ms`, but the σ at
-p99.99 tightened from `5.67 ms` to `0.51 ms`; the
+p99.99 tightened from `5.67 ms` to `0.51 ms`. The
 previous run had one of 5 measurement rounds brush the
 cliff (matching what the prior `5.67 ms` σ already
 flagged); this run's σ says all 5 rounds landed clean
@@ -896,16 +895,16 @@ us / URL parse 0.7-0.8 us); zero drift from the prior
 checks.
 
 The cross-framework HTTP/3 row now has the h2load+H3 client
-landed on the dev-box; see the
+landed on the dev-box. See the
 [HTTP/3 throughput](#http3-throughput) table below for the
 quiche / flare_h3 reading at this HEAD (the quinn baseline is
-miscalibrated at this workload shape and is excluded; see the
+miscalibrated at this workload shape and is excluded. See the
 table caveats). An earlier
 reading had flare_h3 at 0 req/s because the inbound post-Initial
 decrypt path had not landed; a later pass (Jun 4, 2026) closed
 the decrypt path, and a follow-on reactor rewrite (copy
 elimination, cached-table QPACK decode, coalesced 1-RTT egress)
-closed the gate; the table now reads a stable 74,653 req/s,
+closed the gate. The table now reads a stable 74,653 req/s,
 `+2.9 %` over the quiche floor (see the table notes below).
 
 ##### Refresh check (Jun 3, 2026)
@@ -990,7 +989,7 @@ intact, no new breakage):
 
 The full sanitizer trio (`pixi run tests-asan` /
 `pixi run tests-tsan`) re-runs once the rustls KeyChange FFI
-bridge lands; the reverify confirmed the existing 2
+bridge lands. The reverify confirmed the existing 2
 pre-existing ASan failures + the pre-existing TSan linker
 errors carry forward without new regressions on the touched
 surfaces.
@@ -1018,7 +1017,7 @@ delta on your own dev-box.)
 
 Picking a mode:
 
-- **per-worker SO_REUSEPORT (default)**: each worker
+- per-worker SO_REUSEPORT (default): each worker
   accept(2)s on its own fd, kernel hashes new 4-tuples to
   one of N listeners. Higher throughput on unpinned
   dev-boxes / high-core-count instances because each
@@ -1026,7 +1025,7 @@ Picking a mode:
   cross-worker EPOLLEXCLUSIVE wakeup overhead). Matches
   actix_web's listener strategy. This is what the headline
   "vs Rust libs" numbers above use.
-- **EPOLLEXCLUSIVE shared listener (`FLARE_REUSEPORT_WORKERS=0`)**:
+- EPOLLEXCLUSIVE shared listener (`FLARE_REUSEPORT_WORKERS=0`):
   the kernel offers each accept event to whichever worker
   is currently parked in `epoll_wait`. Idle workers absorb
   spikes; busy workers aren't burdened with extra accepts.
@@ -1036,7 +1035,7 @@ Picking a mode:
   from listener-distribution variance). Trades 7-22 % req/s
   (handler vs static fast path) for that tighter tail.
 
-**1-worker frameworks** (single-thread reactor / event loop):
+1-worker frameworks (single-thread reactor / event loop):
 
 | Server | Workers | Peak rps | p99 (ms) | p99.99 (ms) | R= used |
 |---|---:|---:|---:|---:|---:|
@@ -1054,26 +1053,26 @@ the tightest p99 / p99.99 in the single-worker pack:
 
 Reading order:
 
-1. **Tail latency: flare wins** at both p99 and p99.99 of the
+1. Tail latency: flare wins at both p99 and p99.99 of the
    five 4-worker frameworks. flare_mc handler is 3.23 ms
    p99.99 vs actix_web 3.43 / hyper 3.70 / axum 3.74. The
    ~3 ms p99.99 floor is the dev-box scheduler-noise floor;
    inside that floor, flare's per-request hot path is at
    least as quiet as the rust frameworks' equivalents.
-2. **Throughput: actix_web leads the dev-box.** 248K vs
+2. Throughput: actix_web leads the dev-box. 248K vs
    flare_mc_static 214K (-14 %) vs flare_mc handler 197K
    (-21 %). actix_web's per-worker `SO_REUSEPORT` listeners
    (which inflated p99.99 on the historical CPU-pinned run)
    actually help it on the unpinned dev-box: the kernel
    spreads load across the four listeners directly without
    waking idle workers through `epoll_wait`.
-3. **flare is at parity with hyper / axum** on throughput.
+3. flare is at parity with hyper / axum on throughput.
    flare_mc_static slightly beats hyper (214K vs 209K, +3 %)
    and clearly beats axum (214K vs 190K, +13 %). flare_mc
    handler beats axum (197K vs 190K) and trails hyper
    slightly (197K vs 209K, -6 %).
-4. **The historical CPU-pinned numbers are still the
-   reference for tail latency.** flare_mc on the CPU-pinned
+4. The historical CPU-pinned numbers are still the
+   reference for tail latency. flare_mc on the CPU-pinned
    EPYC reference holds p99.99 = 3.11 ms, even tighter than
    the 3.23 ms above. The 9-of-flare improvements documented
    in the next section don't touch the dispatch-loop or
@@ -1095,7 +1094,7 @@ The table above is **peak-sustainable**: the cliff was found
 by sweeping `R=` upward, and the reported row is the highest
 `R=` that holds `p99.99 ≤ 5 ms` (≈2× the dev-box noise
 floor). One step above each row's `R=` and the same server's
-p99.99 jumps to 100 ms+; the cliff is sharp, not gradual.
+p99.99 jumps to 100 ms+. The cliff is sharp, not gradual.
 
 | Server | Last tight-tail row | First post-cliff row |
 |---|---|---|
@@ -1110,9 +1109,9 @@ p99.99 jumps to 100 ms+; the cliff is sharp, not gradual.
 | nginx 1w | R=70K → p99.99 = 3.59 ms | R=73K → p99.99 = 1.69 s |
 | Go 1w | R=35K → p99.99 = 4.70 ms | R=40K → p99.99 = 24.99 ms |
 
-**This is why bench harnesses that auto-calibrate `R=` from
+This is why bench harnesses that auto-calibrate `R=` from
 a coarse probe land different rows on different sides of the
-cliff and produce noisy comparisons.** The peak-sustainable
+cliff and produce noisy comparisons. The peak-sustainable
 operating point is the only honest single-rate number for a
 given server on a given host.
 
@@ -1156,7 +1155,7 @@ peak-finder at the new worker count automatically.
 Beyond the plaintext throughput matrix, the harness ships the wire +
 workload variants the assessment called for:
 
-- **HTTP/2 (h2c):** [`benchmark/scripts/bench_h2.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/bench_h2.sh)
+- HTTP/2 (h2c): [`benchmark/scripts/bench_h2.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/bench_h2.sh)
   drives `h2load` over cleartext HTTP/2 against the flare unified server
   under
   [`benchmark/configs/h2_throughput.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/h2_throughput.yaml),
@@ -1164,13 +1163,13 @@ workload variants the assessment called for:
   (or `bench-h2-flare` for the flare row only). It also launches the nginx /
   Go / Rust baselines, but those serve HTTP/1.1 only and read `0 req/s` until
   they enable h2c.
-- **TLS termination, uploads, downloads, mixed keep-alive:** the
+- TLS termination, uploads, downloads, mixed keep-alive: the
   workload Lua scripts already live under `benchmark/scripts/`
   (`wrk_tls_handshake.lua`, `wrk_upload_{4kb,64kb,1mb,16mb}.lua`,
   `wrk_download_{4kb,64kb,1mb,16mb}.lua`, `wrk_mixed_keepalive.lua`);
   `bench_vs_baseline.sh --workloads=<name>` selects them.
 
-**Host blocker (documented):** publishing a byte-stable cross-framework
+Host blocker (documented): publishing a byte-stable cross-framework
 h2 / TLS / upload / download table, and re-calibrating the `quinn` /
 `quiche` HTTP/3 baselines against the current quiche 0.24.5, requires a
 quiet, isolated multi-core Linux box (no co-tenant load) so the 3%
@@ -1190,7 +1189,7 @@ pixi run --environment bench bench-alloc-census   # six workloads, ~1 min
 pixi run --environment bench bench-conn-memory    # 10k idle connections, cleartext + TLS
 ```
 
-**Allocation census** ([`benchmark/scripts/alloc_census.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/alloc_census.sh)).
+Allocation census ([`benchmark/scripts/alloc_census.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/alloc_census.sh)).
 A C interposition shim (`benchmark/alloc_shim.c`, loaded with
 `LD_PRELOAD`) wraps `malloc`/`calloc`/`realloc` and the aligned
 allocator family in the **server process only** and bumps counters in a
@@ -1245,7 +1244,7 @@ Each workload appends one flat record to
  "build_flags":"-D ASSERT=none"}
 ```
 
-**Held-connection memory** ([`benchmark/scripts/conn_memory.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/conn_memory.sh)).
+Held-connection memory ([`benchmark/scripts/conn_memory.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/conn_memory.sh)).
 The task builds the benchmark server ([`benchmark/baselines/flare/main.mojo`](https://github.com/ehsanmok/flare/blob/main/benchmark/baselines/flare/main.mojo))
 and holds 10 000 idle connections against it, once cleartext and once
 with TLS terminated in-process. No request bytes are sent, so this
@@ -1316,7 +1315,7 @@ reactor hot path. Bench numbers and production traffic see
 the same posture only when both build with `-D ASSERT=none`.
 
 The dev-time flow stays simple: `pixi run tests`, the
-sanitizer harnesses, every example; they all run under
+sanitizer harnesses, every example. They all run under
 the default `ASSERT=safe`. Only the `bench-vs-baseline*`
 tasks and production deployments need the no-asserts build.
 
@@ -1325,14 +1324,14 @@ tasks and production deployments need the no-asserts build.
 Three things about the Linux column are deliberate, not "flare can
 only hit 80K/s in production":
 
-1. **`GOMAXPROCS=1`, `worker_processes 1`, and single-thread flare.**
+1. `GOMAXPROCS=1`, `worker_processes 1`, and single-thread flare.
    Every baseline runs on one logical core so the comparison is
    apples-to-apples about per-core request-processing cost. This
    models the cheapest hosting tier (one vCPU) rather than peak
    throughput on the box. Production deployments on either platform
    should scale with worker count (nginx, Go) or with `SO_REUSEPORT`
    sharding (flare).
-2. **`wrk` and the server are not CPU-pinned.** On a 64-vCPU AWS
+2. `wrk` and the server are not CPU-pinned. On a 64-vCPU AWS
    instance the Linux scheduler migrates both processes across cores
    between slices, causing L1/L2 misses and occasional SMT-sibling
    contention. Pinning `wrk` and the server to two different
@@ -1342,7 +1341,7 @@ only hit 80K/s in production":
    shift between the two platforms comes from). The harness
    intentionally does not pin so the numbers match an un-tuned
    deployment.
-3. **c5-class EC2 does not turbo like M-series.** Single-thread
+3. c5-class EC2 does not turbo like M-series. Single-thread
    throughput on EPYC 7R32 is roughly half of an Apple M-series
    P-core for HTTP plaintext. That is microarchitecture, not a
    scheduler or runtime property. flare and nginx both drop by about
@@ -1358,11 +1357,11 @@ The throughput tables above answer "is it fast right now". The
 soak harness answers "is it still alive at 4 a.m. on day 2".
 Three operational signals microbenchmarks miss:
 
-- **RSS over time**: does memory grow linearly, plateau, or
+- RSS over time: does memory grow linearly, plateau, or
   spike under churn?
-- **File descriptors**: are accept-loop / TLS / connection
+- File descriptors: are accept-loop / TLS / connection
   bookkeeping leaking fds under churn?
-- **Tail-latency drift**: does p99 stay flat at hour 24 or does
+- Tail-latency drift: does p99 stay flat at hour 24 or does
   a slow pathology creep in?
 
 ### Three tiers, one harness
@@ -1389,7 +1388,7 @@ SOAK_DURATION_SECS=86400 pixi run --environment bench bench-soak-streaming-tls
 ```
 
 Same `_run_soak.sh` driver, same `summary.json` schema, same gate
-logic; only the duration changes. The 24 h gate is the
+logic. Only the duration changes. The 24 h gate is the
 release-blocking one; smoke and extended are catch-loud-failures
 filters.
 
@@ -1438,7 +1437,7 @@ so the server closes after each response. wrk reopens for the
 next request. Effective rate is bounded by ephemeral-port
 turnover. Gate:
 
-- **`pass = errors == 0 && fd_end <= fd_start + 16`**
+- `pass = errors == 0 && fd_end <= fd_start + 16`
 - 16-fd slack covers timer / wakeup / log fds beyond the
   per-connection fds. The `fd_end` measurement happens after a
   3 s post-wrk drain pause so in-flight connections finish their
@@ -1544,30 +1543,30 @@ cold-start across both tiers).
 
 Two cross-tier observations:
 
-- **RSS deltas are essentially identical** between smoke (60 s)
+- RSS deltas are essentially identical between smoke (60 s)
   and extended (300 s): ~0.5-1.5 MB across all three workloads
   in both tiers. A 5x duration increase did not produce a 5x
-  RSS increase; per-request allocator churn is bounded rather
+  RSS increase. Per-request allocator churn is bounded rather
   than leaking. The 24 h gate is what pins this assertion
   long-term.
-- **fd_count returns to baseline** in both tiers across all
+- fd_count returns to baseline in both tiers across all
   workloads (`fd_end == fd_start == 55`). The 3 s post-wrk drain
   pause documented at the top of
   [`_run_soak.sh`](https://github.com/ehsanmok/flare/blob/main/benchmark/scripts/_run_soak.sh) is what
-  makes this measurement honest; without it the observer
+  makes this measurement honest. Without it the observer
   would race wrk-exit and report ~30-250 in-flight fds as a
   false-positive "leak".
 
 ### Limitations
 
-- **Linux only.** `/proc/<pid>/status` is the RSS source; macOS
+- Linux only. `/proc/<pid>/status` is the RSS source; macOS
   would need `ps -o rss=` fallback. The release gate runs on
   Linux EPYC anyway.
-- **wrk-driven slow-client is an approximation**; see the
+- wrk-driven slow-client is an approximation. See the
   slow-client section above. The byte-trickle path is exercised
   by unit tests instead.
-- **The smoke and extended tiers cannot prove "RSS flat after 1
-  hour"**; that signal lives only in the 24 h release-gate
+- The smoke and extended tiers cannot prove "RSS flat after 1
+  hour". That signal lives only in the 24 h release-gate
   run. Smoke / extended catch only loud failures (server died,
   RSS doubled, fds leaked beyond a small constant).
 
@@ -1581,18 +1580,18 @@ text/plain`, HTTP/1.1 keep-alive on, no gzip, no logging.
 
 Measurement rules:
 
-- **Response-byte integrity:** before any measurement round, each
+- Response-byte integrity: before any measurement round, each
   baseline is probed once and its response bytes are diffed against
   the workload spec. A target producing a different status, body
   length, or non-whitelisted header is **rejected** before the
   measurement starts. Headers allowed to vary per target: `Date`,
   `Server`, `Connection`, `Keep-Alive`.
-- **Pinned toolchains:** Go and nginx pin to `[feature.bench.
+- Pinned toolchains: Go and nginx pin to `[feature.bench.
   dependencies]`; the conda-forge `wrk` package is on PATH for
   ad-hoc use; **wrk2** is built from a pinned commit by
   `bench-install-wrk2` (the harness drives wrk2 explicitly via
   `build/wrk2/wrk2`, not whatever `wrk` is on PATH).
-- **Calibrated-peak wrk2** (see
+- Calibrated-peak wrk2 (see
   [Workload + harness shape](#workload--harness-shape) above for
   the full four-phase description): a 5 s settle, an overdrive
   probe, a five-step binary search for the highest fixed rate
@@ -1600,7 +1599,7 @@ Measurement rules:
   then five 30 s measurement rounds at 90 % of that calibrated
   peak. Stability gate fires at 3 % stdev on req/s across the
   measurement rounds.
-- **Load generator:** wrk2 with `--latency` for the headline
+- Load generator: wrk2 with `--latency` for the headline
   bench (CO-corrected tail percentiles up to p99.999). The
   conda-forge `wrk` package is still on PATH for ad-hoc use.
   Never `ab` or `h2load`, for consistency with published
@@ -1610,7 +1609,7 @@ Measurement rules:
   [`throughput_mc.yaml`](https://github.com/ehsanmok/flare/blob/main/benchmark/configs/throughput_mc.yaml)
   (`-t8 -c256 -d30s`) for saturating a thread-per-core server. Server
   and `wrk` run on the same host over loopback.
-- **Per-run provenance:** every run writes its own directory under
+- Per-run provenance: every run writes its own directory under
   `benchmark/results/<yyyy-mm-ddTHHMM>-<host>-<git-sha>/` containing
   `env.json` (CPU model, OS, kernel tunables, exact toolchain
   versions), `integrity.md`, per-tuple result JSONs, `summary.md`,
@@ -1693,10 +1692,10 @@ Infrastructure for the cross-framework bench:
 - ``benchmark/scripts/_stat_h3.py``: per-percentile aggregator
   reading h2load ``--log-file`` per-request timings + writing
   ``benchmark/results/v0.8/h3/${TARGET}.json``.
-- ``pixi run --environment bench bench-h3 {flare,quinn,quiche,all}``,
+- ``pixi run --environment bench bench-h3 {flare,quinn,quiche,all}``:
   task entry points.
 
-**Status: an earlier pass (Jun 3, 2026) joined
+Status: an earlier pass (Jun 3, 2026) joined
 the wire-paths primitives into a live QUIC reactor + H3
 dispatch loop. The bench baseline now drives through
 `HttpServer.bind_with_http3 + serve_http3(handler)`; the reactor's
@@ -1722,7 +1721,7 @@ capacity-reserved packet builders, not from egress syscall
 batching (ingress `recvmmsg` is built and default-on; egress
 `sendmmsg`/GSO are built in `flare.udp.batch` but not yet wired
 into QUIC egress; the gate closed without them). See the table and
-reading order below.** Stock
+reading order below. Stock
 Ubuntu's
 ``nghttp2-client`` (1.43) predates h3 support; conda-forge's
 nghttp2 (1.68) ships without ``h2load``. The h2load binary
@@ -1798,7 +1797,7 @@ reading on this hardware.
 
 Reading order:
 
-- **flare HTTP/3** now leads the table at 74,653 req/s, a +2.9%
+- flare HTTP/3 now leads the table at 74,653 req/s, a +2.9%
   margin over quiche at a tighter 0.50% run-sigma. The gate
   (`flare_h3 median >= 72,571 req/s, sigma <= 8%`) is MET. The
   win came from the reactor rewrite, not from new syscall
@@ -1811,9 +1810,9 @@ Reading order:
   `_dl_update_slotinfo` overhead that dominated the profile, so
   the allocation fix paid off twice. p99/p99.9 are 1.45/2.45 ms;
   the single 433 ms p99.99 reading is a per-run setup artifact.
-- **quiche** is the steady-state HTTP/3 reference at this workload
+- quiche is the steady-state HTTP/3 reference at this workload
   shape: 72.5k req/s with 1% run-σ and zero errored streams.
-- **quinn** is excluded from the gate comparison: its headline
+- quinn is excluded from the gate comparison: its headline
   654 req/s number reflects the harness saturating the server's
   per-connection stream window at the open-loop 100-streams
   configuration, not a steady-state throughput ceiling. h2load's
@@ -1823,7 +1822,7 @@ Reading order:
   ``benchmark/configs/h3_throughput.yaml`` (``h2load_streams``
   + ``h2load_duration_seconds``) and must be re-run before quinn
   is a valid comparison.
-- **flare HTTP/3** at 74,653 req/s reflects the reactor
+- flare HTTP/3 at 74,653 req/s reflects the reactor
   rewrite. The inbound post-Initial decrypt path was already live
   after the first pass (rustls KeyChange -> per-level keys,
   Handshake + 1-RTT AEAD/HP decrypt, packet-number-space split);
@@ -1838,7 +1837,7 @@ Reading order:
   allocation reduction was the decisive lever: the Mojo allocator's
   per-thread cache is reached through a dlopen'd library's dynamic
   TLS, so every malloc/free spared also spared a slow
-  `__tls_get_addr` -> `_dl_update_slotinfo` walk; the two profile
+  `__tls_get_addr` -> `_dl_update_slotinfo` walk. The two profile
   peaks fell together. Egress coalescing (ACK + flow-control +
   multiple H3 STREAM frames packed per 1-RTT datagram, MTU-bounded)
   was already in place; the gate closed without needing egress
@@ -1998,17 +1997,17 @@ Re-run on the same EPYC 7R32 box with Mojo 1.1.0 (the tables above used
 1.0.0rc0). Single calibrated runs vary about `+/- 5 %`, so regressions were
 judged on paired, interleaved `wrk2 -R400000` runs.
 
-- **1 worker:** flare `73.7k`, nginx `77.1k`, Go `40.3k req/s`. nginx and Go
+- 1 worker: flare `73.7k`, nginx `77.1k`, Go `40.3k req/s`. nginx and Go
   match their published numbers; flare is inside its historical `70-79k`
   peak-finder range, and a paired run against a Mojo-1.0-era tree is equal.
-- **4 workers** (paired overdrive, req/s): `flare_mc_static` ~299k,
+- 4 workers (paired overdrive, req/s): `flare_mc_static` ~299k,
   `flare_mc` ~266k, actix ~269k, hyper ~226k, axum ~203k.
-- **AsyncRT (`-D FLARE_ASYNCRT`, then opt-in)** equals pthreads within noise in
+- AsyncRT (`-D FLARE_ASYNCRT`, then opt-in) equals pthreads within noise in
   every case. AsyncRT is now the only engine; see the next section.
-- **Fixed in this cycle:** `serve_static(num_workers=N)` ran one worker
+- Fixed in this cycle: `serve_static(num_workers=N)` ran one worker
   (58k to 268k req/s at 4 workers); a per-call dict in the QPACK encoder halved
   h3 throughput (41.6k to 75k req/s).
-- **h3:** `74-76k req/s` with `--log-file` off. The harness passes
+- h3: `74-76k req/s` with `--log-file` off. The harness passes
   `--log-file`, which slows the h2load client: flare `61.9k`, quiche `73.2k`
   with it on.
 
@@ -2018,10 +2017,10 @@ Every suite re-run on a larger box after AsyncRT became flare's only thread
 engine (commit `20f20918`). The numbers are not comparable with the EPYC
 tables above; compare rows within a table.
 
-- **Host:** AWS Xeon Platinum 8488C, 48 vCPU (24 cores, 2 threads each), one
+- Host: AWS Xeon Platinum 8488C, 48 vCPU (24 cores, 2 threads each), one
   NUMA node, Linux 6.12.
-- **Toolchains:** Mojo 1.1.0, rustc 1.98.1, Go 1.24.13, nginx 1.25.3.
-- **Method:** the calibrated sustainable-peak harness from
+- Toolchains: Mojo 1.1.0, rustc 1.98.1, Go 1.24.13, nginx 1.25.3.
+- Method: the calibrated sustainable-peak harness from
   [Methodology](#methodology): the highest rate whose p99 stays under 50 ms,
   then five 30 s runs at that rate, reported as `median ± σ`. "Raw capacity"
   is the harness's 15 s overdrive probe, which has no latency bound.
@@ -2055,7 +2054,7 @@ is the rate where p99 stops growing, which the busiest worker sets, so an
 uneven spread of connections costs far more than a few percent of
 per-request CPU.
 
-**Profile** (4 workers, fixed 400k req/s, 8 wrk2 threads, 256 connections;
+Profile (4 workers, fixed 400k req/s, 8 wrk2 threads, 256 connections;
 user-space `perf` `cpu-clock` sampling because the VM exposes no hardware
 counters, CPU per request from `/proc/<pid>/stat`, syscalls from `strace -c`):
 
@@ -2072,7 +2071,7 @@ handler path's user CPU is spread thin: request parse, response serialise,
 rest of the distance to the static path would take changes to those types
 rather than to the reactor.
 
-**Balance.** Per-worker `SO_REUSEPORT` listeners let the kernel hash each
+Balance. Per-worker `SO_REUSEPORT` listeners let the kernel hash each
 connection to a worker, which is random: left alone, the busiest of four
 workers takes `26-32 %` of the CPU where actix, whose single acceptor deals
 connections out round-robin, takes `25.0 %`. Accepted connections are
@@ -2085,7 +2084,7 @@ that `HttpServer.serve` uses and the static loop behind `serve_static`, on
 Linux, for two or more workers; the io_uring buffer-ring and the plain h1
 loops accept without it.
 
-**One `recv` per request.** The drain loop stops after a short read instead
+One `recv` per request. The drain loop stops after a short read instead
 of probing for EAGAIN, in the unified loop and the static loop. A peer
 shutdown still gets the full drain, so a request sent together with a FIN is
 answered with `Connection: close`.

@@ -79,7 +79,7 @@ Two reasons for the explicit choice:
 
 ## Graceful shutdown
 
-flare does **not** install a signal handler; Mojo does not yet allow
+flare does **not** install a signal handler. Mojo does not yet allow
 the process-global mutable state an async-signal-safe handler needs, so
 the caller wires `signal(2)` and calls `drain`. See
 `examples/intermediate/drain.mojo`.
@@ -116,7 +116,7 @@ are the real per-worker live-connection counts (each worker publishes
 its count to a shared atomic cell every reactor iteration, read back
 after the worker joins), not a fabricated 0/1. `Scheduler.crashed_worker_count()`
 reports how many workers exited on a reactor poll failure rather than
-a clean stop; `is_running()` only tracks join state and cannot make
+a clean stop. `is_running()` only tracks join state and cannot make
 that distinction.
 
 Every worker re-reads the stop flag at least every 100 ms, whichever

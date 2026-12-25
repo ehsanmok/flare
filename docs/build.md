@@ -96,12 +96,12 @@ a `TestSuite`.
 
 Two consequences for anyone adding a test:
 
-- **Every test must be a module-level `def test_<name>() raises:`.**
+- Every test must be a module-level `def test_<name>() raises:`.
   A file whose tests live only inside `main()` has nothing to
   import; the generator refuses to run rather than silently
   dropping it. Keep `main()` as a thin delegator so the file
   still runs standalone.
-- **Re-run `pixi run tests-gen` and commit the result.**
+- Re-run `pixi run tests-gen` and commit the result.
   `pixi run tests` re-checks the aggregates against the tree
   first and fails if they have drifted, because an aggregate
   that is out of date just stops running whatever was added
@@ -136,13 +136,13 @@ named in its header; `test_redis_driver.mojo` runs the scripted
 cases against a forked in-repo server and is one of the sixteen.
 Examples under `examples/` are
 programs rather than test functions, so they also stay one
-binary each; `pixi run tests` still runs all of them.
+binary each, and `pixi run tests` still runs all of them.
 
 The aggregate builds are independent compiler invocations and
 run concurrently, capped at four (`AGG_JOBS` overrides). The
 cap is deliberate: each job is a full elaboration of the
 source graph and the macOS runner has 7GB across 3 cores.
-The examples get the same treatment; they are built
+The examples get the same treatment: they are built
 concurrently and then run one binary at a time, so each keeps
 its own process while the compile cost is shared. On
 ubuntu-latest the 68 example compilations were 12.5min of a
@@ -154,12 +154,12 @@ ubuntu-latest the 68 example compilations were 12.5min of a
 
 Two sanitizers ship with the Mojo toolchain:
 
-- **AddressSanitizer (`--sanitize address`)**: detects
+- AddressSanitizer (`--sanitize address`): detects
   use-after-free, heap-buffer overflow, double-free, stack-
   buffer overflow, leak. The right tool for any change
   that touches `UnsafePointer`, `external_call`, or a
   `Pool[T]` arena.
-- **ThreadSanitizer (`--sanitize thread`)**: detects
+- ThreadSanitizer (`--sanitize thread`): detects
   data races between flare workers / pthread-launched
   threads. The right tool for any change to
   `flare.runtime.scheduler` or to multi-worker server /
@@ -240,14 +240,14 @@ def _bind(fd: c_int, addr: UnsafePointer[UInt8, _], addrlen: c_uint) -> c_int:
 
 Rules of thumb:
 
-1. **`assert_mode="safe"`** for any check that's `O(1)`,
+1. `assert_mode="safe"` for any check that's `O(1)`,
    has no side effects, and would catch a memory-safety
    bug or an FFI ABI mistake. These run at the default
    `ASSERT=safe`.
-2. **Default mode (no `assert_mode`)** for `O(n)` invariants
+2. Default mode (no `assert_mode`) for `O(n)` invariants
    or anything that touches allocations. These only run
    under `-D ASSERT=all`.
-3. **Don't put side effects in the condition.** `String("x: ", x)`
+3. Don't put side effects in the condition. `String("x: ", x)`
    allocates even when the assert is compiled out. Use the
    capturing-closure overload instead:
    ```mojo
@@ -255,7 +255,7 @@ Rules of thumb:
        return some_o_n_invariant(self.headers)
    debug_assert[_check]("invariant violated")
    ```
-4. **For wrapper structs that own a heap allocation**,
+4. For wrapper structs that own a heap allocation,
    assert non-zero in `__del__` *before* calling `.free()`.
    Catches the move-out-then-drop double-free.
 
@@ -287,7 +287,7 @@ platform list alone.
 
 Three of these bite often enough to state plainly.
 
-**No ASan on Apple silicon.** The Mojo toolchain ships no
+No ASan on Apple silicon. The Mojo toolchain ships no
 arm64 AddressSanitizer runtime, so `pixi run tests-asan` cannot
 run on an M-series Mac at all: not slowly, not at reduced
 coverage. `pixi run tests-asserts-all` is the local stand-in: it
@@ -297,13 +297,13 @@ ASan pass runs in CI on `ubuntu-latest`, and that is the only
 memory-safety signal this repo has. Treat a macOS-only green
 suite accordingly.
 
-**No named POSIX semaphores on macOS.** `sem_open` is present
+No named POSIX semaphores on macOS. `sem_open` is present
 but the semantics flare's blocking pool needs are not, so
 `_pool_try_acquire` fails open and `tests/runtime/test_block_in_pool.mojo`
 fails locally on a Mac. It passes on Linux in CI. This one
 failure in an otherwise green local run is expected.
 
-**io_uring is Linux-only.** macOS runs the same reactor over
+io_uring is Linux-only. macOS runs the same reactor over
 kqueue, so the code paths are shared but the buffer-ring
 handler (`FLARE_BUFRING_HANDLER=1`) and the multishot-accept
 paths are exercised only on Linux. `FLARE_DISABLE_IO_URING=1`

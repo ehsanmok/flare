@@ -136,17 +136,17 @@ calls to exhaust the pool.
 
 Residual risks:
 
-- **No channel binding.** With `TlsConfig.insecure()` (`verify=NONE`)
+- No channel binding. With `TlsConfig.insecure()` (`verify=NONE`)
   the channel is encrypted but the server is not authenticated, and
   SCRAM without channel binding does not stop a relay. Use verified TLS.
-- **`tls=None` is plaintext.** Statements and results are readable and
+- `tls=None` is plaintext. Statements and results are readable and
   changeable by anyone on the path.
-- **`allow_trust` does not authenticate the server.** With it, anyone
+- `allow_trust` does not authenticate the server. With it, anyone
   who can answer on the database address can reply AuthenticationOk,
   then read every statement and forge results, even when the real
   server uses SCRAM. It is off by default; use it only on a local or
   otherwise trusted network, or with verified TLS.
-- **An abandoned statement keeps running on the server.** flare closes
+- An abandoned statement keeps running on the server. flare closes
   the connection but sends no cancel request, so the backend can stay
   busy until the statement ends, and a client that repeatedly starts a
   slow statement and disconnects can hold more backends than workers ×
@@ -174,17 +174,17 @@ application's cache calls to exhaust the pool.
 
 Residual risks:
 
-- **`tls=None` is plaintext.** AUTH, keys and values are readable and
+- `tls=None` is plaintext. AUTH, keys and values are readable and
   changeable by anyone on the path. Use it only on loopback or a trusted
   network; otherwise set `RedisConfig.tls`.
-- **An abandoned SET or DEL may still have been applied.** flare closes
+- An abandoned SET or DEL may still have been applied. flare closes
   the connection of a request that went away mid-command, but Redis may
   already have run the command.
-- **A refused AUTH does not back off.** Each call opens a connection and
+- A refused AUTH does not back off. Each call opens a connection and
   fails with `AUTH`; the per-worker cap bounds how many at once.
-- **SET always expires.** There is no SET without a TTL; a shared cache
+- SET always expires. There is no SET without a TTL; a shared cache
   entry cannot be stored forever by mistake.
-- **No connect timeout of its own.** A Redis that accepts and then says
+- No connect timeout of its own. A Redis that accepts and then says
   nothing holds the call until `handler_timeout_ms`; leave that timeout
   on.
 
@@ -193,19 +193,19 @@ Residual risks:
 These are real classes of risk; flare does not address them, and
 shipping flare does not buy you protection against them.
 
-- **CSRF**: application-layer; flare provides the SameSite knob
+- CSRF: application-layer; flare provides the SameSite knob
   and the signed-cookie primitive but no CSRF middleware.
-- **DDoS at the network layer**: requires a CDN / scrubbing
+- DDoS at the network layer: requires a CDN / scrubbing
   provider / firewall. flare's per-connection caps mitigate
   *some* L7 abuse (slowloris, header flood) but cannot defend
   against bandwidth saturation or SYN floods.
-- **Side channels at the CPU level (Spectre / L1TF)**: out of
+- Side channels at the CPU level (Spectre / L1TF): out of
   scope for an application library; depend on host kernel
   mitigations.
-- **PII / GDPR concerns**: flare logs whatever you tell it to.
+- PII / GDPR concerns: flare logs whatever you tell it to.
   Audit your `StructuredLogger` config and your handler logs;
   the framework cannot know which fields are PII.
-- **Secret storage**: flare does not provide secret management.
+- Secret storage: flare does not provide secret management.
   Inject secrets via env / mounted files / a sidecar; do not
   hard-code them.
 
