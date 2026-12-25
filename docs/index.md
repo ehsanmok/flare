@@ -18,6 +18,7 @@ Handlers and middleware compose statically as Mojo structs. There is no runtime 
 | If you want to... | Start here |
 |---|---|
 | Install Flare, build your first API, and test it in-process | [Getting Started](getting-started.md) |
+| Learn the library step by step, from one route to WebSocket | [Tutorial](tutorial/01-first-server.md) |
 | Map FastAPI or Rust Axum patterns to Flare | [Coming from FastAPI and Axum](coming-from-fastapi-and-axum.md) |
 | Build basic HTTP servers, clients, cookies, TCP/UDP, TLS, and WebSockets | [Basic persona: Web APIs and sockets](journeys/basic-web-apis.md) |
 | Add typed extractors, forms, templates, middleware, SSE, OpenAPI, and multicore | [Intermediate persona: Production services](journeys/intermediate-services.md) |

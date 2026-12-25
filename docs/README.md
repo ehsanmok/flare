@@ -15,6 +15,16 @@ The rendered documentation site starts at [`index.md`](index.md) and is built wi
 - [`getting-started.md`](getting-started.md): installation, first server, typed JSON, middleware, `TestClient`, and `HttpClient`.
 - [`coming-from-fastapi-and-axum.md`](coming-from-fastapi-and-axum.md): side-by-side mental map from Python FastAPI and Rust Axum.
 
+## Tutorial
+
+- [`tutorial/01-first-server.md`](tutorial/01-first-server.md): a first server and `TestClient`.
+- [`tutorial/02-routing.md`](tutorial/02-routing.md): path parameters, 404 and 405, mounting.
+- [`tutorial/03-extractors.md`](tutorial/03-extractors.md): typed inputs and JSON bodies.
+- [`tutorial/04-middleware.md`](tutorial/04-middleware.md): wrapping handlers.
+- [`tutorial/05-client.md`](tutorial/05-client.md): `HttpClient` against a forked server.
+- [`tutorial/06-concurrency.md`](tutorial/06-concurrency.md): blocking, deferred responses, workers.
+- [`tutorial/07-websocket.md`](tutorial/07-websocket.md): `WsServer` and `WsClient`.
+
 ## User journeys and examples
 
 - [`journeys/basic-web-apis.md`](journeys/basic-web-apis.md): basic persona (15 examples).

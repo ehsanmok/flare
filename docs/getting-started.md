@@ -226,6 +226,7 @@ def fetch_status() raises:
 
 ## Where to go next
 
+- Want each idea explained with a program you can run? Take the [Tutorial](tutorial/01-first-server.md).
 - Coming from Python or Rust? Read [Coming from FastAPI and Axum](coming-from-fastapi-and-axum.md).
 - Want to explore fundamentals step by step? Start the [Basic persona journey](journeys/basic-web-apis.md).
 - Building a service with databases, templates, or OpenAPI? Jump to [Intermediate](journeys/intermediate-services.md) or [Advanced](journeys/advanced-systems.md).

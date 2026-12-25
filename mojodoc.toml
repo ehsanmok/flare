@@ -1,5 +1,5 @@
 [site]
-title = "Flare — High-Performance Networking and Web Stack for Mojo"
+title = "Flare: High-Performance Networking and Web Stack for Mojo"
 description = "HTTP/1.1, HTTP/2, HTTP/3/QUIC, WebSocket, gRPC, TLS, and async Postgres/Redis on a thread-per-core io_uring/epoll/kqueue reactor in pure Mojo."
 repository = "https://github.com/ehsanmok/flare"
 
@@ -9,7 +9,7 @@ mode = "auto"
 logo = "docs/logo.png"
 favicon = "docs/favicon.png"
 custom_css = "docs/brand.css"
-footer = "Flare · MIT"
+footer = "flare v0.14.1 · MIT"
 
 [nav]
 order = [
@@ -45,6 +45,7 @@ hide = [
 ]
 links = [
   "Quickstart|/docs/getting-started/index.html",
+  "Tutorial|/docs/tutorial/01-first-server/index.html",
   "Journeys|/docs/journeys/basic-web-apis/index.html",
   "Examples|/docs/examples/index.html",
 ]
@@ -52,7 +53,7 @@ links = [
 [pages]
 dir = "docs"
 title = "Docs"
-sections = ["Getting Started", "User Journeys", "Examples", "Architecture & Reference"]
+sections = ["Getting Started", "Tutorial", "User Journeys", "Examples", "Architecture & Reference"]
 
 [llms]
 enabled = true

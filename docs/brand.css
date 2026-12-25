@@ -112,3 +112,9 @@
   border-color: var(--border-default);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
 }
+
+/* Newer mojodoc swaps in the .dark.excalidraw.svg sibling instead of
+   inverting the light one. Give that image a dark card. */
+[data-theme="dark"] .prose img.excalidraw-dark {
+  background: #121212;
+}
