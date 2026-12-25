@@ -67,7 +67,7 @@ gxx = ">=13"
 # feature.dev automatically).
 [feature.dev.dependencies]
 pre-commit = ">=4.2.0,<5"
-mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", branch = "main" }
+mojodoc    = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.3.0" }
 
 # Linux-only: native debug + race-detection tooling for io_uring
 # root-causing and allocation profiling. gdb -- post-mortem on core
