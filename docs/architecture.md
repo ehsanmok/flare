@@ -276,16 +276,7 @@ in [`flare/runtime/reactor.mojo`](https://github.com/ehsanmok/flare/blob/main/fl
 Each accepted connection owns a small state machine in
 [`flare/http/_server_reactor_impl.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/_server_reactor_impl.mojo):
 
-```mermaid
-stateDiagram-v2
-    [*] --> READING : accept + register
-    READING --> WRITING : handler returned
-    WRITING --> READING : flushed + keep-alive
-    WRITING --> CLOSING : flushed + close
-    READING --> CLOSING : peer FIN / error / timeout
-    WRITING --> CLOSING : peer FIN / error / timeout
-    CLOSING --> [*] : unregister + close fd
-```
+![Per-connection state machine: reading, writing and closing](diagrams/connection-state.excalidraw.svg)
 
 The state machine **does not own** the reactor or the timer wheel. It
 exposes `on_readable`, `on_writable`, and `on_timeout` and returns a
@@ -317,40 +308,7 @@ dominant per-request cost on flare's hot path.
 
 ## Request lifecycle
 
-```mermaid
-sequenceDiagram
-    participant client
-    participant kernel as kqueue/epoll
-    participant accept as _accept_loop
-    participant conn as ConnHandle
-    participant cancel as Cancel cell
-    participant timers as TimerWheel
-    participant handler as Handler.serve
-
-    client->>kernel: SYN
-    kernel->>accept: readable on listener fd
-    accept->>conn: stream.peer_addr() captured
-    accept->>conn: heap-allocate ConnHandle, set_nonblocking
-    accept->>kernel: register fd, INTEREST_READ
-
-    client->>kernel: bytes
-    kernel->>conn: on_readable
-    conn->>conn: parse headers + body
-    conn->>cancel: install fresh cell
-    conn->>timers: arm request_timeout_ms
-    conn->>handler: serve(req, cancel)
-
-    Note over kernel,conn: if peer FIN before response: cancel.flag = PEER_CLOSED
-    Note over timers,cancel: if deadline fires:    cancel.flag = TIMEOUT
-    Note over conn,cancel: if drain():            cancel.flag = SHUTDOWN
-
-    handler->>conn: Response
-    conn->>conn: serialize to write_buf
-    conn->>kernel: send (non-blocking)
-    kernel->>conn: on_writable for any remainder
-    conn->>kernel: keep-alive: re-arm idle, INTEREST_READ
-    conn->>kernel: close: unregister, close fd
-```
+![Life of a connection, with the three ways the Cancel cell is flipped](diagrams/connection-cancel-flow.excalidraw.svg)
 
 Caveat: in the default `HttpServer.serve(handler)` shape the handler runs
 synchronously between the parser and the response serializer, so the
@@ -358,7 +316,7 @@ notes above describe `CancelHandler` callers (and `block_in_pool` work)
 where the flip is observable mid-flight. A plain `Handler` that runs
 quickly will see the cell only between requests.
 
-The Cancel cell is a heap-allocated machine word (`0` = live; `PEER_FIN /
+The Cancel cell is a heap-allocated machine word (`0` = live; `PEER_CLOSED /
 TIMEOUT / SHUTDOWN` otherwise — see `CancelReason` in
 [`flare/http/cancel.mojo`](https://github.com/ehsanmok/flare/blob/main/flare/http/cancel.mojo)). The reactor flips
 it before the next `cancel.cancelled()` poll. We do not preempt — Mojo
@@ -439,18 +397,7 @@ There is no separate `Http2Server` / `Http2Client` /
 
 Per-connection state machines:
 
-```mermaid
-flowchart LR
-    Accept["accept() new connection"] --> Cleartext{"TLS bound?"}
-    Cleartext -->|no| Pending["PendingConnHandle (24-byte preface peek)"]
-    Cleartext -->|yes| Tls["TlsConnHandle (SSL_accept on reactor edges)"]
-    Pending -->|"first byte != 'P'"| H1["ConnHandle (HTTP/1.1)"]
-    Pending -->|"24 bytes == H2 preface"| H2["Http2ConnHandle (HTTP/2)"]
-    Tls -->|"ALPN != h2"| H1
-    Tls -->|"ALPN == h2"| H2
-    H1 --> Handler["handler.serve(req)"]
-    H2 --> Handler
-```
+![How an accepted connection reaches the HTTP/1.1 or HTTP/2 handle](diagrams/connection-handles.excalidraw.svg)
 
 The connection table is a single `Dict[Int, Int]` of tagged pointers
 (`(kind << 56) | addr`) with four kinds: `KIND_PENDING`, `KIND_TLS`,

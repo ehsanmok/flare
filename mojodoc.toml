@@ -6,7 +6,8 @@ repository = "https://github.com/ehsanmok/flare"
 [theme]
 accent = "#f97316"
 mode = "auto"
-logo = "logo.png"
+logo = "docs/logo.png"
+favicon = "docs/favicon.png"
 custom_css = "docs/brand.css"
 footer = "Flare · MIT"
 
