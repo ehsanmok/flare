@@ -98,7 +98,7 @@ The diagram compares the two paths. With `/blocking`, the request for `/fast` si
 
 `deadline_ms` bounds how long a request may stay parked. Past it the client gets a `504`.
 
-`defer_after` only waits on a timer. To wait on a socket, such as a database reply, implement the `Pending` trait and return `defer(your_pending)`. [`deferred_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/deferred_response.mojo) does that, and `defer_pg` and `defer_redis` cover the built-in drivers.
+`defer_after` only waits on a timer. To wait on a socket, such as a database reply, implement the `Pending` trait and return `defer(your_pending)`. [`deferred_response.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/deferred_response.mojo) does that. For the built-in drivers, `flare.pg` has `defer_pg`, and the [cookbook](../cookbook.md) shows Redis inside `defer(p)`.
 
 ## More workers
 

@@ -140,9 +140,11 @@ def main() raises:
 400
 ```
 
+The two rejected requests also write a `[flare:bad-request]` line each to stderr, with the reason.
+
 ## Common mistakes
 
-- Every field of a struct wrapped in `Extracted` must be an extractor. Configuration such as a database URL belongs in a handler of your own that is not wrapped.
+- Every field of a struct wrapped in `Extracted` must be an extractor, so a plain `String` field does not compile. For a value set at registration time, such as configuration or a connection pool, use a `State[T]` or `SharedState[T]` field; see [`extractors.mojo`](https://github.com/ehsanmok/flare/blob/main/examples/intermediate/extractors.mojo).
 - The struct needs a no-argument `__init__`, because `Extracted` builds it before it has any values.
 
 Forms, multipart uploads and cookies have extractors too; see [Intermediate: production services](../journeys/intermediate-services.md).

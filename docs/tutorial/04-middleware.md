@@ -14,7 +14,16 @@ Some work applies to every request: catching errors, adding headers, logging, co
 A middleware is a `Handler` that holds another handler. It can act before calling it, after, or instead of it.
 
 ```mojo
-from flare.http import CatchPanic, Handler, Request, RequestId, Response, Router, ok
+from flare.http import (
+    CatchPanic,
+    Handler,
+    HeaderMap,
+    Request,
+    RequestId,
+    Response,
+    Router,
+    ok,
+)
 from flare.testing import TestClient
 
 
@@ -49,10 +58,9 @@ def main() raises:
     var denied = client.get("/note")
     print(denied.status)
 
-    var headers = client.get("/note").headers.copy()
-    print("has request id:", headers.get("x-request-id") != "")
+    print("has request id:", denied.headers.get("x-request-id") != "")
 
-    var auth = denied.headers.copy()
+    var auth = HeaderMap()
     auth.set("x-token", "s3cret")
     auth.set("x-request-id", "abc-123")
     var allowed = client.get("/note", headers=auth.copy())

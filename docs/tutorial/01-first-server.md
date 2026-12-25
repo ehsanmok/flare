@@ -80,6 +80,6 @@ In another terminal, `curl http://127.0.0.1:8080/` prints `notes service`.
 ## Common mistakes
 
 - Code placed after `serve` does not run while the server is up. Set everything up before the call.
-- A handler must be a `def` with the signature `(Request) raises -> Response`. To keep state or configuration, use a struct that implements `Handler`, which [chapter 3](03-extractors.md) introduces.
+- A handler function takes a `Request` and returns a `Response`. Mark it `raises` when it calls anything that can raise. To keep state or configuration, use a struct that implements `Handler`, which [chapter 3](03-extractors.md) introduces.
 
 Next: [2. Routing](02-routing.md).
