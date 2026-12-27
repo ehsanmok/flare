@@ -26,6 +26,7 @@ No fixed ports: every server binds port 0.
 from std.ffi import c_int, external_call
 from std.testing import assert_equal, assert_true, TestSuite
 
+import libc
 from flare.http import (
     HttpServer,
     Request,
@@ -62,7 +63,7 @@ def _closer_fn(req: Request) raises -> Response:
 def _ensure_fd0_open() raises:
     """Make sure fd 0 is in use here, so the forked server inherits it and
     the listener cannot be bound to fd 0 itself."""
-    if external_call["fcntl", c_int](c_int(0), c_int(1), c_int(0)) >= c_int(0):
+    if libc.fcntl(c_int(0), c_int(1), c_int(0)) >= c_int(0):
         return
     # dup(2) returns the lowest free descriptor, which is 0 here. (A direct
     # external_call["open", ...] collides with the stdlib's declaration when

@@ -20,11 +20,12 @@ a process with other tests.
 """
 
 from std.atomic import Atomic, Ordering
-from std.ffi import c_int, external_call
+from std.ffi import c_int
 from std.memory import Layout, Pointer, alloc
 from std.sys.info import CompilationTarget
 from std.testing import assert_equal, assert_true, TestSuite
 
+import libc
 from flare.net import SocketAddr
 from flare.runtime import Frontend, Scheduler
 from flare.runtime._libc_time import libc_nanosleep_ms
@@ -59,7 +60,7 @@ def _open_fds() -> Int:
     var n = 0
     for fd in range(4096):
         # F_GETFD is 1 on Linux and macOS; it fails with EBADF on a closed fd.
-        if external_call["fcntl", c_int](c_int(fd), c_int(1), c_int(0)) >= 0:
+        if libc.fcntl(c_int(fd), c_int(1), c_int(0)) >= 0:
             n += 1
     return n
 

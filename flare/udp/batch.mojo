@@ -160,8 +160,8 @@ struct BatchReceiver(Movable):
             c_int(fd),
             self._mmsg,
             c_uint(self._capacity),
+            # No timeout: the flag alone sets the blocking mode.
             _MSG_WAITFORONE if wait else MSG_DONTWAIT,
-            0,  # NULL timeout: the flag alone sets the blocking mode
         )
         if ret < 0:
             var e = get_errno()

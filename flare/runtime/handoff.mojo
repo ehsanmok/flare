@@ -1,9 +1,10 @@
 """Cross-worker connection handoff."""
 
 from std.collections import Optional
-from std.ffi import external_call
 from std.memory import Layout, Pointer, alloc
 from std.os import getenv
+
+import libc
 
 
 # ── Pthread mutex helpers (ABI-stable across glibc / musl / macOS) ──────
@@ -12,23 +13,20 @@ from std.os import getenv
 comptime _MUTEX_BYTES: Int = 64  # generous upper bound across libc flavours
 
 
-def _mutex_init(mu: Pointer[UInt8, _]) -> Bool:
-    var rc = external_call["pthread_mutex_init", Int32](
-        mu.unsafe_bitcast[Int8](), Int(0)
-    )
-    return rc == Int32(0)
+def _mutex_init(mu: MutPointer[UInt8, _]) -> Bool:
+    return libc.pthread_mutex_init(mu) == 0
 
 
-def _mutex_destroy(mu: Pointer[UInt8, _]):
-    _ = external_call["pthread_mutex_destroy", Int32](mu.unsafe_bitcast[Int8]())
+def _mutex_destroy(mu: MutPointer[UInt8, _]):
+    _ = libc.pthread_mutex_destroy(mu)
 
 
-def _mutex_lock(mu: Pointer[UInt8, _]):
-    _ = external_call["pthread_mutex_lock", Int32](mu.unsafe_bitcast[Int8]())
+def _mutex_lock(mu: MutPointer[UInt8, _]):
+    _ = libc.pthread_mutex_lock(mu)
 
 
-def _mutex_unlock(mu: Pointer[UInt8, _]):
-    _ = external_call["pthread_mutex_unlock", Int32](mu.unsafe_bitcast[Int8]())
+def _mutex_unlock(mu: MutPointer[UInt8, _]):
+    _ = libc.pthread_mutex_unlock(mu)
 
 
 struct HandoffQueue(Defaultable, Movable):

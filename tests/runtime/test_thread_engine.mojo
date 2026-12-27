@@ -24,6 +24,7 @@ from std.memory import Layout, Pointer, alloc
 from std.time import perf_counter_ns
 from std.testing import assert_equal, assert_true, TestSuite
 
+import libc
 from flare.runtime._thread import (
     ThreadHandle,
     _KIND_ASYNCRT,
@@ -363,20 +364,17 @@ def test_spawn_join_in_forked_child() raises:
     # magnitude here (see Scheduler.drain).
     comptime WNOHANG: c_int = 1
     var status = Int32(0)
-    var status_addr = Int(Pointer[Int32, _](to=status))
     var reaped = False
     var deadline = perf_counter_ns() + 10_000_000_000
     while perf_counter_ns() < deadline:
-        var rc = external_call["waitpid", c_int](
-            c_int(pid), status_addr, WNOHANG
-        )
+        var rc = libc.waitpid(c_int(pid), Pointer(to=status), WNOHANG)
         if rc == c_int(pid):
             reaped = True
             break
         _ = external_call["sched_yield", c_int]()
     if not reaped:
         _ = kill(pid, SIGKILL)
-        _ = external_call["waitpid", c_int](c_int(pid), status_addr, c_int(0))
+        _ = libc.waitpid(c_int(pid), Pointer(to=status), 0)
     assert_true(reaped, "forked child hung spawning a thread")
     assert_equal(Int((status >> 8) & 0xFF), 42)
 
