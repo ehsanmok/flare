@@ -84,7 +84,7 @@ flare = ">=0.14.1,<0.15"
 pixi install
 ```
 
-Requires [pixi](https://pixi.sh) (pulls Mojo, `json`, OpenSSL, zlib, and brotli automatically for `linux-64` and `osx-arm64`).
+Requires [pixi](https://pixi.sh) (pulls Mojo, `json`, OpenSSL, zlib, and brotli automatically for `linux-64`, `linux-aarch64` and `osx-arm64`).
 
 To track unreleased work from git (requires `preview = ["pixi-build"]` under `[workspace]`; breaking changes possible between tags):
 
