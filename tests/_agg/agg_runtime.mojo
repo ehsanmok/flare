@@ -671,6 +671,9 @@ from test_syscall_ffi import (
     test_pipe_round_trip_byte as test_syscall_ffi__test_pipe_round_trip_byte,
 )
 from test_syscall_ffi import (
+    test_fcntl2_sets_and_clears_nonblocking as test_syscall_ffi__test_fcntl2_sets_and_clears_nonblocking,
+)
+from test_syscall_ffi import (
     test_epoll_wait_on_invalid_fd_returns_negative as test_syscall_ffi__test_epoll_wait_on_invalid_fd_returns_negative,
 )
 from test_syscall_ffi import (
@@ -1266,6 +1269,7 @@ def main() raises:
     suite.test[test_syscall_ffi__test_kevent_detects_readable]()
     suite.test[test_syscall_ffi__test_eventfd_write_then_read_counts]()
     suite.test[test_syscall_ffi__test_pipe_round_trip_byte]()
+    suite.test[test_syscall_ffi__test_fcntl2_sets_and_clears_nonblocking]()
     suite.test[
         test_syscall_ffi__test_epoll_wait_on_invalid_fd_returns_negative
     ]()
