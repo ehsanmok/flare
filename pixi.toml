@@ -61,6 +61,7 @@ sysroot_linux-64 = ">=2.34"
 
 [target.linux-aarch64.dependencies]
 gxx = ">=13"
+sysroot_linux-aarch64 = ">=2.34"
 
 # ── Contributor tooling (docs, formatter hook) ───────────────────────────────
 # Opt in with: pixi install -e dev     (or -e fuzz / -e bench, which include
