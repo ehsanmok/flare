@@ -68,6 +68,11 @@ from flare.net._libc import (
     EFD_CLOEXEC,
     _eventfd,
     _pipe,
+    # Descriptor flags
+    F_GETFL,
+    F_SETFL,
+    O_NONBLOCK,
+    _fcntl2,
     # Raw I/O
     _read_fd,
     _write_fd,
@@ -450,6 +455,39 @@ def test_pipe_round_trip_byte() raises:
     assert_equal(rbuf.unsafe_load(), UInt8(ord("Z")))
     _ = _close(read_end)
     _ = _close(write_end)
+
+
+# ── fcntl ─────────────────────────────────────────────────────────────────────
+
+
+def test_fcntl2_sets_and_clears_nonblocking() raises:
+    """``_fcntl2`` changes ``O_NONBLOCK`` on the descriptor itself.
+
+    ``fcntl`` is variadic. Called with a fixed signature on Apple silicon,
+    ``F_SETFL`` returns 0 without applying the flags it was given, so this
+    reads them back with ``F_GETFL`` instead of trusting the return value.
+    """
+    var fds = stack_allocation[2, c_int]()
+    fds.unsafe_write(INVALID_FD)
+    (fds.unsafe_offset(1)).unsafe_write(INVALID_FD)
+    assert_equal(_pipe(fds), c_int(0), "pipe must return 0 on success")
+    var fd = fds.unsafe_load()
+    var write_end = (fds.unsafe_offset(1)).unsafe_load()
+
+    var before = _fcntl2(fd, F_GETFL, c_int(0))
+    var set_rc = _fcntl2(fd, F_SETFL, before | O_NONBLOCK)
+    var after_set = _fcntl2(fd, F_GETFL, c_int(0))
+    var clear_rc = _fcntl2(fd, F_SETFL, after_set & ~O_NONBLOCK)
+    var after_clear = _fcntl2(fd, F_GETFL, c_int(0))
+    _ = _close(fd)
+    _ = _close(write_end)
+
+    assert_true(before >= 0, "F_GETFL failed")
+    assert_equal(before & O_NONBLOCK, c_int(0), "a new pipe must block")
+    assert_equal(set_rc, c_int(0), "F_SETFL failed to set")
+    assert_equal(after_set & O_NONBLOCK, O_NONBLOCK, "O_NONBLOCK not set")
+    assert_equal(clear_rc, c_int(0), "F_SETFL failed to clear")
+    assert_equal(after_clear & O_NONBLOCK, c_int(0), "O_NONBLOCK not cleared")
 
 
 # ── Invalid-fd error behaviour ────────────────────────────────────────────────
