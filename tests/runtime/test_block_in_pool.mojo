@@ -19,6 +19,7 @@ from std.testing import (
     TestSuite,
 )
 
+import libc
 from flare.runtime import block_in_pool, MAX_POOL_SIZE
 from flare.runtime.blocking import _pool_reset, _pool_try_acquire, _pool_release
 from flare.http import Cancel, CancelCell, CancelReason
@@ -359,7 +360,7 @@ def _run_sem_failure_child(which: Int) raises -> Int:
         exit(_sem_failure_child(which))
     var status = stack_allocation[1, c_int]()
     status[unsafe_offset=0] = c_int(0)
-    _ = external_call["waitpid", c_int](c_int(pid), Int(status), c_int(0))
+    _ = libc.waitpid(c_int(pid), status, 0)
     var sig = Int(status[unsafe_offset=0] & 0x7F)
     assert_equal(
         sig,

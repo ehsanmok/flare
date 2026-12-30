@@ -7,6 +7,9 @@ from std.memory import Layout, Pointer, alloc, stack_allocation
 
 from std.os import getenv
 from std.sys.info import CompilationTarget
+
+import libc
+
 from ..net import SocketAddr
 from ..net._libc import _close
 from ..tcp import TcpListener
@@ -76,9 +79,7 @@ def _pre_expand_fdtable(seed_fd: Int):
         if target > 65535:
             target = 65535
         # F_DUPFD_CLOEXEC = 1030 on Linux.
-        var dup_fd = external_call["fcntl", c_int](
-            c_int(seed_fd), c_int(1030), c_int(target)
-        )
+        var dup_fd = libc.fcntl(c_int(seed_fd), c_int(1030), c_int(target))
         if dup_fd >= 0:
             _ = _close(dup_fd)
 
@@ -449,7 +450,7 @@ struct Scheduler[F: Frontend](Movable):
                         all_done = False
                 if all_done or monotonic_now_ms() >= until:
                     break
-                _ = external_call["sched_yield", c_int]()
+                _ = libc.sched_yield()
         var stuck = List[Int]()
         if n > 0 and self._workers_ptr:
             var wp = self._workers_ptr.value()

@@ -31,6 +31,7 @@ from std.runtime import parallelism_level
 from std.time import perf_counter_ns
 from std.testing import assert_true, assert_equal, TestSuite
 
+import libc
 from flare.net import SocketAddr
 from flare.runtime import Frontend, Scheduler, default_worker_count
 from flare.tcp import TcpListener
@@ -79,9 +80,7 @@ struct _NopFrontend(Copyable, Frontend):
 
 def _fd_open(fd: Int) -> Bool:
     # F_GETFD is 1 on Linux and macOS; it fails with EBADF on a closed fd.
-    return external_call["fcntl", c_int](
-        c_int(fd), c_int(1), c_int(0)
-    ) >= c_int(0)
+    return libc.fcntl(c_int(fd), c_int(1), c_int(0)) >= c_int(0)
 
 
 # ── default_worker_count ───────────────────────────────────────────────────

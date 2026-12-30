@@ -1,9 +1,10 @@
 """``TimerFd``: a one-shot monotonic timer as a pollable fd."""
 
-from std.ffi import c_int, external_call, get_errno
+from std.ffi import c_int, get_errno
 from std.memory import stack_allocation
 from std.sys.info import CompilationTarget
 
+import libc
 from flare.net._libc import _close, _strerror
 from flare.net._libc_event import (
     EVFILT_TIMER,
@@ -31,7 +32,7 @@ struct TimerFd(Movable):
         comptime if CompilationTarget.is_macos():
             self._fd = _kqueue()
         else:
-            self._fd = external_call["timerfd_create", c_int](
+            self._fd = libc.timerfd_create(
                 _CLOCK_MONOTONIC, _TFD_NONBLOCK | _TFD_CLOEXEC
             )
         if self._fd < 0:
@@ -89,9 +90,7 @@ struct TimerFd(Movable):
             its[unsafe_offset=1] = 0
             its[unsafe_offset=2] = Int64(ms // 1000)
             its[unsafe_offset=3] = Int64((ms % 1000) * 1_000_000)
-            var rc = external_call["timerfd_settime", c_int](
-                self._fd, c_int(0), Int(its), 0
-            )
+            var rc = libc.timerfd_settime(self._fd, 0, its)
             if rc < 0:
                 var e = get_errno()
                 raise NetworkError(

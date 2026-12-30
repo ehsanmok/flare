@@ -16,6 +16,8 @@ from std.memory import Pointer, stack_allocation
 from std.sys.info import CompilationTarget, platform_map
 from std.os import getenv
 
+import libc
+
 from ..utils.dylib import find_flare_lib
 from .cstr import CSTR_PASS, EMPTY_REJECT, c_str_verdict
 from ._libc_cloexec import (
@@ -308,18 +310,16 @@ def _os_error(op: String) -> String:
 @always_inline
 def _socket(family: c_int, kind: c_int, protocol: c_int) -> c_int:
     comptime if CompilationTarget.is_linux():
-        return external_call["socket", c_int](
-            family, kind | _SOCK_CLOEXEC_LINUX, protocol
-        )
+        return libc.socket(family, kind | _SOCK_CLOEXEC_LINUX, protocol)
     else:
-        var fd = external_call["socket", c_int](family, kind, protocol)
+        var fd = libc.socket(family, kind, protocol)
         _set_cloexec(fd)
         return fd
 
 
 @always_inline
 def _close(fd: c_int) -> c_int:
-    return external_call["close", c_int](fd)
+    return libc.close(fd)
 
 
 @always_inline
@@ -328,21 +328,19 @@ def _bind(fd: c_int, addr: Pointer[UInt8, _], addrlen: c_uint) -> c_int:
         Int(addr) != 0 and Int(addrlen) > 0,
         "_bind: null addr or zero addrlen",
     )
-    return external_call["bind", c_int](
-        fd, addr.unsafe_bitcast[NoneType](), addrlen
-    )
+    return libc.bind(fd, addr, addrlen)
 
 
 @always_inline
 def _listen(fd: c_int, backlog: c_int) -> c_int:
-    return external_call["listen", c_int](fd, backlog)
+    return libc.listen(fd, backlog)
 
 
 @always_inline
 def _accept(
     fd: c_int,
-    addr: Pointer[UInt8, _],
-    addrlen: Pointer[c_uint, _],
+    addr: MutPointer[UInt8, _],
+    addrlen: MutPointer[c_uint, _],
 ) -> c_int:
     """Wrapper around ``accept(2)``; the accepted fd is close-on-exec (``accept4`` with ``SOCK_CLOEXEC`` on Linux).
     """
@@ -351,13 +349,9 @@ def _accept(
         "_accept: null addr / addrlen out-parameter",
     )
     comptime if CompilationTarget.is_linux():
-        return external_call["accept4", c_int](
-            fd, addr.unsafe_bitcast[NoneType](), addrlen, _SOCK_CLOEXEC_LINUX
-        )
+        return libc.accept4(fd, addr, addrlen, _SOCK_CLOEXEC_LINUX)
     else:
-        var cfd = external_call["accept", c_int](
-            fd, addr.unsafe_bitcast[NoneType](), addrlen
-        )
+        var cfd = libc.accept(fd, addr, addrlen)
         _set_cloexec(cfd)
         return cfd
 
@@ -368,39 +362,33 @@ def _connect(fd: c_int, addr: Pointer[UInt8, _], addrlen: c_uint) -> c_int:
         Int(addr) != 0 and Int(addrlen) > 0,
         "_connect: null addr or zero addrlen",
     )
-    return external_call["connect", c_int](
-        fd, addr.unsafe_bitcast[NoneType](), addrlen
-    )
+    return libc.connect(fd, addr, addrlen)
 
 
 @always_inline
 def _getsockname(
     fd: c_int,
-    addr: Pointer[UInt8, _],
-    addrlen: Pointer[c_uint, _],
+    addr: MutPointer[UInt8, _],
+    addrlen: MutPointer[c_uint, _],
 ) -> c_int:
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) != 0,
         "_getsockname: null addr / addrlen out-parameter",
     )
-    return external_call["getsockname", c_int](
-        fd, addr.unsafe_bitcast[NoneType](), addrlen
-    )
+    return libc.getsockname(fd, addr, addrlen)
 
 
 @always_inline
 def _getpeername(
     fd: c_int,
-    addr: Pointer[UInt8, _],
-    addrlen: Pointer[c_uint, _],
+    addr: MutPointer[UInt8, _],
+    addrlen: MutPointer[c_uint, _],
 ) -> c_int:
     debug_assert[assert_mode="safe"](
         Int(addr) != 0 and Int(addrlen) != 0,
         "_getpeername: null addr / addrlen out-parameter",
     )
-    return external_call["getpeername", c_int](
-        fd, addr.unsafe_bitcast[NoneType](), addrlen
-    )
+    return libc.getpeername(fd, addr, addrlen)
 
 
 @always_inline
@@ -410,9 +398,7 @@ def _send(
     debug_assert[assert_mode="safe"](
         Int(n) == 0 or Int(buf) != 0, "_send: null buffer with non-zero length"
     )
-    return external_call["send", c_ssize_t](
-        fd, buf.unsafe_bitcast[NoneType](), n, flags
-    )
+    return libc.send(fd, buf, n, flags)
 
 
 @always_inline
@@ -421,9 +407,7 @@ def _writev(fd: c_int, iov: Pointer[UInt8, _], iovcnt: c_int) -> c_ssize_t:
         Int(iovcnt) >= 0 and (Int(iovcnt) == 0 or Int(iov) != 0),
         "_writev: null iovec array with non-zero iovcnt",
     )
-    return external_call["writev", c_ssize_t](
-        fd, iov.unsafe_bitcast[NoneType](), iovcnt
-    )
+    return libc.writev(fd, iov, iovcnt)
 
 
 @always_inline
@@ -433,9 +417,7 @@ def _recv(
     debug_assert[assert_mode="safe"](
         Int(n) == 0 or Int(buf) != 0, "_recv: null buffer with non-zero length"
     )
-    return external_call["recv", c_ssize_t](
-        fd, buf.unsafe_bitcast[NoneType](), n, flags
-    )
+    return libc.recv(fd, buf.unsafe_mut_cast[True](), n, flags)
 
 
 @always_inline
@@ -447,12 +429,12 @@ def _sendto(
     addr: Pointer[UInt8, _],
     addrlen: c_uint,
 ) -> c_ssize_t:
-    return external_call["sendto", c_ssize_t](
+    return libc.sendto(
         fd,
-        buf.unsafe_bitcast[NoneType](),
+        buf,
         n,
         flags,
-        addr.unsafe_bitcast[NoneType](),
+        addr,
         addrlen,
     )
 
@@ -463,15 +445,15 @@ def _recvfrom(
     buf: Pointer[UInt8, _],
     n: c_size_t,
     flags: c_int,
-    addr: Pointer[UInt8, _],
-    addrlen: Pointer[c_uint, _],
+    addr: MutPointer[UInt8, _],
+    addrlen: MutPointer[c_uint, _],
 ) -> c_ssize_t:
-    return external_call["recvfrom", c_ssize_t](
+    return libc.recvfrom(
         fd,
-        buf.unsafe_bitcast[NoneType](),
+        buf.unsafe_mut_cast[True](),
         n,
         flags,
-        addr.unsafe_bitcast[NoneType](),
+        addr,
         addrlen,
     )
 
@@ -479,28 +461,25 @@ def _recvfrom(
 @always_inline
 def _recvmmsg(
     fd: c_int,
-    msgvec: Pointer[UInt8, _],
+    msgvec: MutPointer[UInt8, _],
     vlen: c_uint,
     flags: c_int,
-    timeout: Int,
 ) -> c_int:
     debug_assert[assert_mode="safe"](
         Int(vlen) == 0 or Int(msgvec) != 0,
         "_recvmmsg: null msgvec with non-zero vlen",
     )
     comptime if CompilationTarget.is_linux():
-        return external_call["recvmmsg", c_int](
-            fd, msgvec.unsafe_bitcast[NoneType](), vlen, flags, timeout
-        )
+        return libc.recvmmsg(fd, msgvec, vlen, flags)
     else:
-        _ = (fd, msgvec, vlen, flags, timeout)
+        _ = (fd, msgvec, vlen, flags)
         return c_int(-1)
 
 
 @always_inline
 def _sendmmsg(
     fd: c_int,
-    msgvec: Pointer[UInt8, _],
+    msgvec: MutPointer[UInt8, _],
     vlen: c_uint,
     flags: c_int,
 ) -> c_int:
@@ -509,9 +488,7 @@ def _sendmmsg(
         "_sendmmsg: null msgvec with non-zero vlen",
     )
     comptime if CompilationTarget.is_linux():
-        return external_call["sendmmsg", c_int](
-            fd, msgvec.unsafe_bitcast[NoneType](), vlen, flags
-        )
+        return libc.sendmmsg(fd, msgvec, vlen, flags)
     else:
         _ = (fd, msgvec, vlen, flags)
         return c_int(-1)
@@ -526,9 +503,7 @@ def _sendmsg(
     debug_assert[assert_mode="safe"](
         Int(msg) != 0, "_sendmsg: null msghdr pointer"
     )
-    return external_call["sendmsg", c_ssize_t](
-        fd, msg.unsafe_bitcast[NoneType](), flags
-    )
+    return libc.sendmsg(fd, msg, flags)
 
 
 @always_inline
@@ -539,19 +514,17 @@ def _setsockopt(
     optval: Pointer[UInt8, _],
     optlen: c_uint,
 ) -> c_int:
-    return external_call["setsockopt", c_int](
-        fd, level, optname, optval.unsafe_bitcast[NoneType](), optlen
-    )
+    return libc.setsockopt(fd, level, optname, optval, optlen)
 
 
 @always_inline
 def _fcntl2(fd: c_int, cmd: c_int, arg: c_int) -> c_int:
-    return external_call["fcntl", c_int](fd, cmd, arg)
+    return libc.fcntl(fd, cmd, arg)
 
 
 @always_inline
 def _shutdown(fd: c_int, how: c_int) -> c_int:
-    return external_call["shutdown", c_int](fd, how)
+    return libc.shutdown(fd, how)
 
 
 @always_inline
@@ -559,19 +532,15 @@ def _getsockopt(
     fd: c_int,
     level: c_int,
     optname: c_int,
-    optval: Pointer[UInt8, _],
-    optlen: Pointer[c_uint, _],
+    optval: MutPointer[UInt8, _],
+    optlen: MutPointer[c_uint, _],
 ) -> c_int:
-    return external_call["getsockopt", c_int](
-        fd, level, optname, optval.unsafe_bitcast[NoneType](), optlen
-    )
+    return libc.getsockopt(fd, level, optname, optval, optlen)
 
 
 @always_inline
-def _poll(fds: Pointer[UInt8, _], nfds: c_uint, timeout_ms: c_int) -> c_int:
-    return external_call["poll", c_int](
-        fds.unsafe_bitcast[NoneType](), nfds, timeout_ms
-    )
+def _poll(fds: MutPointer[UInt8, _], nfds: c_uint, timeout_ms: c_int) -> c_int:
+    return libc.poll(fds, libc.nfds_t(nfds), timeout_ms)
 
 
 @always_inline
@@ -617,15 +586,13 @@ def _gai_strerror(code: c_int) -> String:
 
 
 @always_inline
-def _inet_pton(family: c_int, src: String, dst: Pointer[UInt8, _]) -> c_int:
+def _inet_pton(family: c_int, src: String, dst: MutPointer[UInt8, _]) -> c_int:
     # An empty address, or one C would read cut short at a NUL, is invalid.
     if c_str_verdict(src.as_bytes(), EMPTY_REJECT) != CSTR_PASS:
         return 0
     # as_c_string_span() is mutating; copy into a local var first.
     var src_copy = src
-    return external_call["inet_pton", c_int](
-        family, src_copy.as_c_string_span(), dst.unsafe_bitcast[NoneType]()
-    )
+    return libc.inet_pton(family, src_copy.as_c_string_span(), dst)
 
 
 from ._libc_event import (

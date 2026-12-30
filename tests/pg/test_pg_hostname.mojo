@@ -42,6 +42,7 @@ from std.pathlib import Path
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 from std.time import perf_counter_ns
 
+import libc
 from flare.dns import resolve
 from flare.http import (
     HttpClient,
@@ -224,7 +225,8 @@ comptime _WNOHANG = 1
 
 
 def _wait(pid: Int, options: Int) -> Int:
-    return Int(external_call["waitpid", c_int](c_int(pid), 0, c_int(options)))
+    var status: c_int = 0
+    return Int(libc.waitpid(c_int(pid), Pointer(to=status), c_int(options)))
 
 
 def _signal_group(pgid: Int, sig: Int) -> Int:
